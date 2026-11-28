@@ -28,9 +28,12 @@ goes on polling, so a session watches its output as a stream and never restarts 
 a new wait for the same session stops the older one by its exact process id (waits.replace), and every wait on the
 computer is listed in ~/.colony/<project>/waits/, which `colony waits` reads.
 
-A start line can ask for an acknowledgement, in the sender's hidden note (transport.sender_note). The helper's wait
-gives it when it prints the line, as an `eyes` reaction on the comment, which wakes no one; the lead's wait sends the
-start again when none comes (messages.start_check). The lead's wait also raises a line signed with its own name that
+A start line can ask for an acknowledgement, in the sender's hidden note (transport.sender_note). Printing the line
+is not taking it: a following wait prints into a stream the session may never read, and a session may end its turn
+before it reads a line. So the helper's wait only notes the start as shown (acknowledge, in <session>-shown.json), and
+the acknowledgement, an `eyes` reaction on the comment, which wakes no one, goes once the session acts: its `colony
+ack`, or its `colony take` or `colony board set` on that card (session_acted). The lead's wait sends a start again,
+with a warning, when none comes, and raises it until it does (messages.start_check). The lead's wait also raises a line signed with its own name that
 another session posted (an impostor line), by the claim in the sender's note.
 
 The lead's heartbeat: the lead's wait writes ~/.colony/<project>/lead.heartbeat at each poll, every 15 seconds, holding
@@ -457,7 +460,8 @@ def unread_text(entry: dict) -> str:
 def poll(repo: str, state: dict, me: Session) -> bool:
     """Read the comments changed since state["since"] once, add the new lines `me` takes to state["pending"] and to
     the unread cache (state["unread"], with their texts in state["listed"]), and say whether a full page came. The
-    read time moves to the newest comment, so the next poll asks only after it."""
+    read time moves to the newest comment, so the next poll asks only after it. A start sent again also goes in
+    state["resent"], for settle_resent."""
     if SHARED_POLL:
         comments, full = shared_comments(repo, state["since"])
     else:
@@ -479,9 +483,8 @@ def poll(repo: str, state: dict, me: Session) -> bool:
                 entry = unread_entry(repo, comment, card, line + hint)
                 text = unread_text(entry)
                 if me.name != cli.LEAD and note.get("ack") is True and START.match(sentence_of(line)):
-                    if note.get("resent") and text in state.get("started", []):
-                        state.setdefault("acks", []).append(comment["id"])  # shown before: acknowledge it alone
-                        continue
+                    if note.get("resent"):
+                        state.setdefault("resent", {})[text] = comment["id"]
                     state.setdefault("ack_due", {})[text] = comment["id"]
                 state["pending"].append([text, cant_wait])
                 state.setdefault("unread", []).append(entry)
@@ -523,31 +526,127 @@ def impostor(state: dict, me: Session, comment: dict, card: str, note: dict) -> 
                              f"{cli.NAME} waits, and stop it", True])
 
 
-def acknowledge(state: dict, texts) -> None:
-    """Queue the acknowledgement of each start line among `texts` that asked for one, now that the session has it,
-    and remember the start, so the same start sent again is acknowledged without showing twice."""
+CARD = re.compile(r"#(\d+)\b")
+
+
+def shown_path(path: Path) -> Path:
+    """Where a helper keeps the start lines its session was shown and has not yet acted on, beside the wait's state
+    file `path`: <session>-shown.json. The commands a session runs when it acts write to it too, so it is a file of
+    its own under its own lock, never the state file a wait replaces whole at each poll."""
+    return path.with_name(f"{path.stem}-shown.json")
+
+
+@contextmanager
+def shown_lock(path: Path):
+    """Hold the shown starts' file lock, so a wait adding one and a command marking one acted never lose either."""
+    lock = shown_path(path).with_suffix(".lock")
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    with open(lock, "a") as handle, portable.lock(handle):
+        yield
+
+
+def read_shown(path: Path) -> dict:
+    """The shown starts, as {starts: [{text, comment, card, at, acted?}], acted: [text]}: each start line shown and
+    waiting for its acknowledgement, and the texts of the starts the session acted on, newest last."""
+    held = read_json(shown_path(path), {})
+    held = held if isinstance(held, dict) else {}
+    starts = held.get("starts") if isinstance(held.get("starts"), list) else []
+    done = held.get("acted") if isinstance(held.get("acted"), list) else []
+    return {"starts": [item for item in starts if isinstance(item, dict) and isinstance(item.get("comment"), int)],
+            "acted": [text for text in done if isinstance(text, str)]}
+
+
+def shown_start(text: str, comment: int, now: float, acted: bool = False) -> dict:
+    """One shown start: its printed text, its comment, its card, read from the text's `#<card>`, and when it showed."""
+    card = CARD.match(text)
+    return {"text": text, "comment": comment, "card": int(card[1]) if card else None, "at": now,
+            **({"acted": True} if acted else {})}
+
+
+def add_shown(path: Path, items: list[dict]) -> None:
+    """Add shown starts to the file, under its lock."""
+    with shown_lock(path):
+        held = read_shown(path)
+        held["starts"] += items
+        write_json(shown_path(path), held)
+
+
+def acknowledge(path: Path, state: dict, texts, now: float | None = None) -> None:
+    """Note each start line among `texts` that asked for an acknowledgement as shown, now that the wait printed it or
+    the prompt hook showed it. Shown is not taken: a following wait prints into a stream the session may never read,
+    and a session may end its turn without reading a line. The acknowledgement waits for the session to act (acted)."""
     due = state.get("ack_due") or {}
-    for text in texts:
-        if text in due:
-            state.setdefault("acks", []).append(due.pop(text))
-            started = state.setdefault("started", [])
-            started.append(text)
-            del started[:-KEEP_STARTED]
+    found = [(text, due.pop(text)) for text in texts if text in due]
+    if found:
+        now = time.time() if now is None else now
+        add_shown(path, [shown_start(text, comment, now) for text, comment in found])
 
 
-def send_acks(repo: str, state: dict) -> None:
-    """Acknowledge each queued start line with an `eyes` reaction on its comment, which wakes no one. One that fails
-    stays queued for the next poll, and says why on stderr once."""
-    left = []
-    for comment in state.get("acks") or []:
+def settle_resent(path: Path, state: dict) -> None:
+    """Each start the lead sent again that the poll just gathered (state["resent"]): one the session already acted on
+    is acknowledged alone and never shows twice; one it was shown and never acted on shows again, as a reminder."""
+    resent = state.pop("resent", None) or {}
+    done = set(read_shown(path)["acted"]) & set(resent) if resent else set()
+    if not done:
+        return
+    add_shown(path, [shown_start(text, resent[text], time.time(), acted=True) for text in done])
+    for text in done:
+        (state.get("ack_due") or {}).pop(text, None)
+    state["pending"] = [item for item in state["pending"] if item[0] not in done]
+    state["unread"] = [entry for entry in state.get("unread", []) if unread_text(entry) not in done]
+    state["listed"] = [text for text in state.get("listed", []) if text not in done]
+
+
+def acted(path: Path, card: int | None = None) -> int:
+    """Mark the session's shown starts as acted on, every one, or only those on `card`, and return how many. Each
+    one's text is remembered, so the same start sent again is acknowledged without showing twice."""
+    with shown_lock(path):
+        held, count = read_shown(path), 0
+        for item in held["starts"]:
+            if not item.get("acted") and (card is None or item.get("card") == card):
+                item["acted"], count = True, count + 1
+                held["acted"].append(item["text"])
+        if count:
+            held["acted"] = list(dict.fromkeys(held["acted"]))[-KEEP_STARTED:]
+            write_json(shown_path(path), held)
+    return count
+
+
+def send_acks(repo: str, path: Path) -> None:
+    """Acknowledge each start line the session acted on with an `eyes` reaction on its comment, which wakes no one,
+    and forget it. One that fails stays for the next try, and says why on stderr once. A start shown and not acted on
+    gets none, so the lead's start check goes on raising it (messages.start_check)."""
+    with shown_lock(path):
+        due = [item["comment"] for item in read_shown(path)["starts"] if item.get("acted")]
+    sent, failed = set(), False
+    for comment in due:
         try:
             gh("api", "-X", "POST", f"repos/{repo}/issues/comments/{comment}/reactions", "-f", "content=eyes")
+            sent.add(comment)
         except GhError as e:
-            if not left:
-                print(f"{cli.NAME} wait: a start line's acknowledgement waits for the next poll: {e}", file=sys.stderr)
-            left.append(comment)
-    if state.get("acks"):
-        state["acks"] = left
+            if not failed:
+                print(f"{cli.NAME} wait: a start line's acknowledgement waits for the next try: {e}", file=sys.stderr)
+            failed = True
+    if sent:
+        with shown_lock(path):
+            held = read_shown(path)
+            held["starts"] = [item for item in held["starts"] if item["comment"] not in sent]
+            write_json(shown_path(path), held)
+
+
+def session_acted(config: dict, card: int | None = None) -> None:
+    """A helper's session acted: on every line shown to it (`colony ack`), or on card `card` (`colony take`, `colony
+    board set`). Its shown starts, those on that card or all of them, count as taken, and their acknowledgements go
+    at once. A lead's session, or one with no name, changes nothing, and a failure goes to stderr, never up."""
+    me = os.environ.get(cli.SESSION_ENV, "").lower()
+    if not me or me == cli.LEAD:
+        return
+    path = state_path(config["project"]["name"], state_name(me))
+    try:
+        if acted(path, card):
+            send_acks(config["project"]["repo"], path)
+    except (OSError, ValueError, KeyError) as e:
+        print(f"{cli.NAME}: the start line's acknowledgement was not sent: {e}", file=sys.stderr)
 
 
 def slim(comment: dict) -> dict:
@@ -632,7 +731,7 @@ def drop_shown(path: Path, state: dict, listed: set[str]) -> None:
         return
     shown = listed - {unread_text(entry) for entry in cache if isinstance(entry, dict)}
     if shown:
-        acknowledge(state, shown)
+        acknowledge(path, state, shown)
         state["pending"] = [item for item in state["pending"] if item[0] not in shown]
         state["unread"] = [entry for entry in state.get("unread", []) if unread_text(entry) not in shown]
         state["listed"] = [text for text in state.get("listed", []) if text not in shown]
@@ -806,6 +905,7 @@ def _wait(repo, project, me, digest, clock, stale, heartbeat, status, outbox, si
         listed = set(state["listed"])  # what the file's cache holds since the last write, unless the hook took it
         try:
             more = poll(repo, state, me)
+            settle_resent(path, state)
             failures = 0
             if lost:
                 print(f"{cli.NAME} wait: GitHub reads again", flush=True)
@@ -848,8 +948,8 @@ def _wait(repo, project, me, digest, clock, stale, heartbeat, status, outbox, si
             freeze()  # the team lead's: posts the freeze once its time comes (demo.freeze_check), and never raises
         if silent is not None:
             state["pending"] += [[line, True] for line in silent(state)]
-        if starts is not None:
-            state["pending"] += [[line, True] for line in starts()]
+        if starts is not None:  # a start sent again is a warning for the digest; one never acted on can't wait
+            state["pending"] += [[line, line.startswith("urgent:")] for line in starts()]
         drop_shown(path, state, listed)
         if me.name == cli.LEAD:
             from colony import chatter  # a helper's chatter waits for the digest, and prints folded
@@ -861,16 +961,18 @@ def _wait(repo, project, me, digest, clock, stale, heartbeat, status, outbox, si
             if me.name == cli.LEAD:
                 lines = chatter.fold(project, name, lines, me.people)
             print("\n".join(lines), flush=True)
-            acknowledge(state, lines)
+            acknowledge(path, state, lines)  # shown, not yet taken: the session's next act acknowledges it
             messages.record_delivered(project, name, lines)
             state["pending"], state["unread"], state["listed"] = [], [], []
             if not follow:
-                send_acks(repo, state)
+                if me.name != cli.LEAD:
+                    send_acks(repo, path)
                 state.pop("polled_at", None)  # this wait has ended, so the prompt hook reads GitHub until the next one
                 write_json(path, state)
                 return 0
             digest_at = clock.now() + digest
-        send_acks(repo, state)
+        if me.name != cli.LEAD:
+            send_acks(repo, path)
         if clock.now() >= digest_at:
             digest_at = clock.now() + digest
             add_stale(state, stale)

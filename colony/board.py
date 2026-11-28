@@ -263,9 +263,11 @@ def set_fields(config: dict, card: int, pairs: list[tuple[str, str]]) -> list[tu
 
 
 def set_command(config: dict, args) -> int:
-    """`colony board set <card> field=value ...`: set a card's fields on the board."""
+    """`colony board set <card> field=value ...`: set a card's fields on the board. A helper that sets its card's
+    fields has taken that card's start line, so its acknowledgement goes too (wait.session_acted)."""
     done = set_fields(config, args.card, parse_pairs(args.pairs))
     print(f"#{args.card} " + ", ".join(f"{field}={value or '(cleared)'}" for field, value in done))
+    wait.session_acted(config, args.card)
     return 0
 
 

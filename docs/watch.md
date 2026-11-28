@@ -31,6 +31,8 @@ The lead's wait looks at its helpers every `every_minutes` (2), and adds a line 
 - **stalled:** a wait on a session that is gone, out of usage, idle or done.
 - **agent:** a helper's own helper agent that has run past twice `agent_minutes`.
 
+A start line the helper never acted on has its own lines: a `warning:` in the digest when it goes again, then an `urgent:` until the helper runs `colony take`, `colony board set` on the card, or `colony ack` ([messages.md](messages.md#start-lines-that-need-an-acknowledgement)). A wait that printed the line proves nothing, so a helper that never read it is raised, not counted as busy.
+
 These lines wait for the lead's digest, and each shows once per stretch: the same helper idle for longer raises no second line, and one that works and then goes quiet again raises a new one. A session waiting, holding or done on purpose raises nothing, and neither does one stopped on its usage limit, which Colony wakes when the limit resets ([capacity.md](capacity.md#when-a-usage-limit-resets)). A helper whose tool call waits on a permission prompt has its own `urgent:` line.
 
 The lead is watched too. When the lead itself has done nothing for `idle_minutes`, no helper of its is busy, and it gave no reason, its own wait wakes it with one `urgent:` line. A lead that has finished, or waits for the person, says so with `colony intent`.
