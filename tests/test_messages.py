@@ -251,13 +251,25 @@ def reactions(gh) -> list[list[str]]:
     return [call for call in gh.calls() if call[:3] == ["api", "-X", "POST"]]
 
 
-def test_the_helpers_wait_acknowledges_a_start_line_once_it_prints_it(gh, capsys, monkeypatch):
+EYES_11 = ["api", "-X", "POST", "repos/acme/demo/issues/comments/11/reactions", "-f", "content=eyes"]
+
+
+def test_a_start_line_the_wait_printed_is_acknowledged_only_once_the_session_acts(gh, capsys, monkeypatch):
+    # Printing is not taking: on 2026-11-28 a builder's wait reacted to its start line, and the session sat idle.
     monkeypatch.setenv(cli.SESSION_ENV, "builder-1")
     gh.answer(ok(start_comment(11)))
     code, out = wait.run(CONFIG, Namespace(person=None, waiting_on=None), clock=Clock()), capsys.readouterr().out
     assert code == 0 and out == "#7 for builder-1: start: the form (from lead)\n"
-    assert reactions(gh) == [["api", "-X", "POST", "repos/acme/demo/issues/comments/11/reactions", "-f", "content=eyes"]]
+    assert reactions(gh) == []  # printed, and not yet acted on
+    path = wait.state_path("demo", "builder-1")
+    assert [(item["comment"], item["card"]) for item in wait.read_shown(path)["starts"]] == [(11, 7)]
+    wait.session_acted(CONFIG, card=8)  # acting on another card takes nothing
+    assert reactions(gh) == []
+    args = cli.build_parser().parse_args(["ack"])
+    assert args.run(CONFIG, args) == 0  # colony ack: every line shown so far is taken
+    assert reactions(gh) == [EYES_11] and wait.read_shown(path)["starts"] == []
     # The lead sends it again, since the reaction was slow to show: acknowledged again, and never shown twice.
+    capsys.readouterr()
     gh.answer(ok(start_comment(12, resent=1, issue=7),
                  comment(13, "for builder-1: answer: keep it (from lead)", updated="2026-11-05T10:01:00Z")))
     wait.run(CONFIG, Namespace(person=None, waiting_on=None), clock=Clock())
@@ -265,35 +277,94 @@ def test_the_helpers_wait_acknowledges_a_start_line_once_it_prints_it(gh, capsys
     assert [call[3] for call in reactions(gh)][1:] == ["repos/acme/demo/issues/comments/12/reactions"]
 
 
-def test_a_start_line_the_prompt_hook_showed_is_acknowledged_by_the_next_poll(gh, capsys, monkeypatch):
+def test_a_start_sent_again_before_the_session_acted_shows_again(gh, capsys, monkeypatch):
+    monkeypatch.setenv(cli.SESSION_ENV, "builder-1")
+    gh.answer(ok(start_comment(11)))
+    wait.run(CONFIG, Namespace(person=None, waiting_on=None), clock=Clock())
+    gh.answer(ok(start_comment(12, resent=1)))
+    wait.run(CONFIG, Namespace(person=None, waiting_on=None), clock=Clock())
+    assert capsys.readouterr().out.count("start: the form") == 2 and reactions(gh) == []
+    wait.session_acted(CONFIG, card=7)  # colony take 7 or colony board set 7: both starts for card 7 are taken
+    assert sorted(call[3] for call in reactions(gh)) == ["repos/acme/demo/issues/comments/11/reactions",
+                                                         "repos/acme/demo/issues/comments/12/reactions"]
+
+
+def test_a_following_wait_that_prints_to_an_idle_session_leaves_the_start_unacknowledged(gh, capsys, monkeypatch):
+    monkeypatch.setenv(cli.SESSION_ENV, "builder-1")
+    gh.answer(ok(start_comment(11)), NOT_MODIFIED, NOT_MODIFIED)
+    clock = Handover("builder-1", after=3)  # three more polls, while the session's turn has ended and nothing acts
+    wait.run(CONFIG, Namespace(person=None, waiting_on=None, follow=True), clock=clock)
+    assert "#7 for builder-1: start: the form (from lead)" in capsys.readouterr().out
+    assert reactions(gh) == []  # the lead's start check goes on raising it
+    path = wait.state_path("demo", "builder-1")
+    wait.acted(path, card=7)  # the session acts while no wait runs: the next wait sends it at its first poll
+    gh.answer(NOT_MODIFIED)
+    wait.run(CONFIG, Namespace(person=None, waiting_on=None, follow=True), clock=Handover("builder-1", after=1))
+    assert reactions(gh) == [EYES_11]
+
+
+def test_a_start_line_the_prompt_hook_showed_waits_for_the_session_to_act(gh, capsys, monkeypatch):
+    monkeypatch.setenv(cli.SESSION_ENV, "builder-1")
     state = {"since": "2026-11-05T09:00:00Z", "pending": [], "unread": [], "listed": []}
     me = wait.Session("builder-1", frozenset({"builder-1"}))
     gh.answer(ok(start_comment(11)))
-    wait.poll("acme/demo", state, me)
     path = wait.state_path("demo", "builder-1")
+    wait.poll("acme/demo", state, me)
     wait.write_json(path, {**state, "unread": []})  # the hook showed the line and emptied the cache
     wait.drop_shown(path, state, set(state["listed"]))
-    assert state["pending"] == [] and state["acks"] == [11]
-    wait.send_acks("acme/demo", state)
-    assert state["acks"] == [] and len(reactions(gh)) == 1
+    assert state["pending"] == [] and [item["comment"] for item in wait.read_shown(path)["starts"]] == [11]
+    wait.send_acks("acme/demo", path)
+    assert reactions(gh) == []
+    wait.session_acted(CONFIG, card=7)
+    assert reactions(gh) == [EYES_11] and wait.read_shown(path)["starts"] == []
 
 
-def test_the_leads_wait_sends_an_unacknowledged_start_again_then_raises_it(home):
-    config = {**CONFIG, "messages": {"start_ack_minutes": 10, "start_resends": 1}}
+def test_a_board_set_on_a_card_counts_as_acting_on_it(monkeypatch):
+    from colony import board
+
+    acted = []
+    monkeypatch.setattr(wait, "session_acted", lambda config, card=None: acted.append(card))
+    monkeypatch.setattr(board, "set_fields", lambda config, card, pairs: pairs)
+    args = cli.build_parser().parse_args(["board", "set", "7", "Last update=now"])
+    assert args.run(CONFIG, args) == 0 and acted == [7]
+
+
+def test_the_leads_wait_never_sends_acknowledgements(gh, capsys, monkeypatch):
+    monkeypatch.setenv(cli.SESSION_ENV, "lead")
+    wait.session_acted(CONFIG)  # a lead's colony ack takes no helper's start
+    assert reactions(gh) == []
+
+
+def test_the_leads_wait_sends_an_unacted_start_again_with_a_warning_then_keeps_raising_it(home):
+    config = {**CONFIG, "messages": {"start_ack_minutes": 10}}  # start_resends defaults to 1
     body = "for builder-2: start: the form (from lead)\n\n" + transport.sender_note({"from": "lead", "ack": True})
     messages.record_start(config, transport.Sent(41, "https://x#issuecomment-11", 11), "builder-2", body)
     check, now = messages.start_check(config, "demo", "lead"), time.time()
     assert check(now + 60) == [] and home == []  # inside its 10 minutes: GitHub is not read
-    assert check(now + 11 * 60) == []
+    assert check(now + 11 * 60) == [
+        "warning: builder-2 has not acted on the start line on #41 in 11 minutes, so it went again: its wait may "
+        "have printed it to a session that never read it"]
     reads = [call for call in home if call[0] == "api"]
     assert reads == [("api", "repos/acme/demo/issues/comments/11/reactions?per_page=100")]
     [again] = bodies(home)
     assert again.startswith("for builder-2: start: the form (from lead)\n\n")
     assert wait.note_of(again) == {"from": "lead", "ack": True, "resent": 1}
-    assert check(now + 22 * 60) == [
-        "urgent: builder-2 has not acknowledged the start line on #41 after 2 sends in 22 minutes: check its session "
-        "with colony who, open it again, or give the card to another helper"]
-    assert messages.read_starts("demo", "lead") == []
+    urgent = ("urgent: builder-2 has not acted on the start line on #41 after 2 sends in {} minutes: check its "
+              "session with colony who, open it again, or give the card to another helper")
+    assert check(now + 22 * 60) == [urgent.format(22)]
+    assert check(now + 33 * 60) == [urgent.format(33)]  # raised again until the helper acts
+    assert len(bodies(home)) == 1 and len(messages.read_starts("demo", "lead")) == 1
+    assert check(now + messages.START_DROP + 60) == [urgent.format((messages.START_DROP + 60) // 60)]
+    assert messages.read_starts("demo", "lead") == []  # a day on, it is dropped
+
+
+def test_a_start_warning_waits_for_the_leads_digest_and_an_urgent_one_does_not(gh, capsys, monkeypatch):
+    monkeypatch.setenv(cli.SESSION_ENV, "lead")
+    gh.answer(NOT_MODIFIED, NOT_MODIFIED)
+    me = wait.Session("lead", frozenset({"lead"}))
+    said = iter([["warning: a start went again"], ["urgent: a start was never acted on"]])
+    code = wait.wait("acme/demo", "demo", me, digest=3600, clock=Clock(), starts=lambda: next(said, []))
+    assert code == 0 and capsys.readouterr().out == "warning: a start went again\nurgent: a start was never acted on\n"
 
 
 def reacted(home, monkeypatch, *logins, collaborators=()):
@@ -324,7 +395,8 @@ def test_an_acknowledged_start_is_dropped_and_sent_no_more(home, monkeypatch):
 def test_a_strangers_reaction_never_acknowledges_a_start(home, monkeypatch):
     reacted(home, monkeypatch, "stranger")
     messages.record_start(CONFIG, transport.Sent(41, "u", 11), "builder-2", "for builder-2: start: x (from lead)")
-    assert messages.start_check(CONFIG, "demo", "lead")(time.time() + 11 * 60) == []
+    [warned] = messages.start_check(CONFIG, "demo", "lead")(time.time() + 11 * 60)
+    assert warned.startswith("warning: builder-2 has not acted on the start line on #41")
     assert len(bodies(home)) == 1  # sent again, since [people] logins don't name the stranger
     # With no logins listed, a reaction counts when GitHub says its author collaborates on the repo.
     alone = {"project": CONFIG["project"]}

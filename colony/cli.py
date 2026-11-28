@@ -1831,6 +1831,7 @@ def take(config: dict, args) -> int:
     cards.refuse_waiting(config, args.card, card.get("body") or "")
     board.set_fields(config, args.card, [("Status", "In progress"), ("Helper", me)])
     print(f"#{args.card} is yours, {me}: In progress.")
+    wait.session_acted(config, args.card)  # the start line for this card is taken: acknowledge it
     from colony import watch
 
     watch.note_take(config, args.card)  # its intent: working on the card
