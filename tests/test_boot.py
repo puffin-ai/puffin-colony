@@ -314,6 +314,21 @@ def test_the_briefing_names_the_mode_and_reads_every_part(repo, quiet_parts):
     assert lines[-1].startswith('Next: ask the person one question, "What should we work on first?"')
 
 
+def test_the_briefing_warns_when_this_persons_login_is_missing_from_people_logins(repo, quiet_parts, monkeypatch):
+    """On 2026-11-28 `[people] logins` named only one person's login, so Colony dropped every status comment and start
+    acknowledgement another person's sessions posted, with no word why."""
+    monkeypatch.setattr(cli, "gh_login", lambda: "burak")
+    team = {**CONFIG, "people": {"logins": ["Serdar"]}}
+    warning = [line for line in boot.briefing(team) if line.startswith("Warning: ")]
+    assert warning == ["Warning: your code-host login burak is missing from [people] logins in .colony/colony.toml, "
+                       "so Colony drops this computer's status comments and start acknowledgements, and your helpers "
+                       "look dead to their leads, until a pull request adds it."]
+    for config in ({**CONFIG, "people": {"logins": ["serdar", "Burak"]}}, CONFIG):
+        assert not [line for line in boot.briefing(config) if line.startswith("Warning: ")]
+    monkeypatch.setattr(cli, "gh_login", lambda: "")
+    assert boot.login_part(team) == []  # gh can't say who is signed in: no guess
+
+
 def test_the_briefing_resumes_an_open_plan_without_asking(repo, quiet_parts):
     boot.write_plan(CONFIG, "ana-main-lead", {"request": "ship it", "lead": "ana-main-lead", "shape": "lead",
                                               "groups": [{"name": "web", "folders": ["web/"], "done": ["it loads"],

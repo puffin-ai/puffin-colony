@@ -42,7 +42,7 @@ One table per Claude Code settings folder. You need at least one.
 | `auth_command` | no | `"tools/signed-in.sh"` | A command that ends with 0 while the account is signed in. Its service check uses it instead of Claude Code's own sign-in check. |
 | `max_busy` | no | `2` | The most helpers this account runs at once, instead of `[pool] max_busy`. |
 
-A folder's path belongs to one computer. Put this computer's accounts, or this computer's folder for an account the team's file names, in `.colony/colony.local.toml`: `colony accounts add <name> --dir <folder>` writes it there, and `colony accounts scan` finds signed-in folders the pool lacks. See [capacity.md](capacity.md#finding-accounts).
+A folder's path belongs to one computer. Put this computer's accounts, or this computer's folder for an account the team's file names, in `.colony/colony.local.toml`: `colony accounts add <name> --dir <folder>` writes it there, and `colony accounts scan` finds signed-in folders the pool lacks. When the team's file names the default folder, `~/.claude`, for another person's account and the sign-in there shows no sign of being theirs, the briefing warns and names the command that maps this computer's folders instead. See [capacity.md](capacity.md#finding-accounts).
 
 ```toml
 [accounts.ana]
@@ -195,7 +195,7 @@ How lines travel between sessions. See [messages.md](messages.md).
 
 | Key | Required | Example | What it does |
 | --- | --- | --- | --- |
-| `logins` | no | `["ana-gh", "ben-gh"]` | The team's GitHub logins. Agents post through their person's own login, so the lead tells a person's line from an agent's by its signature. A line signed with one of these logins counts as a person's line, and reaches the lead at once. |
+| `logins` | no | `["ana-gh", "ben-gh"]` | The team's GitHub logins. Agents post through their person's own login, so the lead tells a person's line from an agent's by its signature. A line signed with one of these logins counts as a person's line, and reaches the lead at once. When the list is set but lacks this computer's `gh` login, the briefing warns, because Colony then drops this computer's status comments and its helpers look dead to their leads. |
 
 ## `[knowledge]`
 

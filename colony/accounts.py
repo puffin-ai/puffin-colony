@@ -123,6 +123,41 @@ def briefing_lines(config: dict, names=None) -> list[str]:
     return [f"Accounts to look at: {'; '.join(parts)}."] if parts else []
 
 
+def signed_in_as(config: dict, name: str) -> bool:
+    """Whether the sign-in in an account's folder shows its own person: the name Claude Code keeps for the login, or
+    its email, holds the person or one of their code-host logins. It is only compared, never shown."""
+    from colony import boot
+
+    person = str(config["accounts"][name].get("person", "")).lower()
+    login = cli._state(config["accounts"][name]["config_dir"]).get("oauthAccount") or {}
+    seen = " ".join(str(login.get(key) or "") for key in ("displayName", "emailAddress")).lower() \
+        if isinstance(login, dict) else ""
+    return any(needle and needle in seen for needle in {person, *boot.person_logins(config, person)})
+
+
+def other_person_folders(config: dict, person: str) -> list[str]:
+    """The accounts of another person whose folder here is Claude Code's default one, signed in, by a login that shows
+    no sign of being theirs. Every computer has that folder, and it holds the login of whoever uses the computer, so a
+    team file that gives it to one person, such as `[accounts.serdar] config_dir = "~/.claude"`, makes everyone
+    else's own account count as theirs."""
+    person = person.lower()
+    if not person:
+        return []
+    return [name for name, account in config.get("accounts", {}).items()
+            if str(account.get("person", "")).lower() not in ("", "any", person)
+            and cli.is_default_dir(account["config_dir"]) and quick_sign_in(config, name) and not signed_in_as(config, name)]
+
+
+def other_person_lines(config: dict, person: str) -> list[str]:
+    """The briefing's warning for each account other_person_folders finds, with this computer's own fix."""
+    return [f"Warning: account {name} is {config['accounts'][name].get('person')}'s, but it names this computer's "
+            f"default settings folder, {short_path(config['accounts'][name]['config_dir'])}, whose sign-in shows no "
+            f"sign of being theirs, and you run here as {person}. If that sign-in is yours, map this computer's "
+            f"folders in {cli.DIR}/colony.local.toml, which git never tracks: `{cli.NAME} accounts add <your account> "
+            f"--dir ~/.claude --person {person}`, and set [accounts.{name}] config_dir there to its folder on this "
+            "computer, or to one that is not here." for name in other_person_folders(config, person)]
+
+
 def wait_lines(config: dict, held: dict, now: float | None = None) -> list[str]:
     """The lead's wait's part, every WAIT_EVERY: a line for each account whose folder left this computer, each new
     signed-in folder not in the pool, and, when `[services] builtin = false` turns the sign-in checks off, each
