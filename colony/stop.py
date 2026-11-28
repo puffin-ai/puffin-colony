@@ -49,47 +49,109 @@ def uncommitted(agent: dict) -> bool:
     return run.returncode == 0 and bool(run.stdout.strip())
 
 
-def stop(config: dict, args) -> int:
-    """`colony stop [<name> ...] [--force]`: see the module's docstring. Returns 1 when it kept a session."""
-    from colony import recover, transport
+def short(project: str, agent: dict) -> str:
+    """A session's Colony name, without `<project>-`, in lower case, such as builder-2."""
+    return str(agent.get("name", "")).removeprefix(f"{project}-").lower()
+
+
+def workspace_sessions(config: dict, wanted: set[str], skip: str) -> list[dict]:
+    """The cmux fallback, for a name `claude agents` lists on no account: each cmux workspace titled as Colony opens
+    that session, `<project>-<name>`, other than the workspace `skip`, as a session closed by closing its workspace."""
+    project = config["project"]["name"]
+    found = []
+    for space in cli.cmux_workspaces():
+        name = space["title"].lower().removeprefix(f"{project}-")
+        if space["title"].lower().startswith(f"{project}-") and name in wanted and space["id"] != skip:
+            found.append({"name": f"{project}-{name}", "kind": "cmux", "cmux_workspace": space["id"],
+                          "cwd": space["cwd"]})
+    return found
+
+
+def end(agent: dict) -> str:
+    """End one session the way it runs, and say how: `claude stop` for a background one; for an interactive one a
+    terminate signal, then its cmux workspace closed when it runs in one; for one cmux alone shows, its workspace
+    closed."""
+    if agent.get("kind") == "background":
+        stop_background(agent)
+        return ""
+    if agent.get("kind") != "cmux":
+        stop_interactive(agent)
+    if agent.get("cmux_workspace"):
+        if cli.close_workspace(agent["cmux_workspace"]):
+            return ", and closed its cmux workspace"
+        if agent.get("kind") == "cmux":
+            raise OSError(f"cmux didn't close workspace {agent['cmux_workspace']}")
+    return ""
+
+
+def close(config: dict, names: list[str], force: bool = False, missing_ok: bool = False) -> tuple[list[str], list[str]]:
+    """Stop this project's sessions by name, or every other one when `names` is empty, on any account and in any
+    terminal: background and interactive sessions `claude agents` lists on each settings folder, and, for a name it
+    lists nowhere, the cmux workspace Colony opened it in. It never stops the session that runs it, and keeps one
+    whose folder holds uncommitted work unless `force`. A stopped lead's queued waves are cancelled. Returns the names
+    stopped and the names kept; a name found nowhere raises, unless `missing_ok`."""
+    from colony import capacity, recover
 
     me = os.environ.get(cli.CLAUDE_SESSION_ENV, "")
+    own_space = os.environ.get(cli.CMUX_WORKSPACE_ENV, "")
     project = config["project"]["name"]
-    here = [agent for agent in cli.running_sessions(config) if agent.get("sessionId") != me or not me]
-    names = [name.strip().lower() for name in getattr(args, "names", []) or []]
-    if names:
-        wanted = {name.removeprefix(f"{project}-") for name in names}
-        chosen = [agent for agent in here if str(agent.get("name", "")).removeprefix(f"{project}-").lower() in wanted]
-        missing = wanted - {str(agent.get("name", "")).removeprefix(f"{project}-").lower() for agent in chosen}
+    here = [agent for agent in cli.running_sessions(config) if not (me and agent.get("sessionId") == me)
+            and not (own_space and agent.get("cmux_workspace") == own_space)]
+    wanted = {name.strip().lower().removeprefix(f"{project}-") for name in names if name.strip()}
+    if wanted:
+        chosen = [agent for agent in here if short(project, agent) in wanted]
+        missing = wanted - {short(project, agent) for agent in chosen}
         if missing:
-            raise cli.ColonyError(f"no session named {', '.join(sorted(missing))} runs on this computer")
+            chosen += workspace_sessions(config, missing, own_space)
+            missing = wanted - {short(project, agent) for agent in chosen}
+        if missing and not missing_ok:
+            raise cli.ColonyError(f"no session named {', '.join(sorted(missing))} runs on this computer, on any "
+                                  "account, nor in a cmux workspace here")
     else:
         chosen = here
     stopped, kept = [], []
     for agent in chosen:
         name = str(agent.get("name") or agent.get("id") or agent.get("pid"))
-        if not args.force and uncommitted(agent):
+        if not force and uncommitted(agent):
             kept.append(name)
             print(f"kept {name}: its folder {agent.get('cwd')} holds uncommitted work; commit or drop it, or run "
-                  f"`{cli.NAME} stop {name} --force`")
+                  f"`{cli.NAME} stop {short(project, agent)} --force`")
             continue
         try:
-            (stop_background if agent.get("kind") == "background" else stop_interactive)(agent)
+            how = end(agent)
         except (OSError, subprocess.SubprocessError, KeyError, ValueError) as e:
             kept.append(name)
             print(f"kept {name}: it didn't stop: {e}", file=sys.stderr)
             continue
         stopped.append(name)
-        print(f"stopped {name}")
+        print(f"stopped {name}{how}")
+        if capacity.is_lead(short(project, agent)) and (left := capacity.cancel_waves(config, short(project, agent))):
+            print(f"cancelled {left} helper{'s' if left != 1 else ''} still queued for {short(project, agent)}")
         try:
             recover.note_stopped(config, agent, recover.session_name() or "a person")
         except (OSError, ValueError) as e:
             print(f"{cli.NAME} stop: the session ledger didn't note {name}'s stop: {e}", file=sys.stderr)
+    return stopped, kept
+
+
+def stop(config: dict, args) -> int:
+    """`colony stop [<name> ...] [--force]`: see the module's docstring and close. Returns 1 when it kept a
+    session."""
+    project = config["project"]["name"]
+    stopped, kept = close(config, getattr(args, "names", []) or [], args.force)
     if not stopped and not kept:
         print(f"No other {cli.DISPLAY} session of {project} runs on this computer.")
         return 0
-    from colony import capacity
+    tell_stopped(config, stopped, kept)
+    return 1 if kept else 0
 
+
+def tell_stopped(config: dict, stopped: list[str], kept: list[str]) -> None:
+    """Forget the stopped sessions for a restart after sleep, and tell other people's leads, on the board or the
+    coordination issue, except in solo mode."""
+    from colony import capacity, transport
+
+    project = config["project"]["name"]
     capacity.forget_seen(config, [name.removeprefix(f"{project}-").lower() for name in stopped])  # no restart after sleep
     if cli.mode(config) != "solo" and stopped:  # other people's leads hear it: on the board, or the coordination issue
         line = f"@{wait.ALL} {' and '.join(stopped)} stopped on {presence.computer()}"
@@ -99,7 +161,6 @@ def stop(config: dict, args) -> int:
             transport.send(config, f"@{wait.ALL}", line)
         except cli.ColonyError as e:
             print(f"{cli.NAME} stop: the board didn't hear it: {e}", file=sys.stderr)
-    return 1 if kept else 0
 
 
 def open_work(root: Path, config: dict, login: str) -> list[str]:

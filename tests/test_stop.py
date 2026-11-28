@@ -43,6 +43,9 @@ def sessions(tmp_path, monkeypatch):
     stopped = []
     monkeypatch.setattr(stop, "stop_background", lambda agent: stopped.append(agent["name"]))
     monkeypatch.setattr(stop, "stop_interactive", lambda agent: stopped.append(agent["name"]))
+    monkeypatch.setattr(cli, "cmux_workspaces", lambda: [])  # no cmux here unless a test gives one
+    monkeypatch.setattr(cli, "close_workspace", lambda workspace: stopped.append(f"workspace {workspace}") or True)
+    monkeypatch.delenv(cli.CMUX_WORKSPACE_ENV, raising=False)
     return stopped
 
 
@@ -71,6 +74,99 @@ def test_stop_names_sessions_and_force_takes_one_with_uncommitted_work(sessions,
     assert sessions == ["demo-auth"]
     with pytest.raises(cli.ColonyError, match="no session named nobody"):
         stop.stop(CONFIG, Namespace(names=["nobody"], force=False))
+
+
+def test_stop_closes_an_interactive_sessions_cmux_workspace_and_a_stopped_leads_queued_waves(sessions, board,
+                                                                                            monkeypatch, capsys):
+    from colony import capacity
+
+    listed = cli.running_sessions(CONFIG)
+    listed.append({"kind": "interactive", "name": "demo-ana-web-lead", "pid": 33, "sessionId": "s4",
+                   "cwd": listed[1]["cwd"], "cmux_workspace": "W-LEAD"})
+    listed[2]["cmux_workspace"] = "W-BOARD"
+    cancelled = []
+    monkeypatch.setattr(capacity, "cancel_waves", lambda config, lead: cancelled.append(lead) or 2)
+    assert stop.stop(CONFIG, Namespace(names=["board", "ana-web-lead"], force=False)) == 0
+    assert sessions == ["demo-board", "workspace W-BOARD", "demo-ana-web-lead", "workspace W-LEAD"]
+    assert cancelled == ["ana-web-lead"]  # a helper's stop cancels nothing; a lead's cancels its waves
+    out = capsys.readouterr().out
+    assert "stopped demo-board, and closed its cmux workspace" in out
+    assert "cancelled 2 helpers still queued for ana-web-lead" in out
+
+
+def test_stop_falls_back_to_the_cmux_workspace_colony_opened_a_session_in(sessions, board, monkeypatch, tmp_path):
+    # `claude agents` lists builder-1 on no account, but its cmux workspace is open, titled as Colony opened it; the
+    # workspace this stop runs in is never closed, even under that title.
+    monkeypatch.setenv(cli.CMUX_WORKSPACE_ENV, "W-ME")
+    monkeypatch.setattr(cli, "cmux_workspaces", lambda: [
+        {"id": "W-ME", "title": "demo-builder-1", "cwd": ""},
+        {"id": "W-1", "title": "demo-builder-1", "cwd": str(tmp_path / "clean")},
+        {"id": "W-2", "title": "Orchestrator", "cwd": ""}])
+    assert stop.stop(CONFIG, Namespace(names=["builder-1"], force=False)) == 0
+    assert sessions == ["workspace W-1"]
+    # Its folder's uncommitted work keeps it, as for any session.
+    monkeypatch.setattr(cli, "cmux_workspaces", lambda: [{"id": "W-3", "title": "demo-builder-3",
+                                                          "cwd": str(tmp_path / "dirty")}])
+    assert stop.stop(CONFIG, Namespace(names=["builder-3"], force=False)) == 1
+    assert sessions == ["workspace W-1"]
+
+
+def test_close_with_missing_ok_skips_a_session_that_already_ended(sessions):
+    assert stop.close(CONFIG, ["staff", "gone-builder"], missing_ok=True) == (["demo-staff"], [])
+
+
+# Finding sessions on every account, interactive ones in cmux included
+
+
+def agents_world(tmp_path, monkeypatch, listed_by_folder: dict, envs: dict):
+    """Stand-ins for `claude agents --json` per settings folder, and for each process's environment."""
+    def run(cmd, **kwargs):
+        folder = kwargs.get("env", {}).get("CLAUDE_CONFIG_DIR", str(tmp_path / ".claude"))
+        return subprocess.CompletedProcess(cmd, 0, stdout=__import__("json").dumps(listed_by_folder.get(folder, [])))
+
+    monkeypatch.setattr(cli.subprocess, "run", run)
+    monkeypatch.setattr(cli, "process_env", lambda pid: envs.get(pid, {}))
+    monkeypatch.setattr(cli, "main_root", lambda: tmp_path / "repo")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(cli.Path, "home", classmethod(lambda cls: tmp_path))
+
+
+def test_running_sessions_finds_interactive_helpers_on_every_account_by_their_colony_name(tmp_path, monkeypatch):
+    """The cause of "no session named builder-1 runs on this computer" all day: `claude agents --json` lists an
+    interactive session, such as a helper in a cmux workspace, with no `id` and under a name Claude Code made up, such
+    as puffin-calendar-e2, and running_sessions kept only sessions with an id and a `<project>-` name. Its listing
+    went through only colony.toml's account folders too, so an account the config leaves out was never read."""
+    (tmp_path / "repo" / ".worktrees" / "b1").mkdir(parents=True)
+    for folder in (".claude", ".claude-admin"):
+        (tmp_path / folder).mkdir()
+    config = {"project": {"name": "demo"}, "accounts": {"ana": {"config_dir": str(tmp_path / ".claude")}}}
+    admin = str(tmp_path / ".claude-admin")
+    listed = {admin: [
+        {"kind": "interactive", "name": "demo-calendar-e2", "pid": 501, "sessionId": "s-b1",
+         "cwd": str(tmp_path / "repo" / ".worktrees" / "b1")},
+        {"kind": "interactive", "name": "other-e3", "pid": 502, "sessionId": "s-x", "cwd": str(tmp_path)},
+        {"kind": "background", "name": "demo-builder-2", "id": "bg2", "sessionId": "s-b2", "cwd": str(tmp_path)}]}
+    envs = {501: {"COLONY_SESSION": "builder-1", "COLONY_LEAD": "ana-web-lead"},
+            502: {"COLONY_SESSION": "builder-9"}}  # a Colony session of a project outside this clone
+    agents_world(tmp_path, monkeypatch, listed, envs)
+    monkeypatch.setattr(cli, "process_env", lambda pid: {**envs.get(pid, {}), "CMUX_WORKSPACE_ID": "W-501"}
+                        if pid == 501 else envs.get(pid, {}))
+    found = {agent["name"]: agent for agent in cli.running_sessions(config)}
+    assert sorted(found) == ["demo-builder-1", "demo-builder-2"]
+    helper = found["demo-builder-1"]
+    assert (helper["config_dir"], helper["listed"], helper["cmux_workspace"]) == (admin, "demo-calendar-e2", "W-501")
+
+
+def test_running_sessions_names_an_interactive_lead_by_its_waits_pulse(tmp_path, monkeypatch):
+    from colony import wait
+
+    (tmp_path / ".claude").mkdir()
+    config = {"project": {"name": "demo"}, "accounts": {"ana": {"config_dir": str(tmp_path / ".claude")}}}
+    listed = {str(tmp_path / ".claude"): [{"kind": "interactive", "name": "orchestrator", "pid": 601,
+                                           "sessionId": "s-lead", "cwd": str(tmp_path / "repo")}]}
+    agents_world(tmp_path, monkeypatch, listed, {601: {"COLONY_SESSION": "lead"}})
+    wait.write_json(wait.state_path("demo", "ana-web-lead-pulse"), {"name": "ana-web-lead", "session": "s-lead"})
+    assert [agent["name"] for agent in cli.running_sessions(config)] == ["demo-ana-web-lead"]
 
 
 def test_handoff_names_the_open_work_releases_the_claims_and_tells_the_other_lead(tmp_path, monkeypatch, board,

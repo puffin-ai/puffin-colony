@@ -1001,11 +1001,12 @@ def stale_lines(config: dict, now) -> list[str]:
     wait.write_json(path, reported)
     from colony import cards
 
-    try:
-        lines += cards.lead_lines(config, items, now)
-    except (cli.ColonyError, OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as e:
-        print(f"{cli.NAME} wait: the queue check failed, and runs again with the next stale check: {e}",
-              file=sys.stderr)
+    for check in (cards.lead_lines, cards.done_lines):
+        try:
+            lines += check(config, items, now)
+        except (cli.ColonyError, OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as e:
+            print(f"{cli.NAME} wait: the queue check failed, and runs again with the next stale check: {e}",
+                  file=sys.stderr)
     return lines
 
 

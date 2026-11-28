@@ -1349,26 +1349,154 @@ def helpers(config: dict, args) -> int:
     return capacity.open_helpers(config, args, lead)  # in waves, each on an account under its cap
 
 
+ENV_WORD = re.compile(r"([A-Z_][A-Z0-9_]*)=(\S*)")  # one NAME=value word of `ps eww`, whose values hold no spaces here
+CMUX_WORKSPACE_ENV = "CMUX_WORKSPACE_ID"  # the cmux workspace a process runs in, which cmux sets
+
+
+def process_env(pid) -> dict[str, str]:
+    """The environment one of this user's own processes started with, read for the few names Colony needs, whose
+    values hold no spaces: /proc/<pid>/environ on Linux, `ps eww` elsewhere, {} when it can't be read, as on Windows
+    or for another user's process."""
+    try:
+        pid = int(pid)
+    except (TypeError, ValueError):
+        return {}
+    if pid <= 1 or portable.WINDOWS:
+        return {}
+    proc = Path(f"/proc/{pid}/environ")
+    try:
+        if proc.exists():
+            return dict(part.split("=", 1) for part in proc.read_text(errors="replace").split("\0") if "=" in part)
+        run = subprocess.run(["ps", "eww", "-p", str(pid), "-o", "command="], capture_output=True, text=True,
+                             timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    return dict(ENV_WORD.findall(run.stdout)) if run.returncode == 0 else {}
+
+
+def session_folders(config: dict) -> list[str]:
+    """Every Claude Code settings folder on this computer a Colony session may run on: each account's in colony.toml,
+    then each other one `colony accounts scan` would find, such as ~/.claude-admin, so a session on an account this
+    computer's config leaves out is found too."""
+    from colony import capacity
+
+    named = [a["config_dir"] for a in config["accounts"].values()]
+    scanned = sorted(str(path) for pattern in capacity.SCAN_FOLDERS for path in Path.home().glob(
+        pattern.removeprefix("~/")) if path.is_dir())
+    seen, found = set(), []
+    for folder in [*named, *scanned]:
+        key = str(Path(folder).expanduser().resolve())
+        if key not in seen and Path(folder).expanduser().is_dir():
+            seen.add(key)
+            found.append(folder)
+    return found
+
+
+def pulse_names(project: str) -> dict[str, str]:
+    """Each Claude Code session id on this computer whose `colony wait` wrote a pulse, with the Colony name that wait
+    runs under, such as builder-2 or ana-web-lead."""
+    from colony import wait
+
+    folder = wait.state_path(project, LEAD).parent
+    found = {}
+    for path in sorted(folder.glob("*-pulse.json")) if folder.is_dir() else []:
+        pulse = wait.read_json(path, {})
+        if isinstance(pulse, dict) and pulse.get("session") and pulse.get("name"):
+            found[str(pulse["session"])] = str(pulse["name"]).lower()
+    return found
+
+
+def colony_name(config: dict, agent: dict, pulses: dict[str, str], root) -> str:
+    """A listed session's Colony name, without `<project>-`, or "" when it is no Colony session of this project. A
+    background session carries its title, `<project>-<name>`. An interactive one, such as a helper in a cmux
+    workspace, carries a name Claude Code made up, so its name comes from its wait's pulse, else from the
+    $COLONY_SESSION it started with when it runs inside this clone. `root` is a function that returns this clone's main
+    folder (main_root), called only for such a session, so a listing of background sessions runs no git."""
+    prefix = f"{config['project']['name']}-"
+    listed = str(agent.get("name", ""))
+    if agent.get("kind") != "interactive" and listed.startswith(prefix):
+        return listed.removeprefix(prefix).lower()
+    if (by_pulse := pulses.get(str(agent.get("sessionId") or ""))):
+        return by_pulse
+    env = agent.get("env") or {}
+    name = env.get(SESSION_ENV, "").lower()
+    if not name:
+        return listed.removeprefix(prefix).lower() if listed.startswith(prefix) and agent.get("id") else ""
+    if name == LEAD and env.get(f"{NAME.upper()}_LEAD"):  # a named lead's own name
+        name = env[f"{NAME.upper()}_LEAD"].lower()
+    cwd, main = Path(agent.get("cwd") or "/").resolve(), root()
+    return name if main is not None and (cwd == main or main in cwd.parents) else ""
+
+
+def main_root() -> Path | None:
+    """This clone's main folder, which every worktree of it shares, or None outside a clone."""
+    common = _out(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"])
+    return Path(common).resolve().parent if common else None
+
+
 def running_sessions(config: dict) -> list[dict]:
-    """Every running Colony session on this computer, as `claude agents --json` lists it per account folder: the ones
-    whose name starts `<project>-`, each with its account's folder."""
-    found = []
-    for folder in dict.fromkeys(a["config_dir"] for a in config["accounts"].values()):
-        if not Path(folder).expanduser().is_dir():
-            continue
+    """Every running Colony session of this project on this computer, as `claude agents --json` lists it per
+    settings folder (session_folders), background and interactive, a session in a cmux workspace included. Each comes
+    with its account's folder, `name` set to `<project>-<its Colony name>` (colony_name), the name Claude Code listed
+    under `listed`, and for an interactive one the cmux workspace it runs in, when it runs in one."""
+    project = config["project"]["name"]
+    pulses, found, known = pulse_names(project), [], {}
+
+    def root() -> Path | None:  # main_root, run once and only when an interactive session needs it
+        if "root" not in known:
+            known["root"] = main_root()
+        return known["root"]
+
+    for folder in session_folders(config):
         env = {k: v for k, v in os.environ.items() if k != "CLAUDE_CONFIG_DIR"}
         if not is_default_dir(folder):
-            env["CLAUDE_CONFIG_DIR"] = folder
+            env["CLAUDE_CONFIG_DIR"] = str(Path(folder).expanduser())
         try:
             run = subprocess.run(["claude", "agents", "--json"], capture_output=True, text=True, env=env, timeout=30)
             listed = json.loads(run.stdout) if run.returncode == 0 else []
         except (OSError, subprocess.SubprocessError, ValueError):
             continue
         for agent in listed if isinstance(listed, list) else []:
-            if isinstance(agent, dict) and agent.get("id") and str(agent.get("name", "")).startswith(
-                    f"{config['project']['name']}-"):
-                found.append({**agent, "config_dir": folder})
+            if not isinstance(agent, dict) or not (agent.get("id") or agent.get("pid")):
+                continue
+            extra = {}
+            if agent.get("kind") == "interactive" and agent.get("pid"):
+                started = process_env(agent["pid"])
+                extra = {"env": {k: v for k, v in started.items() if k.startswith(f"{NAME.upper()}_")}}
+                if started.get(CMUX_WORKSPACE_ENV):
+                    extra["cmux_workspace"] = started[CMUX_WORKSPACE_ENV]
+            name = colony_name(config, {**agent, **extra}, pulses, root)
+            if name:
+                found.append({**agent, **extra, "listed": agent.get("name", ""), "name": f"{project}-{name}",
+                              "config_dir": folder})
     return found
+
+
+def cmux_workspaces() -> list[dict]:
+    """The cmux workspaces of this window, each as {id, title, cwd}, or [] when cmux doesn't take commands from
+    here."""
+    cmux = cmux_command()
+    if cmux is None:
+        return []
+    try:
+        run = subprocess.run([cmux, "workspace", "list", "--json"], capture_output=True, text=True, timeout=10)
+        listed = json.loads(run.stdout).get("workspaces", []) if run.returncode == 0 else []
+    except (OSError, subprocess.SubprocessError, ValueError, AttributeError):
+        return []
+    return [{"id": str(space["id"]), "title": str(space.get("custom_title") or space.get("title") or ""),
+             "cwd": str(space.get("current_directory") or "")}
+            for space in listed if isinstance(space, dict) and space.get("id")]
+
+
+def close_workspace(workspace: str) -> bool:
+    """Close one cmux workspace by its id, which ends the session in it; whether cmux closed it."""
+    cmux = cmux_command()
+    if cmux is None or not workspace:
+        return False
+    try:
+        return subprocess.run([cmux, "workspace", "close", workspace], capture_output=True, timeout=10).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
 
 
 def blocked_sessions(config: dict) -> dict[str, dict]:
@@ -1390,6 +1518,8 @@ def view_commands(config: dict) -> list[list[str]]:
     """One cmux command per running Colony session: a workspace that attaches to it on its own account."""
     commands = []
     for agent in running_sessions(config):
+        if not agent.get("id"):  # an interactive session already has its own window, and nothing to attach to
+            continue
         attach = ["claude", "attach", agent["id"]]
         if not is_default_dir(agent["config_dir"]):
             attach = ["env", f"CLAUDE_CONFIG_DIR={agent['config_dir']}", *attach]
@@ -1510,17 +1640,31 @@ def pick_lead(config: dict, args, alive: list) -> str:
     raise ColonyError(f"{answer!r} is none of those leads")
 
 
-def free_helper(config: dict, alive: list) -> str:
-    """The next builder name no live helper anywhere, and no wait on this computer, uses: builder-1 up."""
-    from colony import wait
+def free_helper(config: dict, alive: list, here: list[dict] | None = None) -> str:
+    """The next builder name no session uses, whichever lead it serves: builder-1 up. A name is taken by a live
+    helper's status comment anywhere, a Colony session running on this computer on any account (running_sessions, or
+    `here` when the caller has it), a session Colony opened here within the time a status takes to count as alive
+    (capacity.remember_opened), whose wait and status may not have started yet, and a wait on this computer that
+    polled within that time. Two leads on one computer once each opened a builder-2, and since one wait per name runs
+    on a computer, one of them lost every line its lead sent."""
+    from colony import capacity, presence, wait
 
-    used = {s.name for s in alive if s.kind == "helper"}
+    project, now = config["project"]["name"], time.time()
+    used = {s.name.lower() for s in alive if s.kind == "helper"}
+    try:
+        listed = running_sessions(config) if here is None else here
+    except (ColonyError, OSError, ValueError, KeyError):
+        listed = []
+    used |= {str(agent.get("name", "")).removeprefix(f"{project}-").lower() for agent in listed}
+    opened = capacity.read(project, "opened")
+    used |= {name.lower() for name, entry in opened.items() if isinstance(entry, dict)
+             and isinstance(entry.get("at"), (int, float)) and now - entry["at"] < presence.STATUS_STALE}
     n = 1
     while True:
         name = f"builder-{n}"
-        state = wait.read_json(wait.state_path(config["project"]["name"], name), {})
+        state = wait.read_json(wait.state_path(project, name), {})
         polled = state.get("polled_at") if isinstance(state, dict) else None
-        busy = isinstance(polled, (int, float)) and time.time() - polled < wait.HEARTBEAT_FRESH
+        busy = isinstance(polled, (int, float)) and now - polled < presence.STATUS_STALE
         if name not in used and not busy:
             return name
         n += 1

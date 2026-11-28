@@ -950,6 +950,8 @@ def plan_done(config: dict, args, lead: str) -> int:
         raise cli.ColonyError(f"the plan has no task group {args.name!r}: `{cli.NAME} plan` shows them")
     group["done_at"] = time.time()
     write_plan(config, lead, held)
+    if group.get("lead"):
+        close_group(config, group["lead"], getattr(args, "force", False))
     left = [g["name"] for g in held["groups"] if not g.get("done_at")]
     waiting = [g["name"] for g in held["groups"] if not g.get("started")]
     print(f"Task group {group['name']} is done." + (f" Still going: {', '.join(left)}." if left else
@@ -957,6 +959,47 @@ def plan_done(config: dict, args, lead: str) -> int:
     if waiting:
         print(f"Start the next with `{cli.NAME} plan start`: {', '.join(waiting)} wait.")
     return 0
+
+
+def group_helpers(config: dict, group_lead: str) -> list[str]:
+    """The helpers a group's lead opened or took on, from what this computer itself knows: the ones Colony noted
+    opening for it here (capacity.remember_opened), and the local sessions whose own process environment names it
+    as their lead. Never from status comments, which anyone who can comment on the repo can write, so a forged one
+    can't make `plan done` stop a session here."""
+    from colony import capacity
+
+    opened = capacity.read(config["project"]["name"], "opened")
+    names = {name for name, entry in opened.items() if isinstance(entry, dict)
+             and str(entry.get("lead", "")).lower() == group_lead}
+    lead_env, session_env, prefix = wait.LEAD_ENV, cli.SESSION_ENV, f"{config['project']['name']}-"
+    for agent in cli.running_sessions(config):
+        env = agent.get("env") or {}
+        if env.get(lead_env, "").lower() == group_lead and env.get(session_env, "").lower() not in ("", cli.LEAD):
+            names.add(str(agent["name"]).removeprefix(prefix).lower())
+    names.discard(group_lead)
+    return sorted(names)
+
+
+def close_group(config: dict, group_lead: str, force: bool = False) -> None:
+    """Close a finished group's sessions: cancel the helpers still queued for its lead, then stop its lead and every
+    helper it opened, on any account and in any terminal (stop.close), keeping one with uncommitted work unless
+    `force`. A session that already ended is skipped, and a failure says so without undoing the group's done."""
+    from colony import capacity, stop
+
+    if left := capacity.cancel_waves(config, group_lead):
+        print(f"Cancelled {left} helper{'s' if left != 1 else ''} still queued for {group_lead}.")
+    names = [group_lead, *group_helpers(config, group_lead)]
+    try:
+        stopped, kept = stop.close(config, names, force=force, missing_ok=True)
+    except (cli.ColonyError, OSError, ValueError) as e:
+        print(f"{cli.NAME} plan done: {group_lead}'s sessions were not closed: {e}. Close them with "
+              f"`{cli.NAME} stop {' '.join(names)}`.", file=sys.stderr)
+        return
+    if stopped:
+        stop.tell_stopped(config, stopped, kept)
+    if kept:
+        print(f"Kept {', '.join(kept)}, with uncommitted work: commit it, or close {'it' if len(kept) == 1 else 'them'}"
+              f" with `{cli.NAME} stop <name> --force`.")
 
 
 def plan_approve(config: dict, args, lead: str) -> int:
@@ -1460,8 +1503,9 @@ def register(sub) -> None:
     a = actions.add_parser("start", help="start the groups: one lead each for an orchestrator, cards for a lead")
     a.add_argument("--approved", metavar="WORDS", help="the person's yes, word for word, when it is shown first")
     a.add_argument("--dry-run", action="store_true", help="print what it would open, and run nothing")
-    a = actions.add_parser("done", help="mark a task group done")
+    a = actions.add_parser("done", help="mark a task group done, and close its lead and helpers")
     a.add_argument("name", help="the group")
+    a.add_argument("--force", action="store_true", help="close a session of the group with uncommitted work too")
     a = actions.add_parser("approve", help="record the person's yes on a group's draft")
     a.add_argument("name", help="the group")
     a.add_argument("words", help="the person's yes, word for word")
