@@ -952,18 +952,21 @@ def plan_done(config: dict, args, lead: str) -> int:
 
 
 def group_helpers(config: dict, group_lead: str) -> list[str]:
-    """The helpers a group's lead opened or took on: the ones Colony noted opening for it on this computer
-    (capacity.remember_opened), and the live ones whose status comment names it as their lead."""
-    from colony import capacity, presence
+    """The helpers a group's lead opened or took on, from what this computer itself knows: the ones Colony noted
+    opening for it here (capacity.remember_opened), and the local sessions whose own process environment names it
+    as their lead. Never from status comments, which anyone who can comment on the repo can write, so a forged one
+    can't make `plan done` stop a session here."""
+    from colony import capacity
 
     opened = capacity.read(config["project"]["name"], "opened")
     names = {name for name, entry in opened.items() if isinstance(entry, dict)
              and str(entry.get("lead", "")).lower() == group_lead}
-    try:
-        names |= {status.name.lower() for status in presence.everyone(config)[0]
-                  if status.kind == "helper" and status.lead.lower() == group_lead}
-    except (cli.ColonyError, OSError, ValueError, KeyError):
-        pass
+    lead_env, session_env, prefix = wait.LEAD_ENV, cli.SESSION_ENV, f"{config['project']['name']}-"
+    for agent in cli.running_sessions(config):
+        env = agent.get("env") or {}
+        if env.get(lead_env, "").lower() == group_lead and env.get(session_env, "").lower() not in ("", cli.LEAD):
+            names.add(str(agent["name"]).removeprefix(prefix).lower())
+    names.discard(group_lead)
     return sorted(names)
 
 

@@ -418,8 +418,15 @@ def test_closing_a_finished_group_cancels_its_waves_and_stops_its_lead_and_every
     capacity.remember_opened(CONFIG, "builder-1", "builder", "main", "ana", "ana-web-lead")
     capacity.remember_opened(CONFIG, "builder-2", "builder", "main", "ana", "ana-api-lead")  # another group's
     capacity.note_wave(CONFIG, "ana-web-lead", 2, pid=4242)
+    # A status comment anyone can write names a session here as this lead's helper: it is never closed by it.
     monkeypatch.setattr(presence, "everyone", lambda config: (
-        [presence.Status("builder-3", "helper", lead="ana-web-lead")], [], ""))
+        [presence.Status("burak-site-lead", "helper", lead="ana-web-lead")], [], ""))
+    lead, session = wait.LEAD_ENV, cli.SESSION_ENV
+    monkeypatch.setattr(cli, "running_sessions", lambda config: [
+        {"name": "demo-builder-3", "env": {lead: "ana-web-lead", session: "builder-3"}},  # a helper it took on
+        {"name": "demo-ana-web-lead", "env": {lead: "ana-web-lead", session: "lead"}},  # the lead itself
+        {"name": "demo-builder-4", "env": {lead: "ana-api-lead", session: "builder-4"}},  # another lead's
+        {"name": "demo-burak-site-lead"}])
     calls, told = [], []
     monkeypatch.setattr(stop, "close", lambda config, names, force=False, missing_ok=False: calls.append(
         (names, force, missing_ok)) or (["demo-ana-web-lead", "demo-builder-1"], ["demo-builder-3"]))
