@@ -170,6 +170,19 @@ def test_setup_print_prints_the_filled_setup_prompt(host, capsys):
     assert out.startswith("You are setting up Puffin Colony in this repository.") and "{package}" not in out
 
 
+def test_setup_hands_a_new_orchestrator_the_study_step(host, capsys):
+    """A new orchestrator studies the product's own source of truth before its first plan, whether it follows the
+    printed setup prompt or the setup skill, and the summary no longer stands in for that study."""
+    assert cli.main(["setup", "--print"]) == 0
+    out = capsys.readouterr().out
+    assert "## Study before the first plan" in out
+    for part in ("studies the project before its first plan", "source of truth for what the product is",
+                 "checks every product claim in a lead's brief", "never a replacement for that study"):
+        assert part in out, part
+    setup = (Path(cli.__file__).resolve().parent / "skills" / "colony-setup" / "SKILL.md").read_text()
+    assert "study the project before your first plan" in setup and "source of truth" in setup
+
+
 def test_the_pointer_line_setup_writes_sends_a_plain_hi_to_colony_hi():
     prompt = cli.fill_names(cli.package_file("prompts", "setup.md"))
     assert prompt.count("run `colony` first and do what it prints.") == 2

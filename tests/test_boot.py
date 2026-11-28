@@ -394,7 +394,8 @@ def test_an_orchestrator_opens_one_lead_per_task_group_that_reports_to_it(repo, 
     prompt = launched[0][3]
     for part in ("First run `colony claim web web/`", 'The request: "Ship the new onboarding"',
                  "Done when: 1) the screen loads 2) it is tested.", "you build nothing yourself",
-                 "Report to ana-main-lead with `colony say ana-main-lead"):
+                 "Report to ana-main-lead with `colony say ana-main-lead",
+                 "Before you write a card, study your group's area: the code in web/, and the pages that decide it"):
         assert part in prompt
     held = boot.read_plan(CONFIG, "ana-main-lead")
     assert held["groups"][0]["lead"] == "ana-web-lead" and not held["groups"][2].get("started")
@@ -466,7 +467,8 @@ def test_a_helpers_first_prompt_carries_its_leads_orders_and_approvals(repo, mon
     decisions.write_approvals(CONFIG, [{"id": "A1", "rules": ["Bash(make migrate)"], "person": "ana",
                                         "until": time.time() + 600}])
     prompt = cli.builder_prompt("builder-1", CONFIG, boot.helper_brief(CONFIG))
-    assert prompt.startswith("Read .colony/playbook.md, Builder section. You are builder-1. Start the wait.\n\n")
+    assert prompt.startswith("Read .colony/playbook.md, Builder section. You are builder-1. Start the wait. Before you "
+                             "change anything on a card, study its files and the pages that decide them.\n\n")
     assert "Standing orders for ana's helper" in prompt and "the full suite once per batch" in prompt
     assert "Decide alone" not in prompt  # a lead's order, not a helper's
     assert "The person approved at their own terminal, so it runs without a permission question: A1: " \
@@ -607,6 +609,42 @@ def test_the_playbook_starts_a_session_from_the_briefing_and_asks_through_colony
     for part in ("`colony ask", "--kind <kind>", "--checked", "`colony never-raise", "`colony answer D<n>",
                  "`colony approve", "**Drafts first.**"):
         assert part in needs, part
+
+
+def test_an_orchestrator_studies_the_product_before_each_plan_and_the_summary_is_only_the_map():
+    start = section("Starting a session")
+    for part in ("**Study the project first.**", "before each plan", "source of truth for what the product is",
+                 "Check every product claim in a lead's brief", "A group lead studies its own group's area",
+                 "never replaces the study above"):
+        assert part in start, part
+    lead = (PACKAGE / "skills" / "colony-lead" / "SKILL.md").read_text()
+    for text in (start, lead):
+        assert "instead of exploring the repo" not in text
+    for part in ("study the project, at the start of each session and before each plan", "source of truth",
+                 "check every product claim in a lead's brief", "never a replacement for that study"):
+        assert part in lead, part
+
+
+def test_a_group_leads_brief_names_its_study_step_with_the_vault_when_there_is_one():
+    held = {"lead": "ana-main-lead", "request": "Ship it"}
+    group = {"name": "web", "folders": ["web/", "ui/"], "done": ["it loads"], "helpers": 2}
+    brief = boot.lead_brief(CONFIG, held, group)
+    assert ("Before you write a card, study your group's area: the code in web/, ui/, and the pages that decide it, "
+            "their README and AGENTS.md files and the docs on them.") in brief
+    assert brief.index("Lead section, and start.") < brief.index("study your group's area") < brief.index(
+        "The request:")
+    vaulted = boot.lead_brief({**CONFIG, "knowledge": {"vault": "vault/"}}, held, group)
+    assert "their README and AGENTS.md files and the `vault/` pages on them." in vaulted
+
+
+def test_a_helpers_first_prompt_and_its_skill_name_the_study_step():
+    for config in (CONFIG, {"project": {"mode": "hack"}}):
+        assert "Start the wait. Before you change anything on a card, study its files and the pages that decide " \
+               "them." in cli.builder_prompt("builder-1", config)
+    builder = (PACKAGE / "skills" / "colony-builder" / "SKILL.md").read_text()
+    assert "Study your card's area before you change anything" in builder
+    assert "Before you change anything, study the card's area" in section("Builder")
+    assert "Before you change anything, study the task's files" in section("Hack")
 
 
 def test_the_docs_name_every_command_of_this_workstream():

@@ -55,6 +55,7 @@ def no_settings(out: str) -> str:
 def builder_prompt(name):
     """A builder's first prompt as the dry run quotes it, with the line that renames the session to its name."""
     return shlex.quote(f"Read .colony/playbook.md, Builder section. You are {name}. Start the wait. "
+                       "Before you change anything on a card, study its files and the pages that decide them. "
                        f"Rename this session in the app's sidebar to {name}, with the app's own rename tool when you "
                        "have one; when you have none, skip this quietly.")
 

@@ -214,6 +214,10 @@ A team builds fast, for hours or a weekend. Each person runs their own lead, `<l
        Pull request: <the PR link>. Merge it now, so every teammate's agent gets the board and the owner table.
        Each teammate pulls and runs `{name}`, and any other agent uses `tools/board`.
 
+## Study before the first plan
+
+Setup reads the repo only to write {display}'s files. When this session, or the next one the person opens, goes on to lead, it studies the project before its first plan, and again at the start of each session: it reads the project's own source of truth for what the product is and how it is decided, the knowledge vault's pages on the product's vision, its map and its terms, or the README and the docs where there is no vault, and it checks every product claim in a lead's brief against that source before sending it. The project summary in the briefing is the map that shows where each area is, never a replacement for that study. The playbook's Starting a session section, which step 5 copies, holds this step for every lead after setup.
+
 ## Standing orders
 
 In every mode, before you open the pull request, run `{name} profile init`. It writes `{dir}/team.toml`, the team profile: the standing orders every person's sessions follow here, with every key commented out until the team fills it in through a reviewed pull request. Commit it with the other files you wrote. Ask none of the person's own preferences here: their lead asks its short set of questions once, on its first start, into their personal profile, which lives outside the repo and is never committed.

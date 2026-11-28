@@ -277,7 +277,8 @@ def test_each_helper_a_wave_opens_starts_with_its_leads_standing_orders(host, mo
     assert capacity.open_wave(config, args, 2, set()) == (2, "")
     assert [name for name, _ in prompts] == ["builder-1", "builder-2"]
     for name, prompt in prompts:
-        assert prompt.startswith(f"Read .colony/playbook.md, Builder section. You are {name}. Start the wait.\n\n")
+        assert prompt.startswith(f"Read .colony/playbook.md, Builder section. You are {name}. Start the wait. Before "
+                                 "you change anything on a card, study its files and the pages that decide them.\n\n")
         assert "Standing orders for ana's helper" in prompt and "the full suite once per batch" in prompt
 
 
