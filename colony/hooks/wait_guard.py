@@ -184,8 +184,19 @@ POWERSHELL_KILL = re.compile(r"\b(?:stop-process|spps)\b[^;|]*\s-(?:name|process
                              r"|\|\s*(?:stop-process|spps|kill)\b"
                              r"|\.kill\(\)", re.I)
 REDIRECTIONS = {">", ">>", "<", "<<", ">&", "<&", "&>", ">|"}
-RAW_KILL = re.compile(r"(?<![\w.-])(?:pkill|killall|killall5|skill|taskkill|fuser|stop-process|spps)(?![\w-])"
+# A kill's name ends the word: a file or a folder named after one, such as SKILL.md or skill/, is no kill, while a
+# Windows program's .exe still is one.
+RAW_KILL = re.compile(r"(?<![\w.-])(?:pkill|killall|killall5|skill|taskkill|fuser|stop-process|spps)"
+                      r"(?![\w/-]|\.(?!exe\b)\w)"
                       r"|(?<![\w.-])kill\b[^;&|\n]*(?:\$\(|`)|\bxargs\b[^;&|\n]*\bkill\b", re.I)
+# The plain-line rule skips a kill's name inside a quoted argument that only mentions it in prose, such as
+# `--done "the lead skill"`: a plain word comes right before it, not a separator, a bracket, a quote or a word that
+# runs what follows it. A name at a quote's start, or in a quote with a substitution, may still be code a program
+# runs, such as `python -c "os.system('pkill x')"`, so the rule still reads it.
+PROSE_WORD = re.compile(r"[A-Za-z][A-Za-z']*[,:]?")
+RUNS_NEXT = {"sudo", "doas", "nohup", "timeout", "env", "exec", "command", "builtin", "nice", "time", "xargs",
+             "watch", "then", "do", "else", "system", "spawn", "popen", "run", "call", "shell", "script", "eval",
+             "source", "parallel", "ssh", "kill"}
 KILL_REFUSAL = ("kill guard: refused, {reason}. A kill by name or pattern can end every Claude Code session, the "
                 "terminal app and the background tasks on this computer. Close a Colony session by its name with "
                 "`colony stop <name>`. For any other process, find the one you mean, check it with "
@@ -2405,6 +2416,54 @@ def kills(command: str) -> list[str]:
     return list(dict.fromkeys(found))
 
 
+def quotes(command: str) -> list[tuple[int, int]] | None:
+    """The spans of the raw line's quoted arguments, each from just inside its opening quote to its closing one, as
+    the shell reads single and double quotes and a backslash outside single quotes; None when a quote is never
+    closed."""
+    spans: list[tuple[int, int]] = []
+    index, opened, quote = 0, 0, ""
+    while index < len(command):
+        character = command[index]
+        if character == "\\" and quote != "'":
+            index += 2
+            continue
+        if quote and character == quote:
+            spans.append((opened, index))
+            quote = ""
+        elif not quote and character in "'\"":
+            quote, opened = character, index + 1
+        index += 1
+    return None if quote else spans
+
+
+def mentioned_in_prose(command: str, match: re.Match, spans: list[tuple[int, int]] | None) -> bool:
+    """Whether a kill's name the raw pattern found only sits in a quoted argument's prose (see PROSE_WORD): inside a
+    quote with no substitution, right after a plain word that runs nothing after it."""
+    for start, end in spans or []:
+        if start <= match.start() and match.end() <= end:
+            text = command[start:end]
+            if "$(" in text or "`" in text:
+                return False
+            before = command[start:match.start()]
+            if not before or not before[-1].isspace():
+                return False
+            words = before.split()
+            return bool(words) and bool(PROSE_WORD.fullmatch(words[-1])) and words[-1].rstrip(",:").lower() not in \
+                RUNS_NEXT
+    return False
+
+
+def kill_named(command: str) -> bool:
+    """Whether the raw line names a kill the plain-line rule reads: any RAW_KILL match but one a quoted argument only
+    mentions in prose. A line with a second line, a here-document, a substitution or `$'` quoting gets no such
+    reading, since there the guard's reading of the quotes can differ from the shell's, as a "don't" in a
+    here-document's body shows."""
+    if any(mark in command for mark in (*NOT_PLAIN, "$'", '$"')):
+        return bool(RAW_KILL.search(command))
+    spans = quotes(command)
+    return any(not mentioned_in_prose(command, match, spans) for match in RAW_KILL.finditer(command))
+
+
 def kind_of(program: list[str]) -> str:
     """What one simple command runs, of what the plain-line rule asks about: "push" for `git push`, "merge" for
     `gh pr merge` or `gh api`, "kill" for a kill command, else ""."""
@@ -2526,7 +2585,8 @@ def check(tool: str, tool_input: dict, cwd: str, command: str) -> int:
     # The plain-line rule: a line that names a push, a gh merge or a kill anywhere is one plain command of that kind.
     for kind, pattern, reasons in (("push", RAW_PUSH, rewrites), ("merge", RAW_MERGE, merged),
                                    ("kill", RAW_KILL, killed)):
-        if pattern.search(command) and (why := plain_line(command, kind, pattern)):
+        named = kill_named(command) if kind == "kill" else bool(pattern.search(command))
+        if named and (why := plain_line(command, kind, pattern)):
             what = {"push": "a `git push`", "merge": "a gh merge", "kill": "a kill"}[kind]
             reasons.append(f"this line names {what} with {why}: {PLAIN_STEP[kind]}")
     refusals = []

@@ -574,6 +574,33 @@ def test_the_briefing_flags_accounts_missing_signed_out_and_new(host):
     assert "new and signed in, not in the pool: ~/.claude-work" in line
 
 
+def test_the_briefing_warns_when_the_default_folder_is_named_for_another_person(tmp_path, monkeypatch):
+    """On 2026-11-28 the committed `[accounts.serdar] config_dir = "~/.claude"` made Burak's own account count as
+    Serdar's on Burak's Mac, so it never ran his helpers, and nothing said so."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    (tmp_path / ".claude").mkdir()
+
+    def signed_in(name: str) -> None:
+        (tmp_path / ".claude.json").write_text(json.dumps({"oauthAccount": {"accountUuid": "x", "displayName": name,
+                                                                            "emailAddress": "team@example.com"}}))
+
+    config = {"accounts": {"serdar": {"config_dir": "~/.claude", "person": "serdar"},
+                           "spare": {"config_dir": str(tmp_path / "spare"), "person": "serdar"}},
+              "people": {"serdar": {"login": "sk-dev"}}}
+    signed_in("Burak Arslan")
+    [line] = accounts.other_person_lines(config, "burak")
+    assert line.startswith("Warning: account serdar is serdar's, but it names this computer's default settings "
+                           "folder, ~/.claude, whose sign-in shows no sign of being theirs, and you run here as burak.")
+    assert "`colony accounts add <your account> --dir ~/.claude --person burak`" in line
+    assert ".colony/colony.local.toml, which git never tracks" in line and "team@example.com" not in line
+    assert accounts.other_person_lines(config, "serdar") == []  # on Serdar's own computer, it is his
+    for theirs in ("Serdar K", "sk-dev"):  # the sign-in shows the person, or one of their logins
+        signed_in(theirs)
+        assert accounts.other_person_lines(config, "burak") == []
+    (tmp_path / ".claude.json").write_text(json.dumps({}))  # signed out: the briefing's other line covers it
+    assert accounts.other_person_lines(config, "burak") == []
+
+
 def test_the_leads_wait_flags_an_account_that_left_and_a_new_folder_once(host):
     config = load()
     held = {}

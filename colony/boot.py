@@ -1279,11 +1279,27 @@ def capacity_part(config: dict, person: str) -> list[str]:
         lines.append("Accounts: " + "; ".join(rooms) + ".")
     from colony import accounts, forecast  # accounts missing, signed out or new, and any that runs out before a reset
 
-    return lines + accounts.briefing_lines(config, names) + forecast.risk_lines(config, names)
+    return (lines + accounts.briefing_lines(config, names) + accounts.other_person_lines(config, person)
+            + forecast.risk_lines(config, names))
 
 
 def handover_part(config: dict, lead: str) -> str:
     return posted_handover(config, lead)
+
+
+def login_part(config: dict) -> list[str]:
+    """A warning when `[people] logins` names logins but not the one gh is signed in as here: Colony reads a status
+    comment or a start acknowledgement only from a team login (presence.by_team), so this person's would all be dropped
+    and their helpers would look dead. Nothing when the list is empty, since then the repo's own access decides."""
+    logins = frozenset(str(login).lower() for login in config.get("people", {}).get("logins", []))
+    if not logins:
+        return []
+    login = cli.gh_login()
+    if not login or login in logins:
+        return []
+    return [f"Warning: your code-host login {login} is missing from [people] logins in {cli.DIR}/{cli.CONFIG_NAME}, "
+            "so Colony drops this computer's status comments and start acknowledgements, and your helpers look dead "
+            "to their leads, until a pull request adds it."]
 
 
 def briefing(config: dict, args=None, offline: bool = False, deadline: float = DEADLINE) -> list[str]:
@@ -1312,10 +1328,13 @@ def briefing(config: dict, args=None, offline: bool = False, deadline: float = D
     if not offline and config["project"].get("repo"):
         parts = {"leads": lambda: leads_part(config, lead), "prs": lambda: prs_part(config),
                  "cards": lambda: cards_part(config, lead), "posted": lambda: handover_part(config, lead),
-                 "orders": lambda: publish_orders(config, lead) if me() == cli.LEAD and lead else None}
+                 "orders": lambda: publish_orders(config, lead) if me() == cli.LEAD and lead else None,
+                 "login": lambda: login_part(config)}
     parts["capacity"] = lambda: capacity_part(config, person)
     parts["summary"] = lambda: summary(config)
     got = run_parts(parts, deadline)
+    if isinstance(got.get("login"), list):
+        lines += got["login"]
     snap = last_handover(config, name)
     posted = got.get("posted") if isinstance(got.get("posted"), str) else ""
     if snap:

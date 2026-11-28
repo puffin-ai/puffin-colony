@@ -2156,6 +2156,42 @@ def test_a_character_that_can_hide_a_separator_refuses_a_plain_line(character, o
         assert f"with a `{character}`" in run.stderr, (command, run.stderr)
 
 
+# A kill's name only mentioned in a quoted argument's prose, or as part of a file or folder name, is no kill: the plain-
+# line rule refused `colony plan group … --done "… the lead skill …"` three times on 2026-11-28.
+PROSE_MENTIONS = [
+    'colony plan group lessons --folders .colony/ --done "the lead skill names the study step"',
+    "colony post 12 lead 'done: the builder skill and the kill guard, as asked'",
+    'git commit -m "docs: say why pkill is refused"',
+    "cat colony/skills/colony-setup/SKILL.md",
+    "ls docs/skill/ skill.md",
+]
+# Still a kill: the name runs as a command, or a quote may hold code another program runs.
+STILL_KILLS = [
+    "skill -KILL foo",
+    "pkill -f x",
+    "/usr/bin/pkill -f x",
+    "taskkill.exe /IM node.exe",
+    'python3 -c "import os; os.system(\'pkill x\')"',
+    "osascript -e 'do shell script \"killall Finder\"'",
+    'perl -e "system pkill, x"',
+    'echo "the $(pkill x)"',
+    'colony lock db -- sh -c "make test; pkill -f server"',
+    'echo "please sudo pkill x"',
+]
+
+
+@pytest.mark.parametrize("command", PROSE_MENTIONS)
+def test_a_kill_name_only_mentioned_in_prose_or_a_file_name_runs(command):
+    run = guard(json.dumps({"tool_input": {"command": command}}))
+    assert (run.returncode, run.stderr) == (0, ""), (command, run.stderr)
+
+
+@pytest.mark.parametrize("command", STILL_KILLS)
+def test_a_kill_name_that_runs_or_may_run_as_code_is_still_refused(command):
+    run = guard(json.dumps({"tool_input": {"command": command}}))
+    assert run.returncode == 2 and run.stderr.startswith("kill guard: refused, "), (command, run.stderr)
+
+
 def test_a_plain_line_names_exactly_one_push_merge_or_kill_at_its_start(on_feature):
     for command, why in (("git push origin HEAD:refs/heads/ana/login 'git push origin main'", "2 of them"),
                          ("kill 4242 pkill", "words before it"),
