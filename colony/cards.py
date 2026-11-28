@@ -440,6 +440,45 @@ def lead_lines(config: dict, items: list[dict], now: datetime) -> list[str]:
     return lines
 
 
+def card_helper(item: dict) -> str:
+    """The helper a card belongs to: its Helper field, else the helper its title names, lowercased, or ""."""
+    return (board.field_value(item, "Helper") or title_helper(item.get("title", ""))).lower()
+
+
+def done_lines(config: dict, items: list[dict], now: datetime) -> list[str]:
+    """The lead's wait's closing reminder, with the stale-card check: one `done:` line for each live helper of this
+    lead whose last card of this lead is done (closed, or Status Done) and which has no next card, open in To do or
+    In progress, so the lead closes it with `colony stop <name>` instead of leaving it idle. Each helper and card is
+    named once."""
+    if wait.hack(config):
+        return []
+    lead = this_lead(config)
+    if not lead:
+        return []
+    mine = [item for item in items if item.get("number") and board.field_value(item, "Lead").lower() == lead
+            and card_helper(item)]
+    if not mine:
+        return []
+    path = queue_path(config, lead)
+    state = wait.read_json(path, {})
+    state = state if isinstance(state, dict) else {}
+    told = state.setdefault("told", {})
+    lines = []
+    for name in live_helpers(config, lead):
+        theirs = sorted((item for item in mine if card_helper(item) == name), key=number_of)
+        if not theirs or any(board.is_open_card(item) for item in theirs):
+            continue
+        last = theirs[-1]["number"]
+        key = f"done:{name}:{last}"
+        if key not in told:
+            told[key] = now.isoformat()
+            lines.append(f"#{last} done: {name} finished it and has no next card: hand it one, or close it with "
+                         f"`{cli.NAME} stop {name}`")
+    if lines:
+        wait.write_json(path, state)
+    return lines
+
+
 # The files a branch changed
 
 

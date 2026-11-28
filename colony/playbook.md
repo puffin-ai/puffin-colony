@@ -112,7 +112,8 @@ Turn each request into a plan before any card, with `colony plan`:
 1. `colony plan new "<the request, word for word>"` says the team shape and the limits from your orders.
 2. Split the request into task groups of one concern each. Give each a short name, the folders it owns, which no other group shares, and up to 3 done-when results: `colony plan group <name> --folders <folder>/ … --done "<result>" … [--helpers <n>] [--draft]`. `--draft` drafts it first and builds it only after the person's yes (see Decisions).
 3. `colony plan start` starts it at once. It shows the plan first, and waits for the person's yes, only when the request asks, such as "show me the plan first", or `intake.plan` is `show` in your orders or your mode. Then show `colony plan show` to the person, and start with `colony plan start --approved "<their words, exactly>"`.
-4. As a lead, `plan start` prints one card per group for your helpers. As an orchestrator, it opens one lead per group (see Orchestrator). Mark a finished group with `colony plan done <group>`.
+4. As a lead, `plan start` prints one card per group for your helpers. As an orchestrator, it opens one lead per group (see Orchestrator). Mark a finished group with `colony plan done <group>`, which also stops its lead and the helpers that lead opened, and cancels the helpers still queued for it.
+5. **Close what is finished.** A lead closes each helper whose card is done and which has no next card, with `colony stop <name>`; its wait names each one in a `done:` line. An orchestrator closes each idle lead whose group is done, with its leftover helpers, by marking the group done.
 
 ## Orchestrator
 
@@ -120,7 +121,7 @@ In orchestrator mode, `team.shape = "orchestrator"`, such as with `colony mode o
 
 - Each group's lead opens with its group, its folders and its done-when results, claims those folders, runs its own helpers, and reports to you with `colony say <you> "<group>: <what>"`. At most `team.max_leads` run at once; `colony plan start` starts the next as groups finish.
 - You never do hands-on work, and neither do your leads: design, writing and code go to helpers, opened with `colony helpers <n> --open` or `colony open <name>`, never to subagents of yours or theirs (see Subagents). Run `colony capacity` before each wave and at least every 30 minutes.
-- Check every lead at your `monitoring.check_minutes` and leave nothing idle: answer a lead's question yourself when you can, hand an idle lead its next work, and close a lead whose group is done. Ask the person only what the leads can't decide, under Decisions.
+- Check every lead at your `monitoring.check_minutes` and leave nothing idle: answer a lead's question yourself when you can, hand an idle lead its next work, and close a lead whose group is done, with its leftover helpers, through `colony plan done <group>`. Ask the person only what the leads can't decide, under Decisions.
 
 ## Tiers
 

@@ -30,6 +30,7 @@ The lead's wait looks at its helpers every `every_minutes` (2), and adds a line 
 - **overdue:** a wait or a hold past its end time.
 - **stalled:** a wait on a session that is gone, out of usage, idle or done.
 - **agent:** a helper's own helper agent that has run past twice `agent_minutes`.
+- **done:** a helper still running whose every card for this lead is Done or closed, so it has no next card: `#<n> done: <name> finished it and has no next card: hand it one, or close it with `colony stop <name>``. It shows once per helper and card, and a helper handed a new card raises a new one when that card is done too.
 
 These lines wait for the lead's digest, and each shows once per stretch: the same helper idle for longer raises no second line, and one that works and then goes quiet again raises a new one. A session waiting, holding or done on purpose raises nothing, and neither does one stopped on its usage limit, which Colony wakes when the limit resets ([capacity.md](capacity.md#when-a-usage-limit-resets)). A helper whose tool call waits on a permission prompt has its own `urgent:` line.
 

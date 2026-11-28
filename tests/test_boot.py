@@ -375,7 +375,13 @@ def launched(monkeypatch):
         (session, role, title, prompt)) or 0)
     monkeypatch.setattr(boot, "post_plan", lambda config, held: None)
     monkeypatch.setattr(boot, "publish_quietly", lambda config: None)
+    monkeypatch.setattr(boot, "close_group", lambda config, group_lead, force=False: CLOSED.append((group_lead, force)))
+    CLOSED.clear()
     return opened
+
+
+CLOSED: list = []  # each group lead `plan done` closed, with its --force, under the launched fixture
+CLOSE_GROUP = boot.close_group  # the real one, which the launched fixture stands in for
 
 
 def test_an_orchestrator_opens_one_lead_per_task_group_that_reports_to_it(repo, capsys, launched):
@@ -399,9 +405,32 @@ def test_an_orchestrator_opens_one_lead_per_task_group_that_reports_to_it(repo, 
     held = boot.read_plan(CONFIG, "ana-main-lead")
     assert held["groups"][0]["lead"] == "ana-web-lead" and not held["groups"][2].get("started")
     run(capsys, "plan", "done", "web")
+    assert CLOSED == [("ana-web-lead", False)]  # a finished group's lead and helpers close
     launched.clear()
     run(capsys, "plan", "start")
     assert [t for _, _, t, _ in launched] == ["demo-docs-lead"]
+
+
+def test_closing_a_finished_group_cancels_its_waves_and_stops_its_lead_and_every_helper_it_opened(repo, monkeypatch,
+                                                                                                capsys):
+    from colony import capacity, presence, stop
+
+    capacity.remember_opened(CONFIG, "builder-1", "builder", "main", "ana", "ana-web-lead")
+    capacity.remember_opened(CONFIG, "builder-2", "builder", "main", "ana", "ana-api-lead")  # another group's
+    capacity.note_wave(CONFIG, "ana-web-lead", 2, pid=4242)
+    monkeypatch.setattr(presence, "everyone", lambda config: (
+        [presence.Status("builder-3", "helper", lead="ana-web-lead")], [], ""))
+    calls, told = [], []
+    monkeypatch.setattr(stop, "close", lambda config, names, force=False, missing_ok=False: calls.append(
+        (names, force, missing_ok)) or (["demo-ana-web-lead", "demo-builder-1"], ["demo-builder-3"]))
+    monkeypatch.setattr(stop, "tell_stopped", lambda config, stopped, kept: told.append(stopped))
+    CLOSE_GROUP(CONFIG, "ana-web-lead")
+    assert calls == [(["ana-web-lead", "builder-1", "builder-3"], False, True)]
+    assert capacity.wave_ended(CONFIG, "ana-web-lead", pid=4242).startswith("ana-web-lead's waves were cancelled")
+    assert told == [["demo-ana-web-lead", "demo-builder-1"]]
+    out = capsys.readouterr().out
+    assert "Cancelled 2 helpers still queued for ana-web-lead." in out
+    assert "Kept demo-builder-3, with uncommitted work" in out
 
 
 def test_the_plan_is_shown_first_when_the_request_asks_and_the_yes_is_kept_word_for_word(repo, capsys, launched):

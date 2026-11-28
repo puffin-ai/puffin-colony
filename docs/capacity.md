@@ -21,6 +21,10 @@ Any provider can be in the pool. A Claude Code account's usage comes from its se
 
 `colony helpers <n> --open` opens `[pool] wave` helpers now (3 by default). It starts the rest in the background, as `colony open-later`, which opens one more wave every `wave_seconds` (60). Each helper opens on the person's best account that is under its `max_busy`, and only while this computer has room for another helper. When no account is under its cap, or the computer is busy, the next wave waits. After an hour with no room, the lead gets one line saying how many helpers didn't open. The waves log to `~/.colony/<project>/helpers-waves.log`.
 
+Each queued wave belongs to the lead that ran `colony helpers`, and `~/.colony/<project>/waves` notes it with the helpers it still has to open. A wave quits before it opens anything more when its lead's group is marked done with `colony plan done`, when its lead is stopped with `colony stop`, or when its lead's wait last polled 15 minutes ago or more, so a finished group never gets new helpers. `colony waves` lists a lead's queued waves, and `colony waves --cancel` cancels them by hand.
+
+Helper names are unique on a computer across every lead. A new helper takes the first `builder-<n>` that no local session uses on any account, that no session opened in the last 15 minutes uses, and whose wait didn't poll in the last 15 minutes, so two leads never open two helpers of the same name.
+
 `colony open <name>` and `colony join` follow the same caps for one helper. When every account is at its cap, they refuse and say so. `--account` always opens on the account you name.
 
 A wave never opens a helper on an account where it would run the account out before its reset ([Plan around resets](#plan-around-resets)), and on a live lead's own account only while the lead keeps its room ([The lead's own account](#the-leads-own-account)). When no account can take one more helper before its reset, or every account is out of room, the wave opens fewer, and the background run starts the rest right after the soonest reset, without counting that wait against its hour of patience.
