@@ -157,6 +157,9 @@ def load_config(path=None) -> dict:
                                       "[accounts.<name>] table holds")
             if not isinstance(table.get("quiet_lead", False), bool):
                 raise ColonyError(f"{path}: [people.{person}] quiet_lead is true or false")
+    from colony import accounts  # this computer's default folder counts as its own person's
+
+    accounts.map_default_folder(config)
     project.setdefault("worktrees", folders.WORKTREES)  # inside the repo
     for key in ("worktrees", "check_env_file"):
         if project.get(key):

@@ -42,7 +42,7 @@ One table per Claude Code settings folder. You need at least one.
 | `auth_command` | no | `"tools/signed-in.sh"` | A command that ends with 0 while the account is signed in. Its service check uses it instead of Claude Code's own sign-in check. |
 | `max_busy` | no | `2` | The most helpers this account runs at once, instead of `[pool] max_busy`. |
 
-A folder's path belongs to one computer. Put this computer's accounts, or this computer's folder for an account the team's file names, in `.colony/colony.local.toml`: `colony accounts add <name> --dir <folder>` writes it there, and `colony accounts scan` finds signed-in folders the pool lacks. When the team's file names the default folder, `~/.claude`, for another person's account and the sign-in there shows no sign of being theirs, the briefing warns and names the command that maps this computer's folders instead. See [capacity.md](capacity.md#finding-accounts).
+A folder's path belongs to one computer. Put this computer's accounts, or this computer's folder for an account the team's file names, in `.colony/colony.local.toml`: `colony accounts add <name> --dir <folder>` writes it there, and `colony accounts scan` finds signed-in folders the pool lacks. Every computer has the default folder, `~/.claude`, and it holds the login of whoever uses that computer, so each computer gives it to its own person with no hand edit. When the team's file names that folder for one person's account, such as `[accounts.serdar] config_dir = "~/.claude"`, and the sign-in there shows exactly one other team person, Colony reads the config as that person's on this computer: one word of the login's name or email is the person's name or one of their code-host logins. The other person's account then counts as on another computer, and an account named after this computer's person names the default folder, added to their `[people.<person>] accounts` when that table lists accounts. No file changes, and the briefing notes it. When the sign-in shows no team person, or several, the team's mapping stands, and the briefing warns and names the command that maps this computer's folders instead. See [capacity.md](capacity.md#finding-accounts).
 
 ```toml
 [accounts.ana]
@@ -442,7 +442,7 @@ Colony reads three layers, each over the one before, and a table merges key by k
 2. `.colony/colony.toml`, the team's, which git tracks;
 3. `.colony/colony.local.toml`, this computer's own, which git never tracks. The main checkout's counts in every worktree of the clone, and a worktree's own, when it has one, counts over it.
 
-Put a setting only you want here, such as `[checks] caps = { fast = 600 }`, in the local file, so no tracked file changes, and an upgrade or a pull never meets it. `colony config local` makes the file and keeps it out of git; `colony config local --from-edits` moves your uncommitted edits of `.colony/colony.toml` into it. `colony config` shows the layers and every note.
+Put a setting only you want here, such as `[checks] caps = { fast = 600 }`, in the local file, so no tracked file changes, and an upgrade or a pull never meets it. `colony config local` makes the file and keeps it out of git; `colony config local --from-edits` moves your uncommitted edits of `.colony/colony.toml` into it, and `colony upgrade` does the same by itself before it starts, and says which settings it kept. `colony config` shows the layers and every note.
 
 ### Old settings
 

@@ -500,6 +500,8 @@ def upgrade(config: dict, args) -> int:
         print(f"upgrade plan: on a new branch {branch}, pin {LAUNCHER} to {tag}, run `{cli.NAME} upgrade --refresh` "
               f"under it to refresh the copied files, and commit. Nothing ran.")
         return 0
+    for line in configs.keep_local_edits(root):  # a person's own setting moves into the local file, never lost
+        print(line)
     if changes := merge._git(root, "status", "--porcelain"):
         raise cli.ColonyError("the working tree has changes: commit or set them aside, then upgrade"
                               + configs.upgrade_hint(changes))
