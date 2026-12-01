@@ -258,6 +258,23 @@ def mcp_step(unanswered: list[str], root: str, account: str, config_dir: str) ->
             f"pick an answer, close it, then run this again. Colony changes no setting for you")
 
 
+def trusted(config_dir: str, root: str, windows: bool = portable.WINDOWS) -> bool:
+    """Whether the account has trusted `root`, or a folder above it, so a session there opens without Claude Code's
+    one-time trust question, which only the person answers: hasTrustDialogAccepted in the folder's project entry in
+    the account's state file. Nothing here changes a setting."""
+    projects = _state(config_dir).get("projects")
+    folders = [str(folder) for folder in [Path(root), *Path(root).parents]]
+    return isinstance(projects, dict) and any(
+        isinstance(entry, dict) and entry.get("hasTrustDialogAccepted") is True
+        and any(portable.same_path(key, folder, windows) for folder in folders) for key, entry in projects.items())
+
+
+def trust_step(title: str, where: str, account: str) -> str:
+    """The one line that tells the lead which session waits on Claude Code's trust question, and what to answer."""
+    return (f"{title} waits on Claude Code's trust question in {where}, as account {account} has not trusted this "
+            f"folder yet: the person answers \"Yes, I trust this folder\" there once. Colony never answers it")
+
+
 def signed_in(config_dir: str) -> bool:
     """Whether the account's state file records a claude login."""
     return bool(_state(config_dir).get("oauthAccount"))
@@ -656,6 +673,7 @@ def launch(config: dict, args, session: str, role: str, prompt: str, title: str 
     where = {"cmux": f"a new cmux workspace at {root}", "terminal": f"this terminal at {root}",
              "background": f"a background session at {root}; follow it in the Claude app or with `claude attach`"}[mode]
     unanswered = unanswered_mcp(config_dir, root) if mode == "background" else []
+    untrusted = mode != "terminal" and not trusted(config_dir, root)  # in this terminal the person sees the question
     if args.dry_run:
         print("command:", shlex.join(argv))
         print("env:", " ".join(env))
@@ -663,12 +681,16 @@ def launch(config: dict, args, session: str, role: str, prompt: str, title: str 
         print(f"why: {why}")
         if unanswered:
             print(f"would stop: {mcp_step(unanswered, root, account, config_dir)}")
+        if untrusted:
+            print(f"would wait: {trust_step(title, where, account)}")
         return 0
     if unanswered:
         raise ColonyError(f"{title} not opened: {mcp_step(unanswered, root, account, config_dir)}")
     if shutil.which("claude") is None:
         raise ColonyError("claude is not on PATH")
     print(f"Opening {title} on account {account}, in {where}. Why: {why}.", flush=True)
+    if untrusted:
+        print(f"Tell the lead: {trust_step(title, where, account)}.", flush=True)
     from colony import capacity
 
     capacity.remember_opened(config, session, role, account, person, lead)
@@ -2287,6 +2309,9 @@ def main(argv=None) -> int:
     """Parse the command line and run one command: setup when the repo has no .colony/colony.toml, else the one asked."""
     if portable.needs_utf8():
         return portable.relaunch_in_utf8(sys.argv[1:] if argv is None else list(argv))
+    words = sys.argv[1:] if argv is None else list(argv)
+    if words[:1] == ["help"]:  # `colony help [command]` reads as `colony [command] --help`
+        argv = [*words[1:2], "--help"]
     args = build_parser().parse_args(argv)
     load_identity()
     if not getattr(args, "dry_run", False):
