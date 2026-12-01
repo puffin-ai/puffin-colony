@@ -420,16 +420,16 @@ def test_helper_names_never_clash_across_leads_on_one_computer(host, monkeypatch
 
 
 def test_helper_names_never_clash_across_people_and_computers_while_a_stale_status_holds_the_name(host):
-    """Serdar's engine lead and Burak's lessons lead each ran a builder-4 on two computers: the first one's status
+    """Ben's engine lead and Pat's lessons lead each ran a builder-4 on two computers: the first one's status
     comment had gone stale while it still ran, so the name looked free to the other computer, and a helper missed its
     lead's lines three times in one day. A helper's status holds its name for HELPER_NAME_HELD, live or gone."""
     config, now = load(), time.time()
-    gone = [presence.Status("builder-1", "helper", "serdar", "serdar-engine-lead", computer="serdars-mac",
+    gone = [presence.Status("builder-1", "helper", "ben", "ben-engine-lead", computer="bens-mac",
                             at=now - 40 * 60),  # stale for 25 minutes, and on another computer
-            presence.Status("builder-2", "helper", "serdar", "serdar-engine-lead", at=now - 2 * 86400),  # long gone
+            presence.Status("builder-2", "helper", "ben", "ben-engine-lead", at=now - 2 * 86400),  # long gone
             presence.Status("ana-web-lead", "lead", "ana", at=now - 40 * 60)]
     assert cli.free_helper(config, [], [], gone) == "builder-2"
-    alive = [presence.Status("builder-2", "helper", "burak", "burak-site-lead", computer="buraks-mac", at=now)]
+    alive = [presence.Status("builder-2", "helper", "pat", "pat-site-lead", computer="pats-mac", at=now)]
     assert cli.free_helper(config, alive, [], gone) == "builder-3"
 
 

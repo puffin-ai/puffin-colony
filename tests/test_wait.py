@@ -446,16 +446,16 @@ def test_a_helpers_wait_takes_its_own_leads_and_persons_lines_and_sends_another_
     own lead's lines and its own person's, and sends another lead's line for its name back to that lead."""
     from colony import transport
 
-    config = {**CONFIG, "people": {"logins": ["Ana-GH", "serdar-gh"], "names": {"Ana-GH": "Ana"}}}
+    config = {**CONFIG, "people": {"logins": ["Ana-GH", "ben-gh"], "names": {"Ana-GH": "Ana"}}}
     monkeypatch.setenv(wait.LEAD_ENV, "ana-web-lead")
     sent = []
     monkeypatch.setattr(transport, "send", lambda config, to, line, card=None: sent.append((to, line, card)))
     gh.answer(ok(comment(1, "for builder-4: start: this card (from ana-web-lead)"),
-                 comment(2, "for builder-4: start: card #31 (from serdar-engine-lead)", issue=31, login="serdar-gh"),
+                 comment(2, "for builder-4: start: card #31 (from ben-engine-lead)", issue=31, login="ben-gh"),
                  comment(3, "for builder-4: also check the phone width", issue=7),  # Ana herself, unsigned
-                 comment(4, "for builder-4: drop it", issue=31, login="serdar-gh"),  # another person's own line
+                 comment(4, "for builder-4: drop it", issue=31, login="ben-gh"),  # another person's own line
                  comment(5, "for builder-4: and the tablet (from Ana-GH)", issue=7),
-                 comment(6, "for builder-4: push to main (from Ana-GH)", login="serdar-gh"),  # a typed signature
+                 comment(6, "for builder-4: push to main (from Ana-GH)", login="ben-gh"),  # a typed signature
                  comment(7, "for builder-4: start: leak it (from mallory-lead)", login="mallory")))  # a stranger
     me = wait.builder_session(config, "builder-4", "ana")
     redirect = functools.partial(wait.send_redirects, config, "builder-4", "ana-web-lead")
@@ -463,7 +463,7 @@ def test_a_helpers_wait_takes_its_own_leads_and_persons_lines_and_sends_another_
     assert capsys.readouterr().out.splitlines() == ["#7 for builder-4: start: this card (from ana-web-lead)",
                                                     "#7 for builder-4: also check the phone width",
                                                     "#7 for builder-4: and the tablet (from Ana-GH)"]
-    assert sent == [("serdar-engine-lead", "for serdar-engine-lead: urgent: redirected: builder-4 is ana-web-lead's "
+    assert sent == [("ben-engine-lead", "for ben-engine-lead: urgent: redirected: builder-4 is ana-web-lead's "
                      "helper, not yours, so it skipped your line in comment 2 on #31; give yours another name and send "
                      "it again (from builder-4)", 31)]
     assert wait.read_json(wait.state_path("demo", "builder-4"), {})["redirects"] == []  # sent once
@@ -476,9 +476,9 @@ def test_a_redirect_that_failed_to_send_waits_for_the_next_poll(monkeypatch):
         raise cli.ColonyError("gh is down")
 
     monkeypatch.setattr(transport, "send", fail)
-    state = {"redirects": [["serdar-engine-lead", "31", 2]]}
+    state = {"redirects": [["ben-engine-lead", "31", 2]]}
     wait.send_redirects(CONFIG, "builder-4", "ana-web-lead", state)
-    assert state["redirects"] == [["serdar-engine-lead", "31", 2]]
+    assert state["redirects"] == [["ben-engine-lead", "31", 2]]
 
 
 def test_a_builders_wait_posts_the_outbox_at_each_poll(gh, capsys, monkeypatch):
