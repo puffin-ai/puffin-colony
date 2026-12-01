@@ -112,7 +112,7 @@ Optional. It lets a batch check only the areas a change touches. Without `areas`
 
 | Key | Required | Example | What it does |
 | --- | --- | --- | --- |
-| `areas` | no | `{ web = ["apps/web/"], backend = ["apps/backend/"] }` | Each check area and its paths, as prefixes or globs. A round runs the areas its changed paths are in; a changed path no area names runs every area. The area names fill `{areas}` in `[project] checks`. |
+| `areas` | no | `{ web = ["apps/web/"], backend = ["apps/backend/"] }` | Each check area and its paths, as prefixes or globs. A check runs the areas its changed paths are in. A changed path no area names runs its own tests through `related` when it is one command and a test names it; otherwise the check ends `not run` and names it, never passed or skipped. The area names fill `{areas}` in `[project] checks`. |
 | `all` | no | `"all"` | What `{areas}` takes when every area runs. Empty joins every area's name. |
 | `skip` | no | `["docs/", "*.md"]` | Paths whose change runs no check, such as docs. A round that changes only these skips the checks. |
 | `rerun` | no | `"cd apps/backend && uv run pytest {test}"` | A failing test whose every failure reason names a timeout or a time limit runs once more by itself with this command, `{test}` its id as the output named it. It counts only when it fails again, and the round passes on its reruns only when nothing else in the output failed. Empty reruns nothing. |
