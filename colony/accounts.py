@@ -174,7 +174,7 @@ def not_here(name: str) -> str:
 def map_default_folder(config: dict) -> None:
     """Give this computer's default folder, ~/.claude, to its own person, as load_config reads the layers. Every
     computer has that folder, holding the login of whoever uses it, so a team file that names it for one person, such
-    as `[accounts.serdar] config_dir = "~/.claude"`, would make everyone else's own account count as that person's.
+    as `[accounts.ana] config_dir = "~/.claude"`, would make everyone else's own account count as that person's.
     When the sign-in here shows one other team person (default_owner), each such account points at a folder that is
     never here (not_here), and, unless an account of the owner already names the default folder, a new account named
     for the owner does, appended to their [people.<owner>] accounts when that lists them. No file changes; a computer
@@ -216,7 +216,7 @@ def mapped_lines(config: dict) -> list[str]:
 def other_person_folders(config: dict, person: str) -> list[str]:
     """The accounts of another person whose folder here is Claude Code's default one, signed in, by a login that shows
     no sign of being theirs. Every computer has that folder, and it holds the login of whoever uses the computer, so a
-    team file that gives it to one person, such as `[accounts.serdar] config_dir = "~/.claude"`, makes everyone
+    team file that gives it to one person, such as `[accounts.ana] config_dir = "~/.claude"`, makes everyone
     else's own account count as theirs."""
     person = person.lower()
     if not person:

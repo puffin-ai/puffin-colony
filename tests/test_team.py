@@ -477,7 +477,7 @@ def test_helpers_that_fit_nowhere_wait_for_the_soonest_reset(host, monkeypatch):
 
 
 def test_accounts_with_room_and_a_fresh_window_take_helpers_though_a_guessed_pace_runs_out_hours_ahead(host):
-    """Lessons round 2, fix 3: `colony helpers 3 --open` waited with NO_FIT while the accounts stood at 6%, 1% and 13%
+    """`colony helpers 3 --open` waited with NO_FIT while the accounts stood at 6%, 1% and 13%
     of their 5-hour windows. Each was a live lead's own account with no readings yet, so the fit counted the lead and
     the helper at the [pool] helper_rate guess, 20% an hour, and projected a run-out about 4 hours ahead, before the
     reset 4.5 hours ahead. A run-out that far off must not hold a helper back: later waves read the account again."""
@@ -601,8 +601,8 @@ def test_the_briefing_flags_accounts_missing_signed_out_and_new(host):
 
 
 def test_the_briefing_warns_when_the_default_folder_is_named_for_another_person(tmp_path, monkeypatch):
-    """On 2026-11-28 the committed `[accounts.serdar] config_dir = "~/.claude"` made Burak's own account count as
-    Serdar's on Burak's Mac, so it never ran his helpers, and nothing said so."""
+    """On 2026-11-28 the committed `[accounts.ana] config_dir = "~/.claude"` made Ben's own account count as
+    Ana's on Ben's Mac, so it never ran their helpers, and nothing said so."""
     monkeypatch.setenv("HOME", str(tmp_path))
     (tmp_path / ".claude").mkdir()
 
@@ -610,53 +610,53 @@ def test_the_briefing_warns_when_the_default_folder_is_named_for_another_person(
         (tmp_path / ".claude.json").write_text(json.dumps({"oauthAccount": {"accountUuid": "x", "displayName": name,
                                                                             "emailAddress": "team@example.com"}}))
 
-    config = {"accounts": {"serdar": {"config_dir": "~/.claude", "person": "serdar"},
-                           "spare": {"config_dir": str(tmp_path / "spare"), "person": "serdar"}},
-              "people": {"serdar": {"login": "sk-dev"}}}
-    signed_in("Burak Arslan")
-    [line] = accounts.other_person_lines(config, "burak")
-    assert line.startswith("Warning: account serdar is serdar's, but it names this computer's default settings "
-                           "folder, ~/.claude, whose sign-in shows no sign of being theirs, and you run here as burak.")
-    assert "`colony accounts add <your account> --dir ~/.claude --person burak`" in line
+    config = {"accounts": {"ana": {"config_dir": "~/.claude", "person": "ana"},
+                           "spare": {"config_dir": str(tmp_path / "spare"), "person": "ana"}},
+              "people": {"ana": {"login": "ak-dev"}}}
+    signed_in("Ben Lee")
+    [line] = accounts.other_person_lines(config, "ben")
+    assert line.startswith("Warning: account ana is ana's, but it names this computer's default settings "
+                           "folder, ~/.claude, whose sign-in shows no sign of being theirs, and you run here as ben.")
+    assert "`colony accounts add <your account> --dir ~/.claude --person ben`" in line
     assert ".colony/colony.local.toml, which git never tracks" in line and "team@example.com" not in line
-    assert accounts.other_person_lines(config, "serdar") == []  # on Serdar's own computer, it is his
-    for theirs in ("Serdar K", "sk-dev"):  # the sign-in shows the person, or one of their logins
+    assert accounts.other_person_lines(config, "ana") == []  # on Ana's own computer, it is theirs
+    for theirs in ("Ana K", "ak-dev"):  # the sign-in shows the person, or one of their logins
         signed_in(theirs)
-        assert accounts.other_person_lines(config, "burak") == []
+        assert accounts.other_person_lines(config, "ben") == []
     (tmp_path / ".claude.json").write_text(json.dumps({}))  # signed out: the briefing's other line covers it
-    assert accounts.other_person_lines(config, "burak") == []
+    assert accounts.other_person_lines(config, "ben") == []
 
 
 def test_each_computer_gives_its_default_folder_to_the_person_its_sign_in_shows_with_no_hand_edit(host):
-    """Lessons round 2, fix 6: the committed `[accounts.serdar] config_dir = "~/.claude"` made Burak's own burak@
-    account count as Serdar's on Burak's Mac, and only a hand edit of colony.local.toml fixed it. Now each computer
+    """The committed `[accounts.ben] config_dir = "~/.claude"` made Pat's own pat@
+    account count as Ben's on Pat's Mac, and only a hand edit of colony.local.toml fixed it. Now each computer
     maps its default folder to the team person its sign-in shows, as the config loads, with no file changed."""
     (host.parent / ".claude").mkdir()
-    team = '[accounts.serdar]\nconfig_dir = "~/.claude"\nperson = "serdar"\n[people.serdar]\nlogin = "JintusSerdar"\n' \
-           'accounts = ["serdar"]\n[people.burak]\nlogin = "aeburak"\naccounts = ["main"]\n'
+    team = '[accounts.ben]\nconfig_dir = "~/.claude"\nperson = "ben"\n[people.ben]\nlogin = "ben-gh"\n' \
+           'accounts = ["ben"]\n[people.pat]\nlogin = "pat-gh"\naccounts = ["main"]\n'
 
     def signed_in(name: str, email: str) -> None:
         (host.parent / ".claude.json").write_text(json.dumps({"oauthAccount": {
             "accountUuid": "x", "displayName": name, "emailAddress": email}}))
 
-    signed_in("Burak Arslan", "burak@example.com")  # Burak's Mac
+    signed_in("Pat Lee", "pat@example.com")  # Pat's Mac
     config = load(team)
-    assert config["accounts"]["burak"] == {"config_dir": str(host.parent / ".claude"), "person": "burak"}
-    assert config["accounts"]["serdar"]["config_dir"] == accounts.not_here("serdar")
-    assert config["people"]["burak"]["accounts"] == ["main", "burak"]
-    assert capacity.accounts_in(config, str(host.parent / ".claude")) == ["burak"]
-    assert accounts.other_person_lines(config, "burak") == []  # mapped, so no warning
+    assert config["accounts"]["pat"] == {"config_dir": str(host.parent / ".claude"), "person": "pat"}
+    assert config["accounts"]["ben"]["config_dir"] == accounts.not_here("ben")
+    assert config["people"]["pat"]["accounts"] == ["main", "pat"]
+    assert capacity.accounts_in(config, str(host.parent / ".claude")) == ["pat"]
+    assert accounts.other_person_lines(config, "pat") == []  # mapped, so no warning
     [note] = accounts.mapped_lines(config)
-    assert note.startswith("Note: account serdar is serdar's and names the default settings folder, ~/.claude, but "
-                           "that folder here is signed in as burak") and "burak@example.com" not in note
+    assert note.startswith("Note: account ben is ben's and names the default settings folder, ~/.claude, but "
+                           "that folder here is signed in as pat") and "pat@example.com" not in note
     assert not (host / ".colony" / "colony.local.toml").exists()  # no hand edit, and no file written
-    signed_in("Serdar K", "serdar@example.com")  # Serdar's laptop: the team's mapping stands
+    signed_in("Ben K", "ben@example.com")  # Ben's laptop: the team's mapping stands
     config = load(team)
-    assert config["accounts"]["serdar"]["config_dir"] == str(host.parent / ".claude") and "burak" not in config["accounts"]
-    signed_in("Pat Doe", "pat@example.com")  # a sign-in that shows no team person stays unmapped, and warned
+    assert config["accounts"]["ben"]["config_dir"] == str(host.parent / ".claude") and "pat" not in config["accounts"]
+    signed_in("Cy Doe", "cy@example.com")  # a sign-in that shows no team person stays unmapped, and warned
     config = load(team)
-    assert config["accounts"]["serdar"]["config_dir"] == str(host.parent / ".claude")
-    assert accounts.other_person_lines(config, "burak") and accounts.mapped_lines(config) == []
+    assert config["accounts"]["ben"]["config_dir"] == str(host.parent / ".claude")
+    assert accounts.other_person_lines(config, "pat") and accounts.mapped_lines(config) == []
 
 
 def test_the_leads_wait_flags_an_account_that_left_and_a_new_folder_once(host):
