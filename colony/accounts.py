@@ -8,6 +8,9 @@
 - `colony accounts add <name> --dir <folder>` writes an account into this computer's own layer,
   .colony/colony.local.toml, never the shared .colony/colony.toml: a new account, or this computer's folder for an
   account the team's file already names.
+- `colony accounts login <name>` signs an account in on this computer: its own folder, or for a new account, or one
+  whose folder is not here, a new folder named after it, ~/.claude-<name>, written as `add` writes one. Then it hands
+  the terminal to Claude Code's subscription login on that folder, which the person walks themselves.
 - The startup briefing flags an account of the person's that is missing here or signed out, and a new signed-in
   folder not yet in the pool (briefing_lines). The lead's wait flags each of these once when it starts (wait_lines);
   a sign-in that expires is the service check's to flag, unless `[services] builtin = false`.
@@ -21,6 +24,7 @@ import glob
 import json
 import os
 import re
+import subprocess
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -272,7 +276,8 @@ def standing(config: dict, name: str, counts: dict, pool: capacity.Policy, signe
     from colony import forecast
 
     account = config["accounts"][name]
-    return {"name": name, "person": account.get("person", ""), "here": True, "signed_in": signed,
+    return {"name": name, "person": account.get("person", ""), "here": True, "folder": short_path(account["config_dir"]),
+            "signed_in": signed,
             "room": cli.room_text(name, account["config_dir"]).split(": ", 1)[1],
             "read_seconds_ago": capacity.reading_age(config, name), "helpers": sorted(counts.get(name, ())),
             "max_busy": capacity.cap(config, name, pool), "reserved": name in pool.reserve,
@@ -320,7 +325,7 @@ def list_accounts(config: dict, args) -> int:
         state = {True: "signed in", False: f"signed out: {capacity.account_fix(row['name'], account)}",
                  None: "sign-in unknown"}[row["signed_in"]]
         kept = " Reserved: used only with --account." if row["reserved"] else ""
-        print(f"- {row['name']} ({row['person']}): {state}. {row['room']}; {row['billing_text']}. "
+        print(f"- {row['name']} ({row['person']}), {row['folder']}: {state}. {row['room']}; {row['billing_text']}. "
               f"Helpers {len(row['helpers'])} of "
               f"{row['max_busy']}.{kept} Forecast: {row['forecast']}.")
     if elsewhere:
@@ -421,16 +426,75 @@ def add(config: dict, args) -> int:
     return 0
 
 
+def named_folder(name: str) -> Path:
+    """A new account's settings folder, named after the account: ~/.claude-<name>, as `colony accounts scan` reads
+    back to the same name (suggest)."""
+    return Path.home() / f".claude-{name}"
+
+
+def login_command() -> list[str]:
+    """Claude Code's subscription login, which the person walks in the terminal on the folder account_env names."""
+    return [portable.program("claude"), "auth", "login", "--claudeai"]
+
+
+def login(config: dict, args) -> int:
+    """`colony accounts login <name> [--person P] [--dry-run]`: sign an account in on this computer. Its folder is the
+    account's own when it is here; for a new account, or one whose folder is not on this computer, a new folder named
+    after it (named_folder), made and written into this computer's own layer (write_account). Then Claude Code's
+    subscription login runs on that folder in this terminal, and the person signs in and passes any second step
+    themselves; Colony never sees or keeps what they type. Outside a terminal it prints the command for the person."""
+    name = args.name
+    if not capacity.NAME.fullmatch(name):
+        raise cli.ColonyError(f"an account's name is lowercase letters, digits, dots and dashes, such as work, not "
+                              f"{name!r}")
+    account = config["accounts"].get(name)
+    if account and account.get("provider", "claude") != "claude":
+        raise cli.ColonyError(f"account {name} is not a Claude Code account: "
+                              f"{capacity.account_fix(name, account)}")
+    folder = Path(account["config_dir"]).expanduser() if account and here(config, name) else named_folder(name)
+    steps = [] if folder.is_dir() else [f"make {short_path(folder)}"]
+    if not (account and here(config, name)):
+        steps.append(f"write account {name}, {short_path(folder)}, into {cli.DIR}/colony.local.toml")
+    command = login_command()
+    env = capacity.account_env(config, str(folder))
+    shown = ("" if cli.is_default_dir(str(folder)) else f"CLAUDE_CONFIG_DIR={short_path(folder)} ") + \
+        " ".join(["claude", *command[1:]])
+    steps.append(f"run `{shown}`, where you sign in with your subscription")
+    if args.dry_run:
+        print(f"colony accounts login {name}, dry run, nothing runs:\n" + "\n".join(f"- {step}" for step in steps))
+        return 0
+    if not folder.is_dir():
+        folder.mkdir(parents=True)
+    if not (account and here(config, name)):
+        print(write_account(config, name, str(folder), getattr(args, "person", None) or ""))
+        config = cli.load_config()
+    if not portable.is_terminal(sys.stdin):
+        print(f"Signing in is yours to do, in a terminal: run `{cli.NAME} accounts login {name}` there, or "
+              f"`{shown}`.")
+        return 1
+    print(f"Signing in account {name} on {short_path(folder)}: Claude Code's login opens next. Pick your "
+          "subscription and finish the sign-in, with any second step, in the browser.", flush=True)
+    code = subprocess.run(command, env=env).returncode
+    signed = capacity.claude_signed_in(config, str(folder))
+    if code or signed is False:
+        print(f"Account {name} is not signed in yet: run `{cli.NAME} accounts login {name}` again.")
+        return 1
+    print(f"Account {name} is signed in on {short_path(folder)}. `{cli.NAME} accounts` shows its room.")
+    return 0
+
+
 def accounts_command(config: dict, args) -> int:
     if args.action == "scan":
         return scan(config, args)
     if args.action == "add":
         return add(config, args)
+    if args.action == "login":
+        return login(config, args)
     return list_accounts(config, args)
 
 
 def register(sub) -> None:
-    """cli.py's route to this module: `accounts`, `accounts scan` and `accounts add`."""
+    """cli.py's route to this module: `accounts`, `accounts scan`, `accounts add` and `accounts login`."""
     p = sub.add_parser("accounts", help="every account in the pool on each computer: sign-in, live usage, resets and "
                                         "forecast; scan finds signed-in folders here that the pool lacks")
     p.add_argument("--person", help="whose accounts a scan adds, when $COLONY_PERSON is not set")
@@ -448,3 +512,8 @@ def register(sub) -> None:
     a.add_argument("--dir", required=True, metavar="FOLDER", help="its settings folder on this computer")
     a.add_argument("--person", default=argparse.SUPPRESS, help="whose account it is; needed for a new one, else yours")
     a.add_argument("--max-busy", type=int, help="the most helpers it runs at once, instead of [pool] max_busy")
+    a = actions.add_parser("login", help="sign an account in on this computer: its folder, or a new one named after it, "
+                                         "~/.claude-<name>, then Claude Code's subscription login on it")
+    a.add_argument("name", help="the account's name, such as work")
+    a.add_argument("--person", default=argparse.SUPPRESS, help="whose account it is, for a new one; else yours")
+    a.add_argument("--dry-run", action="store_true", help="print the steps, and run none")
