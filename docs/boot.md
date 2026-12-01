@@ -4,7 +4,7 @@ You open a session and start working at once. You don't tell the lead again who 
 
 ## The startup routine
 
-When a session becomes a lead, Colony runs the startup routine without being asked: at the end of plain `colony` inside the session, at the end of `colony claim`, and from the SessionStart hook when a lead's session resumes. `colony boot` runs it again by hand, and `--offline` skips GitHub.
+When a session becomes a lead, Colony runs the startup routine without being asked: at the end of plain `colony` inside the session, at the end of `colony claim` and `colony orchestrator`, and from the SessionStart hook when a lead's session resumes. `colony boot` runs it again by hand, and `--offline` skips GitHub.
 
 It reads, side by side and within 12 seconds:
 
@@ -65,6 +65,8 @@ A handover holds the next step, the plan's task groups, the decisions that wait 
 ## Modes
 
 A mode is a bundle of standing orders switched on with one word: `colony mode orchestrator`, `colony mode unattended`, `colony mode plan-first` or `colony mode speed`, or one you or your team define. [profiles.md](profiles.md#modes) lists what each sets and how to define your own. They are not the same as a repo's Hack, Solo or Startup mode in `colony.toml` ([modes.md](modes.md)), which picks Colony's defaults for the whole repo.
+
+A session starts as a plain lead by default. In orchestrator mode, plain `colony` makes it no lead and claims no folders: it asks you only which area it runs, and `colony orchestrator <area>` names it `<person>-<area>-orchestrator`, such as `serdar-engine-orchestrator` and `serdar-marketing-orchestrator`, one per area, over no folders. A first message of `orchestrator` or `orchestrator <area>` makes the session an orchestrator in any mode, for that session only, the way `join` makes a helper, and naming a stopped one's area resumes it, with its plan. Its plans take the orchestrator shape whatever `team.shape` says.
 
 ## Request intake
 
