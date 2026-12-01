@@ -685,6 +685,7 @@ def test_colony_accounts_lists_each_account_here_and_elsewhere(host, monkeypatch
     assert cli.main(["accounts"]) == 0
     out = capsys.readouterr().out
     assert "- main (ana): signed in. 5h 40%" in out and "read 1 min ago" in out and "Forecast:" in out
+    assert "read 1 min ago; billing: unknown. Helpers 0 of 3." in out
     assert "- spare (ana): not on this computer" in out and "accounts add spare --dir <folder>" in out
     assert "- other-pc, 2 min ago: team: 5h 10%, read 1 min ago." in out
     assert "New here, signed in, in no [accounts.<name>] table: ~/.claude-work" in out

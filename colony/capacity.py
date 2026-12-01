@@ -161,6 +161,43 @@ def cap(config: dict, name: str, pool: Policy) -> int:
     return profile.stricter(config, "pool.max_busy", own)
 
 
+SUBSCRIPTION, API, UNKNOWN = "subscription", "API", "unknown"  # an account's billing kinds
+
+
+def billing(config: dict, name: str) -> str:
+    """How an account is billed, from its Claude Code state file: SUBSCRIPTION when its sign-in is a plan's seat, whose
+    oauthAccount billingType names a subscription; API when it pays API prices, by any other billingType, as an SDK
+    sign-in to a Console organization has, or by an API key with no sign-in; else UNKNOWN, as for another provider or
+    a folder with no state file."""
+    account = config["accounts"][name]
+    if account.get("provider", "claude") != "claude":
+        return UNKNOWN
+    state = cli._state(account["config_dir"])
+    login = state.get("oauthAccount")
+    kind = str(login.get("billingType") or "") if isinstance(login, dict) else ""
+    if kind:
+        return SUBSCRIPTION if "subscription" in kind.lower() else API
+    return API if not login and state.get("primaryApiKey") else UNKNOWN
+
+
+def billing_refusal(config: dict, name: str) -> str:
+    """Why no helper is placed on an account billed at API prices, or "" when it may take one: it is not API-billed,
+    or the person said yes for it with `[accounts.<name>] api_billing = true`."""
+    if config["accounts"][name].get("api_billing") is True or billing(config, name) != API:
+        return ""
+    return (f"account {name} is billed at API prices, not a subscription seat, so no helper opens on it until the "
+            f"person says yes with [accounts.{name}] api_billing = true")
+
+
+def billing_text(config: dict, name: str) -> str:
+    """An account's billing kind for `colony capacity` and `colony accounts`, such as `billing: subscription`."""
+    kind = billing(config, name)
+    if kind != API:
+        return f"billing: {kind}"
+    allowed = config["accounts"][name].get("api_billing") is True
+    return f"billing: API, {'allowed by api_billing' if allowed else 'refused for helpers'}"
+
+
 _readings: dict[str, tuple[float, dict]] = {}  # each usage_command's last output in this process, and when
 
 
@@ -508,9 +545,21 @@ def place(config: dict, args, counts: dict[str, set[str]],
     in that same ranking, the most weekly room an hour first, under a lower cap (lead_cap) and a fit check that keeps the
     lead room (forecast.fits with lead), and the why starts with SHARED. [pool] share_lead_accounts = true treats it
     as any other. When every account with room would run out before its reset, or every one is out of room, none (NO_FIT):
-    the helper waits for the soonest reset, or opens on an account named with --account."""
+    the helper waits for the soonest reset, or opens on an account named with --account. An account billed at API
+    prices takes no helper, named or not, until the person says yes for it (billing_refusal), and a refusal says so."""
     if getattr(args, "account", None):
-        return cli.choose_account_why(config, args), ""
+        found = cli.choose_account_why(config, args)
+        refused = billing_refusal(config, found[0])
+        return (None, refused) if refused else (found, "")
+    order, last = cli.person_accounts(config, cli.person_of(config, args))
+    billed = {name: refused for name in dict.fromkeys(order + last) if (refused := billing_refusal(config, name))}
+    found, why = rank(config, args, counts, kept, set(billed))
+    return (found, why) if found or not billed else (None, "; ".join(filter(None, [why, *billed.values()])))
+
+
+def rank(config: dict, args, counts: dict[str, set[str]], kept: dict[str, list[str]] | None,
+         billed: set[str]) -> tuple[tuple[str, str, str] | None, str]:
+    """place's pick among the person's accounts, leaving out the API-billed ones in `billed`."""
     from colony import forecast
 
     pool = policy(config)
@@ -519,7 +568,9 @@ def place(config: dict, args, counts: dict[str, set[str]],
     person = cli.person_of(config, args)
     order, last = cli.person_accounts(config, person)
     alone = len(dict.fromkeys(order + last)) == 1  # the person's only account
-    names = [name for name in dict.fromkeys(order + last) if name not in pool.reserve]
+    names = [name for name in dict.fromkeys(order + last) if name not in pool.reserve and name not in billed]
+    if not names and billed:
+        return None, ""
     usable = [name for name in names if name not in full and name not in leads]
     shared = [name for name in names if name in leads and len(counts.get(name, ())) < lead_cap(config, name, pool)]
     tight: list[str] = []
@@ -569,10 +620,13 @@ def choose_helper_account(config: dict, args) -> None:
     """For `colony open` and `colony join`: put the account a new helper opens on in args.account, with why (place):
     under each account's cap of busy helpers, a live lead's own in its place in the ranking under a cap one lower,
     and where it lasts until the account's reset.
-    Refuses, saying why, when no account takes it. A named --account stays as it is."""
+    Refuses, saying why, when no account takes it. A named --account stays as it is, unless it is billed at API
+    prices with no yes from the person (billing_refusal)."""
     from colony import presence
 
     if getattr(args, "account", None):
+        if args.account in config["accounts"] and (refused := billing_refusal(config, args.account)):
+            raise cli.ColonyError(refused)
         return
     try:
         alive = presence.everyone(config)[0]
@@ -1818,6 +1872,7 @@ def show(config: dict, args) -> int:
                  "standing": judge(config, name, now, pool)[2].split(": ", 1)[1], "helpers": sorted(counts[name]),
                  "max_busy": cap(config, name, pool), "reserved": name in pool.reserve,
                  "kept_for": kept.get(name, []), "read_seconds_ago": reading_age(config, name),
+                 "billing": billing(config, name), "billing_text": billing_text(config, name),
                  "forecast": forecast.summary(config, name)} for name in names]
     waiting = limited(config)
     locked = {path.name.split(".")[0] for path in locks_dir().glob("*.json")} if locks_dir().is_dir() else set()
@@ -1838,12 +1893,14 @@ def show(config: dict, args) -> int:
     print(f"Accounts, in the order {order.get(pool.order, 'listed')}:")
     for account in accounts:
         if account["reserved"]:
-            print(f"- {account['name']}: reserved, used only with --account. {account['room']}.")
+            print(f"- {account['name']}: reserved, used only with --account. {account['room']}; "
+                  f"{account['billing_text']}.")
             continue
         kept_for = (f" Shared with {' and '.join(account['kept_for'])}, its own account: helpers open here in its turn, "
                     f"at most {lead_cap(config, account['name'], pool)} at once, and only while the lead keeps its room."
                     if account["kept_for"] else "")
-        print(f"- {account['name']}: {account['room']}; helpers {len(account['helpers'])} of {account['max_busy']}"
+        print(f"- {account['name']}: {account['room']}; {account['billing_text']}; helpers "
+              f"{len(account['helpers'])} of {account['max_busy']}"
               + (f" ({', '.join(account['helpers'])})" if account["helpers"] else "") + f". {account['standing']}."
               + kept_for + f" Forecast: {account['forecast']}.")
     for name, record in waiting.items():
