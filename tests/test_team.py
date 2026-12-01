@@ -246,6 +246,8 @@ def test_helpers_share_a_leads_own_account_under_a_cap_one_lower_with_one_warnin
     """The person's call on review finding 7: every account is used by its room, the lead's own too. With several
     accounts or one, helpers share the lead's, under a cap one lower, with one warning. [pool] share_lead_accounts =
     true gives it the full cap."""
+    for name in ("main", "team", "spare"):
+        reading(host.parent / name, five=10, week=10)
     config = load("[pool]\nmax_busy = 2\n")
     here = [running(f"builder-{n}", host.parent / name) for n, name in enumerate(("team", "team", "spare", "spare"))]
     if alone:
@@ -760,6 +762,7 @@ def test_a_short_span_of_the_weekly_window_makes_no_rate_and_an_unstarted_window
 
 def test_with_one_account_its_helpers_share_it_under_a_cap_one_lower(host):
     """Most people have one AI account: its lead shares it with up to max_busy minus one helpers."""
+    reading(host.parent / "main", five=10, week=10)
     config = load("[pool]\nmax_busy = 3\n")
     config["people"]["ana"]["accounts"] = ["main"]  # main is the only account of ana's
     leads = {"main": ["ana-main-lead"]}

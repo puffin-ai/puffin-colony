@@ -320,10 +320,10 @@ Optional. The team's rules for its pool of accounts. Every key has a default. Se
 | `near_at` | `80` | A 5-hour window at or past this percent, with its reset more than `near_hours` away, is skipped too. |
 | `near_hours` | `1` | How far off a reset must be for `near_at` to skip the account. |
 | `reserve` | `[]` | Accounts kept free: never picked, used only when named with `--account`. A session that runs on one anyway is named to its lead. |
-| `max_busy` | `3` | The most helpers one account runs at once, on every computer together. `colony helpers`, `colony open` and `colony join` open no helper past it. |
+| `max_busy` | `3` | The most helpers one account runs at once, on every computer together. `colony helpers`, `colony open` and `colony join` open no helper past it, on an account named with `--account` too. |
 | `wave` | `3` | How many helpers `colony helpers <n> --open` opens at once. The rest open in later waves. |
 | `wave_seconds` | `60` | The pause between waves. |
-| `stale_minutes` | `15` | A usage reading older than this never places a session: its account's room counts as unknown, and its old numbers are not used. At least 10, since a reading is fetched again once it is 10 minutes old. See [capacity.md](capacity.md#fresh-readings). |
+| `stale_minutes` | `15` | A usage reading older than this never places a session: its account's room counts as unknown, and its old numbers are not used. An account with no reading, or one this old, takes no helper. At least 10, since a reading is fetched again once it is 10 minutes old. See [capacity.md](capacity.md#fresh-readings). |
 | `share_lead_accounts` | `false` | How helpers use the account a live lead or orchestrator runs on. False puts it in the one ranking by reset times with the rest: helpers share it at most one fewer than its cap, and only while the lead keeps 10% of each window until it resets, with one warning. True treats it as any other account. To keep helpers off an account always, put it in `reserve`. See [capacity.md](capacity.md#the-leads-own-account). |
 | `helper_rate` | `10` | The percent of the 5-hour window one busy helper uses an hour, a guess the fit check uses only until readings show the account's real rate. `0` checks only against measured rates. See [capacity.md](capacity.md#plan-around-resets). |
 | `scan_folders` | `["~/.claude", "~/.claude-*", "~/.claude_*"]` | Where `colony accounts scan` looks for signed-in settings folders the pool lacks. See [capacity.md](capacity.md#finding-accounts). |
