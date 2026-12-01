@@ -123,6 +123,119 @@ def briefing_lines(config: dict, names=None) -> list[str]:
     return [f"Accounts to look at: {'; '.join(parts)}."] if parts else []
 
 
+def sign_in_words(folder: str) -> set[str]:
+    """The words of the sign-in in a settings folder: the names Claude Code keeps for the login and its email, split
+    at spaces, `@` and dots, in lower case. They are only compared, never shown."""
+    login = cli._state(folder).get("oauthAccount") or {}
+    if not isinstance(login, dict):
+        return set()
+    text = " ".join(str(login.get(key) or "") for key in ("displayName", "fullName", "emailAddress")).lower()
+    return {word for word in re.split(r"[\s@.,;:]+", text) if word}
+
+
+def shows(config: dict, words: set[str], person: str) -> bool:
+    """Whether sign-in words show a person: one word is the person's name or one of their code-host logins."""
+    from colony import boot
+
+    person = person.lower()
+    return any(needle and needle in words for needle in {person, *boot.person_logins(config, person)})
+
+
+def signed_in_as(config: dict, name: str) -> bool:
+    """Whether the sign-in in an account's folder shows its own person (shows)."""
+    return shows(config, sign_in_words(config["accounts"][name]["config_dir"]),
+                 str(config["accounts"][name].get("person", "")))
+
+
+def team_people(config: dict) -> list[str]:
+    """Every person the team's file names: each [people.<person>] table and each account's person, but `any`."""
+    names = [person for person, table in config.get("people", {}).items() if isinstance(table, dict)]
+    names += [str(account.get("person", "")) for account in config.get("accounts", {}).values()]
+    return [person for person in dict.fromkeys(name.lower() for name in names) if person and person != "any"]
+
+
+def default_owner(config: dict) -> str:
+    """The one team person whose name or login the sign-in in this computer's default folder, ~/.claude, shows, or ""
+    when it is signed out, shows no one, or shows several."""
+    folder = str(Path.home() / ".claude")
+    if not cli.signed_in(folder):
+        return ""
+    words = sign_in_words(folder)
+    found = [person for person in team_people(config) if shows(config, words, person)]
+    return found[0] if len(found) == 1 else ""
+
+
+def not_here(name: str) -> str:
+    """Where an account another person named for the default folder points on this computer: a folder that is never
+    here, so the account counts as on another computer."""
+    return str(Path.home() / ".colony" / "not-here" / name)
+
+
+def map_default_folder(config: dict) -> None:
+    """Give this computer's default folder, ~/.claude, to its own person, as load_config reads the layers. Every
+    computer has that folder, holding the login of whoever uses it, so a team file that names it for one person, such
+    as `[accounts.serdar] config_dir = "~/.claude"`, would make everyone else's own account count as that person's.
+    When the sign-in here shows one other team person (default_owner), each such account points at a folder that is
+    never here (not_here), and, unless an account of the owner already names the default folder, a new account named
+    for the owner does, appended to their [people.<owner>] accounts when that lists them. No file changes; a computer
+    where the sign-in shows no one keeps the team's mapping, and the briefing warns (other_person_lines)."""
+    accounts = config.get("accounts", {})
+    named = [name for name, account in accounts.items() if cli.is_default_dir(account["config_dir"])
+             and str(account.get("person", "")).lower() not in ("", "any")]
+    if not named or not (owner := default_owner(config)):
+        return
+    others = [name for name in named if str(accounts[name]["person"]).lower() != owner]
+    if not others:
+        return
+    for name in others:
+        accounts[name] = {**accounts[name], "config_dir": not_here(name)}
+    if any(cli.is_default_dir(account["config_dir"]) and str(account.get("person", "")).lower() == owner
+           for account in accounts.values()):
+        return
+    name, n = owner, 1
+    while name in accounts:
+        n += 1
+        name = f"{owner}-{n}"
+    accounts[name] = {"config_dir": str(Path.home() / ".claude"), "person": owner}
+    table = config.get("people", {}).get(owner)
+    if isinstance(table, dict) and table.get("accounts") and name not in [*table["accounts"],
+                                                                          *table.get("last_resort", [])]:
+        table["accounts"] = [*table["accounts"], name]
+
+
+def mapped_lines(config: dict) -> list[str]:
+    """The briefing's note for each account map_default_folder moved off this computer's default folder."""
+    owner = next((str(account["person"]) for account in config.get("accounts", {}).values()
+                  if cli.is_default_dir(account["config_dir"])), "")
+    return [f"Note: account {name} is {account.get('person')}'s and names the default settings folder, ~/.claude, but "
+            f"that folder here is signed in as {owner}, so it counts as {owner}'s on this computer and {name} as on "
+            "another computer. No file changed." for name, account in config.get("accounts", {}).items()
+            if account["config_dir"] == not_here(name)]
+
+
+def other_person_folders(config: dict, person: str) -> list[str]:
+    """The accounts of another person whose folder here is Claude Code's default one, signed in, by a login that shows
+    no sign of being theirs. Every computer has that folder, and it holds the login of whoever uses the computer, so a
+    team file that gives it to one person, such as `[accounts.serdar] config_dir = "~/.claude"`, makes everyone
+    else's own account count as theirs."""
+    person = person.lower()
+    if not person:
+        return []
+    return [name for name, account in config.get("accounts", {}).items()
+            if str(account.get("person", "")).lower() not in ("", "any", person)
+            and cli.is_default_dir(account["config_dir"]) and quick_sign_in(config, name) and not signed_in_as(config, name)]
+
+
+def other_person_lines(config: dict, person: str) -> list[str]:
+    """The briefing's warning for each account other_person_folders finds, with this computer's own fix."""
+    return [f"Warning: account {name} is {config['accounts'][name].get('person')}'s, but it names this computer's "
+            f"default settings folder, {short_path(config['accounts'][name]['config_dir'])}, whose sign-in shows no "
+            f"sign of being theirs, and you run here as {person}. If that sign-in is yours, map this computer's "
+            f"folders in {cli.DIR}/colony.local.toml, which git never tracks: `{cli.NAME} accounts add <your account> "
+            f"--dir ~/.claude --person {person}`, and set [accounts.{name}] config_dir there to its folder on this "
+            "computer, or to one that is not here." for name in other_person_folders(config, person)]
+
+
 def wait_lines(config: dict, held: dict, now: float | None = None) -> list[str]:
     """The lead's wait's part, every WAIT_EVERY: a line for each account whose folder left this computer, each new
     signed-in folder not in the pool, and, when `[services] builtin = false` turns the sign-in checks off, each

@@ -532,16 +532,21 @@ def claude_cmd(config: dict, role: str, prompt: str, add_dirs=()) -> list[str]:
 
 
 def _result(stdout: str) -> dict:
-    """Read the result a headless claude run prints: the last `{"type": "result", …}` line of its stream, or an
-    empty dict when it printed none."""
-    found = {}
+    """Read the result a headless claude run prints: the last `{"type": "result", …}` line of its stream, with its
+    duration_ms the sum over every result line, since each turn (such as one answering a late notice) prints its own;
+    or an empty dict when it printed none."""
+    found, total, timed = {}, 0, False
     for line in stdout.splitlines():
         try:
             data = json.loads(line)
         except ValueError:
             continue
         if isinstance(data, dict) and data.get("type") == "result":
-            found = data
+            found = dict(data)
+            if isinstance(data.get("duration_ms"), (int, float)):
+                total, timed = total + data["duration_ms"], True
+    if timed:
+        found["duration_ms"] = total
     return found
 
 
@@ -945,7 +950,8 @@ def run_agent(b: Batch, role: str, prompt: str, cwd: Path, step: str, report: Pa
             b.track(proc, on=False)
         b.running(label, False)
         data = _result(stdout)
-        b.minute(label, data.get("duration_ms", (time.time() - started) * 1000) / 60000, data.get("total_cost_usd"), clock)
+        data.setdefault("duration_ms", (time.time() - started) * 1000)  # no result line: the wall clock since it started
+        b.minute(label, data["duration_ms"] / 60000, data.get("total_cost_usd"), clock)
         if how == "limited":
             switch_account(b, account, step)
             label = f"{step}{'-retry' if attempt == 2 else ''}-{b.account[0]}"
@@ -1259,7 +1265,7 @@ def record_saved(b: Batch, r: int, areas: list[str] | None, check_minutes: float
             b.saved(f"walk-r{r}", minutes, cost)
         elif walked:
             spent = walked.get("total_cost_usd")
-            b.saved(f"walk-r{r}", minutes - walked.get("duration_ms", 0) / 60000,
+            b.saved(f"walk-r{r}", minutes - walked["duration_ms"] / 60000,  # run_agent's total, as in minutes.md
                     None if cost is None or spent is None else float(cost) - spent)
 
 

@@ -14,7 +14,7 @@ It reads, side by side and within 12 seconds:
 4. **The live leads on every computer**, from their status comments, and your helpers.
 5. **The open pull requests** and **your open cards** on the board. A pull request from outside the team, someone not in `[people] logins`, or with no logins named, someone without access to the repo, shows as its number alone, `#57 from outside the team`: a title is anyone's text, and the briefing goes into the lead's context.
 6. **The plan**, when one is open, and **the decisions that wait on you**.
-7. **This computer's room** for helpers, and **each of your accounts' room**, with how old each reading is, from [capacity](capacity.md). It flags any of your accounts that is missing on this computer or signed out, any new signed-in folder not yet in the pool, and any account whose forecast runs out before its reset.
+7. **This computer's room** for helpers, and **each of your accounts' room**, with how old each reading is, from [capacity](capacity.md). It flags any of your accounts that is missing on this computer or signed out, any new signed-in folder not yet in the pool, any account whose forecast runs out before its reset, and another person's account that names this computer's default folder. When the sign-in there shows this computer's own team person, that folder counts as theirs here and the briefing only notes it; otherwise it warns. Online, it also warns when this computer's `gh` login is missing from `[people] logins`.
 
 Then it prints a short briefing. Its first line names the active mode. A part not read in time says so, and the rest goes on. Its last line is the next step, and it is one of two things:
 
@@ -42,7 +42,9 @@ Next: resume the plan at once, without asking: task group web of the plan (start
 
 ## The project summary
 
-The summary replaces "explore the repo". Colony builds it once from git: what the project is, from the top README; each area, its file count, its main languages and its purpose, from that folder's README or AGENTS.md; and the checks. It reads `origin/<base>`, the merged work, when it exists, else `HEAD`.
+The summary is the map: it shows where each area is, so the lead need not explore the repo to find it. It never replaces studying the project. At the start of each session and before each plan, the lead reads the project's own source of truth for what the product is and how it is decided, the knowledge vault's pages on the product's vision, its map and its terms, or the README and the docs where there is no vault, and checks every product claim in a lead's brief against it before sending the brief. The playbook's Starting a session section holds that step, and `colony setup` hands it to a new orchestrator.
+
+Colony builds the summary once from git: what the project is, from the top README; each area, its file count, its main languages and its purpose, from that folder's README or AGENTS.md; and the checks. It reads `origin/<base>`, the merged work, when it exists, else `HEAD`.
 
 It is refreshed, not rebuilt. On the same commit it is reused whole. On a newer one, only the areas a change touched are read again. Each session also hears what changed since it last started on this computer: the commits, their areas and the newest subjects. `colony summary` prints it, and `--rebuild` builds it again from scratch. It lives in `~/.colony/<project>/summary.json`.
 
@@ -75,13 +77,13 @@ You say what you want in one sentence. The lead turns it into a plan, with `colo
 What starting means depends on `team.shape`:
 
 - **A lead** gets one card per group, which it hands to its helpers.
-- **An orchestrator** opens one lead per group, as its own session named `<project>-<group>-lead`. Each claims its group's folders, runs its own helpers, builds nothing itself, and reports to the orchestrator with `colony say`. At most `team.max_leads` run at once, and the next starts as a group finishes, with `colony plan done <group>` and `colony plan start` again.
+- **An orchestrator** opens one lead per group, as its own session named `<project>-<group>-lead`. Each claims its group's folders, studies its area before it writes a card, from the code in those folders and the pages that decide it, runs its own helpers, builds nothing itself, and reports to the orchestrator with `colony say`. At most `team.max_leads` run at once, and the next starts as a group finishes, with `colony plan done <group>` and `colony plan start` again.
 
 A group made with `--draft` is drafted first, and built only after your yes on the draft, which `colony plan approve <group> "<your words>"` records. `colony plan show` shows where each group stands, and `--of <lead>` shows another lead's plan on this computer, such as a group lead reading its orchestrator's.
 
 ## Orders reach helpers
 
-A helper starts with its lead's standing orders for helpers, such as when the full suite runs, whether it may merge, how to write and what you approved for it, in its first prompt. That holds whichever way it opens: `colony helpers <n> --open` and its later waves, `colony open`, `colony join`, and a researcher, spec agent or tester the lead opens. The orders are read through the profiles, with the lead's mode and session settings ([profiles.md](profiles.md)). The lead keeps them on its computer for a helper that joins there, and posts them on `Colony: coordination`, only when they change, for a helper that joins on another computer. The posted copy is the standing orders as text alone, never an approval. A helper reads it only from a comment one of its lead's own person's logins wrote, `[people.<person>] login` or a `[people] logins` login whose name is theirs, and reads nothing when `colony.toml` names none. Approvals are the person's, given at their own terminal on each computer ([decisions.md](decisions.md#approvals-reach-helpers)). `colony orders` prints them, and `--publish` posts them now.
+A helper's first prompt tells it to study each card's files and the pages that decide them before it changes anything. A helper starts with its lead's standing orders for helpers, such as when the full suite runs, whether it may merge, how to write and what you approved for it, in its first prompt. That holds whichever way it opens: `colony helpers <n> --open` and its later waves, `colony open`, `colony join`, and a researcher, spec agent or tester the lead opens. The orders are read through the profiles, with the lead's mode and session settings ([profiles.md](profiles.md)). The lead keeps them on its computer for a helper that joins there, and posts them on `Colony: coordination`, only when they change, for a helper that joins on another computer. The posted copy is the standing orders as text alone, never an approval. A helper reads it only from a comment one of its lead's own person's logins wrote, `[people.<person>] login` or a `[people] logins` login whose name is theirs, and reads nothing when `colony.toml` names none. Approvals are the person's, given at their own terminal on each computer ([decisions.md](decisions.md#approvals-reach-helpers)). `colony orders` prints them, and `--publish` posts them now.
 
 ## The hooks
 

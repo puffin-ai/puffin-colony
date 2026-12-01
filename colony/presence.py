@@ -316,9 +316,16 @@ def inside(path: str, folders: list[str]) -> bool:
     return any(path == f.rstrip("/") or (f.endswith("/") and path.startswith(f)) for f in folders)
 
 
-def held_by_others(alive: list[Status], me: str) -> dict[str, list[str]]:
-    """Each other live lead's claimed folders."""
-    return {status.name: status.folders for status in alive if status.kind == "lead" and status.name != me}
+def held_by_others(alive: list[Status], me: str, config: dict | None = None) -> dict[str, list[str]]:
+    """Each other live lead's claimed folders. With `config`, the lead of a task group a plan on this computer marked
+    done holds none (boot.done_leads), though its status comment may still list them until its next edit."""
+    done = frozenset()
+    if config is not None:
+        from colony import boot
+
+        done = boot.done_leads(config)
+    return {status.name: status.folders for status in alive
+            if status.kind == "lead" and status.name != me and status.name not in done}
 
 
 # Keeping a session's status comment

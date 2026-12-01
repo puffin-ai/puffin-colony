@@ -246,7 +246,9 @@ def test_helpers_open_the_first_wave_now_and_leave_the_rest_to_a_background_run(
     args = argparse.Namespace(count=5, open=True, paste=False, person="ana", account=None, dry_run=False)
     assert cli.helpers(config, args) == 0
     assert [name for name, _ in opened] == ["builder-1", "builder-2"]
-    assert spawned[0][2:] == [cli.NAME, "open-later", "3", "--taken", "builder-1,builder-2", "--person", "ana"]
+    # The background run names the lead it serves, so that lead's stop or finished group cancels it.
+    assert spawned[0][2:] == [cli.NAME, "open-later", "3", "--taken", "builder-1,builder-2", "--lead", "ana-lead",
+                              "--person", "ana"]
     assert "3 more helpers open in 2 later waves, 2 every 90 s" in capsys.readouterr().out
 
 
@@ -277,7 +279,8 @@ def test_each_helper_a_wave_opens_starts_with_its_leads_standing_orders(host, mo
     assert capacity.open_wave(config, args, 2, set()) == (2, "")
     assert [name for name, _ in prompts] == ["builder-1", "builder-2"]
     for name, prompt in prompts:
-        assert prompt.startswith(f"Read .colony/playbook.md, Builder section. You are {name}. Start the wait.\n\n")
+        assert prompt.startswith(f"Read .colony/playbook.md, Builder section. You are {name}. Start the wait. Before "
+                                 "you change anything on a card, study its files and the pages that decide them.\n\n")
         assert "Standing orders for ana's helper" in prompt and "the full suite once per batch" in prompt
 
 
@@ -304,6 +307,97 @@ def test_the_later_waves_open_the_rest_and_give_up_with_a_line_when_no_room_come
     waves.clear()
     assert capacity.open_later(config, argparse.Namespace(count=2, taken="", person="ana", account=None)) == 1
     assert posted == ["urgent: 2 helpers did not open in 60 minutes: every account is at its cap of busy helpers"]
+    assert capacity.waves(config) == {}  # each run forgets itself when it ends
+
+
+def test_a_cancelled_lead_s_queued_wave_quits_before_it_opens_anything(host, monkeypatch, capsys):
+    """Three helpers once opened at 09:40 for a lead whose group finished an hour before, when an account's window
+    reset: the queued wave knew no lead. Now a cancel for the lead (a stop, or `plan done`) ends it first."""
+    config = load("[pool]\nwave = 2\n")
+    opened = []
+    monkeypatch.setattr(capacity, "open_wave", lambda config, args, count, taken: opened.append(count) or (count, ""))
+    monkeypatch.setattr(capacity, "SLEEP", lambda seconds: capacity.cancel_waves(config, "ana-web-lead"))
+    args = argparse.Namespace(count=3, taken="", lead="ana-web-lead", person="ana", account=None)
+    assert capacity.open_later(config, args) == 0
+    assert opened == []
+    assert "3 queued helpers cancelled: ana-web-lead's waves were cancelled" in capsys.readouterr().out
+    assert capacity.waves(config) == {}
+
+
+def test_helper_names_never_clash_across_leads_on_one_computer(host, monkeypatch):
+    """Two leads on one computer once each opened a builder-2: the other lead's builder-2 had no status comment yet,
+    and its wait had not polled within two minutes, so the name looked free, and one helper lost its lead's lines."""
+    config = load()
+    other_lead = [running("builder-2", host.parent / "team", kind="interactive")]  # no status, no wait yet
+    assert cli.free_helper(config, [presence.Status("builder-1", "helper", lead="ana-web-lead")], other_lead) == \
+        "builder-3"
+    # One the other lead opened a minute ago, whose session `claude agents` doesn't list yet, is taken too.
+    capacity.remember_opened(config, "builder-3", "builder", "team", "ana", "ana-api-lead")
+    assert cli.free_helper(config, [presence.Status("builder-1", "helper")], other_lead) == "builder-4"
+    # And so is a name whose wait polled ten minutes ago, within the time a status counts as alive.
+    wait.write_json(wait.state_path("demo", "builder-4"), {"polled_at": time.time() - 600})
+    assert cli.free_helper(config, [presence.Status("builder-1", "helper")], other_lead) == "builder-5"
+
+
+def test_helper_names_never_clash_across_people_and_computers_while_a_stale_status_holds_the_name(host):
+    """Serdar's engine lead and Burak's lessons lead each ran a builder-4 on two computers: the first one's status
+    comment had gone stale while it still ran, so the name looked free to the other computer, and a helper missed its
+    lead's lines three times in one day. A helper's status holds its name for HELPER_NAME_HELD, live or gone."""
+    config, now = load(), time.time()
+    gone = [presence.Status("builder-1", "helper", "serdar", "serdar-engine-lead", computer="serdars-mac",
+                            at=now - 40 * 60),  # stale for 25 minutes, and on another computer
+            presence.Status("builder-2", "helper", "serdar", "serdar-engine-lead", at=now - 2 * 86400),  # long gone
+            presence.Status("ana-web-lead", "lead", "ana", at=now - 40 * 60)]
+    assert cli.free_helper(config, [], [], gone) == "builder-2"
+    alive = [presence.Status("builder-2", "helper", "burak", "burak-site-lead", computer="buraks-mac", at=now)]
+    assert cli.free_helper(config, alive, [], gone) == "builder-3"
+
+
+def test_cancel_waves_counts_only_that_leads_queued_helpers_and_a_gone_lead_ends_its_wave(host, monkeypatch):
+    config = load()
+    capacity.note_wave(config, "ana-web-lead", 3, pid=101)
+    capacity.note_wave(config, "ana-api-lead", 2, pid=102)
+    assert capacity.cancel_waves(config, "ana-web-lead") == 3
+    assert capacity.cancel_waves(config, "ana-web-lead") == 0  # once
+    assert capacity.wave_ended(config, "ana-web-lead", pid=101).startswith("ana-web-lead's waves were cancelled")
+    assert capacity.wave_ended(config, "ana-api-lead", pid=102) == ""  # never polled here: not judged gone
+    wait.write_json(wait.state_path("demo", "ana-api-lead"), {"polled_at": 1000.0})
+    assert capacity.wave_ended(config, "ana-api-lead", pid=102, now=1000.0 + presence.STATUS_STALE) == (
+        "ana-api-lead is gone: its wait last polled 15 minutes ago")
+    assert capacity.wave_ended(config, "ana-api-lead", pid=102, now=1060.0) == ""
+
+
+def test_colony_waves_lists_and_cancels_only_this_leads_waves_and_ends_an_older_unnoted_run(host, monkeypatch,
+                                                                                               capsys):
+    """A wave an older Colony started never noted itself, so once its lead was gone it could only be ended by hand."""
+    config = load()
+    capacity.note_wave(config, "ana-web-lead", 3, pid=101)
+    capacity.note_wave(config, "ana-api-lead", 2, pid=102)
+    capacity.note_wave(config, "ana-web-lead", 4, pid=103)  # ended without a word: no process runs for it
+    running = {101: "python -m colony open-later 3 --lead ana-web-lead", 102: "python -m colony open-later 2",
+               104: "python -m colony open-later 5 --taken builder-1"}
+    monkeypatch.setattr(capacity, "open_later_processes", lambda: dict(running))
+    monkeypatch.setattr(cli, "process_env", lambda pid: {wait.LEAD_ENV: "ana-web-lead"} if pid == 104 else {})
+    ended = []
+    monkeypatch.setattr(capacity.os, "kill", lambda pid, sig: ended.append((pid, sig)))
+    monkeypatch.setenv(wait.LEAD_ENV, "ana-web-lead")
+
+    assert capacity.waves_command(config, argparse.Namespace(cancel=False, all=False)) == 0
+    shown = capsys.readouterr().out
+    assert "pid 101 for ana-web-lead: 3 helpers left, queued" in shown
+    assert "pid 104 for ana-web-lead: 5 helpers left, queued by an older Colony: --cancel ends its process" in shown
+    assert "pid 102" not in shown and "pid 103" not in shown  # another lead's, and one that ended
+    assert set(capacity.waves(config)) == {"101", "102"} and not ended  # listing forgets the ended run, ends none
+
+    assert capacity.waves_command(config, argparse.Namespace(cancel=True, all=False)) == 0
+    shown = capsys.readouterr().out
+    assert "Cancelled 3 helpers still queued for ana-web-lead." in shown
+    assert ended == [(104, capacity.signal.SIGTERM)]  # the older run ends by its one process id
+    assert capacity.wave_ended(config, "ana-web-lead", pid=101).startswith("ana-web-lead's waves were cancelled")
+    assert capacity.wave_ended(config, "ana-api-lead", pid=102) == ""  # another lead's wave goes on
+
+    assert capacity.waves_command(config, argparse.Namespace(cancel=False, all=True)) == 0
+    assert "pid 102 for ana-api-lead" in capsys.readouterr().out
 
 
 # 7. A usage limit that resets wakes the session

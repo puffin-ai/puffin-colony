@@ -11,6 +11,7 @@ import shlex
 import subprocess
 import sys
 import time
+import tomllib
 from importlib import resources
 from pathlib import Path
 
@@ -326,6 +327,69 @@ def test_merge_into_lets_no_push_into_a_protected_branch(on_feature, tmp_path):
     assert push_refused(push_guard("git push origin HEAD:refs/heads/main", on_feature, path=stub), "main is protected")
 
 
+@pytest.fixture
+def sibling(on_feature, tmp_path_factory):
+    """A sibling repository on this computer, acme/tools on GitHub, on a branch of the agent's own, ana/tools, with a
+    worktree on ana/other; the session's repo is on_feature, whose colony.local.toml lists the sibling."""
+    folder = tmp_path_factory.mktemp("tools")
+    subprocess.run(["git", "init", "-q", "-b", "main", str(folder)], check=True)
+    git_in(folder, "remote", "add", "origin", "https://github.com/acme/tools.git")
+    git_in(folder, "commit", "-q", "--allow-empty", "-m", "base")
+    git_in(folder, "checkout", "-q", "-b", "ana/tools")
+    git_in(folder, "worktree", "add", "-q", "-b", "ana/other", str(folder / ".worktrees" / "other"))
+    (on_feature / ".colony" / "colony.local.toml").write_text(f'[safety]\npush_from = ["{folder}"]\n')
+    return folder
+
+
+def test_a_listed_sibling_repo_pushes_its_own_branch_in_the_one_form(on_feature, sibling):
+    """Regression: a session in one repo couldn't push a branch from a sibling repo the person works in, in any form,
+    so the person pushed by hand. `git -C <path> push -u origin HEAD:refs/heads/<branch>` now runs for a repo
+    `[safety] push_from` lists in colony.local.toml, from its main checkout or a worktree of it."""
+    assert push_guard(f"git -C {sibling} push -u origin HEAD:refs/heads/ana/tools", on_feature).returncode == 0
+    worktree = sibling / ".worktrees" / "other"
+    assert push_guard(f"git -C {worktree} push -u origin HEAD:refs/heads/ana/other", on_feature).returncode == 0
+
+
+@pytest.mark.parametrize("push, reason", [
+    ("git -C {sibling} push -u origin HEAD:refs/heads/dev", "dev is protected"),
+    ("git -C {sibling} push -u origin HEAD:refs/heads/main", "main is protected"),
+    ("git -C {sibling} push -u origin HEAD:refs/heads/staging", "staging is protected"),  # the sibling's protect
+    ("git -C {sibling} push origin HEAD:refs/heads/ana/tools", "a push from another repository takes one form alone"),
+    ("git -C {sibling} push -u origin ana/tools:refs/heads/ana/tools", "a push from another repository takes one"),
+    ("git -C {sibling} push -u --force-with-lease origin HEAD:refs/heads/ana/tools", "a push from another"),
+    ("git -C {sibling} -c push.default=matching push -u origin HEAD:refs/heads/ana/tools", "`git -C` on this line"),
+    ("cd {sibling} && git push -u origin HEAD:refs/heads/ana/tools", "`cd` on this line can change where git pushes"),
+    ("GIT_DIR={sibling}/.git git -C {sibling} push -u origin HEAD:refs/heads/ana/tools", "`GIT_DIR` on this line"),
+])
+def test_a_listed_sibling_repos_push_to_dev_main_or_another_form_stays_refused(push, reason, on_feature, sibling):
+    (sibling / ".colony").mkdir()
+    (sibling / ".colony" / "colony.toml").write_text('[project]\nbase = "main"\n\n[safety]\nprotect = ["staging"]\n')
+    run = push_guard(push.format(sibling=sibling), on_feature)
+    assert push_refused(run, reason), (push, run.stderr)
+
+
+def test_a_sibling_repo_checked_out_on_a_protected_branch_stays_refused(on_feature, sibling):
+    git_in(sibling, "checkout", "-q", "main")
+    run = push_guard(f"git -C {sibling} push -u origin HEAD:refs/heads/ana/tools", on_feature)
+    assert push_refused(run, "main, the branch checked out, is protected"), run.stderr
+
+
+def test_an_unlisted_repo_or_one_listed_only_in_the_shared_config_stays_refused(on_feature, sibling, tmp_path_factory):
+    other = tmp_path_factory.mktemp("other")
+    subprocess.run(["git", "init", "-q", "-b", "ana/x", str(other)], check=True)
+    git_in(other, "remote", "add", "origin", "https://github.com/acme/other.git")
+    git_in(other, "commit", "-q", "--allow-empty", "-m", "base")
+    run = push_guard(f"git -C {other} push -u origin HEAD:refs/heads/ana/x", on_feature)
+    assert push_refused(run, "`git -C` on this line can change where git pushes, and"), run.stderr
+    assert "is in no repository `[safety] push_from` lists" in run.stderr
+    # The shared colony.toml, which every computer reads, lists nothing for this one.
+    (on_feature / ".colony" / "colony.local.toml").unlink()
+    (on_feature / ".colony" / "colony.toml").write_text(f'[project]\nbase = "main"\n\n[safety]\n'
+                                                        f'push_from = ["{sibling}"]\n')
+    run = push_guard(f"git -C {sibling} push -u origin HEAD:refs/heads/ana/tools", on_feature)
+    assert push_refused(run, "`git -C` on this line can change where git pushes, and"), run.stderr
+
+
 LINES_THE_GUARD_CANT_FOLLOW = [
     "echo ana/login | xargs git push origin",
     "alias gp='git push origin main'",
@@ -351,17 +415,19 @@ def test_a_git_alias_in_config_is_read_as_what_it_runs(on_feature):
 
 
 def github(folder: Path, default: str | None = None, branches: dict[str, str] | None = None, pr: str = "",
-           aliases: str = "", holds: list[dict] | str | None = None) -> str:
+           aliases: str = "", holds: list[dict] | str | None = None, bundle: list[dict] | None = None) -> str:
     """A folder with a stub gh that stands in for GitHub, and logs each call: `gh api .../contents/.colony/colony.toml`
     prints `default`, or the copy on `branches[ref]` with ?ref=, and fails when there is none; `gh pr view` prints `pr`,
     "<base> <url> [<head>]", and fails when it is empty; `gh alias list` prints `aliases`. The repo's holds ref, as
-    freeze.py writes it: `holds`, a list, or none (HTTP 404) for None, or "down" for a host that can't be read."""
+    freeze.py writes it: `holds`, a list, or none (HTTP 404) for None, or "down" for a host that can't be read.
+    `gh pr list` prints `bundle`, the open pull requests from the integration branch, as JSON, or nothing."""
     folder.mkdir(parents=True, exist_ok=True)
     for name, text in {"default": default, **(branches or {})}.items():
         if text is not None:
             (folder / f"host-{name}.toml").write_text(text)
     (folder / "pr").write_text(pr)
     (folder / "aliases").write_text(aliases)
+    (folder / "bundle").write_text(json.dumps(bundle) if bundle is not None else "")
     if holds == "down":
         (folder / "holds-down").write_text("")
     elif holds is not None:
@@ -388,6 +454,7 @@ if [ "$1" = api ]; then
 fi
 if [ "$1 $2" = "pr view" ]; then [ -s "$D/pr" ] && exec cat "$D/pr"; exit 1; fi
 if [ "$1 $2" = "alias list" ]; then exec cat "$D/aliases"; fi
+if [ "$1 $2" = "pr list" ]; then exec cat "$D/bundle"; fi
 exit 0
 ''')
     gh.chmod(0o755)
@@ -416,6 +483,45 @@ def test_merge_into_counts_only_what_the_copy_on_the_code_hosts_default_branch_n
     assert merge_refused(push_guard("gh pr merge 5", hosted, path=github(tmp_path / "e", default=ALLOW_MAIN, pr=pr)))
     (hosted / ".colony" / "colony.toml").write_text(unnamed)
     assert merge_refused(push_guard("gh pr merge 5", hosted, path=github(tmp_path / "f", default=ALLOW_MAIN, pr=pr)))
+
+
+BUNDLE = [{"number": 2422, "title": "Release dev into main", "author": {"login": "serdar"},
+           "url": "https://github.com/acme/demo/pull/2422"}]
+
+
+def test_a_merge_into_the_integration_branch_stops_once_while_a_bundle_is_open(hosted, tmp_path):
+    """Regression: a lead merged four pull requests into dev two hours after a person opened the bundle from dev into
+    main, so they joined it unseen. The first try now stops with a warning that names the bundle and its author; the
+    same merge tried again goes through, and the guard comments on the bundle for its author."""
+    (hosted / ".colony" / "colony.toml").write_text(ALLOW_DEV)
+    stub = github(tmp_path / "gh", default=ALLOW_DEV, pr="dev https://github.com/acme/demo/pull/5 ana/login",
+                  bundle=BUNDLE)
+    first = push_guard("gh pr merge 5 --squash", hosted, path=stub)
+    stop = "merge guard: stopped once, the pull request from ana/login merges into dev while bundle #2422"
+    assert first.returncode == 2 and first.stderr.startswith(stop), first.stderr
+    assert "opened by @serdar" in first.stderr and "run the same merge again within 60 minutes" in first.stderr
+    log = tmp_path / "gh" / "gh.log"
+    assert "pr list --repo acme/demo --base main --head dev --state open" in log.read_text()
+    assert "pr comment" not in log.read_text()
+    second = push_guard("gh pr merge 5 --squash", hosted, path=stub)
+    assert (second.returncode, second.stderr) == (0, "")
+    assert "pr comment 2422 --repo acme/demo --body @serdar: The pull request from `ana/login` is merging into `dev`" \
+        in log.read_text()
+    # The yes is spent: the next merge stops again.
+    assert push_guard("gh pr merge 5 --squash", hosted, path=stub).returncode == 2
+
+
+def test_no_open_bundle_or_another_branch_merges_without_a_stop(hosted, tmp_path):
+    (hosted / ".colony" / "colony.toml").write_text(ALLOW_DEV)
+    stub = github(tmp_path / "none", default=ALLOW_DEV, pr="dev https://github.com/acme/demo/pull/5 ana/login",
+                  bundle=[])
+    assert push_guard("gh pr merge 5", hosted, path=stub).returncode == 0
+    allow_both = '[project]\nbase = "dev"\n\n[safety]\nmerge_into = ["dev", "staging"]\n'
+    (hosted / ".colony" / "colony.toml").write_text(allow_both)
+    stub = github(tmp_path / "staging", default=allow_both, pr="staging https://github.com/acme/demo/pull/6 ana/x",
+                  bundle=BUNDLE)
+    assert push_guard("gh pr merge 6", hosted, path=stub).returncode == 0
+    assert "pr list" not in (tmp_path / "staging" / "gh.log").read_text()
 
 
 ALLOW_DEV_INTEGRATION = '[project]\nbase = "main"\nintegration = "dev"\n\n[safety]\nmerge_into = ["main", "dev"]\n'
@@ -1869,6 +1975,34 @@ def test_upgrade_moves_the_pin_on_a_branch_and_commits_the_refreshed_files(tmp_p
     assert "\npin=99.0.0\n" in (root / guards.LAUNCHER).read_text() and git("status", "--porcelain") == ""
 
 
+def test_upgrade_carries_an_uncommitted_edit_of_the_tracked_config_into_the_local_file(tmp_path, monkeypatch, capsys):
+    """Lessons round 2, fix 4: Burak's uncommitted `[gate] check = "fast"` with its fast_check command was lost in
+    0.7.0's move to colony.local.toml, and a docs-only batch then ran the full suite. The upgrade now moves such an
+    edit into the local file, says so, and goes on with a clean tree; the upgrade's commit never holds it."""
+    root = git_repo(tmp_path / "repo")
+    tracked = root / cli.DIR / cli.CONFIG_NAME
+    tracked.parent.mkdir()
+    tracked.write_text('[project]\nname = "demo"\n\n[gate]\nwalk = true\n')
+    subprocess.run(["git", "add", "-A"], cwd=root, check=True)
+    subprocess.run(["git", "commit", "-qm", "config"], cwd=root, check=True)
+    committed = tracked.read_text()
+    fast = "timeout 600 python3 tools/agent_checks.py all --fast --keep-going --base origin/dev"
+    tracked.write_text(committed.replace('name = "demo"\n', f'name = "demo"\nfast_check = "{fast}"\n')
+                       + 'check = "fast"\n')
+    monkeypatch.chdir(root)
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    script(tmp_path / "cache" / "puffin-colony/v99.0.0/bin/python", "true")
+    assert guards.upgrade({}, argparse.Namespace(refresh=False, to="v99.0.0", dry_run=False)) == 0
+    out = capsys.readouterr().out
+    assert "Kept your uncommitted edit of .colony/colony.toml: moved project.fast_check, gate.check into " \
+        ".colony/colony.local.toml" in out
+    assert tracked.read_text() == committed
+    local = tomllib.loads((root / cli.DIR / "colony.local.toml").read_text())
+    assert local == {"project": {"fast_check": fast}, "gate": {"check": "fast"}}
+    git = lambda *args: subprocess.run(["git", *args], cwd=root, capture_output=True, text=True).stdout.strip()
+    assert "colony.local.toml" not in git("show", "--name-only", "--format=") and git("status", "--porcelain") == ""
+
+
 def test_upgrade_keeps_the_pin_when_it_is_the_newest(tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(git_repo(tmp_path / "repo"))
     assert guards.upgrade({}, argparse.Namespace(refresh=False, to=f"v{cli.__version__}", dry_run=False)) == 0
@@ -2154,6 +2288,42 @@ def test_a_character_that_can_hide_a_separator_refuses_a_plain_line(character, o
         run = push_guard(command, on_feature)
         assert run.returncode == 2 and f"{which}: refused" in run.stderr, (command, run.stderr)
         assert f"with a `{character}`" in run.stderr, (command, run.stderr)
+
+
+# A kill's name only mentioned in a quoted argument's prose, or as part of a file or folder name, is no kill: the plain-
+# line rule refused `colony plan group … --done "… the lead skill …"` three times on 2026-11-28.
+PROSE_MENTIONS = [
+    'colony plan group lessons --folders .colony/ --done "the lead skill names the study step"',
+    "colony post 12 lead 'done: the builder skill and the kill guard, as asked'",
+    'git commit -m "docs: say why pkill is refused"',
+    "cat colony/skills/colony-setup/SKILL.md",
+    "ls docs/skill/ skill.md",
+]
+# Still a kill: the name runs as a command, or a quote may hold code another program runs.
+STILL_KILLS = [
+    "skill -KILL foo",
+    "pkill -f x",
+    "/usr/bin/pkill -f x",
+    "taskkill.exe /IM node.exe",
+    'python3 -c "import os; os.system(\'pkill x\')"',
+    "osascript -e 'do shell script \"killall Finder\"'",
+    'perl -e "system pkill, x"',
+    'echo "the $(pkill x)"',
+    'colony lock db -- sh -c "make test; pkill -f server"',
+    'echo "please sudo pkill x"',
+]
+
+
+@pytest.mark.parametrize("command", PROSE_MENTIONS)
+def test_a_kill_name_only_mentioned_in_prose_or_a_file_name_runs(command):
+    run = guard(json.dumps({"tool_input": {"command": command}}))
+    assert (run.returncode, run.stderr) == (0, ""), (command, run.stderr)
+
+
+@pytest.mark.parametrize("command", STILL_KILLS)
+def test_a_kill_name_that_runs_or_may_run_as_code_is_still_refused(command):
+    run = guard(json.dumps({"tool_input": {"command": command}}))
+    assert run.returncode == 2 and run.stderr.startswith("kill guard: refused, "), (command, run.stderr)
 
 
 def test_a_plain_line_names_exactly_one_push_merge_or_kill_at_its_start(on_feature):

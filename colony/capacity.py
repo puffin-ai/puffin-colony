@@ -27,6 +27,7 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -600,9 +601,9 @@ def open_wave(config: dict, args, count: int, taken: set[str]) -> tuple[int, str
     from colony import presence
 
     try:
-        alive = presence.everyone(config)[0]
+        alive, gone = presence.everyone(config)[:2]
     except (cli.ColonyError, OSError, ValueError, KeyError):
-        alive = []
+        alive, gone = [], []
     here = cli.running_sessions(config)
     counts = busy(config, alive, here)
     room = limits(config, running=len(local_helpers(config, here)))
@@ -625,7 +626,7 @@ def open_wave(config: dict, args, count: int, taken: set[str]) -> tuple[int, str
         if why.startswith(SHARED) and account not in warned:
             warned.add(account)
             print(shared_warning(config, account, kept[account], policy(config)), flush=True)
-        name = cli.free_helper(config, [*alive, *(presence.Status(t, "helper") for t in taken)])
+        name = cli.free_helper(config, [*alive, *(presence.Status(t, "helper") for t in taken)], here, gone)
         taken.add(name)
         counts.setdefault(account, set()).add(name)
         if lead and not args.dry_run:
@@ -670,6 +671,7 @@ def open_helpers(config: dict, args, lead: str) -> int:
         else:
             log = state(config["project"]["name"], "helpers-waves").with_suffix(".log")
             spawn([sys.executable, "-m", cli.NAME, "open-later", str(rest), "--taken", ",".join(sorted(taken)),
+                   "--lead", lead,
                    *(["--person", args.person] if getattr(args, "person", None) else []),
                    *(["--account", args.account] if getattr(args, "account", None) else [])], log)
             print(f"{plan.capitalize()}. The waves log to {log}.")
@@ -687,37 +689,167 @@ def spawn(argv: list[str], log: Path) -> None:
 
 
 def open_later(config: dict, args) -> int:
-    """`colony open-later <n>`, which `colony helpers --open` starts in the background: open the rest of the helpers,
-    one wave every [pool] wave_seconds, each when an account is under its cap and this computer has room. When the
-    helpers left fit on no account before its reset, the next wave starts right after the soonest reset
-    (forecast.next_reset). After WAVE_PATIENCE with no room, counted from that reset when it waits for one, it gives
-    up, and the lead hears how many did not open."""
+    """`colony open-later <n> --lead <lead>`, which `colony helpers --open` starts in the background: open the rest of
+    the lead's helpers, one wave every [pool] wave_seconds, each when an account is under its cap and this computer
+    has room. When the helpers left fit on no account before its reset, the next wave starts right after the soonest
+    reset (forecast.next_reset). After WAVE_PATIENCE with no room, counted from that reset when it waits for one, it
+    gives up, and the lead hears how many did not open. Before each wave it quits, opening nothing, when its lead's
+    waves were cancelled (cancel_waves: the lead was stopped, or its plan group is done) or the lead is gone
+    (wave_ended), so no helper opens for a lead that no longer needs it."""
     from colony import forecast
 
     pool, left = policy(config), args.count
     taken = {name for name in (args.taken or "").split(",") if name}
     args.dry_run, last, pause = False, time.time(), pool.wave_seconds
-    lead = os.environ.get(wait.LEAD_ENV, "").lower() or cli.LEAD
-    while left > 0:
-        SLEEP(pause)
-        pause = pool.wave_seconds
-        opened, why = open_wave(config, args, min(left, pool.wave), taken)
-        left -= opened
-        print(f"{time.strftime('%H:%M:%S')} opened {opened}, {left} left" + (f": {why}" if why and left else ""),
-              flush=True)
-        if opened:
-            last = time.time()
-        elif why.startswith(NO_FIT) and (resets := forecast.next_reset(config, cli.person_of(config, args))):
-            pause = max(pool.wave_seconds, resets + LIMIT_GRACE - time.time())  # start them right after the reset
-            last = max(last, resets + LIMIT_GRACE)
-            print(f"{time.strftime('%H:%M:%S')} the next wave waits for the reset at {forecast.clock(resets)}",
+    lead = (getattr(args, "lead", None) or os.environ.get(wait.LEAD_ENV, "") or cli.LEAD).lower()
+    args.lead_name = lead  # each helper it opens belongs to this lead
+    note_wave(config, lead, left)
+    try:
+        while left > 0:
+            SLEEP(pause)
+            if ended := wave_ended(config, lead):
+                print(f"{time.strftime('%H:%M:%S')} {left} queued helper{'s' if left != 1 else ''} cancelled: "
+                      f"{ended}", flush=True)
+                return 0
+            pause = pool.wave_seconds
+            opened, why = open_wave(config, args, min(left, pool.wave), taken)
+            left -= opened
+            note_wave(config, lead, left)
+            print(f"{time.strftime('%H:%M:%S')} opened {opened}, {left} left" + (f": {why}" if why and left else ""),
                   flush=True)
-        elif time.time() - last > WAVE_PATIENCE:
-            from colony import guards
+            if opened:
+                last = time.time()
+            elif why.startswith(NO_FIT) and (resets := forecast.next_reset(config, cli.person_of(config, args))):
+                pause = max(pool.wave_seconds, resets + LIMIT_GRACE - time.time())  # start them right after the reset
+                last = max(last, resets + LIMIT_GRACE)
+                print(f"{time.strftime('%H:%M:%S')} the next wave waits for the reset at {forecast.clock(resets)}",
+                      flush=True)
+            elif time.time() - last > WAVE_PATIENCE:
+                from colony import guards
 
-            guards.post(config, lead, f"urgent: {left} helper{'s' if left != 1 else ''} did not open in "
-                                      f"{WAVE_PATIENCE // 60} minutes: {why}", "open-later")  # a lead skips its own
-            return 1
+                guards.post(config, lead, f"urgent: {left} helper{'s' if left != 1 else ''} did not open in "
+                                          f"{WAVE_PATIENCE // 60} minutes: {why}", "open-later")  # a lead skips its own
+                return 1
+    finally:
+        drop_wave(config)
+    return 0
+
+
+# The queued waves, by the lead each serves, so a stopped lead or a finished group cancels its own
+
+
+def waves(config: dict) -> dict[str, dict]:
+    """The `colony open-later` runs on this computer, by process id: each as {lead, left, at, cancelled}."""
+    held = read(config["project"]["name"], "waves")
+    return {pid: entry for pid, entry in held.items() if isinstance(entry, dict)}
+
+
+def note_wave(config: dict, lead: str, left: int, pid: int | None = None) -> None:
+    """Note this open-later run: the lead it serves and the helpers it has left to open, keeping a cancel already
+    noted."""
+    held, key = waves(config), str(os.getpid() if pid is None else pid)
+    held[key] = {**held.get(key, {}), "lead": lead, "left": left, "at": time.time()}
+    wait.write_json(state(config["project"]["name"], "waves"), held)
+
+
+def drop_wave(config: dict, pid: int | None = None) -> None:
+    """Forget this open-later run once it ends."""
+    held = waves(config)
+    if held.pop(str(os.getpid() if pid is None else pid), None) is not None:
+        wait.write_json(state(config["project"]["name"], "waves"), held)
+
+
+def cancel_waves(config: dict, lead: str) -> int:
+    """Cancel every queued wave this computer runs for `lead`: each open-later run quits before its next wave,
+    opening nothing more. Returns how many queued helpers that cancels."""
+    held, lead, count = waves(config), lead.lower(), 0
+    for entry in held.values():
+        if str(entry.get("lead", "")).lower() == lead and not entry.get("cancelled"):
+            entry["cancelled"] = time.time()
+            count += int(entry.get("left") or 0)
+    if count:
+        wait.write_json(state(config["project"]["name"], "waves"), held)
+    return count
+
+
+def wave_ended(config: dict, lead: str, pid: int | None = None, now: float | None = None) -> str:
+    """Why an open-later run for `lead` quits before its next wave, or "" to go on: its waves were cancelled
+    (cancel_waves), or the lead's wait last polled longer ago than a status counts as alive (presence.STATUS_STALE).
+    A lead whose wait never polled on this computer is not judged gone, since it may run elsewhere."""
+    from colony import presence
+
+    now = time.time() if now is None else now
+    entry = waves(config).get(str(os.getpid() if pid is None else pid), {})
+    if entry.get("cancelled"):
+        return f"{lead}'s waves were cancelled: it was stopped, or its task group is done"
+    held = wait.read_json(wait.state_path(config["project"]["name"], lead), {})
+    polled = held.get("polled_at") if isinstance(held, dict) else None
+    if isinstance(polled, (int, float)) and now - polled >= presence.STATUS_STALE:
+        return f"{lead} is gone: its wait last polled {int((now - polled) // 60)} minutes ago"
+    return ""
+
+
+def open_later_processes() -> dict[int, str]:
+    """The `colony open-later` processes running on this computer, by process id, each with its command line."""
+    try:
+        out = subprocess.run(["ps", "-axo", "pid=,command="], capture_output=True, text=True, timeout=10).stdout
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    found = {}
+    for line in out.splitlines():
+        pid, _, command = line.strip().partition(" ")
+        if pid.isdigit() and f"-m {cli.NAME} open-later" in command:
+            found[int(pid)] = command.strip()
+    return found
+
+
+def queued_waves(config: dict) -> list[dict]:
+    """Every queued wave on this computer, as {pid, lead, left, cancelled, noted}. A noted one comes from the waves
+    file, which a run that ended without a word leaves behind, so only a running process counts. An unnoted one is an
+    open-later run from an older Colony, which never noted itself: its lead comes from its environment, and only
+    ending its process cancels it."""
+    running, held, rows = open_later_processes(), waves(config), []
+    for pid, entry in held.items():
+        if pid.isdigit() and int(pid) in running:
+            rows.append({"pid": int(pid), "lead": str(entry.get("lead", "")), "left": int(entry.get("left") or 0),
+                         "cancelled": bool(entry.get("cancelled")), "noted": True})
+    if len(rows) != len(held):  # forget the runs that ended without dropping themselves
+        wait.write_json(state(config["project"]["name"], "waves"),
+                        {str(row["pid"]): held[str(row["pid"])] for row in rows})
+    for pid, command in running.items():
+        if str(pid) not in held:
+            words = command.split()
+            left = words[words.index("open-later") + 1] if "open-later" in words[:-1] else ""
+            rows.append({"pid": pid, "lead": cli.process_env(pid).get(wait.LEAD_ENV, ""),
+                         "left": int(left) if left.isdigit() else 0, "cancelled": False, "noted": False})
+    return sorted(rows, key=lambda row: row["pid"])
+
+
+def waves_command(config: dict, args) -> int:
+    """`colony waves [--cancel] [--all]`: list this lead's queued open-later waves, or every lead's, and with --cancel
+    cancel them. A noted wave quits before its next wave, opening nothing more; an older one that never noted itself
+    ends at once, by its one process id, so no stale wave needs a kill by hand."""
+    lead = (os.environ.get(wait.LEAD_ENV, "") or cli.LEAD).lower()
+    rows = [row for row in queued_waves(config) if args.all or row["lead"].lower() == lead]
+    if not rows:
+        print(f"No queued waves {'on this computer' if args.all else f'for {lead} on this computer'}.")
+        return 0
+    for row in rows:
+        state_word = "cancelled, quits before its next wave" if row["cancelled"] else (
+            "queued" if row["noted"] else "queued by an older Colony: --cancel ends its process")
+        print(f"pid {row['pid']} for {row['lead'] or 'an unknown lead'}: {row['left']} "
+              f"helper{'s' if row['left'] != 1 else ''} left, {state_word}")
+    if not args.cancel:
+        return 0
+    for name in sorted({row["lead"] for row in rows if row["noted"] and not row["cancelled"]}):
+        print(f"Cancelled {cancel_waves(config, name)} helpers still queued for {name}.")
+    for row in rows:
+        if not row["noted"] and open_later_processes().get(row["pid"]):  # still that same open-later run
+            try:
+                os.kill(row["pid"], signal.SIGTERM)
+                print(f"Ended the older open-later run, pid {row['pid']}, with {row['left']} helpers left.")
+            except OSError as error:
+                print(f"Could not end pid {row['pid']}: {error}", file=sys.stderr)
     return 0
 
 
@@ -1797,6 +1929,13 @@ def register(sub) -> None:
                                           "background")
     p.add_argument("count", type=int)
     p.add_argument("--taken", default="")
+    p.add_argument("--lead", help="the lead these helpers belong to, whose stop or finished group cancels the waves")
     p.add_argument("--person")
     p.add_argument("--account")
     p.set_defaults(run=open_later, dry_run=False, here=False)
+    p = sub.add_parser("waves", help="list this lead's queued `colony helpers --open` waves on this computer, and "
+                                     "cancel them with --cancel")
+    p.add_argument("--cancel", action="store_true", help="cancel them: each quits before its next wave, and one an "
+                                                         "older Colony started ends at once")
+    p.add_argument("--all", action="store_true", help="every lead's waves, not only this lead's")
+    p.set_defaults(run=waves_command)

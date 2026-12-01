@@ -91,9 +91,9 @@ After setup, `colony` opens your lead.
      --permission-mode auto "Read .colony/playbook.md, Lead section, and start."
    ```
    Remote Control lets you follow the session from the Claude apps under that title.
-5. **It opens where it can.** It uses a new cmux workspace when cmux takes its commands (inside cmux). It uses this terminal when you run it at one, or when you pass `--here`. Otherwise, as when a lead opens builders from inside its own session, it starts a background Claude session under Remote Control. You follow that session in the Claude app, or with `claude attach <id>`.
+5. **It opens where it can.** It uses a new cmux workspace when cmux takes its commands (inside cmux). There, the workspace runs the session's launch command from a file, `~/.colony/<project>/launch/<session>.sh`, because a typed line stops at 1,024 bytes on macOS and a lead's prompt runs longer. It uses this terminal when you run it at one, or when you pass `--here`. Otherwise, as when a lead opens builders from inside its own session, it starts a background Claude session under Remote Control. You follow that session in the Claude app, or with `claude attach <id>`.
 
-The lead starts with the startup routine's briefing, which comes by itself: its orders and mode, the last handover, the project summary, the live leads, the open pull requests and cards, the decisions that wait on you, and the room for helpers. It resumes the plan or the handover without asking, or asks you one question. See [boot.md](boot.md).
+The lead starts with the startup routine's briefing, which comes by itself: its orders and mode, the last handover, the project summary, the live leads, the open pull requests and cards, the decisions that wait on you, and the room for helpers. It resumes the plan or the handover without asking, or asks you one question. Before each plan it studies the project's own source of truth for what the product is, such as the knowledge vault, and checks every product claim in a lead's brief against it. See [boot.md](boot.md).
 
 `colony --dry-run` prints the command line and the env names, never their values, and runs nothing.
 
@@ -129,7 +129,7 @@ colony open builder-2
 A builder's name is lowercase letters, digits, dots and dashes, such as `builder-2`, and it can't be `lead`. Each builder starts with:
 
 ```text
-Read .colony/playbook.md, Builder section. You are builder-2. Start the wait.
+Read .colony/playbook.md, Builder section. You are builder-2. Start the wait. Before you change anything on a card, study its files and the pages that decide them.
 ```
 
 **The lead hands out a card** with `colony post 41 builder-2 "start: this card"`, and sets the card's Status and Helper on the board.
@@ -280,6 +280,7 @@ Solo is one lead with cards and builders, as above, and a gate of the checks and
 | `~/.colony/<project>/names.json` | The session names the waits learned from GitHub, which `colony post` and `colony say` check a recipient against |
 | `~/.colony/<project>/<session>-delivered.json`, `<session>-acked.json` | The lines shown to a session, and its last `colony ack`, for redelivery after a compaction or restart |
 | `~/.colony/<project>/<lead>-starts.json` | The lead's start lines that wait for an acknowledgement |
+| `~/.colony/<project>/<session>-shown.json` | A helper's start lines shown to its session and not yet acted on |
 | `~/.colony/<project>/sessions/<name>.json` | The session ledger: each session's Claude Code id, start folder, account and last sign of life, which `colony crash-report` and `colony resume` read |
 | `~/.colony/<project>/tasks/<pid>.json` | A long background command while it runs, such as `colony wait`; one left behind stopped from outside |
 | `~/.colony/<project>/summary.json`, `<session>-seen.json` | The project summary, and the commit each session last started on. See [boot.md](boot.md) |

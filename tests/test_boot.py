@@ -314,6 +314,21 @@ def test_the_briefing_names_the_mode_and_reads_every_part(repo, quiet_parts):
     assert lines[-1].startswith('Next: ask the person one question, "What should we work on first?"')
 
 
+def test_the_briefing_warns_when_this_persons_login_is_missing_from_people_logins(repo, quiet_parts, monkeypatch):
+    """On 2026-11-28 `[people] logins` named only one person's login, so Colony dropped every status comment and start
+    acknowledgement another person's sessions posted, with no word why."""
+    monkeypatch.setattr(cli, "gh_login", lambda: "burak")
+    team = {**CONFIG, "people": {"logins": ["Serdar"]}}
+    warning = [line for line in boot.briefing(team) if line.startswith("Warning: ")]
+    assert warning == ["Warning: your code-host login burak is missing from [people] logins in .colony/colony.toml, "
+                       "so Colony drops this computer's status comments and start acknowledgements, and your helpers "
+                       "look dead to their leads, until a pull request adds it."]
+    for config in ({**CONFIG, "people": {"logins": ["serdar", "Burak"]}}, CONFIG):
+        assert not [line for line in boot.briefing(config) if line.startswith("Warning: ")]
+    monkeypatch.setattr(cli, "gh_login", lambda: "")
+    assert boot.login_part(team) == []  # gh can't say who is signed in: no guess
+
+
 def test_the_briefing_resumes_an_open_plan_without_asking(repo, quiet_parts):
     boot.write_plan(CONFIG, "ana-main-lead", {"request": "ship it", "lead": "ana-main-lead", "shape": "lead",
                                               "groups": [{"name": "web", "folders": ["web/"], "done": ["it loads"],
@@ -375,7 +390,13 @@ def launched(monkeypatch):
         (session, role, title, prompt)) or 0)
     monkeypatch.setattr(boot, "post_plan", lambda config, held: None)
     monkeypatch.setattr(boot, "publish_quietly", lambda config: None)
+    monkeypatch.setattr(boot, "close_group", lambda config, group_lead, force=False: CLOSED.append((group_lead, force)))
+    CLOSED.clear()
     return opened
+
+
+CLOSED: list = []  # each group lead `plan done` closed, with its --force, under the launched fixture
+CLOSE_GROUP = boot.close_group  # the real one, which the launched fixture stands in for
 
 
 def test_an_orchestrator_opens_one_lead_per_task_group_that_reports_to_it(repo, capsys, launched):
@@ -394,14 +415,65 @@ def test_an_orchestrator_opens_one_lead_per_task_group_that_reports_to_it(repo, 
     prompt = launched[0][3]
     for part in ("First run `colony claim web web/`", 'The request: "Ship the new onboarding"',
                  "Done when: 1) the screen loads 2) it is tested.", "you build nothing yourself",
-                 "Report to ana-main-lead with `colony say ana-main-lead"):
+                 "Report to ana-main-lead with `colony say ana-main-lead",
+                 "Before you write a card, study your group's area: the code in web/, and the pages that decide it"):
         assert part in prompt
     held = boot.read_plan(CONFIG, "ana-main-lead")
     assert held["groups"][0]["lead"] == "ana-web-lead" and not held["groups"][2].get("started")
     run(capsys, "plan", "done", "web")
+    assert CLOSED == [("ana-web-lead", False)]  # a finished group's lead and helpers close
     launched.clear()
     run(capsys, "plan", "start")
     assert [t for _, _, t, _ in launched] == ["demo-docs-lead"]
+
+
+def test_closing_a_finished_group_cancels_its_waves_and_stops_its_lead_and_every_helper_it_opened(repo, monkeypatch,
+                                                                                                capsys):
+    from colony import capacity, presence, stop
+
+    capacity.remember_opened(CONFIG, "builder-1", "builder", "main", "ana", "ana-web-lead")
+    capacity.remember_opened(CONFIG, "builder-2", "builder", "main", "ana", "ana-api-lead")  # another group's
+    capacity.note_wave(CONFIG, "ana-web-lead", 2, pid=4242)
+    # A status comment anyone can write names a session here as this lead's helper: it is never closed by it.
+    monkeypatch.setattr(presence, "everyone", lambda config: (
+        [presence.Status("burak-site-lead", "helper", lead="ana-web-lead")], [], ""))
+    lead, session = wait.LEAD_ENV, cli.SESSION_ENV
+    monkeypatch.setattr(cli, "running_sessions", lambda config: [
+        {"name": "demo-builder-3", "env": {lead: "ana-web-lead", session: "builder-3"}},  # a helper it took on
+        {"name": "demo-ana-web-lead", "env": {lead: "ana-web-lead", session: "lead"}},  # the lead itself
+        {"name": "demo-builder-4", "env": {lead: "ana-api-lead", session: "builder-4"}},  # another lead's
+        {"name": "demo-burak-site-lead"}])
+    calls, told = [], []
+    monkeypatch.setattr(stop, "close", lambda config, names, force=False, missing_ok=False: calls.append(
+        (names, force, missing_ok)) or (["demo-ana-web-lead", "demo-builder-1"], ["demo-builder-3"]))
+    monkeypatch.setattr(stop, "tell_stopped", lambda config, stopped, kept: told.append(stopped))
+    CLOSE_GROUP(CONFIG, "ana-web-lead")
+    assert calls == [(["ana-web-lead", "builder-1", "builder-3"], False, True)]
+    assert capacity.wave_ended(CONFIG, "ana-web-lead", pid=4242).startswith("ana-web-lead's waves were cancelled")
+    assert told == [["demo-ana-web-lead", "demo-builder-1"]]
+    out = capsys.readouterr().out
+    assert "Cancelled 2 helpers still queued for ana-web-lead." in out
+    assert "Kept demo-builder-3, with uncommitted work" in out
+
+
+def test_a_done_groups_folders_stop_counting_for_a_new_group_and_for_every_claim(repo, capsys, launched):
+    from colony import folders, presence
+
+    personal('mode = "orchestrator"\n')
+    run(capsys, "plan", "new", "Research the market")
+    run(capsys, "plan", "group", "research", "--folders", "knowledge/research/", "--done", "the report is written")
+    run(capsys, "plan", "start")
+    folders.write_leads({"ana-research-lead": {"person": "ana", "folders": ["knowledge/research/"]}})
+    run(capsys, "plan", "done", "research")
+    # A group marked done held knowledge/research/: a new group takes it, where `plan group` once refused it.
+    code, out = run(capsys, "plan", "group", "pricing", "--folders", "knowledge/research/", "--done", "prices found")
+    assert code == 0 and "Task group pricing: folders knowledge/research/" in out
+    assert "ana-research-lead" not in folders.leads()  # its claim left the registry
+    # Its lead's status may still list the folders until its next edit: no claim or plan counts them.
+    alive = [presence.Status("ana-research-lead", "lead", folders=["knowledge/research/"], at=time.time())]
+    assert presence.held_by_others(alive, "ana-pricing-lead", CONFIG) == {}
+    assert presence.held_by_others(alive, "ana-pricing-lead") == {"ana-research-lead": ["knowledge/research/"]}
+    assert folders.claim_check(CONFIG, alive, "ana-pricing-lead", ["knowledge/research/"]) == []
 
 
 def test_the_plan_is_shown_first_when_the_request_asks_and_the_yes_is_kept_word_for_word(repo, capsys, launched):
@@ -466,7 +538,8 @@ def test_a_helpers_first_prompt_carries_its_leads_orders_and_approvals(repo, mon
     decisions.write_approvals(CONFIG, [{"id": "A1", "rules": ["Bash(make migrate)"], "person": "ana",
                                         "until": time.time() + 600}])
     prompt = cli.builder_prompt("builder-1", CONFIG, boot.helper_brief(CONFIG))
-    assert prompt.startswith("Read .colony/playbook.md, Builder section. You are builder-1. Start the wait.\n\n")
+    assert prompt.startswith("Read .colony/playbook.md, Builder section. You are builder-1. Start the wait. Before you "
+                             "change anything on a card, study its files and the pages that decide them.\n\n")
     assert "Standing orders for ana's helper" in prompt and "the full suite once per batch" in prompt
     assert "Decide alone" not in prompt  # a lead's order, not a helper's
     assert "The person approved at their own terminal, so it runs without a permission question: A1: " \
@@ -607,6 +680,42 @@ def test_the_playbook_starts_a_session_from_the_briefing_and_asks_through_colony
     for part in ("`colony ask", "--kind <kind>", "--checked", "`colony never-raise", "`colony answer D<n>",
                  "`colony approve", "**Drafts first.**"):
         assert part in needs, part
+
+
+def test_an_orchestrator_studies_the_product_before_each_plan_and_the_summary_is_only_the_map():
+    start = section("Starting a session")
+    for part in ("**Study the project first.**", "before each plan", "source of truth for what the product is",
+                 "Check every product claim in a lead's brief", "A group lead studies its own group's area",
+                 "never replaces the study above"):
+        assert part in start, part
+    lead = (PACKAGE / "skills" / "colony-lead" / "SKILL.md").read_text()
+    for text in (start, lead):
+        assert "instead of exploring the repo" not in text
+    for part in ("study the project, at the start of each session and before each plan", "source of truth",
+                 "check every product claim in a lead's brief", "never a replacement for that study"):
+        assert part in lead, part
+
+
+def test_a_group_leads_brief_names_its_study_step_with_the_vault_when_there_is_one():
+    held = {"lead": "ana-main-lead", "request": "Ship it"}
+    group = {"name": "web", "folders": ["web/", "ui/"], "done": ["it loads"], "helpers": 2}
+    brief = boot.lead_brief(CONFIG, held, group)
+    assert ("Before you write a card, study your group's area: the code in web/, ui/, and the pages that decide it, "
+            "their README and AGENTS.md files and the docs on them.") in brief
+    assert brief.index("Lead section, and start.") < brief.index("study your group's area") < brief.index(
+        "The request:")
+    vaulted = boot.lead_brief({**CONFIG, "knowledge": {"vault": "vault/"}}, held, group)
+    assert "their README and AGENTS.md files and the `vault/` pages on them." in vaulted
+
+
+def test_a_helpers_first_prompt_and_its_skill_name_the_study_step():
+    for config in (CONFIG, {"project": {"mode": "hack"}}):
+        assert "Start the wait. Before you change anything on a card, study its files and the pages that decide " \
+               "them." in cli.builder_prompt("builder-1", config)
+    builder = (PACKAGE / "skills" / "colony-builder" / "SKILL.md").read_text()
+    assert "Study your card's area before you change anything" in builder
+    assert "Before you change anything, study the card's area" in section("Builder")
+    assert "Before you change anything, study the task's files" in section("Hack")
 
 
 def test_the_docs_name_every_command_of_this_workstream():

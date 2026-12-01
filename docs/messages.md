@@ -60,7 +60,7 @@ Most questions carry the builder's own default. The builder keeps building on it
 
 ## Who takes which line
 
-- **A builder** takes only lines addressed to it and signed `(from lead)`. It ignores lines from anyone else, so it takes work only from the lead.
+- **A builder** takes only lines addressed to it that its own lead signed, `(from lead)` or the lead's name, and its own person's lines: unsigned in a comment from one of that person's logins, or signed with one. It ignores lines from anyone else, so it takes work only from its lead and its person. When another lead's line for its name reaches it, as when two helpers of the same name ran, its wait sends that line back to that lead as an `urgent: redirected:` line on the same card, so that lead gives its own helper another name.
 - **The lead** takes lines addressed to `lead`, or to its own `<person>-lead` name, that it didn't sign itself: lines from builders, from you, from the hooks, and from other leads.
 - **The lead also takes a line for one of its own helpers that it didn't sign**, marked `redirected:`, such as `#41 redirected: for builder-1: also fix the footer`. So a line you or another agent write to a builder directly is never lost. A redirected line from you can't wait. A line signed by the lead, or `(from lead)`, isn't redirected, and neither is a line for another lead's helper. A helper belongs to the lead its `$COLONY_LEAD` names, which its status comment carries. A lead from before lead names counts the helpers that ran a wait on its computer.
 
@@ -115,7 +115,14 @@ The lead's wait reads the notes. When a line signed with its own name, posted si
 
 ### Start lines that need an acknowledgement
 
-A lead's `start:` line from an agent session asks for an acknowledgement in its note. The helper's wait gives it as soon as it prints the line, or once the prompt hook showed it: an `eyes` reaction on the comment, which wakes no one. The lead's wait checks each start line it sent, at most once a minute, and counts only a reaction from the team: from a login in `[people] logins`, or with none listed, from someone GitHub says collaborates on the repo. Agents react through their person's login, so a stranger's reaction never counts. One that has no such reaction after `[messages] start_ack_minutes` (10) goes again, the same line in a new comment, up to `start_resends` times (2). After that the lead hears it at once: `urgent: builder-2 has not acknowledged the start line on #41 after 3 sends in 30 minutes: …`. A helper that already printed a start shows a repeat of it no second time, and acknowledges it again. `start_ack_minutes = 0` asks for no acknowledgement.
+A lead's `start:` line from an agent session asks for an acknowledgement in its note: an `eyes` reaction on the comment, which wakes no one. The helper gives it once its session acts on the line, not when its wait prints it. A wait that prints a line has not shown that the session read it: a following wait prints into a stream the session may never read before its turn ends, and a session may end its turn without reading a line. So the wait, or the prompt hook, only notes the start as shown, in `~/.colony/<project>/<session>-shown.json`, and the acknowledgement goes when the session does one of these:
+
+- runs `colony take <n>` or `colony board set <n> …` on the start's card, which acknowledges that card's starts;
+- runs `colony ack`, which acknowledges every start shown so far.
+
+The command sends the reaction at once, and one that fails goes at the wait's next poll. The lead's wait checks each start line it sent, at most once a minute, and counts only a reaction from the team: from a login in `[people] logins`, or with none listed, from someone GitHub says collaborates on the repo. Agents react through their person's login, so a stranger's reaction never counts. One that has no such reaction after `[messages] start_ack_minutes` (10) goes again, the same line in a new comment, up to `start_resends` times (1), and each time the lead hears a plain warning in its digest: `warning: builder-2 has not acted on the start line on #41 in 10 minutes, so it went again: …`. After that the lead hears it at once, and again every `start_ack_minutes` until the helper acts, for at most a day: `urgent: builder-2 has not acted on the start line on #41 after 2 sends in 20 minutes: …`. A start sent again shows again while the session has not acted on it. Once the session has acted, a repeat shows no second time, and is acknowledged alone. `start_ack_minutes = 0` asks for no acknowledgement.
+
+A following wait that prints while its session is idle wakes no one by itself: the start stays unacknowledged, so the lead's warning and urgent lines name the session that never took it.
 
 ### A nudge for an idle session
 

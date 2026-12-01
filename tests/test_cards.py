@@ -213,6 +213,28 @@ def test_no_queued_line_while_the_lead_has_work_running_and_no_helper_is_free(le
         "is ready while none of your cards is in progress: hand it out now with `colony card next --start`")
 
 
+def test_the_leads_wait_names_a_live_helper_whose_card_is_done_with_no_next_card_once(lead_env):
+    # builder-2's #12 landed and #14 waits for it in To do, so it has a next card; builder-3's #20 is done and it
+    # has nothing open; builder-4 is still on #16.
+    found = queue_items({12: item(12, "Done", "builder-2: the schema", state="CLOSED", reason="COMPLETED"),
+                         20: item(20, "Done", "builder-3: the export", state="CLOSED", reason="COMPLETED")})
+    found = [entry for entry in found if entry["number"] != 15]
+    assert cards.done_lines(CONFIG, found, NOW) == [
+        "#20 done: builder-3 finished it and has no next card: hand it one, or close it with `colony stop builder-3`"]
+    assert cards.done_lines(CONFIG, found, NOW + timedelta(minutes=10)) == []
+    # Another lead's done card never counts as this lead's.
+    other = [item(30, "Done", "builder-2: theirs", lead="ben-lead", state="CLOSED")]
+    assert cards.done_lines(CONFIG, other, NOW) == []
+
+
+def test_the_stale_check_carries_the_done_helper_reminder(monkeypatch):
+    monkeypatch.setattr(board, "find_board", lambda config: {"id": "B"})
+    monkeypatch.setattr(board, "items", lambda found: [])
+    monkeypatch.setattr(cards, "lead_lines", lambda config, items, now: [])
+    monkeypatch.setattr(cards, "done_lines", lambda config, items, now: ["#20 done: builder-3 …"])
+    assert cycle.stale_lines(CONFIG, NOW) == ["#20 done: builder-3 …"]
+
+
 def test_a_card_whose_wait_closed_without_landing_is_named_once(lead_env):
     found = queue_items({18: item(18, "To do", state="CLOSED", reason="NOT_PLANNED"),
                            19: item(19, "To do", "builder-3: the import", body="Waits for: #18, #12")})

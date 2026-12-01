@@ -694,6 +694,20 @@ ASKS_FOR_PLAN = re.compile(r"\b(plan first|show (me )?(the |your )?plan|before y
                            r"run it by me|check with me first)\b", re.I)
 
 
+def done_leads(config: dict) -> frozenset[str]:
+    """The leads of the task groups marked done in every plan on this computer: their folders count no more, though
+    a status comment of theirs may still name them until it is next edited or goes stale."""
+    folder = wait.state_path(config["project"]["name"], "plan-x").parent
+    found = set()
+    for path in sorted(folder.glob("plan-*.json")) if folder.is_dir() else []:
+        held = wait.read_json(path, None)
+        groups = held.get("groups") if isinstance(held, dict) else None
+        for group in groups if isinstance(groups, list) else []:
+            if isinstance(group, dict) and group.get("done_at") and group.get("lead"):
+                found.add(str(group["lead"]).lower())
+    return frozenset(found)
+
+
 def plan_path(config: dict, lead: str) -> Path:
     return state(config, f"plan-{lead}")
 
@@ -803,7 +817,7 @@ def plan_group(config: dict, args, lead: str) -> int:
     helpers = args.helpers if args.helpers is not None else min(2, most)
     if not 1 <= helpers <= most:
         raise cli.ColonyError(f"a group runs 1 to {most} helpers (team.helpers_per_lead)")
-    others = [g for g in held["groups"] if g["name"] != name]
+    others = [g for g in held["groups"] if g["name"] != name and not g.get("done_at")]  # a done group holds nothing
     clash = [f"{mine} overlaps {theirs} of {g['name']}" for g in others for mine in folders for theirs in g["folders"]
              if presence.overlaps(mine, theirs)]
     if clash:
@@ -845,9 +859,19 @@ def plan_show(config: dict, args, lead: str) -> int:
     return 0
 
 
+def study_step(config: dict, folders: list[str]) -> str:
+    """The sentence that tells a group lead to study its area before it writes a card: the folders it owns, and the
+    pages that decide them, the knowledge vault's among them when `[knowledge] vault` names one."""
+    vault = str(config.get("knowledge", {}).get("vault") or "").strip().rstrip("/")
+    pages = (f"their README and AGENTS.md files and the `{vault}/` pages on them" if vault
+             else "their README and AGENTS.md files and the docs on them")
+    return (f"Before you write a card, study your group's area: the code in {', '.join(folders)}, and the pages that "
+            f"decide it, {pages}.")
+
+
 def lead_brief(config: dict, held: dict, group: dict) -> str:
-    """The first prompt of a task group's lead: claim its folders, its group and done-when results, and report to the
-    orchestrator."""
+    """The first prompt of a task group's lead: claim its folders, study its area, its group and done-when results,
+    and report to the orchestrator."""
     orchestrator = held["lead"]
     done = " ".join(f"{i}) {text}" for i, text in enumerate(group["done"], 1))
     draft = (" This group is drafted first: write the draft only, send it to the orchestrator, and build nothing until "
@@ -855,8 +879,8 @@ def lead_brief(config: dict, held: dict, group: dict) -> str:
              else "")
     return (f"You lead one task group of {orchestrator}'s plan. First run `{cli.NAME} claim {group['name']} "
             f"{' '.join(group['folders'])}` inside this session, then read {cli.DIR}/playbook.md, Lead section, and "
-            f"start. The request: \"{held['request']}\". Your group: {group['name']}, in "
-            f"{', '.join(group['folders'])}. "
+            f"start. {study_step(config, group['folders'])} The request: \"{held['request']}\". Your group: "
+            f"{group['name']}, in {', '.join(group['folders'])}. "
             f"Done when: {done}.{draft} Run at most {group['helpers']} helpers, and hand every hands-on task to them: "
             f"you build nothing yourself. Report to {orchestrator} with `{cli.NAME} say {orchestrator} "
             f"\"{group['name']}: <what>\"` when a done-when result is met, when you are blocked, and when the group is "
@@ -940,6 +964,11 @@ def plan_done(config: dict, args, lead: str) -> int:
         raise cli.ColonyError(f"the plan has no task group {args.name!r}: `{cli.NAME} plan` shows them")
     group["done_at"] = time.time()
     write_plan(config, lead, held)
+    if group.get("lead"):
+        from colony import folders
+
+        folders.release(group["lead"])  # a done group's folders stop counting, even while its lead is kept open
+        close_group(config, group["lead"], getattr(args, "force", False))
     left = [g["name"] for g in held["groups"] if not g.get("done_at")]
     waiting = [g["name"] for g in held["groups"] if not g.get("started")]
     print(f"Task group {group['name']} is done." + (f" Still going: {', '.join(left)}." if left else
@@ -947,6 +976,47 @@ def plan_done(config: dict, args, lead: str) -> int:
     if waiting:
         print(f"Start the next with `{cli.NAME} plan start`: {', '.join(waiting)} wait.")
     return 0
+
+
+def group_helpers(config: dict, group_lead: str) -> list[str]:
+    """The helpers a group's lead opened or took on, from what this computer itself knows: the ones Colony noted
+    opening for it here (capacity.remember_opened), and the local sessions whose own process environment names it
+    as their lead. Never from status comments, which anyone who can comment on the repo can write, so a forged one
+    can't make `plan done` stop a session here."""
+    from colony import capacity
+
+    opened = capacity.read(config["project"]["name"], "opened")
+    names = {name for name, entry in opened.items() if isinstance(entry, dict)
+             and str(entry.get("lead", "")).lower() == group_lead}
+    lead_env, session_env, prefix = wait.LEAD_ENV, cli.SESSION_ENV, f"{config['project']['name']}-"
+    for agent in cli.running_sessions(config):
+        env = agent.get("env") or {}
+        if env.get(lead_env, "").lower() == group_lead and env.get(session_env, "").lower() not in ("", cli.LEAD):
+            names.add(str(agent["name"]).removeprefix(prefix).lower())
+    names.discard(group_lead)
+    return sorted(names)
+
+
+def close_group(config: dict, group_lead: str, force: bool = False) -> None:
+    """Close a finished group's sessions: cancel the helpers still queued for its lead, then stop its lead and every
+    helper it opened, on any account and in any terminal (stop.close), keeping one with uncommitted work unless
+    `force`. A session that already ended is skipped, and a failure says so without undoing the group's done."""
+    from colony import capacity, stop
+
+    if left := capacity.cancel_waves(config, group_lead):
+        print(f"Cancelled {left} helper{'s' if left != 1 else ''} still queued for {group_lead}.")
+    names = [group_lead, *group_helpers(config, group_lead)]
+    try:
+        stopped, kept = stop.close(config, names, force=force, missing_ok=True)
+    except (cli.ColonyError, OSError, ValueError) as e:
+        print(f"{cli.NAME} plan done: {group_lead}'s sessions were not closed: {e}. Close them with "
+              f"`{cli.NAME} stop {' '.join(names)}`.", file=sys.stderr)
+        return
+    if stopped:
+        stop.tell_stopped(config, stopped, kept)
+    if kept:
+        print(f"Kept {', '.join(kept)}, with uncommitted work: commit it, or close {'it' if len(kept) == 1 else 'them'}"
+              f" with `{cli.NAME} stop <name> --force`.")
 
 
 def plan_approve(config: dict, args, lead: str) -> int:
@@ -1226,11 +1296,27 @@ def capacity_part(config: dict, person: str) -> list[str]:
         lines.append("Accounts: " + "; ".join(rooms) + ".")
     from colony import accounts, forecast  # accounts missing, signed out or new, and any that runs out before a reset
 
-    return lines + accounts.briefing_lines(config, names) + forecast.risk_lines(config, names)
+    return (lines + accounts.briefing_lines(config, names) + accounts.mapped_lines(config)
+            + accounts.other_person_lines(config, person) + forecast.risk_lines(config, names))
 
 
 def handover_part(config: dict, lead: str) -> str:
     return posted_handover(config, lead)
+
+
+def login_part(config: dict) -> list[str]:
+    """A warning when `[people] logins` names logins but not the one gh is signed in as here: Colony reads a status
+    comment or a start acknowledgement only from a team login (presence.by_team), so this person's would all be dropped
+    and their helpers would look dead. Nothing when the list is empty, since then the repo's own access decides."""
+    logins = frozenset(str(login).lower() for login in config.get("people", {}).get("logins", []))
+    if not logins:
+        return []
+    login = cli.gh_login()
+    if not login or login in logins:
+        return []
+    return [f"Warning: your code-host login {login} is missing from [people] logins in {cli.DIR}/{cli.CONFIG_NAME}, "
+            "so Colony drops this computer's status comments and start acknowledgements, and your helpers look dead "
+            "to their leads, until a pull request adds it."]
 
 
 def briefing(config: dict, args=None, offline: bool = False, deadline: float = DEADLINE) -> list[str]:
@@ -1259,10 +1345,13 @@ def briefing(config: dict, args=None, offline: bool = False, deadline: float = D
     if not offline and config["project"].get("repo"):
         parts = {"leads": lambda: leads_part(config, lead), "prs": lambda: prs_part(config),
                  "cards": lambda: cards_part(config, lead), "posted": lambda: handover_part(config, lead),
-                 "orders": lambda: publish_orders(config, lead) if me() == cli.LEAD and lead else None}
+                 "orders": lambda: publish_orders(config, lead) if me() == cli.LEAD and lead else None,
+                 "login": lambda: login_part(config)}
     parts["capacity"] = lambda: capacity_part(config, person)
     parts["summary"] = lambda: summary(config)
     got = run_parts(parts, deadline)
+    if isinstance(got.get("login"), list):
+        lines += got["login"]
     snap = last_handover(config, name)
     posted = got.get("posted") if isinstance(got.get("posted"), str) else ""
     if snap:
@@ -1450,8 +1539,9 @@ def register(sub) -> None:
     a = actions.add_parser("start", help="start the groups: one lead each for an orchestrator, cards for a lead")
     a.add_argument("--approved", metavar="WORDS", help="the person's yes, word for word, when it is shown first")
     a.add_argument("--dry-run", action="store_true", help="print what it would open, and run nothing")
-    a = actions.add_parser("done", help="mark a task group done")
+    a = actions.add_parser("done", help="mark a task group done, and close its lead and helpers")
     a.add_argument("name", help="the group")
+    a.add_argument("--force", action="store_true", help="close a session of the group with uncommitted work too")
     a = actions.add_parser("approve", help="record the person's yes on a group's draft")
     a.add_argument("name", help="the group")
     a.add_argument("words", help="the person's yes, word for word")

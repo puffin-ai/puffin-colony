@@ -42,7 +42,7 @@ One table per Claude Code settings folder. You need at least one.
 | `auth_command` | no | `"tools/signed-in.sh"` | A command that ends with 0 while the account is signed in. Its service check uses it instead of Claude Code's own sign-in check. |
 | `max_busy` | no | `2` | The most helpers this account runs at once, instead of `[pool] max_busy`. |
 
-A folder's path belongs to one computer. Put this computer's accounts, or this computer's folder for an account the team's file names, in `.colony/colony.local.toml`: `colony accounts add <name> --dir <folder>` writes it there, and `colony accounts scan` finds signed-in folders the pool lacks. See [capacity.md](capacity.md#finding-accounts).
+A folder's path belongs to one computer. Put this computer's accounts, or this computer's folder for an account the team's file names, in `.colony/colony.local.toml`: `colony accounts add <name> --dir <folder>` writes it there, and `colony accounts scan` finds signed-in folders the pool lacks. Every computer has the default folder, `~/.claude`, and it holds the login of whoever uses that computer, so each computer gives it to its own person with no hand edit. When the team's file names that folder for one person's account, such as `[accounts.serdar] config_dir = "~/.claude"`, and the sign-in there shows exactly one other team person, Colony reads the config as that person's on this computer: one word of the login's name or email is the person's name or one of their code-host logins. The other person's account then counts as on another computer, and an account named after this computer's person names the default folder, added to their `[people.<person>] accounts` when that table lists accounts. No file changes, and the briefing notes it. When the sign-in shows no team person, or several, the team's mapping stands, and the briefing warns and names the command that maps this computer's folders instead. See [capacity.md](capacity.md#finding-accounts).
 
 ```toml
 [accounts.ana]
@@ -184,8 +184,8 @@ How lines travel between sessions. See [messages.md](messages.md).
 | `board` | no | `12` | Hack only. The number of the pinned `Board: <project>` issue, which setup opens and pins. Every line goes there instead of to cards. |
 | `lead_digest_minutes` | no | `10` | How long the lead's wait gathers lines before it prints them as a digest. A line that can't wait prints at once: `urgent:`, `blocked:` and `question:` lines, your lines, and `done` for a card the batch waits on. |
 | `max_line` | no | `300` | The most characters a line's sentence holds. A longer note goes as a file, with `--attach`. Default 300. |
-| `start_ack_minutes` | no | `10` | How long a lead's `start:` line waits for the helper's wait to acknowledge it before it goes again. `0` asks for no acknowledgement. Default 10. |
-| `start_resends` | no | `2` | How many times an unacknowledged start line goes again before the lead hears it at once. Default 2. |
+| `start_ack_minutes` | no | `10` | How long a lead's `start:` line waits for the helper to acknowledge it, once its session acts on it, before it goes again. `0` asks for no acknowledgement. Default 10. |
+| `start_resends` | no | `1` | How many times an unacknowledged start line goes again, each with a warning to the lead, before the lead hears it at once, and again until the helper acts. Default 1. |
 | `nudge` | no | `"auto"` | When `colony post` and `colony say` nudge the recipient's cmux workspace on this computer: `"off"`, `"auto"` for a recipient whose wait isn't running here, or `"always"`. `--nudge` nudges once whatever it says. Default `"off"`. |
 | `redeliver_minutes` | no | `60` | After a compaction or a restart, how far back the SessionStart hook shows the lines a session was shown and hasn't acknowledged with `colony ack`. `0` shows none. Default 60. |
 | `check_names` | no | `true` | Refuse a line for a name no learned, live or registered session has. Default true. |
@@ -195,7 +195,7 @@ How lines travel between sessions. See [messages.md](messages.md).
 
 | Key | Required | Example | What it does |
 | --- | --- | --- | --- |
-| `logins` | no | `["ana-gh", "ben-gh"]` | The team's GitHub logins. Agents post through their person's own login, so the lead tells a person's line from an agent's by its signature. A line signed with one of these logins counts as a person's line, and reaches the lead at once. |
+| `logins` | no | `["ana-gh", "ben-gh"]` | The team's GitHub logins. Agents post through their person's own login, so the lead tells a person's line from an agent's by its signature. A line signed with one of these logins counts as a person's line, and reaches the lead at once. When the list is set but lacks this computer's `gh` login, the briefing warns, because Colony then drops this computer's status comments and its helpers look dead to their leads. |
 
 ## `[knowledge]`
 
@@ -392,11 +392,12 @@ slots = 1
 
 ## `[safety]`
 
-What the merge guard lets agents land, and which branches it protects. See [safety.md](safety.md#the-merge-guard). Both keys take branch names and patterns, such as `release/*`. A table with neither key, or no table, is the safe default: agents merge nothing and open pull requests.
+What the merge guard lets agents land, and which branches it protects. See [safety.md](safety.md#the-merge-guard). Both keys take branch names and patterns, such as `release/*`. A table with neither key, or no table, is the safe default: agents merge nothing and open pull requests. While a bundle, the pull request from the integration branch into the release branch, is open, a merge into the integration branch stops once with a warning that names the bundle and its author, and goes through on a second try within 60 minutes, with a comment on the bundle for its author: see [safety.md](safety.md#the-merge-guard).
 
 | Key | Default | What it does |
 | --- | --- | --- |
 | `merge_into` | `[]` | The branches agents may merge pull requests into, such as `["dev"]`. It never allows a push: the push guard refuses every push into a protected branch, named in `merge_into` or not. The guard counts a branch only when both this working copy and the copy on GitHub's default branch name it, read with `gh api`, so it takes effect once you merge it into the default branch. When GitHub can't be read, nothing is allowed. A force push or a deletion of the base stays refused. |
+| `push_from` | `[]` | This computer's sibling repositories a session may push its own branch from, such as `["~/code/puffin-colony"]`, in the one form `git -C <path> push -u origin HEAD:refs/heads/<branch>`. A worktree of a listed repository counts too. The push guard reads it only from `.colony/colony.local.toml`, since a folder belongs to one computer, and never lets such a push reach `dev`, `main` or a branch either repository protects. See [safety.md](safety.md#the-push-guard). |
 | `protect` | `[]` | More branches no agent may push to, such as `["staging", "release/*"]`. The base and the repo's default branch are always protected. `colony safety protect` puts the same branches under a GitHub ruleset. |
 
 ## `[recover]`
@@ -442,7 +443,7 @@ Colony reads three layers, each over the one before, and a table merges key by k
 2. `.colony/colony.toml`, the team's, which git tracks;
 3. `.colony/colony.local.toml`, this computer's own, which git never tracks. The main checkout's counts in every worktree of the clone, and a worktree's own, when it has one, counts over it.
 
-Put a setting only you want here, such as `[checks] caps = { fast = 600 }`, in the local file, so no tracked file changes, and an upgrade or a pull never meets it. `colony config local` makes the file and keeps it out of git; `colony config local --from-edits` moves your uncommitted edits of `.colony/colony.toml` into it. `colony config` shows the layers and every note.
+Put a setting only you want here, such as `[checks] caps = { fast = 600 }`, in the local file, so no tracked file changes, and an upgrade or a pull never meets it. `colony config local` makes the file and keeps it out of git; `colony config local --from-edits` moves your uncommitted edits of `.colony/colony.toml` into it, and `colony upgrade` does the same by itself before it starts, and says which settings it kept. `colony config` shows the layers and every note.
 
 ### Old settings
 

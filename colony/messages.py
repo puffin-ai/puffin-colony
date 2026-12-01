@@ -8,8 +8,9 @@
   hold this session's token ($COLONY_LEAD_TOKEN), so a second session never posts under a lead's name (check_holder).
 - **The sender's note.** A line posted from an agent session carries a hidden note naming the session that sent it:
   a short hash of its session id, its computer, and its lead claim's mark (sender_note). A start line's note also
-  asks for an acknowledgement, which the helper's wait gives as an `eyes` reaction (wait.send_acks). The lead's wait
-  sends an unacknowledged start again, up to [messages] start_resends times, and then raises it (start_check).
+  asks for an acknowledgement, an `eyes` reaction, which the helper gives once its session acts on the line, not when
+  its wait prints it (wait.session_acted). The lead's wait sends an unacknowledged start again, up to [messages]
+  start_resends times, each with a warning, and then raises it until it is acknowledged (start_check).
 - **No local paths.** A line reaches sessions on other computers, so a line that names a path on this computer, such
   as /tmp/notes.md or ~/x, is refused: attach the file with --attach, which puts its text on GitHub (check_paths).
 - **Redelivery.** Each wait records the lines it printed in ~/.colony/<project>/<session>-delivered.json. After a
@@ -34,7 +35,7 @@ from colony import cli, portable
 
 MAX_LINE = 300  # the default for [messages] max_line, wait.MAX_LINE
 START_ACK_MINUTES = 10  # how long a start line waits for its acknowledgement before it goes again
-START_RESENDS = 2  # how many times a start line goes again before the lead hears it was never acknowledged
+START_RESENDS = 1  # how many times a start line goes again before the lead hears it was never acted on
 START_CHECK_EVERY = 60  # the lead's wait checks its unacknowledged starts at most this often
 START_DROP = 24 * 3600  # a start no check could settle in a day is dropped
 REDELIVER_MINUTES = 60
@@ -452,10 +453,12 @@ def acknowledged(repo: str, comment: int, team) -> bool:
 
 
 def start_check(config: dict, project: str, name: str):
-    """The lead's check of its start lines, or None with [messages] start_ack_minutes = 0. Each start line not
-    acknowledged within start_ack_minutes goes again, the same line in a new comment, up to start_resends times;
-    then the check returns an `urgent:` line for the lead and forgets it. It reads GitHub at most once a minute,
-    and a failed read tries again at the next check."""
+    """The lead's check of its start lines, or None with [messages] start_ack_minutes = 0. A helper acknowledges a
+    start once its session acts on it (wait.session_acted). Each start line not acknowledged within start_ack_minutes
+    goes again, the same line in a new comment, up to start_resends times, and each time the check returns a plain
+    warning for the lead's digest. After that it returns an `urgent:` line every start_ack_minutes until the start is
+    acknowledged, or START_DROP after it first went. It reads GitHub at most once a minute, and a failed read tries
+    again at the next check."""
     from colony import transport, wait
 
     minutes = ack_minutes(config)
@@ -483,11 +486,13 @@ def start_check(config: dict, project: str, name: str):
                 if now - float(item.get("first", item.get("at", 0))) < START_DROP:
                     kept.append(item)
                 continue
-            sends = int(item.get("sends", 1))
+            sends, first = int(item.get("sends", 1)), float(item.get("first", now))
             if sends > resends:
-                lines.append(f"urgent: {item['to']} has not acknowledged the start line on #{item['card']} after "
-                             f"{sends} sends in {int((now - float(item.get('first', now))) // 60)} minutes: check its "
-                             f"session with {cli.NAME} who, open it again, or give the card to another helper")
+                lines.append(f"urgent: {item['to']} has not acted on the start line on #{item['card']} after "
+                             f"{sends} sends in {int((now - first) // 60)} minutes: check its session with "
+                             f"{cli.NAME} who, open it again, or give the card to another helper")
+                if now - first < START_DROP:
+                    kept.append({**item, "at": now})  # raised again until it is acknowledged
                 continue
             note = {**(item.get("note") or {}), "resent": sends}
             try:
@@ -500,6 +505,9 @@ def start_check(config: dict, project: str, name: str):
                 continue
             if getattr(sent, "comment", None) is not None:
                 kept.append({**item, "comment": sent.comment, "at": now, "sends": sends + 1})
+            lines.append(f"warning: {item['to']} has not acted on the start line on #{item['card']} in "
+                         f"{int((now - first) // 60)} minutes, so it went again: its wait may have printed it to a "
+                         f"session that never read it")
         try:
             with starts_lock(project, name):
                 fresh = [item for item in read_starts(project, name) if item["comment"] not in settled]
@@ -606,6 +614,7 @@ def ack(config: dict, args) -> int:
     me = session_name()
     count = len(unacknowledged(config, wait.state_name(me)))
     wait.write_json(acked_path(config["project"]["name"], wait.state_name(me)), time.time())
+    wait.session_acted(config)  # a helper's start lines shown so far count as taken
     print(f"{me}: {count} delivered line{'s' if count != 1 else ''} acknowledged; after a compaction or a restart, "
           "only newer lines show again")
     return 0
