@@ -345,7 +345,8 @@ def test_the_leads_wait_sends_an_unacted_start_again_with_a_warning_then_keeps_r
         "warning: builder-2 has not acted on the start line on #41 in 11 minutes, so it went again: its wait may "
         "have printed it to a session that never read it"]
     reads = [call for call in home if call[0] == "api"]
-    assert reads == [("api", "repos/acme/demo/issues/comments/11/reactions?per_page=100")]
+    assert reads == [("api", "repos/acme/demo/issues/41"),  # an open card
+                     ("api", "repos/acme/demo/issues/comments/11/reactions?per_page=100")]
     [again] = bodies(home)
     assert again.startswith("for builder-2: start: the form (from lead)\n\n")
     assert wait.note_of(again) == {"from": "lead", "ack": True, "resent": 1}
@@ -356,6 +357,45 @@ def test_the_leads_wait_sends_an_unacted_start_again_with_a_warning_then_keeps_r
     assert len(bodies(home)) == 1 and len(messages.read_starts("demo", "lead")) == 1
     assert check(now + messages.START_DROP + 60) == [urgent.format((messages.START_DROP + 60) // 60)]
     assert messages.read_starts("demo", "lead") == []  # a day on, it is dropped
+
+
+def test_a_leads_stop_a_move_of_the_card_its_closing_or_colony_stop_ends_a_starts_resends(home, monkeypatch):
+    from colony import stop
+
+    def start(card, comment, to):
+        body = f"for {to}: start: card {card} (from lead)\n\n" + transport.sender_note({"from": "lead", "ack": True})
+        messages.after_post(CONFIG, Namespace(), transport.Sent(card, f"u#{comment}", comment), to, "x", body=body)
+
+    def waiting():
+        return sorted((item["card"], item["to"]) for item in messages.read_starts("demo", "lead"))
+
+    start(41, 11, "builder-2")
+    start(42, 12, "builder-2")
+    start(43, 13, "builder-3")
+    start(44, 14, "builder-4")
+    start(45, 15, "builder-5")
+    stopped = "for builder-2: stop: hold the form (from lead)"  # the lead's stop ends both of builder-2's starts
+    messages.after_post(CONFIG, Namespace(), transport.Sent(41, "u#16", 16), "demo-builder-2", "x", body=stopped)
+    assert waiting() == [(43, "builder-3"), (44, "builder-4"), (45, "builder-5")]
+    start(43, 17, "builder-6")  # the card moves to another helper
+    assert waiting() == [(43, "builder-6"), (44, "builder-4"), (45, "builder-5")]
+    monkeypatch.setattr(cli, "running_sessions", lambda config: [
+        {"kind": "background", "name": "demo-builder-5", "id": "bg5", "sessionId": "s5"}])
+    monkeypatch.setattr(stop, "stop_background", lambda agent: None)
+    assert stop.close(CONFIG, ["builder-5"]) == (["demo-builder-5"], [])
+    assert waiting() == [(43, "builder-6"), (44, "builder-4")]
+    answer = wait.gh
+
+    def gh(*args):
+        if args[:2] == ("api", "repos/acme/demo/issues/44"):
+            home.append(args)
+            return '{"state": "closed"}'
+        return answer(*args)
+    monkeypatch.setattr(wait, "gh", gh)
+    before = len(bodies(home))
+    warned = messages.start_check(CONFIG, "demo", "lead")(time.time() + 11 * 60)
+    assert [line.split(" has not")[0] for line in warned] == ["warning: builder-6"]  # card 44 is closed: no resend
+    assert len(bodies(home)) == before + 1 and waiting() == [(43, "builder-6")]
 
 
 def test_a_start_warning_waits_for_the_leads_digest_and_an_urgent_one_does_not(gh, capsys, monkeypatch):

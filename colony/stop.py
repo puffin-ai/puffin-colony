@@ -88,9 +88,10 @@ def close(config: dict, names: list[str], force: bool = False, missing_ok: bool 
     """Stop this project's sessions by name, or every other one when `names` is empty, on any account and in any
     terminal: background and interactive sessions `claude agents` lists on each settings folder, and, for a name it
     lists nowhere, the cmux workspace Colony opened it in. It never stops the session that runs it, and keeps one
-    whose folder holds uncommitted work unless `force`. A stopped lead's queued waves are cancelled. Returns the names
-    stopped and the names kept; a name found nowhere raises, unless `missing_ok`."""
-    from colony import capacity, recover
+    whose folder holds uncommitted work unless `force`. A stopped lead's queued waves are cancelled, and a stopped
+    session's start lines go again no more. Returns the names stopped and the names kept; a name found nowhere raises,
+    unless `missing_ok`."""
+    from colony import capacity, messages, recover
 
     me = os.environ.get(cli.CLAUDE_SESSION_ENV, "")
     own_space = os.environ.get(cli.CMUX_WORKSPACE_ENV, "")
@@ -127,6 +128,7 @@ def close(config: dict, names: list[str], force: bool = False, missing_ok: bool 
         print(f"stopped {name}{how}")
         if capacity.is_lead(short(project, agent)) and (left := capacity.cancel_waves(config, short(project, agent))):
             print(f"cancelled {left} helper{'s' if left != 1 else ''} still queued for {short(project, agent)}")
+        messages.forget_starts(config, short(project, agent))
         try:
             recover.note_stopped(config, agent, recover.session_name() or "a person")
         except (OSError, ValueError) as e:
