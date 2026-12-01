@@ -29,6 +29,38 @@ It stops when the checks fail the same way two rounds in a row, when a fixer com
 **What if a builder goes quiet?**
 A card In progress whose Last update on the board is over 2.5 hours old gives the lead a `stale:` line. The board has no State, so the lead looks at that builder's session to tell a usage limit from a stop. After 7 days with no update, `colony tidy` closes the card, or moves it to future-work when its work never started. See [cycle.md](cycle.md#the-board).
 
+## Speed baseline, 2026-12-01
+
+These come from one team's runs: Puffin Calendar's bench baseline, made on 2026-12-01 at 11:36 UTC from its cards, batch reports, pull requests and lead sessions. They are one team's runs, not a benchmark, and your numbers will differ. The bench file is `tools/bench/results/baseline.json` in that team's private repo, at commit `f2538db65d`.
+
+Each cell is a median in minutes, with its sample count in brackets. A dash marks a step with no meaning for the case.
+
+| Step | One-line fix | Small bug fix | Simple question |
+| --- | --- | --- | --- |
+| A helper opens | 0.6 (6) | 0.9 (27) | - |
+| The helper takes the card | 0.4 (4) | 0.5 (12) | - |
+| Build | 30.1 (7) | 11.8 (22) | - |
+| Waiting on a permission prompt | 0.0 (4) | 0.0 (12) | - |
+| Batch checks | 2.3 (1) | 45.0 (6) | - |
+| Review | 2.9 (1) | 3.5 (6) | - |
+| Browser walk | 2.0 (1) | 5.9 (6) | - |
+| Rework after the review | 13.7 (1) | 1.4 (6) | - |
+| Merge | 0.0 (6) | 0.6 (19) | - |
+| **Total, message to merged** | **49.2 (8)** | **55.6 (36)** | **0.4 (85)** |
+| Card made to pull request ready | 68.5 (6) | 67.9 (24) | - |
+| Waiting for a person to merge, apart from the total | 7.7 (6) | 3.5 (20) | - |
+
+Read it with these limits:
+
+- No fix sample has every step, so a total adds only the steps its sample has, and the step medians don't add up to the total.
+- The one-line fix's batch steps come from one batch alone, `2026-11-28-receipt`. In it, the checks passed in round 1 while the walk failed a layout, and the open problems went 3 → 2 → 0 over 3 rounds.
+- The small bug fix spends most of its time in the batch checks, because each batch ran each area's whole suite. Scoping them to what a change touches is the change that saves the most, about 44 minutes per fix.
+- The simple questions are 85 lead turns in 21 sessions, timed by Claude Code's turn timer.
+
+## How the README demo was made
+
+The demo in the README, `docs/media/demo.gif`, is five captioned frames of real output from Colony runs on 2026-11-28 and 2026-12-01: a real card and its start line, the real card titles and `colony take`, a helper's real worktree, test run and push, a real batch's result, and the real pull request it opened, [#76](https://github.com/puffin-ai/puffin-colony/pull/76). Every step, number and timing in it is real. Only the lead's name is changed to a placeholder, `ana-lead`. The frames are HTML screenshots taken with headless Chrome, joined with ffmpeg.
+
 ## Numbers from the first batches
 
 These come from one team's first batch: Puffin Calendar, on 2026-11-05. It is one run, not a benchmark, and your numbers will differ.

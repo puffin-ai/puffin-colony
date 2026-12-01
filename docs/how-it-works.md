@@ -4,6 +4,31 @@ Puffin Colony runs one loop: you ask, a lead plans, builders build, a gate check
 
 This is Startup, the whole system. Hack and Solo turn parts of it off, and [Hack and Solo](#hack-and-solo) below says how they differ. [modes.md](modes.md) compares all three.
 
+## The loop at a glance
+
+```mermaid
+flowchart TD
+    ask["You ask the lead"] --> tier{"Which tier?"}
+    tier -- "unknown" --> research["Researcher: a cited report"]
+    research --> tier
+    tier -- "FEATURE" --> spec["Spec agent: requirements,<br/>design and tasks, you approve"]
+    spec --> cards
+    tier -- "TINY or SMALL" --> cards["Builders build the cards,<br/>one branch each"]
+    cards --> gate{{"Gate: checks, a fresh reviewer,<br/>a browser walk"}}
+    gate -- "open problems" --> fix["One fixer per card"]
+    fix --> gate
+    gate -- "0 open" --> pr["One PR for you to merge"]
+    pr --> retro["Retro: each lesson becomes<br/>a rule and a check"]
+```
+
+**What you do:** talk to the lead in plain words, answer what it can't decide, and merge. Setup also adds:
+
+- **A knowledge vault**, `knowledge/`, of typed pages with `[[links]]` that Obsidian reads, checked by `colony check-docs`. See [knowledge.md](knowledge.md).
+- **Rules in three levels**, from a short core in every session to full rules on demand, from the `lean` or `puffin` preset or your own. See [presets.md](presets.md).
+- **A board and a Needs issue.** Cards live on a GitHub Project, and the decisions only you make go to `Needs <you>`, each with a default. See [cycle.md](cycle.md).
+- **Guards.** A wait guard, hooks that tell the lead when a builder is stuck, and a ledger that fails when lint suppressions grow. Colony never pushes to your base branch, except `colony merge` in Hack, and its merge guard keeps every agent from merging into a branch you haven't allowed. Its kill guard refuses a kill by name or pattern, and after a crash `colony crash-report` says what stopped and why, and `colony resume` reopens it. See [safety.md](safety.md).
+- **Messages.** Agents talk in one-line issue comments: on the card, on the coordination issue between leads, or on your Needs issue. See [messages.md](messages.md).
+
 ## The pieces
 
 | Piece | What it is |
