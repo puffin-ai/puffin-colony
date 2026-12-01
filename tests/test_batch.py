@@ -454,6 +454,29 @@ def test_a_round_after_a_passing_walk_walks_only_when_a_screen_file_changes():
     assert not batch.should_walk({"walk": False}, [], ["web/panel.tsx"])
 
 
+def test_a_round_walks_when_its_change_touches_walk_paths_and_every_round_walks_when_they_are_empty():
+    settings = {"walk": True, "walk_paths": ["web/", "*.css"]}
+    assert batch.walk_skip(settings, [], ["web/panel.tsx", "api/app.py"]) == ""  # a needed walk
+    assert batch.walk_skip(settings, [], ["theme.css"]) == ""
+    assert batch.walk_skip(settings, [], ["api/app.py", "README.md"]) == \
+        "this change touches none of [gate] walk_paths (web/, *.css)"
+    assert batch.walk_skip(settings, [{"walk": "pass"}], ["web/lib/words.ts"]) == \
+        "a walk passed, and this change touches no screen file (.tsx, .css) under [gate] walk_paths (web/, *.css)"
+    for unset in ({"walk": True}, {"walk": True, "walk_paths": []}):  # the default: every round walks, as before
+        assert batch.walk_skip(unset, [], ["api/app.py"]) == "" and batch.walk_skip(unset, [], ["README.md"]) == ""
+
+
+def test_a_batch_whose_cards_change_no_walk_path_skips_the_walk_and_says_so(repo, config, stubs, capsys):
+    assert config["gate"]["walk"] and config["gate"]["walk_paths"] == ["web/"]  # the cards change a.txt and b.txt
+    assert batch.run_batch(config, batch_args(repo, "11=card/a", "12=card/b")) == 0
+    out = capsys.readouterr().out
+    assert "colony batch b1: round 1 skips the walk: this change touches none of [gate] walk_paths (web/)" in out
+    assert "round 2 skips the walk: this change touches none of [gate] walk_paths (web/)" in out
+    assert "walker" not in stubs["claude"].read_text().lower()
+    body = (Path(config["project"]["worktrees"]) / "demo-batch-b1" / ".colony" / "reports" / "b1" / "pr.md").read_text()
+    assert "| 1 | 3 | skipped |" in body
+
+
 def test_paid_checks_run_once_in_the_passing_round_inside_the_ceiling_and_the_pr_shows_the_spend(repo, config, stubs,
                                                                                                capsys):
     config["budget"]["provider_dollars"] = 5
