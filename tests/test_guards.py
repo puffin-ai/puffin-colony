@@ -11,6 +11,7 @@ import shlex
 import subprocess
 import sys
 import time
+import tomllib
 from importlib import resources
 from pathlib import Path
 
@@ -1867,6 +1868,34 @@ def test_upgrade_moves_the_pin_on_a_branch_and_commits_the_refreshed_files(tmp_p
     assert git("log", "-1", "--format=%s") == "chore(colony): upgrade Puffin Colony to v99.0.0"
     assert set(git("show", "--name-only", "--format=").split()) == {guards.LAUNCHER, ".colony/hooks/wait_guard.py"}
     assert "\npin=99.0.0\n" in (root / guards.LAUNCHER).read_text() and git("status", "--porcelain") == ""
+
+
+def test_upgrade_carries_an_uncommitted_edit_of_the_tracked_config_into_the_local_file(tmp_path, monkeypatch, capsys):
+    """Lessons round 2, fix 4: Burak's uncommitted `[gate] check = "fast"` with its fast_check command was lost in
+    0.7.0's move to colony.local.toml, and a docs-only batch then ran the full suite. The upgrade now moves such an
+    edit into the local file, says so, and goes on with a clean tree; the upgrade's commit never holds it."""
+    root = git_repo(tmp_path / "repo")
+    tracked = root / cli.DIR / cli.CONFIG_NAME
+    tracked.parent.mkdir()
+    tracked.write_text('[project]\nname = "demo"\n\n[gate]\nwalk = true\n')
+    subprocess.run(["git", "add", "-A"], cwd=root, check=True)
+    subprocess.run(["git", "commit", "-qm", "config"], cwd=root, check=True)
+    committed = tracked.read_text()
+    fast = "timeout 600 python3 tools/agent_checks.py all --fast --keep-going --base origin/dev"
+    tracked.write_text(committed.replace('name = "demo"\n', f'name = "demo"\nfast_check = "{fast}"\n')
+                       + 'check = "fast"\n')
+    monkeypatch.chdir(root)
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    script(tmp_path / "cache" / "puffin-colony/v99.0.0/bin/python", "true")
+    assert guards.upgrade({}, argparse.Namespace(refresh=False, to="v99.0.0", dry_run=False)) == 0
+    out = capsys.readouterr().out
+    assert "Kept your uncommitted edit of .colony/colony.toml: moved project.fast_check, gate.check into " \
+        ".colony/colony.local.toml" in out
+    assert tracked.read_text() == committed
+    local = tomllib.loads((root / cli.DIR / "colony.local.toml").read_text())
+    assert local == {"project": {"fast_check": fast}, "gate": {"check": "fast"}}
+    git = lambda *args: subprocess.run(["git", *args], cwd=root, capture_output=True, text=True).stdout.strip()
+    assert "colony.local.toml" not in git("show", "--name-only", "--format=") and git("status", "--porcelain") == ""
 
 
 def test_upgrade_keeps_the_pin_when_it_is_the_newest(tmp_path, monkeypatch, capsys):

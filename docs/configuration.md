@@ -442,7 +442,7 @@ Colony reads three layers, each over the one before, and a table merges key by k
 2. `.colony/colony.toml`, the team's, which git tracks;
 3. `.colony/colony.local.toml`, this computer's own, which git never tracks. The main checkout's counts in every worktree of the clone, and a worktree's own, when it has one, counts over it.
 
-Put a setting only you want here, such as `[checks] caps = { fast = 600 }`, in the local file, so no tracked file changes, and an upgrade or a pull never meets it. `colony config local` makes the file and keeps it out of git; `colony config local --from-edits` moves your uncommitted edits of `.colony/colony.toml` into it. `colony config` shows the layers and every note.
+Put a setting only you want here, such as `[checks] caps = { fast = 600 }`, in the local file, so no tracked file changes, and an upgrade or a pull never meets it. `colony config local` makes the file and keeps it out of git; `colony config local --from-edits` moves your uncommitted edits of `.colony/colony.toml` into it, and `colony upgrade` does the same by itself before it starts, and says which settings it kept. `colony config` shows the layers and every note.
 
 ### Old settings
 

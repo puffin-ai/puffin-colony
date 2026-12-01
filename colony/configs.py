@@ -266,8 +266,16 @@ def make_local(root: Path) -> Path:
 
 
 def from_edits(root: Path, dry: bool) -> int:
+    """`colony config local --from-edits`: move the uncommitted edits of the tracked file into the local file
+    (move_edits), and say what moved."""
+    print(move_edits(root, dry) or f"{cli.DIR}/{cli.CONFIG_NAME} has no uncommitted edit to move.")
+    return 0
+
+
+def move_edits(root: Path, dry: bool = False) -> str:
     """Move the uncommitted edits of the tracked .colony/colony.toml into .colony/colony.local.toml, and give the
-    tracked file back its committed text. It refuses when an edit removes a key, which a layer can't express."""
+    tracked file back its committed text. Returns what moved, or "" when no edit changes a setting. It refuses when
+    an edit removes a key, which a layer can't express."""
     tracked = f"{cli.DIR}/{cli.CONFIG_NAME}"
     committed = git(root, "show", f"HEAD:{tracked}")
     if committed.returncode:
@@ -278,8 +286,7 @@ def from_edits(root: Path, dry: bool) -> int:
         raise cli.ColonyError(f"your edits remove {', '.join(removed)}, which a local file can't remove: put "
                               "them back, or commit that removal")
     if not changed:
-        print(f"{tracked} has no uncommitted edit to move.")
-        return 0
+        return ""
     path = root / cli.DIR / LOCAL
     current = read(path) if path.exists() else {}
     merged = cli.merge_tables(current, changed)
@@ -287,16 +294,30 @@ def from_edits(root: Path, dry: bool) -> int:
     if cli.merge_tables(old, merged) != cli.merge_tables(new, current):
         raise cli.ColonyError("the moved settings would not read the same: edit .colony/colony.local.toml by hand")
     if dry:
-        print(f"Would write {cli.DIR}/{LOCAL}:\n{text}and give {tracked} back its committed text. Nothing ran.")
-        return 0
+        return f"Would write {cli.DIR}/{LOCAL}:\n{text}and give {tracked} back its committed text. Nothing ran."
     make_local(root)
     path.write_text(text)
     restored = git(root, "checkout", "HEAD", "--", tracked)
     if restored.returncode:
         raise cli.ColonyError(f"wrote {path}, but git didn't restore {tracked}: {restored.stderr.strip()[:200]}")
     keys = ", ".join(".".join(p) for p in leaves(changed))
-    print(f"Moved {keys} into {cli.DIR}/{LOCAL}, which git never tracks, and gave {tracked} back its committed text.")
-    return 0
+    return f"Moved {keys} into {cli.DIR}/{LOCAL}, which git never tracks, and gave {tracked} back its committed text."
+
+
+def keep_local_edits(root: Path) -> list[str]:
+    """For `colony upgrade`: carry an uncommitted edit of the tracked .colony/colony.toml into the local file
+    (move_edits) before the upgrade sets the working tree aside or commits it, so a person's own setting survives.
+    Returns the line that says what moved, or none when there is no such edit or it can't move, such as one that
+    removes a key, which the upgrade's refusal then names (upgrade_hint)."""
+    tracked = f"{cli.DIR}/{cli.CONFIG_NAME}"
+    status = git(root, "status", "--porcelain", "--", tracked).stdout
+    if not status.strip() or status.startswith("??"):
+        return []
+    try:
+        moved = move_edits(root)
+    except (cli.ColonyError, tomllib.TOMLDecodeError):
+        return []
+    return [f"Kept your uncommitted edit of {tracked}: {moved[0].lower()}{moved[1:]}"] if moved else []
 
 
 HEADER = re.compile(r"^\s*\[\s*([^\[\]]+?)\s*\]\s*(#.*)?$")  # [table], not [[array]]
@@ -408,10 +429,13 @@ def upgrade_hint(changes: str) -> str:
 
 def refresh(root: Path) -> list[str]:
     """What `colony upgrade --refresh` does for the config under the new version: migrate the tracked file's old
-    settings, and list the local file in .colony/.gitignore, so no clone of the repo ever tracks it."""
+    settings, and list the local file in .colony/.gitignore, so no clone of the repo ever tracks it. An uncommitted
+    edit of the tracked file moves into the local file first (keep_local_edits), so the upgrade never commits it or
+    drops it."""
     if not (root / cli.DIR / cli.CONFIG_NAME).is_file():
         return []
-    lines = [f"{cli.DIR}/{cli.CONFIG_NAME}: {line}" for line in migrate_file(root)]
+    lines = keep_local_edits(root)
+    lines += [f"{cli.DIR}/{cli.CONFIG_NAME}: {line}" for line in migrate_file(root)]
     ignore = root / cli.DIR / ".gitignore"
     present = ignore.read_text().splitlines() if ignore.exists() else []
     if LOCAL not in present:
