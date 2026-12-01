@@ -595,9 +595,25 @@ def local_helpers(config: dict, here: list[dict]) -> list[str]:
     return [name for agent in here if (name := short(config, agent)) and not is_lead(name)]
 
 
+def account_room(config: dict, args, counts: dict[str, set[str]], kept: dict[str, list[str]]) -> int:
+    """How many more helpers the accounts a wave may use take now, by their caps alone: the account named with
+    --account, else the person's accounts [pool] reserve leaves free, a live lead's own under its lower cap."""
+    pool = policy(config)
+    if getattr(args, "account", None):
+        names = [args.account]
+    else:
+        order, last = cli.person_accounts(config, cli.person_of(config, args))
+        names = [name for name in dict.fromkeys(order + last) if name not in pool.reserve]
+    leads = {} if pool.share_lead_accounts else kept
+    return sum(max(0, (lead_cap(config, name, pool) if name in leads else cap(config, name, pool))
+                   - len(counts.get(name, ()))) for name in names if name in config["accounts"])
+
+
 def open_wave(config: dict, args, count: int, taken: set[str]) -> tuple[int, str]:
     """Open up to `count` helpers now, each on an account under its cap, within this computer's room, under names no
-    live session and nothing in `taken` holds. Returns how many opened, and why it stopped short, or ""."""
+    live session and nothing in `taken` holds, and no more than the wave's turn in the queue gives it (share): a
+    queued run names its place with args.wave_key, and a new request stands at the back. Returns how many opened, and
+    why it stopped short, or ""."""
     from colony import presence
 
     try:
@@ -615,6 +631,13 @@ def open_wave(config: dict, args, count: int, taken: set[str]) -> tuple[int, str
     kept = lead_accounts(config, alive)
     opened, warned = 0, set()
     lead = getattr(args, "lead_name", "") or os.environ.get(wait.LEAD_ENV, "").lower()
+    free = min(room["open_now"], account_room(config, args, counts, kept))
+    if free > 0:  # with none free, place says why
+        allowed, ahead = share(config, getattr(args, "wave_key", None), lead, free)
+        if allowed <= 0:
+            return 0, (f"{TURN}: {free} free slot{'s go' if free != 1 else ' goes'} to the {ahead} "
+                       f"wave{'s' if ahead != 1 else ''} ahead")
+        count = min(count, allowed)
     from colony import boot  # each helper starts with its lead's standing orders, read through profile.py
 
     orders = boot.helper_brief(config, lead)
@@ -703,6 +726,7 @@ def open_later(config: dict, args) -> int:
     args.dry_run, last, pause = False, time.time(), pool.wave_seconds
     lead = (getattr(args, "lead", None) or os.environ.get(wait.LEAD_ENV, "") or cli.LEAD).lower()
     args.lead_name = lead  # each helper it opens belongs to this lead
+    args.wave_key = str(os.getpid())  # its place in the queue (share)
     note_wave(config, lead, left)
     try:
         while left > 0:
@@ -714,7 +738,8 @@ def open_later(config: dict, args) -> int:
             pause = pool.wave_seconds
             opened, why = open_wave(config, args, min(left, pool.wave), taken)
             left -= opened
-            note_wave(config, lead, left)
+            note_wave(config, lead, left, served=opened > 0,  # its own accounts took none: it keeps no slots
+                      stuck=not opened and bool(why) and not why.startswith((TURN, "this computer")))
             print(f"{time.strftime('%H:%M:%S')} opened {opened}, {left} left" + (f": {why}" if why and left else ""),
                   flush=True)
             if opened:
@@ -744,12 +769,48 @@ def waves(config: dict) -> dict[str, dict]:
     return {pid: entry for pid, entry in held.items() if isinstance(entry, dict)}
 
 
-def note_wave(config: dict, lead: str, left: int, pid: int | None = None) -> None:
-    """Note this open-later run: the lead it serves and the helpers it has left to open, keeping a cancel already
-    noted."""
-    held, key = waves(config), str(os.getpid() if pid is None else pid)
-    held[key] = {**held.get(key, {}), "lead": lead, "left": left, "at": time.time()}
+def note_wave(config: dict, lead: str, left: int, pid: int | None = None, served: bool = False,
+              stuck: bool = False) -> None:
+    """Note this open-later run: the lead it serves, the helpers it has left to open, when it joined the queue, when
+    it last opened one (`served`, which sends it to the back), and whether its own accounts took none last time
+    (`stuck`), keeping a cancel already noted."""
+    held, key, now = waves(config), str(os.getpid() if pid is None else pid), time.time()
+    entry = held.get(key, {})
+    held[key] = {**entry, "lead": lead, "left": left, "at": now, "queued": entry.get("queued", now),
+                 "served": now if served else entry.get("served"), "stuck": stuck}
     wait.write_json(state(config["project"]["name"], "waves"), held)
+
+
+TURN = "waiting its turn in the queue"  # a why's start when queued waves ahead take the free slots
+
+
+def queue(config: dict) -> list[tuple[str, dict]]:
+    """The queued waves still running on this computer, by process id, in the order free slots go to them: the one
+    served longest ago first, else the one queued first. A wave that just opened a helper goes to the back, so the
+    leads take turns. A cancelled wave, or one whose process ended, holds no place."""
+    held = {key: entry for key, entry in waves(config).items() if not entry.get("cancelled")}
+    running = open_later_processes() if held else {}
+    rows = [(key, entry) for key, entry in held.items() if key.isdigit() and int(key) in running]
+
+    def since(entry: dict) -> float:
+        return float(entry.get("served") or entry.get("queued") or entry.get("at") or 0)
+
+    return sorted(rows, key=lambda row: (since(row[1]), float(row[1].get("queued") or 0), int(row[0])))
+
+
+def share(config: dict, key: str | None, lead: str, free: int) -> tuple[int, int]:
+    """How many of `free` helper slots the wave `key` may take now, and how many waves wait ahead of it; a new
+    request, with no key, stands at the back. Each wave ahead keeps its turn's slots, as many as its next wave opens,
+    and while several leads wait, no wave takes more than its fair share: the free slots over the waiting leads, at
+    least one. A wave whose own accounts took none last time (stuck) keeps no slots, so it never starves the rest."""
+    rows = queue(config)
+    place = next((i for i, (k, _) in enumerate(rows) if k == key), len(rows))
+    ahead = [entry for _, entry in rows[:place] if not entry.get("stuck")]
+    waiting = {str(entry.get("lead", "")).lower() for k, entry in rows if k != key and not entry.get("stuck")}
+    fair = max(1, free // len(waiting | {lead.lower()}))
+    size = policy(config).wave
+    kept = sum(min(int(entry.get("left") or 0), size, fair) for entry in ahead)
+    return max(0, min(fair, free - kept)), len(ahead)
 
 
 def drop_wave(config: dict, pid: int | None = None) -> None:
@@ -826,17 +887,20 @@ def queued_waves(config: dict) -> list[dict]:
 
 
 def waves_command(config: dict, args) -> int:
-    """`colony waves [--cancel] [--all]`: list this lead's queued open-later waves, or every lead's, and with --cancel
-    cancel them. A noted wave quits before its next wave, opening nothing more; an older one that never noted itself
+    """`colony waves [--cancel] [--all]`: list this lead's queued open-later waves, or every lead's, each with its place
+    in the queue for the next free slot (queue), and with --cancel cancel them. A noted wave quits before its next wave, opening nothing more; an older one that never noted itself
     ends at once, by its one process id, so no stale wave needs a kill by hand."""
     lead = (os.environ.get(wait.LEAD_ENV, "") or cli.LEAD).lower()
     rows = [row for row in queued_waves(config) if args.all or row["lead"].lower() == lead]
     if not rows:
         print(f"No queued waves {'on this computer' if args.all else f'for {lead} on this computer'}.")
         return 0
+    order = [int(key) for key, _ in queue(config)]
     for row in rows:
+        place = (f", place {order.index(row['pid']) + 1} of {len(order)} for the next free slot"
+                 if row["pid"] in order else "")
         state_word = "cancelled, quits before its next wave" if row["cancelled"] else (
-            "queued" if row["noted"] else "queued by an older Colony: --cancel ends its process")
+            f"queued{place}" if row["noted"] else "queued by an older Colony: --cancel ends its process")
         print(f"pid {row['pid']} for {row['lead'] or 'an unknown lead'}: {row['left']} "
               f"helper{'s' if row['left'] != 1 else ''} left, {state_word}")
     if not args.cancel:
