@@ -1,8 +1,13 @@
 # Changelog
 
-## Unreleased
+## 0.7.1, 2026-12-01
 
-- `colony tidy` deletes each branch whose work is on origin's integration branch or base, on origin and in the clone, so the card branches a batch merges locally no longer pile up. It keeps protected branches, `colony-shared`, branches with an open pull request, checked-out branches and open cards' branches. `[tidy] delete_branches = false` turns it off.
+- Lessons from long orchestrator runs (#50): an orchestrator studies the product's own source of truth before each plan, and finished helpers and group leads are closed. `colony stop` finds every session it opened. Helper names stay unique across leads, people and computers. A finished group's folders stop blocking a new group. The kill guard no longer refuses plain text, and a start line counts as taken only once it is read. Long launch commands no longer cut off in cmux. `colony upgrade` keeps uncommitted local settings, and the push guard allows a push from a sibling repository. A merge into dev warns of an open bundle, and a batch agent's minutes count every turn.
+- `colony` runs from any folder (#52): each command remembers the repo it ran in, and outside a repo it picks `$COLONY_REPO`, the default, or the only remembered repo. `colony repos` lists them, `colony repos default <path>` sets the default, and `colony repos forget <path>` drops one.
+- A session starts as a plain lead, and as an orchestrator only when you ask (#53): in orchestrator mode, plain `colony` asks only which area the session runs, and `colony orchestrator <area>` names it `<person>-<area>-orchestrator`, such as `ana-marketing-orchestrator`, over no folders, so its group leads' claims never clash with it. A first message of `orchestrator` or `orchestrator <area>` does the same in any mode, for that session only. One person runs one orchestrator per area, and naming a stopped one's area resumes it.
+- `colony tidy` deletes each branch whose work is on origin's integration branch or base, on origin and in the clone, so the card branches a batch merges locally no longer pile up. It keeps protected branches, `colony-shared`, branches with an open pull request, checked-out branches and open cards' branches. `[tidy] delete_branches = false` turns it off (#51).
+
+Upgrading: `colony upgrade` refreshes the launcher, the wait guard, the hooks and the role skills. `.colony/playbook.md`, `.colony/core.md` and `tools/board` are copies setup filled in, so copy them again from the package for the new rules, and fill in their placeholders as setup did. Run `colony repos default <path>` once, with your repo's folder, so `colony` works from any folder.
 
 ## 0.7.0, 2026-11-25
 
