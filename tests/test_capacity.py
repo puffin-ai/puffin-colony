@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from conftest import stub_path
+from conftest import REAL_READ_LOAD, stub_path
 from colony import capacity, cli, guards, presence, wait
 
 CONFIG = """
@@ -718,7 +718,8 @@ def test_memory_is_read_from_linux_meminfo_and_macos_vm_stat():
     assert capacity.parse_vm_stat("nothing") is None
 
 
-def test_the_machine_is_read_with_the_standard_library_on_this_computer(home):
+def test_the_machine_is_read_with_the_standard_library_on_this_computer(home, monkeypatch):
+    monkeypatch.setattr(capacity, "read_load", REAL_READ_LOAD)  # only this test reads the real load, at any load
     found = capacity.machine({"project": {"worktrees": str(home / "trees")}})
     assert found.cores >= 1 and found.free_disk_gb is not None and found.free_disk_gb > 0
     if sys.platform in ("darwin", "linux"):
