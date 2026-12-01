@@ -1378,7 +1378,7 @@ def gate(b: Batch, r: int, last: bool = False) -> list[Finding]:
     walk_result = parse_walk(walk_text) if walk else "skipped"
     signature = sorted(DURATION.sub("", f.text) for f in check_findings)
     ran = proc is not None or bool(reused) or bool(planned.unchecked)
-    checks ="skipped" if not ran else "fail" if not passed else "not run" if line.startswith(ONLY_NOT_RUN) \
+    checks = "skipped" if not ran else "fail" if not passed else "not run" if line.startswith(ONLY_NOT_RUN) \
         else "pass"
     b.state["rounds"].append({"round": r, "head": head, "open": open_count if b.review else "skipped", "walk": walk_result,
                               "checks": checks, "checks_cmd": cmd if ran else "", "checks_line": line,
