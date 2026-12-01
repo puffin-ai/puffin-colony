@@ -176,23 +176,34 @@ def test_hack_mode_has_no_cards(gh):  # noqa: F811
 # colony idea
 
 
-def test_idea_appends_a_dated_line_to_colony_future_work_without_a_vault(gh, repo, monkeypatch, capsys):  # noqa: F811
+def test_idea_refuses_with_no_register_and_appends_a_dated_line_to_the_one_the_setting_names(gh, repo,  # noqa: F811
+                                                                                              monkeypatch, capsys):
     monkeypatch.chdir(repo)
+    args = parse("idea", "a dark mode")
+    with pytest.raises(cli.ColonyError, match=r'\.colony/ holds no committed future-work register: .*\[knowledge\] '
+                                              r'future_work = "\.colony/future-work\.md"'):
+        args.run(CONFIG, args)
+    assert not (repo / ".colony" / "future-work.md").exists()  # never a file nobody chose
+    config = {**CONFIG, "knowledge": {"future_work": ".colony/future-work.md"}}
     for text in ("a dark mode for the  calendar", "export to iCal"):
         args = parse("idea", text)
-        assert args.run(CONFIG, args) == 0
+        assert args.run(config, args) == 0
     page = (repo / ".colony" / "future-work.md").read_text()
     assert page.endswith("## Ideas\n\n- 2026-11-05: a dark mode for the calendar\n- 2026-11-05: export to iCal\n")
     assert gh.calls() == []  # an idea is never an issue
     assert f"{Path('.colony', 'future-work.md')}: - 2026-11-05: export to iCal" in capsys.readouterr().out
 
 
-def test_an_idea_goes_into_the_vaults_register_inside_its_ideas_section(tmp_path):
+def test_an_idea_goes_into_the_vaults_one_committed_register_inside_its_ideas_section(repo):
     config = {**CONFIG, "features": {"knowledge": True}, "knowledge": {"vault": "docs/kb/"}}
-    path = tidy.future_work_path(config, tmp_path)
-    assert path == tmp_path / "docs" / "kb" / "future-work.md"
+    path = repo / "docs" / "kb" / "future-work.md"
     path.parent.mkdir(parents=True)
     path.write_text("# Future work\n\n## Ideas\n\n- 2026-11-01: one\n\n## Items\n\n| Item |\n")
+    with pytest.raises(cli.ColonyError, match="docs/kb/ holds no committed future-work register"):
+        tidy.future_work_path(config, repo)  # an uncommitted file is no register yet
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "register")
+    assert tidy.future_work_path(config, repo) == path
     tidy.add_idea(path, "two", "2026-11-05")
     assert path.read_text() == "# Future work\n\n## Ideas\n\n- 2026-11-01: one\n- 2026-11-05: two\n\n## Items\n\n| Item |\n"
     with pytest.raises(cli.ColonyError, match="one line under 300 characters"):
@@ -455,7 +466,7 @@ def test_tidy_closes_a_started_stale_card_and_moves_a_never_started_one_to_futur
                      card(21, "To do", "2026-10-25 10:00 UTC", title="builder-2: the login form"),
                      card(22, "In review", "2026-11-04 10:00 UTC"),
                      card(23, "To do", "2026-11-01 10:00 UTC", lead="sam-lead")])
-    assert tidy.run_tidy(CONFIG, repo) == 0
+    assert tidy.run_tidy({**CONFIG, "knowledge": {"future_work": ".colony/future-work.md"}}, repo) == 0
     closed = gh.called("issue", "close")
     assert closed == [["issue", "close", "20", "--repo", "acme/demo", "--reason", "not planned", "--comment",
                        "tidy: closed: it shows no update since 2026-10-20; reopen it when its work starts again"],
@@ -638,9 +649,23 @@ def test_an_old_coordination_number_starts_its_check_clock_without_a_call(gh, tm
     assert gh.calls() == [] and (state / "lead-coordination-checked.json").exists()
 
 
-def test_the_future_work_path_has_no_vault_in_hack_and_solo(tmp_path):
-    assert tidy.future_work_path({"features": {"knowledge": False}}, tmp_path) == tmp_path / ".colony/future-work.md"
-    assert tidy.future_work_path({"features": {"knowledge": True}}, tmp_path) == tmp_path / "knowledge/future-work.md"
+def test_the_future_work_path_finds_a_folders_readme_refuses_two_registers_and_follows_the_setting(repo):
+    vault = {"features": {"knowledge": True}}
+    for page in ("knowledge/future-work/README.md", "knowledge/future-work/assistant/README.md", ".colony/future-work.md"):
+        (repo / page).parent.mkdir(parents=True, exist_ok=True)
+        (repo / page).write_text("# Future work\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "registers")
+    assert tidy.future_work_path(vault, repo) == repo / "knowledge/future-work/README.md"
+    assert tidy.future_work_path({"features": {"knowledge": False}}, repo) == repo / ".colony/future-work.md"
+    (repo / "knowledge/future-work.md").write_text("# Future work\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "a second register")
+    with pytest.raises(cli.ColonyError, match=r"knowledge/ holds 2 future-work registers, knowledge/future-work\.md, "
+                                              r"knowledge/future-work/README\.md: .*\[knowledge\] future_work"):
+        tidy.future_work_path(vault, repo)
+    named = {**vault, "knowledge": {"future_work": "plans/ideas.md"}}
+    assert tidy.future_work_path(named, repo) == repo / "plans/ideas.md"
 
 
 def test_open_items_read_past_a_board_posts_prefix_and_markup():

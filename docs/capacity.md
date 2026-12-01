@@ -29,7 +29,7 @@ Each queued wave belongs to the lead that ran `colony helpers`, and `~/.colony/<
 
 Helper names are unique across the whole project, across leads, people and computers. A new helper takes the first `builder-<n>` that no helper's status comment edited in the last 24 hours names, live or gone, that no local session uses on any account, that no session opened in the last 15 minutes uses, and whose wait didn't poll in the last 15 minutes. A helper whose wait stopped, or whose computer slept, still runs under its name after its status goes stale, so the stale status keeps holding the name, and two leads never open two helpers of the same name.
 
-`colony open <name>` and `colony join` follow the same caps for one helper. When every account is at its cap, they refuse and say so. `--account` always opens on the account you name.
+`colony open <name>` and `colony join` follow the same caps for one helper. When every account is at its cap, they refuse and say so. `--account` opens on the account you name, whatever its room, but never past its cap, with a usage reading or without one.
 
 A wave never opens a helper on an account where it would run the account out before its reset ([Plan around resets](#plan-around-resets)), and on a live lead's own account only while the lead keeps its room ([The lead's own account](#the-leads-own-account)). When no account can take one more helper before its reset, or every account is out of room, the wave opens fewer, and the background run starts the rest right after the soonest reset, without counting that wait against its hour of patience.
 
@@ -60,7 +60,7 @@ The same rule holds for every session Colony starts beside a lead: a researcher,
 
 A usage reading is a copy saved when it was fetched, and an old copy looks just like a new one. So Colony fetches a live reading before it places a session, and every room line says how old its reading is, such as `main: 5h 40% (resets 23:50 UTC), week 63% (resets Sat 10:00 UTC), read 3 min ago`. That line shows in `colony who`, in every status comment, in the briefing, in `colony capacity`, in `colony watch` and on the status page.
 
-A reading older than `[pool] stale_minutes` (15) never places a session. When a live fetch fails, such as for an account signed out or a computer offline, the account's room counts as unknown, its old numbers are not used, and it comes after every account with a fresh reading. A reading is fetched again once it is 10 minutes old, so `stale_minutes` is 10 at the least.
+A reading older than `[pool] stale_minutes` (15) never places a session. When a live fetch fails, such as for an account signed out or a computer offline, the account's room counts as unknown, its old numbers are not used, and it comes after every account with a fresh reading. A helper never opens on an account with no reading, or one past `stale_minutes`: it counts as no room, and when no other account has room the helper waits, with each account's reason, which `colony capacity` shows too. A reading is fetched again once it is 10 minutes old, so `stale_minutes` is 10 at the least.
 
 The lead runs `colony capacity` before it opens helpers and at least every 30 minutes while they run, and quotes an account's usage only with how old its reading is. Its wait also takes a live reading of every account on its computer every 10 minutes.
 

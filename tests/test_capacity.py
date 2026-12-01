@@ -214,6 +214,8 @@ def test_busy_counts_each_accounts_helpers_here_and_on_other_computers_once(home
 
 
 def test_a_helper_opens_on_an_account_under_its_cap(host, monkeypatch):
+    for name in ("main", "team", "spare"):
+        usage(host.parent / name, week=10)  # a fresh reading, with no 5-hour window to forecast
     config = load('[pool]\nmax_busy = 2\norder = "listed"\n[accounts.main.x]\n'.replace("[accounts.main.x]\n", ""))
     config["accounts"]["team"]["max_busy"] = 1
     args = argparse.Namespace(person="ana", account=None)
@@ -260,9 +262,58 @@ def test_a_helper_opens_on_a_subscription_account_and_never_on_an_api_billed_one
     assert capacity.billing_text(config, "spare") == "billing: API, refused for helpers"
 
 
-def wave_world(monkeypatch, room=10, here=()):
-    """Stand-ins for what a wave reads and does: no live statuses, the running sessions `here`, a computer with
-    `room` helpers to open, and the launches it makes."""
+def read_ago(folder: Path, seconds: float) -> None:
+    """Date an account folder's saved usage reading `seconds` back, as Claude Code's fetchedAtMs says."""
+    path = folder / ".claude.json"
+    state = json.loads(path.read_text())
+    state["cachedUsageUtilization"]["fetchedAtMs"] = (time.time() - seconds) * 1000
+    path.write_text(json.dumps(state))
+
+
+def test_an_account_with_no_reading_or_a_stale_one_takes_no_helper_and_its_cap_holds_either_way(host, monkeypatch,
+                                                                                                 capsys):
+    """Regression: Colony had no usage reading of one account for 67 hours, still placed 5 helpers on it over its cap
+    of 3, and all 5 hit the account's limit together. An account with no reading, or one past [pool] stale_minutes,
+    now counts as no room, `colony capacity` says so, and a named account's cap holds with or without a reading."""
+    usage(host.parent / "main", five=10, week=10)
+    usage(host.parent / "spare", five=0, week=0)
+    read_ago(host.parent / "spare", 67 * 3600)  # looks empty, but it is 67 hours old
+    config = load('[pool]\norder = "listed"\n')
+    args = argparse.Namespace(person="ana", account=None)
+    counts = {"main": set(), "team": set(), "spare": set()}
+    assert capacity.helper_account(config, args, counts)[0] == "main"
+    counts["main"] |= {"builder-1", "builder-2", "builder-3"}  # main is at its cap: team has no reading, spare a stale one
+    found, why = capacity.place(config, args, counts)
+    assert found is None and why.startswith(capacity.NO_READING)
+    assert "team: no saved reading, so its room is unknown and it takes no helper" in why
+    assert "spare: its last reading is 67 h old, past [pool] stale_minutes (15)" in why and "takes no helper" in why
+    monkeypatch.setattr(presence, "everyone", lambda config: ([], [], ""))
+    monkeypatch.setattr(cli, "running_sessions", lambda config: [])
+    monkeypatch.setattr(capacity, "machine", lambda config: capacity.Machine(8, 16, 12, 100, 1.0))
+    assert capacity.show(config, argparse.Namespace(json=False, person="ana")) == 0
+    out = capsys.readouterr().out
+    assert "- team: " in out and "no saved reading, so its room is unknown and it takes no helper." in out
+    # The cap holds on an account named with --account, which has no reading: a fourth and a fifth helper wait.
+    opened = wave_world(monkeypatch, read=False)
+    monkeypatch.setattr(cli, "running_sessions", lambda config: [running(name, host.parent / account, session=name)
+                                                                 for name, account in opened])
+    named = argparse.Namespace(person="ana", account="team", dry_run=False, lead_name="")
+    assert capacity.open_wave(config, named, 3, set()) == (3, "")
+    assert [account for _, account in opened] == ["team"] * 3
+    found, why = capacity.place(config, named, capacity.busy(config, [], cli.running_sessions(config)))
+    assert found is None and why == "team runs 3 helpers, its cap of 3 ([accounts.team] max_busy, else [pool] max_busy)"
+    assert capacity.open_wave(config, named, 2, set())[0] == 0
+    with pytest.raises(cli.ColonyError, match="team runs 3 helpers, its cap of 3 .*: wait for a helper to finish"):
+        capacity.choose_helper_account(config, argparse.Namespace(person="ana", account="team"))
+    assert len(opened) == 3
+
+
+def wave_world(monkeypatch, room=10, here=(), read=True):
+    """Stand-ins for what a wave reads and does: a fresh usage reading of each account unless `read` is false, no live
+    statuses, the running sessions `here`, a computer with `room` helpers to open, and the launches it makes."""
+    if read:
+        for name in ("main", "team", "spare"):
+            usage(Path.cwd().parent / name, five=10, week=10)
     opened = []
     monkeypatch.setattr(presence, "everyone", lambda config: ([], [], ""))
     monkeypatch.setattr(cli, "running_sessions", lambda config: list(here))
@@ -947,6 +998,8 @@ def test_wake_follow_runs_one_at_a_time_and_ends_when_no_limit_waits(host, monke
 
 
 def test_open_refuses_a_helper_when_every_account_is_at_its_cap(host, monkeypatch):
+    for name in ("main", "team", "spare"):
+        usage(host.parent / name, five=10, week=10)
     config = load("[pool]\nmax_busy = 1\n")
     team = host.parent / "team"
     here = [running("builder-1", host.parent / "main"), running("builder-2", team), running("builder-3",
@@ -978,7 +1031,7 @@ def test_a_helper_colony_stop_ended_is_never_opened_again_after_a_sleep(host, mo
     capacity.remember_seen(config, [agent])
     monkeypatch.setattr(cli, "running_sessions", lambda config: [agent])
     monkeypatch.setattr(stop, "stop_background", lambda agent: None)
-    monkeypatch.setattr(stop, "uncommitted", lambda agent: False)
+    monkeypatch.setattr(stop, "uncommitted", lambda config, agent: "")
     monkeypatch.setattr(transport, "send", lambda config, to, line, card=None: 7)
     assert stop.stop(config, argparse.Namespace(names=["builder-1"], force=False)) == 0
     assert capacity.read("demo", "seen") == {}
