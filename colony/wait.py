@@ -1466,10 +1466,11 @@ def withdraw(config: dict, args, me: str) -> int:
     body, lines = withdrawn(found.get("body") or "", sender)
     if not lines:
         raise cli.ColonyError(f"comment {number} holds no line {sender} signed that isn't withdrawn already")
-    text = without_note(found.get("body") or "")
     name = state_name(me)
-    copies = [item["comment"] for item in messages.read_starts(project, name)
-              if item["comment"] != number and str(item.get("card")) == card and item.get("text") == text]
+    starts = messages.read_starts(project, name)
+    texts = {item.get("text") for item in starts if item["comment"] == number}
+    copies = [item["comment"] for item in starts
+              if item["comment"] != number and str(item.get("card")) == card and item.get("text") in texts]
     gh("api", "-X", "PATCH", f"repos/{repo}/issues/comments/{number}", "-f", f"body={body}")
     for line in lines:
         print(f"#{card} {WITHDRAWN}{line}")
