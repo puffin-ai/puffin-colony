@@ -694,6 +694,11 @@ def run(config: dict, args) -> int:
     from colony import freeze
 
     freeze.guard_merge(config, root, base, branches)  # a merge freeze or a red base pauses every lead's landing
+    from colony import branches as long_lived_branches
+
+    # A landing on the integration branch while a bundle from it is open stops once, naming the bundle and its author.
+    what = " and ".join(branches)
+    bundle = long_lived_branches.warn_bundle(config, root, base, what)
     results: list[tuple[str, Landed]] = []
     with one_at_a_time(config), team_turn(config, root, branches):
         if len(branches) > 1:
@@ -722,6 +727,8 @@ def run(config: dict, args) -> int:
         # The pull request gets the reason alone: a path on this computer means nothing on GitHub.
         print(f"not merged: {result.what}{log}. Pull request: {open_pr(config, root, branch, result.what)}")
     if landed_any:
+        if bundle is not None:
+            long_lived_branches.tell_bundle(config, bundle, base, what)
         _git(root, "fetch", "origin", check=False)
         drop_merged_worktrees(config, root)
     return code
