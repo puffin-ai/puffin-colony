@@ -27,6 +27,9 @@ if "fresh batch reviewer" in prompt:
     later = re.search(r"review-(\d+)\.md", report[1])[1] != "1" and os.environ.get("COLONY_STUB_MODE") != "stubborn"
     Path(report[1]).write_text("open: 0\n- tests: 0\nb.txt:1 — the line is wrong — tests — fixed\n" if later else
         "open: 3\n- tests: 3\n" + "".join(f"b.txt:{n} — line {n} is wrong — tests — change it\n" for n in (1, 2, 3)))
+elif "fast builder" in prompt and os.environ.get("COLONY_STUB_MODE") == "hush":
+    import time
+    time.sleep(60)  # no output and no commit, until the batch stops it
 elif "fast builder" in prompt and os.environ.get("COLONY_STUB_MODE") != "lazy":
     checkout = re.search(r"Work only in (\S+), on its branch", prompt)[1]
     with open(Path(checkout, "b.txt"), "a") as fixed:
@@ -276,6 +279,39 @@ def test_a_fixer_that_commits_nothing_stops_the_batch(repo, config, stubs, capsy
     assert "the fixer for #12 in round 1 committed nothing" in capsys.readouterr().out
     assert git(repo.parent / "origin.git", "branch", "--list", "demo/*") == ""
     assert not stubs["gh"].exists()
+
+
+def test_a_silent_fixer_is_stopped_and_its_round_goes_on_with_its_findings_open(repo, config, stubs, capsys,
+                                                                                monkeypatch):
+    monkeypatch.setenv("COLONY_STUB_MODE", "hush")
+    monkeypatch.setattr(batch, "FIXER_SILENT_SECONDS", 1)
+    started = time.monotonic()
+    assert batch.run_batch(config, batch_args(repo, "11=card/a", "12=card/b")) == 0
+    assert time.monotonic() - started < 40
+    out = capsys.readouterr().out
+    assert "the fixer for #12 in round 1 was stopped: fix-r1-12 was silent " in out and "with no output and no " \
+           "new commit" in out
+    assert "The round goes on, and its 3 findings stay open." in out and "done in round 2" in out
+    assert stubs["claude"].read_text().count("You are the fresh batch reviewer") == 2  # round 2 reviewed again
+    wt = Path(config["project"]["worktrees"])
+    assert not (wt / "demo-fix-b1-12-r1").exists()
+    reports = wt / "demo-batch-b1" / ".colony" / "reports" / "b1"
+    for text in ((reports / "pr.md").read_text(), (reports / "result.md").read_text()):
+        assert "- Round 1, the fixer for #12: fix-r1-12 was silent" in text
+        assert "  - left open: line 2 is wrong" in text
+    assert "## Fixers stopped as silent" in (reports / "pr.md").read_text()
+
+
+def test_a_fixer_that_keeps_committing_is_never_counted_silent(tmp_path):
+    log = tmp_path / "fixer.jsonl"
+    proc = subprocess.Popen(["sh", "-c", "sleep 1.5; echo done"], stdout=subprocess.PIPE, text=True)
+    asked = []
+    assert batch.watch_agent(proc, log, 0.2, lambda: asked.append(1) or True) == ("done\n", "done")
+    assert asked  # silent past 0.2 s, it went on only on its new commits
+    proc = subprocess.Popen(["sh", "-c", "sleep 30"], stdout=subprocess.PIPE, text=True, **batch.portable.own_group())
+    started = time.monotonic()
+    assert batch.watch_agent(proc, log, 0.5, lambda: False) == ("", "stalled")
+    assert time.monotonic() - started < 10
 
 
 def test_a_conflict_outside_generated_paths_stops_the_batch(repo, config, stubs, capsys):

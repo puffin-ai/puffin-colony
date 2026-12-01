@@ -221,7 +221,7 @@ Otherwise every finding becomes a fix item: each review finding, each failed wal
 - fixes the code, adds a test that fails without the fix, and runs the checks;
 - commits, and does not push.
 
-The fix branches merge back into the batch, and the next round starts.
+The fix branches merge back into the batch, and the next round starts. A fixer with no output and no new commit for 5 minutes is stopped, and merges nothing: the round goes on with its findings still open, and the batch's `result.md` and pull request name the fixer and each finding it left.
 
 ### Stop rules
 
