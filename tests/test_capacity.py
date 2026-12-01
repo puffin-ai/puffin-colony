@@ -1031,7 +1031,7 @@ def test_a_helper_colony_stop_ended_is_never_opened_again_after_a_sleep(host, mo
     capacity.remember_seen(config, [agent])
     monkeypatch.setattr(cli, "running_sessions", lambda config: [agent])
     monkeypatch.setattr(stop, "stop_background", lambda agent: None)
-    monkeypatch.setattr(stop, "uncommitted", lambda agent: False)
+    monkeypatch.setattr(stop, "uncommitted", lambda config, agent: "")
     monkeypatch.setattr(transport, "send", lambda config, to, line, card=None: 7)
     assert stop.stop(config, argparse.Namespace(names=["builder-1"], force=False)) == 0
     assert capacity.read("demo", "seen") == {}

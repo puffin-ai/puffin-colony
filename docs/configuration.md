@@ -205,6 +205,7 @@ The knowledge vault and its checks. See [knowledge.md](knowledge.md).
 | Key | Example | What it does |
 | --- | --- | --- |
 | `vault` | `"knowledge"` | The vault's folder, from the repo root. Default `knowledge`. |
+| `future_work` | `"knowledge/future-work.md"` | The future-work register `colony idea` and `colony tidy` write to, from the repo root. Unset, they use the one committed register: `future-work.md` or `future-work/README.md` inside the vault, or `.colony/future-work.md` with no vault. They refuse when there is none or several, and never make a file this setting doesn't name. |
 | `<check>` | `orphans = "warn"` | One check's mode: `off`, `warn` or `fail`. The checks are `page_types`, `links`, `orphans`, `readme_maps`, `code_paths`, `size_caps`, `dated_caps`, `copied_text`, `rule_budget`, `replaced_records` and `decision_log`. Every check fails by default except `size_caps`, which warns. A misspelled check name is an error. |
 | `caps` | `{ living-spec = 25000, prd = { chars = 15000, from = "2026-11-05" } }` | Size caps per page type, in characters. A cap with `from` holds only pages created on or after that day, under `dated_caps`. The defaults are 25,000 for `living-spec` and `design-spec`, 12,000 for `feature-spec`, and 3,000 for a README's text above its `## Pages`. |
 | `rules` | `[".colony/rules"]` | The folders that hold rules, which pages may link as `[[name]]` and the rule budget counts. Default `[".colony/rules"]`. |

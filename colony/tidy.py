@@ -104,14 +104,24 @@ def check_kind(from_lead: bool, to: str, sentence: str) -> None:
 
 
 def future_work_path(config: dict, root: Path) -> Path:
-    """The future-work register: `[knowledge] future_work`, a path from the repo's top, when set; else
-    `<vault>/future-work.md` with the knowledge vault on, and `.colony/future-work.md` without it."""
+    """The future-work register: `[knowledge] future_work`, a path from the repo's top, when set. Without it, the one
+    register the repo tracks: `future-work.md` or `future-work/README.md` inside the knowledge vault with the vault on,
+    and `.colony/future-work.md` without it. With none or several, it refuses and names the setting, so an idea never
+    lands in a file nobody chose."""
     if named := str(config.get("knowledge", {}).get("future_work") or "").strip():
         return root / named
     if config.get("features", {}).get("knowledge"):
-        vault = str(config.get("knowledge", {}).get("vault", "knowledge")).strip().rstrip("/")
-        return root / vault / "future-work.md"
-    return root / cli.DIR / "future-work.md"
+        where = str(config.get("knowledge", {}).get("vault", "knowledge")).strip().rstrip("/")
+        found = [name for name in cli._out(["git", "-C", str(root), "ls-files", "--", where]).splitlines()
+                 if name.endswith(("/future-work.md", "/future-work/README.md"))]
+    else:
+        where = cli.DIR
+        found = cli._out(["git", "-C", str(root), "ls-files", "--", f"{where}/future-work.md"]).splitlines()
+    if len(found) == 1:
+        return root / found[0]
+    some = f"{len(found)} future-work registers, {', '.join(found)}" if found else "no committed future-work register"
+    raise cli.ColonyError(f"{where}/ holds {some}: name the one for ideas in .colony/colony.toml, as [knowledge] "
+                          f'future_work = "{where}/future-work.md" or another path from the repo top')
 
 
 def add_idea(path: Path, text: str, today: str) -> str:

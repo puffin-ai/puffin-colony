@@ -101,7 +101,7 @@ A card is an issue only when its work starts this week. An idea for later is one
 colony idea "a dark mode for the calendar"
 ```
 
-That appends `- 2026-11-05: a dark mode for the calendar` to the Ideas section of `<vault>/future-work.md`, or of `.colony/future-work.md` in Hack and Solo, which have no vault. Commit it with the next change.
+That appends `- 2026-11-05: a dark mode for the calendar` to the Ideas section of the register `[knowledge] future_work` names. Unset, it uses the one committed register: `future-work.md` or `future-work/README.md` inside the vault, or `.colony/future-work.md` in Hack and Solo, which have no vault. With none or several, it refuses and names the setting to add. Commit it with the next change.
 
 A card is titled `<builder>: <what>`. Its body holds the task, up to 3 done-when results, the folders it touches, and one prediction line:
 

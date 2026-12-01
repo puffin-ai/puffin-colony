@@ -4,8 +4,8 @@ one, and after a handoff the other person's builders keep asking the side that c
 `colony stop [<name> ...]` stops this project's Colony sessions on this computer: a background one with `claude stop`,
 which keeps its conversation, and an interactive one with a terminate signal to the one process id `claude agents`
 lists for it. It is the safe way to close a session by name, where a kill by pattern, which the kill guard refuses,
-can end every session on the computer. It never stops the session that runs it, and keeps one whose folder holds
-uncommitted work unless --force. The session ledger notes each stop as on purpose, so `colony resume` leaves it be.
+can end every session on the computer. It never stops the session that runs it, and keeps one whose own folders hold
+uncommitted work unless --force: a helper's are its worktrees, never the main checkout every session shares. The session ledger notes each stop as on purpose, so `colony resume` leaves it be.
 The board hears who stopped, or outside hack mode the coordination issue, except in solo mode, which has one person.
 
 `colony handoff @<login>` hands this person's open work to another person's lead: the branches not yet in the base,
@@ -40,13 +40,34 @@ def stop_interactive(agent: dict) -> None:
     os.kill(pid, signal.SIGTERM)
 
 
-def uncommitted(agent: dict) -> bool:
-    """Whether the session's folder holds uncommitted or untracked work."""
+def own_folders(config: dict, agent: dict) -> list[str]:
+    """The folders whose unsaved work is the session's own: its working folder, unless a helper's is this clone's
+    main checkout, which every session shares, and each worktree of this clone `colony take` made for it,
+    `<project>-<name>-<card>` on the branch `<name>/<card>` (cli.worktree_command)."""
+    from colony import capacity, folders
+
+    project = config["project"]["name"]
+    name = short(project, agent)
     folder = agent.get("cwd") or ""
-    if not folder or not Path(folder).is_dir():
-        return False
-    run = subprocess.run(["git", "-C", folder, "status", "--porcelain"], capture_output=True, text=True)
-    return run.returncode == 0 and bool(run.stdout.strip())
+    main = folders.main_checkout()
+    found = []
+    if folder and Path(folder).is_dir():
+        top = cli._out(["git", "-C", folder, "rev-parse", "--show-toplevel"])
+        if capacity.is_lead(name) or not (main and top and Path(top).resolve() == main.resolve()):
+            found.append(folder)
+    if main and name and not capacity.is_lead(name):
+        found += [tree["path"] for tree in folders.listed(main)[1:]
+                  if tree["branch"].startswith(f"{name}/") or Path(tree["path"]).name.startswith(f"{project}-{name}-")]
+    return list(dict.fromkeys(found))
+
+
+def uncommitted(config: dict, agent: dict) -> str:
+    """The first of the session's own folders (own_folders) that holds uncommitted or untracked work, or ""."""
+    for folder in own_folders(config, agent):
+        run = subprocess.run(["git", "-C", folder, "status", "--porcelain"], capture_output=True, text=True)
+        if run.returncode == 0 and run.stdout.strip():
+            return folder
+    return ""
 
 
 def short(project: str, agent: dict) -> str:
@@ -88,7 +109,7 @@ def close(config: dict, names: list[str], force: bool = False, missing_ok: bool 
     """Stop this project's sessions by name, or every other one when `names` is empty, on any account and in any
     terminal: background and interactive sessions `claude agents` lists on each settings folder, and, for a name it
     lists nowhere, the cmux workspace Colony opened it in. It never stops the session that runs it, and keeps one
-    whose folder holds uncommitted work unless `force`. A stopped lead's queued waves are cancelled. Returns the names
+    whose own folders (own_folders) hold uncommitted work unless `force`. A stopped lead's queued waves are cancelled. Returns the names
     stopped and the names kept; a name found nowhere raises, unless `missing_ok`."""
     from colony import capacity, recover
 
@@ -112,9 +133,9 @@ def close(config: dict, names: list[str], force: bool = False, missing_ok: bool 
     stopped, kept = [], []
     for agent in chosen:
         name = str(agent.get("name") or agent.get("id") or agent.get("pid"))
-        if not force and uncommitted(agent):
+        if not force and (folder := uncommitted(config, agent)):
             kept.append(name)
-            print(f"kept {name}: its folder {agent.get('cwd')} holds uncommitted work; commit or drop it, or run "
+            print(f"kept {name}: its folder {folder} holds uncommitted work; commit or drop it, or run "
                   f"`{cli.NAME} stop {short(project, agent)} --force`")
             continue
         try:
