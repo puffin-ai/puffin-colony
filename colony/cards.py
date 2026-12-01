@@ -16,6 +16,9 @@ the cards a merged pull request finished.
   list (done_files), and `colony card files` prints it.
 - finishing maps each open card to the merged pull request that finished it, on whatever branch it merged into, which
   `colony tidy` uses to close the cards GitHub left open.
+- A card whose title names a builder reserves that name for its lead (reserved), until the card closes or the helper
+  that took it stops. Another lead's card with that name is refused, with the next free name, and so is `colony open`
+  with it, while a new helper's name skips it (cli.free_helper).
 
 Optional settings live in `[cards]`: `auto_start` ("waits", "all" or "off") and `remind_minutes`.
 """
@@ -310,6 +313,56 @@ def busy_helpers(items: list[dict]) -> set[str]:
     """The helpers named on an open card In progress, lowercased."""
     return {board.field_value(item, "Helper").lower() for item in items
             if board.is_open_card(item) and status_is(item, IN_PROGRESS) and board.field_value(item, "Helper")}
+
+
+def reserved(items: list[dict], lead: str, alive: set[str] | None = None) -> dict[str, tuple[int, str]]:
+    """The builder names other leads' open cards reserve, each as name -> (card, its lead). A card whose title names a
+    builder holds that name for its own lead until it closes, or until the helper that took it, its Helper field,
+    stops: is not among `alive`, the live helpers' names (None counts each one as running)."""
+    lead, found = lead.lower(), {}
+    for item in items:
+        name, owner = title_helper(item.get("title", "")), board.field_value(item, "Lead").lower()
+        if not name or not owner or owner == lead or not board.is_open_card(item) or status_is(item, "Done"):
+            continue
+        took = board.field_value(item, "Helper").lower()
+        if took and alive is not None and took not in alive:
+            continue
+        found.setdefault(name, (number_of(item), owner))
+    return found
+
+
+def reserved_now(config: dict, lead: str, alive: list | None = None) -> dict[str, tuple[int, str]]:
+    """reserved, read from the board, with the live helpers from `alive`, presence's statuses, read when not given;
+    {} with no board, or when the board can't be read, which leaves names as they were."""
+    from colony import presence
+
+    if not config.get("features", {}).get("board", True) or wait.hack(config):
+        return {}
+    try:
+        found = board.find_board(config)
+        if not found:
+            return {}
+        if alive is None:
+            alive = presence.everyone(config)[0]
+        return reserved(board.items(found), lead, {s.name.lower() for s in alive if s.kind == "helper"})
+    except (cli.ColonyError, OSError, ValueError, KeyError):
+        return {}
+
+
+def unreserved(name: str, held: dict) -> str:
+    """The next builder name after `name` that no other lead's card reserves."""
+    n = int(name.rsplit("-", 1)[1]) + 1 if re.fullmatch(r"builder-\d+", name.lower()) else 1
+    while f"builder-{n}" in held:
+        n += 1
+    return f"builder-{n}"
+
+
+def refuse_reserved(name: str, held: dict, what: str) -> None:
+    """Refuse `what` with a builder name another lead's open card reserves, naming the card and the next free name."""
+    if name.lower() in held:
+        card, owner = held[name.lower()]
+        raise cli.ColonyError(f"{what}: {name} is reserved for {owner}, whose card #{card} names it, until that card "
+                              f"closes or its helper stops: name {unreserved(name, held)} instead")
 
 
 def live_helpers(config: dict, lead: str) -> list[str]:
