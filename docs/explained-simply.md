@@ -34,6 +34,6 @@ Your job is to decide. The lead and its helpers do the chores.
 
 ## Where to go next
 
-- [The README](../README.md#install-once-then-pick-one-of-3-setups), to install it and pick a setup.
+- [The README](../README.md#quick-start), to install it and pick a setup.
 - [overview.md](overview.md), for every part on one page, with diagrams.
 - [how-it-works.md](how-it-works.md), for each step and the command behind it.
