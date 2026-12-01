@@ -1,9 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.7.2, 2026-12-01
 
-- Your own `colony` follows the repo's pin inside a checkout too: when `.colony/bin/colony` pins another version, a `colony` you installed yourself hands the command to the launcher with the same arguments, before parsing it, as it already did outside a repo. The launcher's own install, a matching version, and an editable install inside the Colony repo itself run in place; an editable install matches no pin elsewhere. `COLONY_NO_HANDOFF=1` turns it off.
-- Your own `colony` says at most once a day, on stderr in one line, when it is older than the newest release on GitHub or the repo's pin, with the update command for how it was installed: `uv tool upgrade puffin-colony`, `git -C <clone> pull`, `npm install -g puffin-colony@latest` or `pipx upgrade puffin-colony`. It installs nothing itself, and stays silent offline and inside helper sessions.
+- Your own `colony` follows the repo's pin inside a checkout too: when `.colony/bin/colony` pins another version, a `colony` you installed yourself hands the command to the launcher with the same arguments, before parsing it, as it already did outside a repo (#55). The launcher's own install, a matching version, and an editable install inside the Colony repo itself run in place; an editable install matches no pin elsewhere. `COLONY_NO_HANDOFF=1` turns it off.
+- Your own `colony` says at most once a day, on stderr in one line, when it is older than the newest release on GitHub or the repo's pin, with the update command for how it was installed: `uv tool upgrade puffin-colony`, `git -C <clone> pull`, `npm install -g puffin-colony@latest` or `pipx upgrade puffin-colony`. It installs nothing itself, and stays silent offline and inside helper sessions (#55).
+
+Upgrading: `colony upgrade` moves the pin to v0.7.2 and refreshes the launcher, the wait guard, the hooks and the role skills. Update your own install once with its update command, such as `uv tool upgrade puffin-colony` or `git -C <clone> pull` for an editable install; after that it says itself when it falls behind, and inside a repo it runs the repo's pin. Set `COLONY_NO_HANDOFF=1` to try a clone's own code in another repo.
 
 ## 0.7.1, 2026-12-01
 
