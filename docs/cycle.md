@@ -144,7 +144,7 @@ The lead's queue is its To do cards whose wait is over, oldest first. `colony ca
 
 Every 10 minutes, with its stale-card check, the lead's wait reads the queue:
 
-- When a card's wait just ended, and the helper its title names is live and free, it starts the card for that helper, and the lead gets one line, such as `#14 started: builder-2 has it now, since #12 landed`. `[cards] auto_start` sets which cards start so: `"waits"` (the default) for cards that waited, `"all"` for any ready card, or `"off"` for none.
+- When a card's wait just ended, and the helper its title names is live and free, it starts the card for that helper, and the lead gets one line, such as `#14 started: builder-2 has it now, since #12 landed`. `[cards] auto_start` sets which cards start so: `"waits"` (the default) for cards that waited, `"all"` for any ready card, or `"off"` for none. A ready card whose title names no helper and whose body predicts size S starts for the first free helper, unless it is `"off"`, and its builder can take it to its own pull request with `colony batch --tiny`.
 - When ready cards sit queued while a helper of this lead is free, or while none of the lead's cards is in progress, the lead gets one `queued:` line naming the next card. An idle lead hands it out at once with `colony card next --start`. The line comes again only when the queue changes, or after `[cards] remind_minutes` (60).
 
 ### The files a branch changed

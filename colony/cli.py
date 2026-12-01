@@ -2179,6 +2179,9 @@ def build_parser() -> argparse.ArgumentParser:
                    help="run the full checks once, with no reviewer, walk or fixers, and open the PR when they pass")
     p.add_argument("--full", action="store_true",
                    help="run the full suite every round, [project] checks for every area, whatever [checks] scope says")
+    p.add_argument("--tiny", action="store_true",
+                   help="one TINY card, size S with a TINY diff: the fast check and one cheap reviewer, no walk or "
+                        "fixers, to its own PR; any other card takes the ordinary batch")
     p.add_argument("--dry-run", action="store_true", help="print the plan and run nothing")
     p.set_defaults(run=batch)
 

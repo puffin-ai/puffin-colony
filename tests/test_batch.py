@@ -25,6 +25,7 @@ with open(os.environ["COLONY_STUB_LOG"], "a") as log:
 report = re.search(r"Write your report to (\S+):", prompt)
 if "fresh batch reviewer" in prompt:
     later = re.search(r"review-(\d+)\.md", report[1])[1] != "1" and os.environ.get("COLONY_STUB_MODE") != "stubborn"
+    later = later or os.environ.get("COLONY_STUB_MODE") == "clean"
     Path(report[1]).write_text("open: 0\n- tests: 0\nb.txt:1 — the line is wrong — tests — fixed\n" if later else
         "open: 3\n- tests: 3\n" + "".join(f"b.txt:{n} — line {n} is wrong — tests — change it\n" for n in (1, 2, 3)))
 elif "fast builder" in prompt and os.environ.get("COLONY_STUB_MODE") != "lazy":
@@ -496,6 +497,48 @@ def test_fast_runs_the_full_checks_once_with_no_agents_and_writes_gate_fast_in_t
     assert body.startswith("gate: fast\n")
     assert "| 1 | skipped | skipped | pass |" in body and "- Round 1: `true` pass" in body
     assert config["gate"]["walk"] is True and config["gate"]["max_rounds"] == 3  # the default gate is unchanged
+
+
+def test_a_tiny_card_gets_the_fast_check_and_one_cheap_reviewer_and_opens_its_own_pr(repo, config, stubs, capsys,
+                                                                                       monkeypatch):
+    monkeypatch.setenv("COLONY_STUB_MODE", "clean")
+    config["project"]["fast_check"] = "echo quick"
+    config["roles"]["reviewer"]["effort"] = "high"
+    args = batch_args(repo, "13=card/c")  # one line of a.txt, and the card predicts size S
+    args.tiny = True
+    assert batch.run_batch(config, args) == 0
+    assert "done in round 1. https://example.test/pull/1" in capsys.readouterr().out
+    claude = stubs["claude"].read_text()
+    assert claude.count("You are the fresh batch reviewer") == 1 and "fast builder" not in claude
+    assert "walker" not in claude.lower()
+    body = (Path(config["project"]["worktrees"]) / "demo-batch-b1" / ".colony" / "reports" / "b1" / "pr.md").read_text()
+    assert body.startswith("gate: tiny\n") and "- Closes #13, from `card/c`" in body
+    assert "- Round 1: `echo quick` pass" in body and "| 1 | 0 | skipped | pass |" in body
+    args.dry_run, args.name = True, "b2"
+    assert batch.run_batch(config, args) == 0
+    assert "--model m-reviewer --effort low" in capsys.readouterr().out  # the cheap reviewer
+
+
+def test_a_tiny_card_with_findings_stops_without_a_fixer(repo, config, stubs, capsys):
+    args = batch_args(repo, "13=card/c")
+    args.tiny = True
+    assert batch.run_batch(config, args) == 1
+    assert "the TINY path runs no fixers, and round 1 left 3 open" in capsys.readouterr().out
+    assert "fast builder" not in stubs["claude"].read_text() and "pr" not in stubs["gh"].read_text().split()
+
+
+def test_a_card_that_is_no_tiny_card_falls_back_to_the_ordinary_batch(repo, config, stubs, capsys):
+    config["roles"]["reviewer"]["effort"] = "high"
+    config["cycle"] = {"tiny_code_lines": 0}  # card/c's changed line is now over the TINY lines
+    args = batch_args(repo, "13=card/c", dry_run=True)
+    args.tiny = True
+    assert batch.run_batch(config, args) == 0
+    out = capsys.readouterr().out
+    assert "#13 is no TINY card (its diff is SMALL: 2 non-test code lines, over 0), so it takes the ordinary batch" in out
+    assert "fixers, in parallel" in out and "--model m-reviewer --effort high" in out
+    args.card = ["13=card/c", "11=card/a"]
+    with pytest.raises(SystemExit, match="--tiny takes one --card"):
+        batch.Batch.from_args(config, args)
 
 
 def test_fast_stops_when_the_checks_fail_and_runs_no_fixer_or_pr(repo, config, stubs, capsys):
