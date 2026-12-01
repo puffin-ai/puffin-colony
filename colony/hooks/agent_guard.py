@@ -77,7 +77,7 @@ def session_name(session_id: str) -> str:
 
 def is_lead(name: str) -> bool:
     """Whether a Colony name is a lead's or an orchestrator's: `lead`, or a named lead such as ana-engine-lead."""
-    return name == "lead" or name.endswith("-lead")
+    return name == "lead" or name.endswith(("-lead", "-orchestrator"))
 
 
 def main_checkout(root: Path) -> Path | None:

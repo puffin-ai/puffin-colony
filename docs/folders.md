@@ -17,6 +17,10 @@ A lead that claims no folders holds the rest of the repo: every path no other li
 
 A lead with no folders that doesn't hold the rest, such as one left over from before this rule, takes no card: it claims folders with `colony claim --add`, or borrows them for a card.
 
+## An orchestrator holds no folders
+
+An orchestrator, `<person>-<area>-orchestrator` from `colony orchestrator <area>`, holds no folders and never the rest of the repo: its group leads claim those, so no claim clashes with it, the first group lead with no folders included. `colony who` and `colony leads` show it over no folders, and `colony claim --add` refuses it. In orchestrator mode the first session in a repo claims nothing: it asks only which area it runs.
+
 ## Lending and borrowing for a card
 
 A card sometimes needs a file another lead holds. Instead of moving the folder for good, a lead lends it for that card:

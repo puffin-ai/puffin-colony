@@ -340,7 +340,8 @@ def strays(body: str, me: Session) -> list[str]:
         text = MARKUP.sub("", PREFIX.sub("", MARKUP.sub("", raw)))
         line, signed = LINE.match(text), SIGNED.search(text)
         sender = signed[1].lower() if signed else ""
-        if line and line[1].lower() in me.names and sender.endswith(f"-{cli.LEAD}") and sender not in me.leads:
+        if line and line[1].lower() in me.names and cli.lead_named(sender) and sender != cli.LEAD \
+                and sender not in me.leads:
             found.append(sender)
     return list(dict.fromkeys(found))
 
@@ -406,7 +407,7 @@ def local_helpers(project: str) -> frozenset[str]:
     found = set()
     for path in sorted(folder.glob("*.json")) if folder.is_dir() else []:
         name = path.stem
-        if name == cli.LEAD or name.endswith(f"-{cli.LEAD}") or not cli.SESSION_NAME.fullmatch(name):
+        if cli.lead_named(name) or not cli.SESSION_NAME.fullmatch(name):
             continue
         state = read_json(path, None)
         if isinstance(state, dict) and "pending" in state and "since" in state:
@@ -1304,7 +1305,7 @@ def say(config: dict, args) -> int:
         said = [sentence if CANT_WAIT.match(sentence) else f"urgent: {sentence}" for sentence in said]
     if to.startswith("@"):
         check_mention(config, to, person_logins(config, cli.person_of(config, args)), me)
-    elif not to.endswith(f"-{cli.LEAD}") and cli.SESSION_NAME.fullmatch(to) and to != ALL \
+    elif not cli.lead_named(to) and cli.SESSION_NAME.fullmatch(to) and to != ALL \
             and not messages.known_lead(config, to):
         raise cli.ColonyError(f"say is for another lead, such as sam-lead, or @login; for one of your helpers, use "
                               f"{cli.NAME} post {to} (you are {me})")

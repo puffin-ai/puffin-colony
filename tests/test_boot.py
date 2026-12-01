@@ -496,6 +496,13 @@ def test_the_plan_first_mode_shows_every_plan_first(repo, capsys, launched):
     assert "show the plan to the person (intake.plan is show (from mode))" in out
 
 
+def test_a_session_colony_orchestrator_made_plans_as_an_orchestrator_in_lead_mode(repo, capsys, launched,
+                                                                                    monkeypatch):
+    monkeypatch.setenv("COLONY_LEAD", "ana-engine-orchestrator")  # `colony orchestrator engine`, for this session only
+    code, out = run(capsys, "plan", "new", "Ship the new onboarding")
+    assert code == 0 and "Team shape: orchestrator" in out
+
+
 def test_a_drafted_group_waits_for_the_persons_yes_on_its_draft(repo, capsys, launched):
     personal('[team]\nshape = "orchestrator"\n')
     run(capsys, "plan", "new", "A new home screen")

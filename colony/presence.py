@@ -73,11 +73,27 @@ def lead_of(name: str, person: str, stream: str) -> str:
     return f"{person.lower()}-{stream}-{cli.LEAD}"
 
 
+def orchestrator_of(person: str, area: str) -> str:
+    """An orchestrator's name, `<person>-<area>-orchestrator`, such as ana-marketing-orchestrator."""
+    if not STREAM.fullmatch(area):
+        raise cli.ColonyError(f"{area!r} is not an area name: use lowercase letters, digits and dashes")
+    return f"{person.lower()}-{area}-{cli.ORCHESTRATOR}"
+
+
+def held_text(status: Status) -> str:
+    """What a lead holds, in words: its folders, the rest of the repo, or no folders for an orchestrator."""
+    if status.folders:
+        return ", ".join(status.folders)
+    if cli.orchestrator_named(status.name):
+        return "no folders, as an orchestrator"
+    return "the rest of the repo" if status.rest or not status.since else "none"
+
+
 def body(status: Status) -> str:
     """A status comment: readable lines for people, and the hidden JSON copy `read` parses. It addresses no one, so
     no wait takes a line from it."""
     when = datetime.fromtimestamp(status.at, timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-    held = ', '.join(status.folders) or ('the rest of the repo' if status.rest or not status.since else 'none')
+    held = held_text(status)
     lines = [f"**{status.name}** ({status.kind}" + (f" of {status.lead}" if status.lead else "") + ") status",
              f"- person {status.person}, computer {status.computer}, account {status.account}",
              f"- folders: {held}",
@@ -431,7 +447,7 @@ def describe(status: Status, now: float, config: dict | None = None) -> str:
     from colony import folders as registry_
 
     where_ = status.computer or "unknown computer"
-    held = ", ".join(status.folders) or ("the rest of the repo" if registry_.holds_rest(status) else "none")
+    held = held_text(status)
     grants = [f"lends {', '.join(g['paths'])} to {g.get('to')} for {cards(g)}" for g in status.lent]
     grants += [f"borrowed {', '.join(g['paths'])} from {g.get('from')} for {cards(g)}" for g in status.borrowed]
     if grants:

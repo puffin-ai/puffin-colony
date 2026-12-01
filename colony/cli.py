@@ -38,6 +38,7 @@ SESSION_ENV, PERSON_ENV = f"{NAME.upper()}_SESSION", f"{NAME.upper()}_PERSON"
 CLAUDE_SESSION_ENV = "CLAUDE_CODE_SESSION_ID"  # Claude Code gives each command and hook its session's id
 CLAUDE_SESSION_ID = re.compile(r"[A-Za-z0-9-]{1,100}")
 LEAD = "lead"
+ORCHESTRATOR = "orchestrator"  # an orchestrator's name is <person>-<area>-orchestrator, and it runs as a lead
 LEAD_PROMPT = "Run `colony` and do what it prints, then read {dir}/playbook.md, {section} section, and start."
 BUILDER_PROMPT = ("Read {dir}/playbook.md, {section} section. You are {builder}. Start the wait. Before you change "
                   "anything on a card, study its files and the pages that decide them.")
@@ -100,6 +101,17 @@ def config_path() -> Path:
 def mode(config: dict) -> str:
     """The config's `[project] mode`: hack, solo or startup, which a config that names none runs."""
     return config.get("project", {}).get("mode") or DEFAULT_MODE
+
+
+def lead_named(name: str) -> bool:
+    """Whether a session's name is a lead's: `lead`, a named lead such as ana-engine-lead, or an orchestrator, such as
+    ana-marketing-orchestrator, which runs as a lead."""
+    return name == LEAD or name.endswith((f"-{LEAD}", f"-{ORCHESTRATOR}"))
+
+
+def orchestrator_named(name: str) -> bool:
+    """Whether a lead's name is an orchestrator's, `<person>-<area>-orchestrator`."""
+    return name.endswith(f"-{ORCHESTRATOR}")
 
 
 def merge_tables(defaults: dict, own: dict) -> dict:
@@ -828,29 +840,32 @@ def env_line(*pairs: tuple[str, str]) -> str:
     return " ".join(f"{key}={value}" for key, value in pairs if value)
 
 
-def claim_lead(config: dict, args, stream: str, folders: list[str]) -> tuple[str, str]:
+def claim_lead(config: dict, args, stream: str, folders: list[str], orchestrator: bool = False) -> tuple[str, str]:
     """Claim the lead `<person>-<stream>-lead` for this session: refuse a folder another live lead holds, and a name a
     live session already leads; write its heartbeat, its folders in .colony/leads.toml and its status comment.
+    `orchestrator` claims `<person>-<stream>-orchestrator` instead, over no folders, so no claim clashes with it.
     Returns (the lead's name, its token). A dry run checks the same refusals, writes nothing, and returns no token."""
     from colony import folders as registry, presence, wait
 
     person = person_of(config, args)
-    name = presence.lead_of("", person, stream)
-    folders = [presence.folder(f) for f in folders]
+    name = presence.orchestrator_of(person, stream) if orchestrator else presence.lead_of("", person, stream)
+    folders = [] if orchestrator else [presence.folder(f) for f in folders]
     alive, _, note = presence.everyone(config)
     if note:
         print(note, file=sys.stderr)
     alive = [status for status in alive if status.name != name or status.computer != presence.computer()]
+    other = "pick another area name" if orchestrator else "pick another stream name"
     if any(status.name == name for status in alive if status.kind == "lead" and status.computer != presence.computer()):
-        raise ColonyError(f"{name} is alive on another computer: pick another stream name")
-    taken = registry.claim_check(config, alive, name, folders)  # one owner of the rest; a silent lead's folders
+        raise ColonyError(f"{name} is alive on another computer: {other}")
+    # One owner of the rest; a silent lead's folders. An orchestrator holds nothing, so it clashes with no one.
+    taken = [] if orchestrator else registry.claim_check(config, alive, name, folders)
     if getattr(args, "dry_run", False):
         return name, ""
     token, account = wait.new_token(), current_account(config)
     try:
         wait.beat(config["project"]["name"], name, account, token, named=True)
     except wait.LeadTaken as e:
-        raise ColonyError(f"{e}: pick another stream name") from None
+        raise ColonyError(f"{e}: {other}") from None
     dropped = registry.record_claim(config, alive, name, person, folders)
     if dropped:
         print(f"Dropped from the registry, gone for {int(registry.settings(config)['drop_after_hours'])} hours or "
@@ -917,6 +932,8 @@ def change_claim(config: dict, args, paths: list[str]) -> int:
     if not name:
         raise ColonyError(f"claim --add and --release change the lead this session holds: first claim one, `{NAME} "
                           "claim <stream> <path> ...`")
+    if orchestrator_named(name):
+        raise ColonyError(f"{name} is an orchestrator, which holds no folders: its group leads claim them")
     paths = list(dict.fromkeys(presence.folder(path) for path in paths))
     leads = presence.registry()
     held = [str(path) for path in leads.get(name, {}).get("folders", [])]
@@ -999,8 +1016,13 @@ def here(args) -> int:
         people = sorted({a["person"] for a in config["accounts"].values()} - {"any"})
         print(f"Next: ask the person which of {', '.join(people)} they are, then run `{NAME} --person <them>`.")
         return 0
-    print('A session a person types into is a lead. (When their first message was "join" or "join <lead>", run '
-          f"`{NAME} join [<lead>]` instead, and be that lead's helper.)")
+    from colony import profile
+
+    orchestrating = profile.load(person=person, config=config).value("team.shape", LEAD) == ORCHESTRATOR
+    print(f"A session a person types into is {'an orchestrator' if orchestrating else 'a lead'}. (When their first "
+          f"message was \"join\" or \"join <lead>\", run `{NAME} join [<lead>]` instead, and be that lead's helper; "
+          f"when it was \"{ORCHESTRATOR}\" or \"{ORCHESTRATOR} <area>\", run `{NAME} {ORCHESTRATOR} [<area>]`, and be "
+          "that orchestrator.)")
     if quiet_lead(config, person):
         print(f"{person} wants a quiet lead ([people.{person}] quiet_lead = true): act on notifications silently, "
               "write to them only to converse or when they must act, and put your own status lines on the board, "
@@ -1008,6 +1030,8 @@ def here(args) -> int:
     alive, _, note = presence.everyone(config)
     if note:
         print(note)
+    if orchestrating:
+        return orchestrator_next(config, person, alive)
     leads = [status for status in alive if status.kind == "lead"]
     if not leads:
         name, token = claim_lead(config, args, "main", [])
@@ -1026,11 +1050,71 @@ def here(args) -> int:
     print(f"Live leads ({len(leads)}), whose folders this lead avoids:")
     for status in sorted(leads, key=lambda s: s.name):
         print(f"- {status.name} ({status.person or 'unknown person'}, {status.computer or 'unknown computer'}): "
-              f"{', '.join(status.folders) or 'the rest of the repo'}")
+              f"{presence.held_text(status)}")
     print(f"Next: say who is leading what, in one line, and ask the person only \"What's mine?\". Then run "
           f"`{NAME} claim <a short stream name> <folder> ...` for their answer"
           + (f", avoiding {', '.join(held)}" if held else "")
           + f". It names this lead {person.lower()}-<stream>-lead and prints the env line every command starts with.")
+    return 0
+
+
+def orchestrators_of(person: str, alive: list) -> tuple[list[str], list[str]]:
+    """A person's orchestrators: the live ones, and the stopped ones this clone's registry still holds, each by name."""
+    from colony import folders as registry
+
+    prefix = f"{person.lower()}-"
+    live = sorted(s.name for s in alive if s.kind == "lead" and orchestrator_named(s.name) and s.name.startswith(prefix))
+    stopped = sorted(name for name in registry.leads() if orchestrator_named(name) and name.startswith(prefix)
+                     and name not in live)
+    return live, stopped
+
+
+def orchestrator_next(config: dict, person: str, alive: list) -> int:
+    """Plain `colony` in orchestrator mode: this session claims no folders and asks nothing but which area it runs,
+    naming the person's orchestrators already running and the stopped ones it can resume."""
+    live, stopped = orchestrators_of(person, alive)
+    if live:
+        print(f"{person}'s live orchestrators: {', '.join(live)}.")
+    if stopped:
+        print(f"Stopped, and resumed by naming its area: {', '.join(stopped)}.")
+    print(f"Orchestrator mode (team.shape = {ORCHESTRATOR}): this session holds no folders, since its group leads "
+          f"claim them. Next: ask the person only which area this orchestrator runs, such as engine or marketing. "
+          f"Then run `{NAME} {ORCHESTRATOR} <area>` for their answer. It names this session "
+          f"{person.lower()}-<area>-{ORCHESTRATOR} and prints the env line every command starts with.")
+    return 0
+
+
+def orchestrate(config: dict, args) -> int:
+    """`colony orchestrator [<area>]`: this session becomes the orchestrator `<person>-<area>-orchestrator`, for this
+    session only, whatever team.shape says, the way `colony join` makes a helper. It holds no folders, so no lead's
+    claim clashes with it, and one person runs one per area. A stopped one resumes by its name. No area: it names the
+    person's orchestrators and says to ask which area."""
+    from colony import folders as registry, presence
+
+    me = os.environ.get(SESSION_ENV, "").lower()
+    if me and me != LEAD:
+        raise ColonyError(f"this session is {me}, a helper for good: only a session a person types into orchestrates")
+    person = person_of(config, args)
+    area = (args.area or "").lower()
+    if not area:
+        alive, _, note = presence.everyone(config)
+        if note:
+            print(note)
+        return orchestrator_next(config, person, alive)
+    known = presence.orchestrator_of(person, area) in registry.leads()
+    name, token = claim_lead(config, args, area, [], orchestrator=True)
+    if not token:
+        print(f"This session would {'resume' if known else 'be'} the orchestrator {name}, over no folders. Nothing "
+              "ran.")
+        return 0
+    print(f"This session {'resumes' if known else 'is'} the orchestrator {name}, over no folders: its group leads "
+          "claim them.")
+    print(rename_line(name))
+    print(f"Next: {identity_note(*lead_pairs(config, args, name, token))}; start `{NAME} wait` in the background "
+          f"within 2 minutes, load the colony-lead skill, and follow the Orchestrator section of {DIR}/playbook.md.")
+    from colony import boot  # the startup routine, without being asked
+
+    boot.after_claim(config, args)
     return 0
 
 
@@ -2045,6 +2129,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--release", action="store_true", help="the lead this session holds gives these paths back")
     p.add_argument("--person", help="whose session this is")
     p.set_defaults(run=claim)
+    p = sub.add_parser(ORCHESTRATOR, help="this session becomes the orchestrator <person>-<area>-orchestrator, over no "
+                                          "folders, for this session only; a stopped one resumes by its area")
+    p.add_argument("area", nargs="?", help="the area of work it runs, such as engine or marketing; none to list yours "
+                                           "and be told to ask")
+    p.add_argument("--person", help="whose session this is")
+    p.add_argument("--dry-run", action="store_true", help="check the claim, and run nothing")
+    p.set_defaults(run=orchestrate)
     p = sub.add_parser("image", help="the lead: save a pasted image for a card on its branch card/<n>, for every "
                                      "helper to see")
     p.add_argument("card", type=int, help="the card's issue number")

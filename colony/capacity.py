@@ -363,7 +363,7 @@ def short(config: dict, agent: dict) -> str:
 
 def is_lead(name: str) -> bool:
     """Whether a session's name is a lead's: `lead`, or a named lead such as ana-engine-lead."""
-    return name == cli.LEAD or name.endswith(f"-{cli.LEAD}")
+    return cli.lead_named(name)
 
 
 def busy(config: dict, alive: list | None = None, here: list[dict] | None = None) -> dict[str, set[str]]:

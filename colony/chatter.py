@@ -45,7 +45,7 @@ def parts(text: str) -> tuple[str, str, bool]:
 
 def from_helper(sender: str, people: frozenset[str] = frozenset()) -> bool:
     """Whether a line's sender is a helper: signed, and not a lead, Colony itself, or a person."""
-    return bool(sender) and sender != cli.LEAD and not sender.endswith(f"-{cli.LEAD}") and sender != cli.NAME \
+    return bool(sender) and not cli.lead_named(sender) and sender != cli.NAME \
         and sender not in people
 
 
