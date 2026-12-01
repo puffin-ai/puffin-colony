@@ -1,6 +1,6 @@
 # Commands
 
-You open a session and say hi, and run `colony join` on a computer you lend. The agents and the hooks run the rest. Every command finds the repo with `git rev-parse --show-toplevel`, so it works from any folder in the clone. `colony <command> --help` prints its flags.
+You open a session and say hi, and run `colony join` on a computer you lend. The agents and the hooks run the rest. Every command finds the repo with `git rev-parse --show-toplevel`, so it works from any folder in the clone. Outside a clone it runs in a repo it remembers: see [Any folder](#any-folder). `colony <command> --help` prints its flags.
 
 ## Sessions
 
@@ -280,6 +280,16 @@ The release pull request, the merge freeze, the long-lived branches, the shared 
 | `colony step done <n> [--note "…"]` | Marks a step done, with who and when, by editing its comment. |
 | `colony plain check "<message>"`, `colony plain check --file <path>\|-` | Names each thing in a message to the person that they may not understand, such as an arrow, a chat abbreviation, an internal code or an unexplained short form, with how to say it instead. Exits 1 when it finds one. `colony ask`, `colony needs`, and `colony post` or `colony say` to `@<login>` or `@all` run the same check after the message goes out, and print what it finds as a warning beside it. |
 | `colony plain templates [<name>]`, `colony plain fill <name> key=value …` | Prints the plain status templates, or fills one in and checks it. |
+
+## Any folder
+
+Each time a command runs in a repo that has `.colony/colony.toml`, Colony remembers the repo's top folder and the time, in `repos.json` in your personal config folder (see [configuration.md](configuration.md#remembered-repos)). A worktree counts as its clone's main checkout. Outside a git checkout, a command that needs a repo picks one: `$COLONY_REPO` when set, else the default you set, else the only remembered repo that still has its config. It says `colony: not in a repo, so running in <path>` on stderr, moves there, and runs the repo's pinned launcher, `.colony/bin/colony`, with the same arguments, so the repo's own Colony version runs; a repo without a launcher runs the command in place. With several repos and no default it stops and lists them, and with none it asks you to run `colony` once inside the repo. `profile`, `prefer`, `repos`, `setup`, `tools`, `skill-install` and `fix-links` never move.
+
+| Command | What it does |
+| --- | --- |
+| `colony repos` | Lists the remembered repos, the most recent first, with when each was last used. It marks the default with `*`, and a repo whose `.colony/colony.toml` is gone. |
+| `colony repos default <path>` | Sets the repo Colony runs in from outside a repo, when `$COLONY_REPO` is not set. The folder must hold `.colony/colony.toml`. |
+| `colony repos forget <path>` | Drops a remembered repo, and the default when it is that one. |
 
 ## Flags
 

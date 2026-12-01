@@ -20,7 +20,7 @@ This is Startup, the whole system. Hack and Solo turn parts of it off, and [Hack
 | **The PR** | One pull request per batch, into your base branch, for you to merge. |
 | **The vault** | `knowledge/`, the typed pages that hold what the team decided, built and found out. See [knowledge.md](knowledge.md). |
 
-Everything Colony writes into your repo lives in `.colony/` at its root, apart from the vault and the Claude Code files it merges into. Every command finds that root with `git rev-parse --show-toplevel`, so you can run it from any folder in the clone.
+Everything Colony writes into your repo lives in `.colony/` at its root, apart from the vault and the Claude Code files it merges into. Every command finds that root with `git rev-parse --show-toplevel`, so you can run it from any folder in the clone. Outside a clone, it runs in a repo it remembers: see [commands.md](commands.md#any-folder).
 
 ## 1. Install
 

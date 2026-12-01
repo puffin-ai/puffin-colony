@@ -8,7 +8,8 @@ and `status`, and the lead opens a researcher or the spec agent with `research` 
 `colony merge <branch>` lands a branch after the fast check (merge.py). The cycle's commands (cycle.py, board.py),
 the knowledge checks (vault.py) and the guards (guards.py) add their own. The repo's `[project] mode`, hack, solo or
 startup, picks the defaults in modes/<mode>.toml that colony.toml overrides. Every command finds the repo with
-`git rev-parse --show-toplevel`. Python 3.11+ standard library only.
+`git rev-parse --show-toplevel`, and outside a checkout runs in a repo it remembers (repos.py). Python 3.11+
+standard library only.
 """
 from __future__ import annotations
 
@@ -2008,6 +2009,8 @@ def build_parser() -> argparse.ArgumentParser:
     messages.register(sub)
     from colony import testers  # the test accounts and fixtures registry, and the shared findings list
     testers.register(sub)
+    from colony import repos  # the remembered repos: `colony repos`
+    repos.register(sub)
     return parser
 
 
@@ -2019,7 +2022,12 @@ def main(argv=None) -> int:
     load_identity()
     if not getattr(args, "dry_run", False):
         first_run()
+    from colony import repos  # outside a repo, run in a remembered one (repos.py)
     try:
+        if args.command not in repos.ANYWHERE:
+            moved = repos.run_there(sys.argv[1:] if argv is None else list(argv))
+            if moved is not None:
+                return moved
         if args.command in (None, "join"):
             warn_links()
         if args.command is None and in_claude_code():
@@ -2028,9 +2036,10 @@ def main(argv=None) -> int:
             return setup(args)
         if args.command in ("tools", "setup", "skill-install", "fix-links"):  # each runs before colony.toml exists
             return args.run(args)
-        if args.command in ("profile", "prefer"):  # a personal profile works in any folder (profile.py)
+        if args.command in ("profile", "prefer", "repos"):  # these work in any folder (profile.py, repos.py)
             return args.run(args)
         config = load_config()
+        repos.remember()
         feature = FEATURES.get(args.command)
         if feature and not config["features"][feature]:
             raise ColonyError(f"`{NAME} {args.command}` is off in {mode(config)} mode: set {feature} = true under "
