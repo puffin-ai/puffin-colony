@@ -767,7 +767,8 @@ def plan_new(config: dict, args, lead: str) -> int:
         raise cli.ColonyError(f"{lead} has a plan with task groups not done yet: `{cli.NAME} plan` shows it, and "
                               f"--replace starts a new one")
     merged = profile.load(config=config)
-    shape = merged.value("team.shape", "lead")
+    # A session `colony orchestrator` made orchestrates, whatever team.shape says.
+    shape = cli.ORCHESTRATOR if cli.orchestrator_named(lead) else merged.value("team.shape", "lead")
     why = shows_first(merged, request, args.show_first)
     try:
         person = cli.person_of(config, args)

@@ -265,8 +265,10 @@ def silent(config: dict, status, now: float | None = None) -> bool:
 
 
 def holds_rest(status) -> bool:
-    """Whether a lead claims the rest of the repo: it says so, or, from before this version, it holds no folders."""
-    return status.kind == "lead" and (status.rest or (not status.folders and not status.since))
+    """Whether a lead claims the rest of the repo: it says so, or, from before this version, it holds no folders. An
+    orchestrator holds no folders, and never the rest."""
+    return status.kind == "lead" and not cli.orchestrator_named(status.name) and \
+        (status.rest or (not status.folders and not status.since))
 
 
 def rest_owner(config: dict, alive: list, now: float | None = None, skip: str = "") -> str:
@@ -534,15 +536,16 @@ def claim_check(config: dict, alive: list, name: str, paths: list[str], now: flo
 
 
 def record_claim(config: dict, alive: list, name: str, person: str, paths: list[str]) -> list[str]:
-    """Write a lead's claim to the registry: its person and paths, and the rest of the repo when it names none, with
-    the time; drop the long-gone leads first. Returns the leads it dropped."""
+    """Write a lead's claim to the registry: its person and paths, and the rest of the repo when it names none and is
+    no orchestrator, with the time; drop the long-gone leads first. Returns the leads it dropped."""
     dropped = prune(config, alive)
     now = time.time()
     with changing() as data:
         data["leads"][name] = {"person": person, "folders": paths}
         data["since"][name] = now
         data["seen"][name] = now
-        data["rest"] = [lead for lead in data["rest"] if lead != name] + ([name] if not paths else [])
+        rest = not paths and not cli.orchestrator_named(name)
+        data["rest"] = [lead for lead in data["rest"] if lead != name] + ([name] if rest else [])
     return dropped
 
 
@@ -686,7 +689,8 @@ def leads_command(config: dict, args) -> int:
     print(f"The rest of the repo: {owner or 'no live lead holds it'}.")
     leads = sorted((s for s in alive if s.kind == "lead"), key=lambda s: s.name)
     for s in leads:
-        held = ", ".join(s.folders) or ("the rest of the repo" if s.name == owner else "no folders")
+        held = presence.held_text(s) if cli.orchestrator_named(s.name) else \
+            ", ".join(s.folders) or ("the rest of the repo" if s.name == owner else "no folders")
         quiet = f", silent for {int(silent_for(s, now) // 60)} minutes" if silent(config, s, now) else ""
         grants = [grant_text(g, "lends") for g in s.lent] + [grant_text(g, "borrowed") for g in s.borrowed]
         print(f"- {s.name} ({s.person or 'unknown person'}, {s.computer or 'unknown computer'}{quiet}): {held}"

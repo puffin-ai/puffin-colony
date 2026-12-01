@@ -235,6 +235,85 @@ def test_a_new_chat_beside_a_live_lead_is_a_lead_too_and_asks_only_whats_mine(ho
     assert not list((home / ".colony" / "demo").glob("*.heartbeat"))  # it claims nothing before the answer
 
 
+def orchestrator_mode() -> None:
+    """The person's own profile sets team.shape to orchestrator."""
+    import os
+    folder = Path(os.environ["COLONY_CONFIG_HOME"])
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "profile.toml").write_text('[team]\nshape = "orchestrator"\n')
+
+
+def orchestrate(config, area=None, **flags):
+    args = argparse.Namespace(area=area, person=None, dry_run=False)
+    vars(args).update(flags)
+    return cli.orchestrate(config, args)
+
+
+@pytest.mark.parametrize("others", [[], ["apps/api/"]])
+def test_in_orchestrator_mode_plain_colony_asks_only_the_area_and_claims_nothing(home, config, github, capsys, others):
+    orchestrator_mode()
+    if others:
+        github.add(lead(folders=others))
+    out = hi(capsys)
+    assert "is an orchestrator" in out and "ask the person only which area this orchestrator runs" in out
+    assert "colony orchestrator <area>" in out and "ana-<area>-orchestrator" in out
+    assert "What's mine" not in out and "colony claim" not in out and "ana-main-lead" not in out
+    assert not list((home / ".colony").rglob("*.heartbeat")) and not presence.registry()  # it claims nothing
+
+
+def test_an_orchestrator_holds_no_folders_and_its_group_leads_claims_never_clash_with_it(home, config, github, capsys):
+    orchestrator_mode()
+    assert orchestrate(config, "engine") == 0
+    out = capsys.readouterr().out
+    assert "This session is the orchestrator ana-engine-orchestrator, over no folders" in out
+    assert "COLONY_SESSION=lead COLONY_LEAD=ana-engine-orchestrator COLONY_PERSON=ana" in out
+    assert presence.registry()["ana-engine-orchestrator"] == {"person": "ana", "folders": []}
+    status = presence.parse(github.comments[0]["body"])
+    assert status.name == "ana-engine-orchestrator" and status.kind == "lead" and not status.rest
+    assert "- folders: no folders, as an orchestrator" in github.comments[0]["body"]
+    # Its group leads claim the rest of the repo and folders, and none clashes with it.
+    assert cli.claim(config, argparse.Namespace(stream="auth", folders=[], person=None)) == 0
+    assert cli.claim(config, argparse.Namespace(stream="ui", folders=["apps/web"], person=None)) == 0
+    capsys.readouterr()
+    assert cli.main(["who"]) == 0
+    assert "- ana-engine-orchestrator: ana on" in (who := capsys.readouterr().out)
+    assert "Folders: no folders, as an orchestrator." in who
+    assert cli.main(["leads"]) == 0
+    leads = capsys.readouterr().out
+    assert "The rest of the repo: ana-auth-lead." in leads
+    assert "ana-engine-orchestrator" in leads and "no folders, as an orchestrator" in leads
+    with pytest.raises(cli.ColonyError, match="is an orchestrator, which holds no folders"):
+        import os
+        os.environ[wait.LEAD_ENV] = "ana-engine-orchestrator"
+        try:
+            cli.claim(config, argparse.Namespace(stream="apps/api", folders=[], add=True, release=False, person=None))
+        finally:
+            del os.environ[wait.LEAD_ENV]
+
+
+def test_orchestrator_makes_this_session_one_whatever_the_mode_one_per_area(home, config, github, capsys):
+    assert orchestrate(config) == 0  # no area: it asks which, and claims nothing
+    assert "ask the person only which area" in capsys.readouterr().out and not presence.registry()
+    assert orchestrate(config, "engine") == 0  # lead mode, yet this session orchestrates
+    assert orchestrate(config, "marketing") == 0  # a second area: a second orchestrator of the same person
+    assert {"ana-engine-orchestrator", "ana-marketing-orchestrator"} <= set(presence.registry())
+    assert cli.lead_named("ana-marketing-orchestrator") and not cli.lead_named("builder-1")
+
+
+def test_a_stopped_orchestrator_resumes_by_its_area(home, config, github, capsys):
+    assert orchestrate(config, "engine") == 0
+    beat = home / ".colony" / "demo" / "ana-engine-orchestrator.heartbeat"
+    stale = json.loads(beat.read_text())
+    stale["at"] -= wait.HEARTBEAT_FRESH + 1  # its session stopped
+    beat.write_text(json.dumps(stale))
+    github.comments.clear()
+    capsys.readouterr()
+    assert orchestrate(config) == 0
+    assert "Stopped, and resumed by naming its area: ana-engine-orchestrator." in capsys.readouterr().out
+    assert orchestrate(config, "engine") == 0
+    assert "This session resumes the orchestrator ana-engine-orchestrator" in capsys.readouterr().out
+
+
 def test_a_second_lead_avoids_the_first_ones_folders(home, config, github, capsys):
     github.add(lead(folders=["apps/api/"]))
     with pytest.raises(cli.ColonyError, match="apps/api/db/ overlaps apps/api/ of ana-engine-lead"):

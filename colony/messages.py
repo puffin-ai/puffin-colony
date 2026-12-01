@@ -86,7 +86,7 @@ def names_path(project: str) -> Path:
 
 def kind_of(name: str) -> str:
     """A session's kind by its name alone: a lead's name is `lead` or ends in `-lead`."""
-    return "lead" if name == cli.LEAD or name.endswith(f"-{cli.LEAD}") else "helper"
+    return "lead" if cli.lead_named(name) else "helper"
 
 
 def learn_names(comments: list, people: frozenset[str] = frozenset()) -> dict[str, str]:

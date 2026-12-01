@@ -87,7 +87,7 @@ def check_kind(from_lead: bool, to: str, sentence: str) -> None:
     """Refuse a card line of a kind its sender may not send. A helper's line to its lead starts done, question:,
     blocked: or urgent:, and a lead's line to a helper starts start:, answer: or urgent:. A lead's line for another
     lead, `<person>-lead`, `@<login>` or `@all`, is free text. Progress goes in the board's fields, never in a line."""
-    if from_lead and (to.startswith("@") or to.endswith(f"-{cli.LEAD}")):
+    if from_lead and (to.startswith("@") or to.endswith((f"-{cli.LEAD}", f"-{cli.ORCHESTRATOR}"))):
         return
     found = KIND.match(sentence)
     kind = found[1].lower() if found else ""
