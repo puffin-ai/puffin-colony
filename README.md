@@ -12,7 +12,7 @@
 
 ## Real numbers
 
-From one team's runs, measured on 2026-12-01. They are one team's numbers, not a benchmark, and yours will differ.
+From one team's runs, Puffin Calendar's, a calendar app whose team builds Colony and runs it every day, measured on 2026-12-01. They are one team's numbers, not a benchmark, and yours will differ.
 
 | What | Median |
 | --- | --- |
@@ -27,17 +27,23 @@ The fix times count Colony's minutes and leave out the time the change waited fo
 
 You need [Claude Code](https://code.claude.com) (signed in), `git`, and the GitHub CLI [`gh`](https://cli.github.com) (signed in with `gh auth login`). Your repo must be on GitHub.
 
-1. In Claude Code, add the plugin:
+1. Add the plugin, in Claude Code:
    ```
    /plugin marketplace add puffin-ai/puffin-colony
    /plugin install puffin-colony@puffin-colony
    ```
+   or from your terminal:
+   ```sh
+   claude plugin marketplace add puffin-ai/puffin-colony
+   claude plugin install puffin-colony@puffin-colony
+   ```
 2. Open your repo in Claude Code.
 3. Say **hi**.
+4. Merge the setup pull request before your first request.
 
-Colony asks which of 3 setups you want, then a few questions, each with a default. It opens one pull request with everything it wrote. Merge it. After that, "hi" opens your lead, and every teammate who clones the repo gets Colony with it.
+Colony asks which of 3 setups you want, then a few questions, each with a default. It opens one pull request with everything it wrote. Merge it first: helpers start their branches from your main branch, which has no Colony until that pull request is in. After that, "hi" opens your lead, and every teammate who clones the repo gets Colony with it.
 
-Prefer a terminal? `uv tool install git+https://github.com/puffin-ai/puffin-colony`, then `cd your-repo && colony`. Add `--dry-run` to any command to see its plan first. [Install](docs/install.md) covers pipx, npx, Windows and repos that already run Colony.
+Prefer to install by hand? `uv tool install git+https://github.com/puffin-ai/puffin-colony` puts `colony` on your PATH. Setup still runs inside Claude Code: open your repo there and say hi. `colony` in a plain terminal prints the setup prompt, which is written for the agent. Add `--dry-run` to any command to see its plan first. [Install](docs/install.md) covers every route, Windows, and repos that already run Colony.
 
 ## What happens
 
