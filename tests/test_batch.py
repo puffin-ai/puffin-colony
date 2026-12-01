@@ -914,6 +914,13 @@ elif folder.endswith("account") and mode == "rejected":
                       "API Error: 429 {\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\",\"message\":"
                       "\"This request would exceed your account's rate limit. Please try again later.\"}}"}))
     sys.exit(1)
+elif mode == "turns":
+    print(json.dumps({"type": "result", "is_error": False, "total_cost_usd": 0.4, "duration_ms": 431000, "result": "walked"}))
+    print(json.dumps({"type": "result", "is_error": False, "total_cost_usd": 0.5, "duration_ms": 2000, "result": "noted"}))
+    sys.exit(0)
+elif mode == "silent":
+    time.sleep(0.5)
+    sys.exit(0)
 print(json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": "the rate limit doc says hi"}]}}))
 print(json.dumps({"type": "result", "is_error": False, "total_cost_usd": 0.5, "duration_ms": 60000, "result": "done"}))
 '''
@@ -976,6 +983,21 @@ def test_an_agent_that_goes_silent_is_stopped_and_its_step_fails(rate_stub, tmp_
     with pytest.raises(batch.Stop, match=r"review-r1 failed twice \(stalled"):
         batch.run_agent(rate_stub, "reviewer", "review it", tmp_path, "review-r1")
     assert time.monotonic() - started < 20
+
+
+def test_an_agents_minutes_sum_every_turns_result_not_only_the_last(rate_stub, tmp_path, monkeypatch):
+    # A walk that ran 431 seconds, then answered a late notice in a 2-second turn, once showed 0.0 minutes.
+    monkeypatch.setenv("COLONY_STUB_MODE", "turns")
+    data = batch.run_agent(rate_stub, "walker", "walk it", tmp_path, "walk-r1")
+    assert data["duration_ms"] == 433000 and data["total_cost_usd"] == 0.5 and data["result"] == "noted"
+    assert re.fullmatch(r"\d\d:\d\d walk-r1 7\.2 \$0\.50\n", (rate_stub.reports / "minutes.md").read_text())
+
+
+def test_an_agent_with_no_result_line_counts_the_wall_clock_since_it_started(rate_stub, tmp_path, monkeypatch):
+    monkeypatch.setenv("COLONY_STUB_MODE", "silent")
+    data = batch.run_agent(rate_stub, "walker", "walk it", tmp_path, "walk-r1")
+    assert 500 <= data["duration_ms"] < 15000
+    assert re.fullmatch(r"\d\d:\d\d walk-r1 0\.\d\n", (rate_stub.reports / "minutes.md").read_text())
 
 
 def test_the_rate_limit_signs_come_only_from_claude_codes_own_events():
