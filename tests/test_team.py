@@ -476,6 +476,32 @@ def test_helpers_that_fit_nowhere_wait_for_the_soonest_reset(host, monkeypatch):
     assert abs(slept[1] - (resets + capacity.LIMIT_GRACE - time.time())) < 5  # the next wave starts at the reset
 
 
+def test_accounts_with_room_and_a_fresh_window_take_helpers_though_a_guessed_pace_runs_out_hours_ahead(host):
+    """Lessons round 2, fix 3: `colony helpers 3 --open` waited with NO_FIT while the accounts stood at 6%, 1% and 13%
+    of their 5-hour windows. Each was a live lead's own account with no readings yet, so the fit counted the lead and
+    the helper at the [pool] helper_rate guess, 20% an hour, and projected a run-out about 4 hours ahead, before the
+    reset 4.5 hours ahead. A run-out that far off must not hold a helper back: later waves read the account again."""
+    for name, used in (("main", 6), ("team", 1), ("spare", 13)):
+        reading(host.parent / name, five=used, week=10, five_resets_in=timedelta(hours=4, minutes=30))
+    config = load('[pool]\norder = "listed"\n')
+    leads = {name: [f"ana-{name}-lead"] for name in ("main", "team", "spare")}
+    found, why = capacity.place(config, ana(), {"main": set(), "team": set(), "spare": set()}, leads)
+    assert found is not None and found[0] == "main" and why == "", why
+    # A run-out within the horizon still refuses: 70% used at the same guess runs out in about 45 minutes.
+    reading(host.parent / "main", five=70, week=10, five_resets_in=timedelta(hours=4, minutes=30))
+    assert not forecast.fits(config, "main", 1, lead=True)[0]
+    # The weekly pace never divides by an average below one helper: a lead that ran alone for most of a day at 1% of
+    # the week an hour, beside one helper for a quarter of it, paced one helper at 4% an hour, and refused.
+    reading(host.parent / "team", five=1, week=20, week_resets_in=timedelta(days=3))
+    resets = (datetime.now(timezone.utc) + timedelta(days=3)).timestamp()
+    held = forecast.history(config)
+    held["team"] = [{"at": time.time() - ago * 3600, "seven_day": [20 - ago, resets], "helpers": helpers}
+                    for ago, helpers in ((4, 0), (3, 0), (2, 0), (0, 1))]
+    capacity.wait.write_json(capacity.state(config["project"]["name"], forecast.HISTORY), held)
+    found = forecast.outlook(config, "team", "seven_day", helpers=1, held=forecast.history(config), running=0)
+    assert round(found.rate) == 1, found
+
+
 def test_the_leads_wait_warns_ahead_in_plain_words_and_names_where_to_move_helpers(host, monkeypatch):
     reading(host.parent / "main", five=60, week=10, five_resets_in=timedelta(hours=3))
     reading(host.parent / "team", five=5, week=10)

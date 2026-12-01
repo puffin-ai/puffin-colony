@@ -12,7 +12,8 @@ of when each of its windows runs out, and whether one more helper fits before th
   (outlook).
 - **Fit.** Before a helper opens on an account, the pace with that helper there too: the account's own rate per
   helper, else the pool's average, else [pool] helper_rate. A helper that would run the account out more than
-  FIT_SLACK before a reset goes to another account, or waits for the reset (fits, next_reset). On a lead's own
+  FIT_SLACK before a reset, and within FIT_HORIZON of now, goes to another account, or waits for the reset (fits,
+  next_reset). A run-out further off never holds a helper back: every later wave reads the account again. On a lead's own
   account, which takes helpers in its place in the ranking, the lead counts as one more busy session, and
   the helpers must leave it LEAD_ROOM percent of each window until the window resets.
 - **Warnings.** The lead's wait says ahead of time, in plain words, when an account's helpers run it out before its
@@ -37,6 +38,10 @@ RATE_SPAN = {"five_hour": 60 * 60, "seven_day": 24 * 3600}  # how far back a win
 MIN_SPAN = {"five_hour": 15 * 60, "seven_day": 3 * 3600}  # two readings at least this far apart make a rate
 SAME_WINDOW = 10 * 60  # two readings whose resets differ by less than this read one window
 FIT_SLACK = 15 * 60  # running out less than this before a reset still fits
+# Only a run-out within this long of now holds a helper back. A helper opened now finishes a typical card within it,
+# and every later wave reads the account again. A pace projected over a whole fresh window, which is mostly the
+# [pool] helper_rate guess, refused every account at a few percent used.
+FIT_HORIZON = 2 * 3600
 LEAD_ROOM = 10.0  # percent of each window helpers leave a lead whose own account they share, until it resets
 OBSERVE_EVERY = 10 * 60  # how often the lead's wait takes a live reading and looks at the forecast
 SOON = 30 * 60  # an account that runs out within this long gets an urgent line
@@ -227,7 +232,9 @@ def outlook(config: dict, name: str, window: str, helpers: int | None = None, no
             if each is not None:
                 rate = max(0.0, (measured.rate if measured else 0.0) + (sessions - counted) * each)
         elif measured is not None and counted:
-            rate = measured.rate * helpers / counted
+            # The helpers it ran meanwhile are an average, below 1 when a lead ran mostly alone: never divide by less
+            # than one helper, which would multiply the lead's own pace.
+            rate = measured.rate * helpers / max(1.0, counted)
     out, ceiling = None, pool.out_at - (LEAD_ROOM if lead else 0.0)
     if used >= ceiling:
         out = now
@@ -239,7 +246,7 @@ def outlook(config: dict, name: str, window: str, helpers: int | None = None, no
 def fits(config: dict, name: str, helpers: int, pool: capacity.Policy | None = None, now: float | None = None,
          lead: bool = False) -> tuple[bool, str]:
     """Whether `helpers` busy helpers on an account last until each window resets, give or take FIT_SLACK, with a
-    short why. With `lead`, the account is a lead's own: the lead counts too, and the helpers must leave it LEAD_ROOM
+    short why. A run-out more than FIT_HORIZON from now still fits, since every later wave reads again. With `lead`, the account is a lead's own: the lead counts too, and the helpers must leave it LEAD_ROOM
     percent of each window until the window resets, with no slack. An account whose reading is missing or stale fits,
     since nothing says otherwise."""
     now = time.time() if now is None else now
@@ -249,7 +256,7 @@ def fits(config: dict, name: str, helpers: int, pool: capacity.Policy | None = N
     held = history(config)
     for window in WINDOW_NAMES:
         found = outlook(config, name, window, helpers, now, pool, held, running=helpers - 1, lead=lead)
-        if found is not None and found.before(0.0 if lead else FIT_SLACK):
+        if found is not None and found.before(0.0 if lead else FIT_SLACK) and found.out < now + FIT_HORIZON:
             if lead:
                 return False, (f"{plural(helpers, 'helper')} on {name}, its lead's own account, would leave the lead "
                                f"less than {LEAD_ROOM:g}% of its {WINDOW_NAMES[window]} window before it resets at "
