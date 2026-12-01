@@ -30,7 +30,10 @@ whatever its words when its line sets a GIT_, HOME or XDG_CONFIG_HOME variable, 
 -C`, `env -C`, `sudo -D`), points git elsewhere (`-c`, --config-env, --git-dir, --work-tree), or runs a `git config`,
 `git branch` or `git remote` before it: working out where git then pushes is a guess, and the guard doesn't guess.
 Land work on a protected branch through a pull request. A line whose quoting it can't read is refused whenever it
-holds `git` and `push`: run such a push on its own.
+holds `git` and `push`: run such a push on its own. One push from another folder runs: `git -C <path> push -u
+origin HEAD:refs/heads/<branch>` alone on its line, when <path> is in a repository `[safety] push_from` in this
+computer's .colony/colony.local.toml lists, or a worktree of one, checked in that repository, and never into
+dev, main or a branch either repository protects.
 
 The kill guard refuses, in every mode and even in the background, a kill by pattern or by name: pkill, killall,
 skill, `fuser -k`, `taskkill /IM` and PowerShell's `Stop-Process -Name`, and a `kill` whose process ids come from a
@@ -43,7 +46,10 @@ as %1, or `$!` passes. A session closes another by name with `colony stop <name>
 The merge guard refuses a merge the person hasn't allowed. A `gh pr merge`, and a GitHub tool's merge of a pull
 request, pass only when the pull request is in this repo, origin's, and its base is a branch `[safety] merge_into`
 allows; a `gh api` call that merges is refused, since `gh pr merge` is the way the guard can check. A GitHub tool that
-commits straight onto a protected branch name is refused unless `merge_into` allows it in this repo.
+commits straight onto a protected branch name is refused unless `merge_into` allows it in this repo. A merge into
+the integration branch while a bundle, a pull request from it into the release branch, is open stops once with
+a warning that names the bundle and its author; the same merge tried again within an hour goes through, and the
+guard comments on the bundle for its author.
 
 What the person allows comes from the code host, never from a file or a ref on this computer, which an agent can
 edit: a merge_into pattern counts only when the working copy names it and so does the colony.toml on the default
@@ -152,6 +158,11 @@ BASE = re.compile(r'^\s*base\s*=\s*"([^"]+)"', re.M)
 # dry run pushes nothing, and the rest change what git prints.
 PUSH_FLAGS = {"-u", "--set-upstream", "--force-with-lease", "--dry-run", "-n", "-q", "--quiet", "-v", "--verbose"}
 REMOTE_NAME = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]*$")  # a remote's plain name: no slash, no URL, no path
+# A push from a sibling repository the person lists, `[safety] push_from` in this computer's colony.local.toml, takes
+# this one form alone (sibling_refusal), and never reaches these branches, whatever that repository protects.
+LOCAL_TOML = "colony.local.toml"
+SIBLING_FORM = "`git -C <path> push -u origin HEAD:refs/heads/<branch>`"
+ALWAYS_PROTECTED = ("dev", "main")
 # A plain branch name, as git check-ref-format allows one, without globs, refs/, HEAD or a leading dash.
 BRANCH = re.compile(r"^(?!-)(?!refs/)(?!HEAD$)(?!.*(?:\.\.|//|@\{|\.lock(?:/|$)|/\.))"
                     r"[A-Za-z0-9_.][A-Za-z0-9_./-]*(?<![./])$")
@@ -235,6 +246,13 @@ GH_API_VALUE_OPTIONS = {"-X", "--method", "-H", "--header", "-f", "--raw-field",
                         "--jq", "-t", "--template", "--hostname", "-p", "--preview", "--cache"}
 GH_API_FIELDS = {"-f", "--raw-field", "-F", "--field", "--input"}
 GRAPHQL_MERGE = re.compile(r"\b(?:mergePullRequest|enablePullRequestAutoMerge|mergeBranch)\b")
+# A merge into the integration branch while a bundle from it into the release branch is open stops once with a
+# warning (bundle_warning), and the same merge tried again within BUNDLE_WINDOW seconds goes through.
+BUNDLE_WARNING = "a merge that joins an open bundle: "
+BUNDLE_WINDOW = 60 * 60
+BUNDLE_REFUSAL = ("merge guard: stopped once, {reason}. Tell the bundle's author first, or wait until the bundle "
+                  "merges. To merge anyway, run the same merge again within 60 minutes: it then goes through, and "
+                  "the guard comments on the bundle so its author knows.")
 MCP_PR_MERGES = {"merge_pull_request", "merge_merge_request", "merge_pr"}  # a GitHub tool's name after its server's
 MCP_COMMITS = {"push_files", "create_or_update_file", "delete_file"}  # tools that commit straight onto a branch
 TOML_ITEM = re.compile(r"\s+|#[^\n]*|,|\"((?:[^\"\\\n]|\\.)*)\"|'([^'\n]*)'|\]")
@@ -835,11 +853,12 @@ def long_lived(text: str) -> list[str]:
     return [*filter(None, named), *(strings(table(text, "release"), "long_lived") or [])]
 
 
-def protected_branches(cwd: str) -> list[str]:
+def protected_branches(cwd: str, text: str | None = None) -> list[str]:
     """The branches no push may rewrite, and none may update without the person's yes: the base in the working copy
     and in origin's copy, the repo's default branch, and both copies' [safety] protect and long-lived branches
-    ([project] integration and release, [release] long_lived)."""
-    text = colony_toml(cwd)
+    ([project] integration and release, [release] long_lived). `text` is the working copy's colony.toml when given,
+    such as a sibling repo's own, else colony_toml's."""
+    text = colony_toml(cwd) if text is None else text
     base, default = project_base(text) or "main", default_branch(cwd)
     extra = [*(strings(table(text, SAFETY), "protect") or []), *long_lived(text)]
     committed = committed_toml(cwd, [default, base])
@@ -1167,6 +1186,85 @@ def push_refusal(arguments: list[str], cwd: str, protected: list[str], changed: 
     return ""
 
 
+def git_line(folder: str, *arguments: str) -> str:
+    """What one git command run in `folder` prints, stripped, or "" when it fails."""
+    try:
+        run = subprocess.run(["git", *arguments], cwd=folder or None, capture_output=True, text=True,
+                             timeout=time_left(5))
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return run.stdout.strip() if run.returncode == 0 else ""
+
+
+def main_checkout(folder: str) -> Path | None:
+    """The main checkout of the repo `folder` is in, a worktree's too: the folder that holds its common .git, or None
+    for no repo, or a bare one."""
+    common = git_line(folder, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    if not common:
+        return None
+    path = Path(common).resolve()
+    return path.parent if path.name == ".git" else None
+
+
+def local_tomls(cwd: str) -> list[str]:
+    """The text of each .colony/colony.local.toml this computer keeps for the session's repo: the one in the repo of
+    $CLAUDE_PROJECT_DIR and of cwd, and in each one's main checkout. Git never tracks them."""
+    folders: list[Path] = []
+    for place in (os.environ.get("CLAUDE_PROJECT_DIR", ""), cwd):
+        if not place:
+            continue
+        top = git_line(place, "rev-parse", "--show-toplevel")
+        folders += [Path(top).resolve()] if top else []
+        folders += [found] if (found := main_checkout(place)) else []
+    texts = []
+    for folder in dict.fromkeys(folders):
+        try:
+            texts.append((folder / ".colony" / LOCAL_TOML).read_text())
+        except OSError:
+            continue
+    return texts
+
+
+def sibling_repos(cwd: str) -> list[Path]:
+    """The repositories the person lets a session push its own branch from, `[safety] push_from` in this computer's
+    colony.local.toml, each as its resolved folder."""
+    listed: list[Path] = []
+    for text in local_tomls(cwd):
+        for folder in strings(table(text, SAFETY), "push_from") or []:
+            try:
+                listed.append(Path(os.path.expanduser(folder)).resolve())
+            except (OSError, RuntimeError):
+                continue
+    return list(dict.fromkeys(listed))
+
+
+def sibling_refusal(folder: str, arguments: list[str], cwd: str) -> str:
+    """Why a `git -C <folder> push` with these arguments, the words after `push`, may not run, or "". It runs only
+    when <folder> is in a repository `[safety] push_from` lists in this computer's colony.local.toml, a worktree of
+    one too, and only in the form `-u origin HEAD:refs/heads/<branch>`, which push_refusal then checks in that
+    repository, with its protected branches, this repo's, and dev and main always among them."""
+    moved = "`git -C` on this line can change where git pushes"
+    target = Path(os.path.expanduser(folder))
+    try:
+        target = (target if target.is_absolute() else Path(cwd or ".") / target).resolve(strict=True)
+    except (OSError, RuntimeError):
+        return f"{moved}, and {folder} is no folder"
+    home = main_checkout(str(target))
+    if home is None or home not in sibling_repos(cwd):
+        return (f"{moved}, and {folder} is in no repository `[safety] push_from` lists in .colony/{LOCAL_TOML}, so "
+                "push from that repository's own session")
+    if len(arguments) != 3 or arguments[0] not in ("-u", "--set-upstream") or arguments[1] != "origin" \
+            or not arguments[2].startswith("HEAD:refs/heads/"):
+        return f"a push from another repository takes one form alone: {SIBLING_FORM}"
+    top = git_line(str(target), "rev-parse", "--show-toplevel")
+    try:
+        text = (Path(top) / ".colony" / "colony.toml").read_text() if top else ""
+    except OSError:
+        text = ""
+    protected = [*protected_branches(str(target), text), *protected_branches(cwd), *ALWAYS_PROTECTED]
+    return push_refusal(arguments, str(target), list(dict.fromkeys(protected)))
+
+
 def line_variable(line: list[str], pattern: re.Pattern) -> str:
     """The first variable a line sets that `pattern` names, before a command, alone, or through export, unset,
     declare, typeset or readonly, as `NAME`, or ""."""
@@ -1244,7 +1342,14 @@ def pushes(command: str, cwd: str, depth: int = 0, changed: str = "", moved: str
                     updates.append(f"the guard can't read what the git alias `{subcommand}` runs")
                     break
             subcommand = program[index] if index < len(program) else ""
-            if subcommand == "push":
+            # `git -C <path> push ...` alone, with nothing else that moves git on its line, may push from a listed
+            # sibling repository (sibling_refusal).
+            sibling = program[1:2] == ["-C"] and index == 3 and not (moved or wrapped or changed or expanded)
+            if subcommand == "push" and sibling:
+                reason = sibling_refusal(program[2], program[index + 1:], cwd)
+                if reason:
+                    refused.append(reason)
+            elif subcommand == "push":
                 reason = (f"{elsewhere} on this line can change where git pushes" if elsewhere else
                           push_refusal(program[index + 1:], cwd, protected_branches(cwd), changed))
                 if reason:
@@ -1387,8 +1492,101 @@ def pr_allowed(base: str, home: str, cwd: str, which: str = "this pull request",
         return (f"{which} is in {there[1] or home}, not in this repo's origin, "
                 f"{mine[1] or 'which the guard cannot name'}")
     if Allowance(cwd, home).permits(base):
-        return holds_refusal(base, head, cwd, which, home)
+        return holds_refusal(base, head, cwd, which, home) or bundle_warning(base, head, cwd, home, which)
     return f"{which} merges into {base}, which [safety] merge_into on the repo's default branch doesn't name"
+
+
+def bundle_branches(cwd: str) -> tuple[str, str]:
+    """The integration branch, [project] integration else the base, and the release branch a bundle goes into,
+    [project] release else the repo's default branch, "" when that is the integration branch itself."""
+    text = colony_toml(cwd)
+    integration = project_value(text, "integration") or project_base(text) or "main"
+    release = project_value(text, "release") or default_branch(cwd)
+    return integration, release if release != integration else ""
+
+
+def open_bundle(home: str, integration: str, release: str) -> dict | None:
+    """The open pull request from the integration branch into the release branch, in the repo at the URL `home`: its
+    number, title, author and address, from `gh pr list`; None when there is none, or when gh can't say, since the
+    warning is a courtesy, never a lock."""
+    host, repo = repo_of(home)
+    if not repo:
+        return None
+    argv = ["gh", "pr", "list", "--repo", repo if host in ("", "github.com") else f"{host}/{repo}", "--base", release,
+            "--head", integration, "--state", "open", "--limit", "5", "--json", "number,title,author,url"]
+    try:
+        run = subprocess.run(argv, capture_output=True, text=True, timeout=time_left(GH_TIMEOUT))
+        found = json.loads(run.stdout) if run.returncode == 0 and run.stdout.strip() else []
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+    return next((pr for pr in found if isinstance(pr, dict) and isinstance(pr.get("number"), int)), None) \
+        if isinstance(found, list) else None
+
+
+def bundle_author(bundle: dict) -> str:
+    """The login of the person who opened a bundle, or "someone"."""
+    author = bundle.get("author")
+    return str(author.get("login")) if isinstance(author, dict) and author.get("login") else "someone"
+
+
+def warned_path(cwd: str) -> Path | None:
+    """The file in the clone's common .git where the guard keeps the bundle warnings it gave, so a second try of the
+    same merge, from any worktree of the clone, goes through."""
+    common = git_line(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    return Path(common) / "colony" / "bundle-warnings.json" if common else None
+
+
+def bundle_warning(base: str, head: str, cwd: str, home: str, which: str) -> str:
+    """BUNDLE_WARNING with why a merge into the integration branch must stop once, or "": while a bundle, a pull
+    request from it into the release branch, is open, the merge joins that bundle unseen. The first try is refused
+    and remembered; the same merge tried again within BUNDLE_WINDOW goes through, and the guard tells the bundle's
+    author with a comment on it (tell_bundle)."""
+    integration, release = bundle_branches(cwd)
+    if base != integration or not release:
+        return ""
+    bundle = open_bundle(home, integration, release)
+    if bundle is None:
+        return ""
+    key, path, now = f"{repo_of(home)[1]}#{bundle['number']} {head or which}", warned_path(cwd), time.time()
+    try:
+        seen = json.loads(path.read_text()) if path else {}
+    except (OSError, ValueError):
+        seen = {}
+    seen = {k: v for k, v in seen.items() if isinstance(v, (int, float)) and now - v < BUNDLE_WINDOW} \
+        if isinstance(seen, dict) else {}
+    again = key in seen
+    if again:
+        seen.pop(key)
+    else:
+        seen[key] = now
+    if path:
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(seen))
+        except OSError:
+            pass
+    if again:
+        tell_bundle(home, bundle, base, head)
+        return ""
+    what = f"the pull request from {head}" if head else which
+    return (f"{BUNDLE_WARNING}{what} merges into {base} while bundle #{bundle['number']} "
+            f"({str(bundle.get('title') or '')[:80]}), from {integration} into {release}, opened by "
+            f"@{bundle_author(bundle)}, is open, so it would join that bundle unseen")
+
+
+def tell_bundle(home: str, bundle: dict, base: str, head: str) -> None:
+    """Tell a bundle's author, with a comment on it, that a merge into the integration branch joins it. A comment
+    that fails is let go: the merge's own result matters more than the note."""
+    host, repo = repo_of(home)
+    what = f"The pull request from `{head}`" if head else "A pull request"
+    body = (f"@{bundle_author(bundle)}: {what} is merging into `{base}` while this bundle is open, so it joins this "
+            "bundle. Colony's merge guard warned the agent first, and it went ahead.")
+    try:
+        subprocess.run(["gh", "pr", "comment", str(bundle["number"]), "--repo",
+                        repo if host in ("", "github.com") else f"{host}/{repo}", "--body", body],
+                       capture_output=True, text=True, timeout=time_left(GH_TIMEOUT))
+    except (OSError, subprocess.SubprocessError):
+        pass
 
 
 def pr_merge(arguments: list[str], repo: str, cwd: str) -> str:
@@ -2558,12 +2756,21 @@ def main() -> int:
         return 2
 
 
+def merge_refusals(merged: list[str]) -> list[str]:
+    """The merge guard's messages for its reasons: MERGE_REFUSAL for a merge the person hasn't allowed, and
+    BUNDLE_REFUSAL for one that would join an open bundle (bundle_warning)."""
+    bundles = [reason.removeprefix(BUNDLE_WARNING) for reason in merged if reason.startswith(BUNDLE_WARNING)]
+    others = [reason for reason in merged if not reason.startswith(BUNDLE_WARNING)]
+    return [*([MERGE_REFUSAL.format(reason="; ".join(dict.fromkeys(others)))] if others else []),
+            *([BUNDLE_REFUSAL.format(reason="; ".join(dict.fromkeys(bundles)))] if bundles else [])]
+
+
 def check(tool: str, tool_input: dict, cwd: str, command: str) -> int:
     """The checks of one call main read: 2 with the reasons on stderr when a guard refuses it, else 0."""
     if tool.startswith("mcp__"):
         merged = tool_merges(tool, tool_input, cwd)
         if merged:
-            sys.stderr.write(MERGE_REFUSAL.format(reason="; ".join(dict.fromkeys(merged))) + "\n")
+            sys.stderr.write("\n".join(merge_refusals(merged)) + "\n")
             return 2
         return 0
     rewrites: list[str] = []
@@ -2594,7 +2801,7 @@ def check(tool: str, tool_input: dict, cwd: str, command: str) -> int:
         branches = protected_branches(cwd)
         refusals.append(PUSH_REFUSAL.format(reason="; ".join(dict.fromkeys(rewrites)), branches=" and ".join(branches)))
     if merged:
-        refusals.append(MERGE_REFUSAL.format(reason="; ".join(dict.fromkeys(merged))))
+        refusals += merge_refusals(merged)
     if killed:
         refusals.append(KILL_REFUSAL.format(reason="; ".join(dict.fromkeys(killed))))
     if scripted:

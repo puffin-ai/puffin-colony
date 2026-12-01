@@ -392,11 +392,12 @@ slots = 1
 
 ## `[safety]`
 
-What the merge guard lets agents land, and which branches it protects. See [safety.md](safety.md#the-merge-guard). Both keys take branch names and patterns, such as `release/*`. A table with neither key, or no table, is the safe default: agents merge nothing and open pull requests.
+What the merge guard lets agents land, and which branches it protects. See [safety.md](safety.md#the-merge-guard). Both keys take branch names and patterns, such as `release/*`. A table with neither key, or no table, is the safe default: agents merge nothing and open pull requests. While a bundle, the pull request from the integration branch into the release branch, is open, a merge into the integration branch stops once with a warning that names the bundle and its author, and goes through on a second try within 60 minutes, with a comment on the bundle for its author: see [safety.md](safety.md#the-merge-guard).
 
 | Key | Default | What it does |
 | --- | --- | --- |
 | `merge_into` | `[]` | The branches agents may merge pull requests into, such as `["dev"]`. It never allows a push: the push guard refuses every push into a protected branch, named in `merge_into` or not. The guard counts a branch only when both this working copy and the copy on GitHub's default branch name it, read with `gh api`, so it takes effect once you merge it into the default branch. When GitHub can't be read, nothing is allowed. A force push or a deletion of the base stays refused. |
+| `push_from` | `[]` | This computer's sibling repositories a session may push its own branch from, such as `["~/code/puffin-colony"]`, in the one form `git -C <path> push -u origin HEAD:refs/heads/<branch>`. A worktree of a listed repository counts too. The push guard reads it only from `.colony/colony.local.toml`, since a folder belongs to one computer, and never lets such a push reach `dev`, `main` or a branch either repository protects. See [safety.md](safety.md#the-push-guard). |
 | `protect` | `[]` | More branches no agent may push to, such as `["staging", "release/*"]`. The base and the repo's default branch are always protected. `colony safety protect` puts the same branches under a GitHub ruleset. |
 
 ## `[recover]`
