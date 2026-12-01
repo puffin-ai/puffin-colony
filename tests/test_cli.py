@@ -576,6 +576,22 @@ def test_the_command_line_holds_every_tracks_commands(capsys):
         assert f"\n    {command} " in out, command
 
 
+def test_help_as_a_word_prints_the_same_help_as_the_flag(capsys):
+    with pytest.raises(SystemExit) as flag:
+        cli.main(["--help"])
+    wanted = capsys.readouterr().out
+    with pytest.raises(SystemExit) as word:
+        cli.main(["help"])
+    assert word.value.code == flag.value.code == 0
+    assert capsys.readouterr().out == wanted
+    with pytest.raises(SystemExit):
+        cli.main(["wait", "--help"])
+    wanted = capsys.readouterr().out
+    with pytest.raises(SystemExit):
+        cli.main(["help", "wait"])
+    assert capsys.readouterr().out == wanted
+
+
 def test_research_opens_a_researcher_whose_brief_holds_the_question(config, capsys):
     assert cli.main(["research", "Which queue fits a 10k jobs a day load?", "--dry-run", "--person", "ana"]) == 0
     out = capsys.readouterr().out

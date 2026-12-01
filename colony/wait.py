@@ -103,6 +103,7 @@ CLOCK = SimpleNamespace(now=time.monotonic, sleep=time.sleep)  # the time a wait
 
 LEAD_ENV = f"{cli.NAME.upper()}_LEAD"  # the lead's name a lead and its helpers carry, such as ana-engine-lead
 HEARTBEAT_FRESH = 120  # a lead's heartbeat under 2 minutes old is alive; older, any session may take the lead
+CLAUDE_PID_ENV = "CLAUDE_PID"  # Claude Code gives each command its session's process id
 TOKEN_ENV = f"{cli.NAME.upper()}_LEAD_TOKEN"  # which claim a lead's session holds, so its wait refreshes its own beat
 SILENT_AFTER = 5 * 60  # a helper opened with open or join posts its status comment within this long
 STAMP = "%Y-%m-%dT%H:%M:%SZ"  # GitHub's updated_at, which a helper's opening time is compared with
@@ -172,8 +173,27 @@ def read_heartbeat(project: str, name: str = "") -> dict | None:
 
 
 def fresh(beat: dict | None, now: float | None = None) -> bool:
-    """Whether a heartbeat shows a live lead: it is under HEARTBEAT_FRESH seconds old."""
-    return beat is not None and (time.time() if now is None else now) - beat["at"] < HEARTBEAT_FRESH
+    """Whether a heartbeat shows a live lead: it is under HEARTBEAT_FRESH seconds old, and its session hasn't ended."""
+    return beat is not None and (time.time() if now is None else now) - beat["at"] < HEARTBEAT_FRESH \
+        and not ended(beat)
+
+
+def session_pid() -> int | None:
+    """The process id of the Claude Code session this command runs in, from $CLAUDE_PID, or None outside one."""
+    value = os.environ.get(CLAUDE_PID_ENV, "")
+    return int(value) if value.isdigit() and int(value) > 0 else None
+
+
+def ended(beat: dict | None) -> bool:
+    """Whether a heartbeat's Claude Code session has ended: the heartbeat names the session's process, and that
+    process no longer runs. A heartbeat without one, such as a wait run from a plain terminal, hasn't ended, and on
+    Windows no process is asked."""
+    pid = (beat or {}).get("pid")
+    if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0 or portable.WINDOWS:
+        return False
+    from colony import waits
+
+    return not waits.alive(pid)
 
 
 def new_token() -> str:
@@ -204,6 +224,8 @@ def beat(project: str, session: str, account: str, token: str, now: float | None
         since = held.get("since") if held and held.get("token", "") == token and \
             isinstance(held.get("since"), (int, float)) else now  # when this claim began, for impostor lines
         mine = {"session": session, "account": account, "token": token, "at": now, "since": since}
+        if pid := session_pid():
+            mine["pid"] = pid  # so a session that ends counts as gone at once (ended), not 2 minutes later
         write_json(heartbeat_path(project, name), mine)
     return mine
 
