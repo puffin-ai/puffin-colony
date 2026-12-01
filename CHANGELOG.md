@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `colony tidy` deletes each branch whose work is on origin's integration branch or base, on origin and in the clone, so the card branches a batch merges locally no longer pile up. It keeps protected branches, `colony-shared`, branches with an open pull request, checked-out branches and open cards' branches. `[tidy] delete_branches = false` turns it off.
+
 ## 0.7.0, 2026-11-25
 
 The run-lessons upgrade: 85 changes learned from one long run with several leads, orchestrators and many helpers. A session now starts from your standing orders without onboarding. Helpers open by live account readings and the computer's room. The watch knows a session that waits on purpose. Colony recovers what a crash or a sleep stopped, and every merge waits for your yes.

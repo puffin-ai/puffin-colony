@@ -145,6 +145,9 @@ stale_days = 7                     # `colony tidy` closes, or moves to future-wo
 issue_comments = 200               # the coordination and Needs issues rotate at this many comments
 archive_days = 7                   # `colony tidy` archives a board item Done this long
 
+# [tidy]
+# delete_branches = true           # `colony tidy` deletes each branch whose work is on the integration branch or base
+
 # Folders (docs/folders.md): when a lead counts as silent, and when a gone lead drops from the registry.
 # [leads]
 # silent_minutes = 120             # a lead whose own session did nothing this long: its folders can be borrowed

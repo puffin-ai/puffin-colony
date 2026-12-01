@@ -273,6 +273,14 @@ The anti-bloat limits that `colony card new` and `colony tidy` keep. See [cycle.
 | `archive_days` | `7` | After this many days Done, or closed, `colony tidy` archives a board item |
 | `board_comments` | `300` | Hack mode: at this many comments, the next post closes the board, opens a fresh `Board: <project>` issue that links the old one, and pins it. `tools/board` follows it. |
 
+## `[tidy]`
+
+What `colony tidy` may change besides the cards and worktrees. See [cycle.md](cycle.md#tidy).
+
+| Key | Default | What it does |
+| --- | --- | --- |
+| `delete_branches` | `true` | Delete each branch whose work is on origin's integration branch or base, on origin and in this clone. `false` leaves every branch. |
+
 ## `[suppressions]`
 
 | Key | Example | What it does |
