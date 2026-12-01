@@ -2,6 +2,10 @@ name: Feature request
 description: An idea for Colony.
 labels: ["enhancement"]
 body:
+  - type: markdown
+    attributes:
+      value: |
+        Check the [roadmap](https://github.com/puffin-ai/puffin-colony/blob/main/docs/roadmap.md) and the open issues first: your idea may already be planned.
   - type: textarea
     id: problem
     attributes:
@@ -13,10 +17,23 @@ body:
     id: idea
     attributes:
       label: Your idea
-      description: What Colony could do instead.
+      description: What Colony could do instead, such as a new command, a setting or a change to one.
     validations:
       required: true
+  - type: dropdown
+    id: mode
+    attributes:
+      label: Mode
+      description: The mode this is for.
+      multiple: true
+      options: ["hack", "solo", "startup"]
   - type: textarea
     id: other
     attributes:
       label: Other ways you considered
+  - type: checkboxes
+    id: help
+    attributes:
+      label: Help
+      options:
+        - label: I'd like to send the pull request for this.

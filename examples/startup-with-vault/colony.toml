@@ -1,0 +1,62 @@
+# A small company's monorepo, a web app and an API, with the knowledge vault and the card board. Copy this file to
+# .colony/colony.toml.
+
+[project]
+mode = "startup"
+name = "acme"
+repo = "acme/acme"
+base = "dev"                       # the team's work gathers on dev; a release goes to main
+release = "main"
+preset = "lean"
+max_builders = 4
+fast_check = "python3 tools/checks.py {areas} --fast"
+checks = "python3 tools/checks.py {areas}"
+install = "npm ci --prefix apps/web && uv sync --directory apps/api"
+backend_paths = ["apps/api/"]
+deploy_workflow = "deploy.yml"
+
+# One account per person, each on that person's own computer.
+[accounts.ana]
+config_dir = "~/.claude"
+person = "ana"
+
+[accounts.ben]
+config_dir = "~/.claude"
+person = "ben"
+
+[roles]
+lead     = { model = "claude-opus-5-5", effort = "high" }
+builder  = { model = "claude-opus-5-5", effort = "medium" }
+reviewer = { model = "claude-opus-5-5", effort = "high" }
+walker   = { model = "claude-opus-5-5", effort = "medium" }
+fixer    = { model = "claude-opus-5-5", effort = "medium" }
+
+[gate]
+rubric = ["bugs", "security and privacy", "tests", "performance", "accessibility"]
+rules = [".colony/core.md", ".colony/rules/*.md", "AGENTS.md"]
+max_rounds = 3
+walk = true
+walk_paths = ["apps/web/"]
+
+[checks]
+areas = { web = ["apps/web/"], api = ["apps/api/"] }
+all = "all"
+skip = ["knowledge/", "*.md"]
+related = { web = { run = "npx vitest run {tests}", in = "apps/web" }, api = { run = "uv run pytest -q {tests}", in = "apps/api" } }
+
+[walk]
+browser = "playwright"
+screens = { "/dashboard" = ["apps/web/src/dashboard/"], "/settings" = ["apps/web/src/settings/"] }
+
+[budget]
+provider_dollars = 0
+
+[people]
+logins = ["ana", "ben"]
+
+[knowledge]
+vault = "knowledge"
+orphans = "warn"                   # a new page may land before its first link
+
+[safety]
+merge_into = ["dev"]               # leads may merge pull requests into dev; main stays yours

@@ -60,6 +60,7 @@ cd your-repo && colony
 - [Folders and worktrees](docs/folders.md): one lead registry for every copy of the repo, lending and borrowing folders, silent leads, and worktrees inside the repo
 - [Real-use testing](docs/testing.md): the test accounts and fixtures a person prepared, and one findings list that testers on every computer share
 - [Releases](docs/releases.md): the release pull request, the merge freeze, partial releases, long-lived branches, a green shared branch, steps for the person, and plain status messages
+- [Examples](examples/): four complete setups to copy, from a solo Next.js app to a startup with the vault
 - [FAQ](docs/faq.md) and [Roadmap](docs/roadmap.md)
 
 ## The 3 setups
