@@ -664,3 +664,106 @@ def test_every_line_the_playbook_skills_and_docs_tell_agents_to_post_is_a_permit
             sentence = f"urgent: {sentence}" if urgent else sentence  # --urgent starts it so
             tidy.check_kind(to != "lead", to, sentence)  # a line for `lead` is a builder's; any other, the lead's
     assert found >= 15
+
+
+def commit(repo, branch, name, start="main"):
+    """A commit that adds the file `name`, on `branch` made from `start`; the main checkout goes back to main. Its
+    sha."""
+    git(repo, "checkout", "-q", "-B", branch, start)
+    (repo / name).write_text(f"{name}\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", f"add {name}")
+    sha = git(repo, "rev-parse", "HEAD")
+    git(repo, "checkout", "-q", "main")
+    return sha
+
+
+def on_origin(repo, branch, sha):
+    """Origin's copy of a branch, as a fetch leaves it."""
+    git(repo, "update-ref", f"refs/remotes/origin/{branch}", sha)
+
+
+def deleted(gh):  # noqa: F811
+    """The branches tidy deleted on origin, in order."""
+    return [call[3].removeprefix("repos/acme/demo/git/refs/heads/") for call in gh.calls()
+            if call[:3] == ["api", "-X", "DELETE"]]
+
+
+@pytest.fixture
+def branched(repo):
+    """A repo whose origin/dev holds card 12's work and a squashed copy of card 15's, beside branches tidy must keep."""
+    w12 = commit(repo, "builder-1/12", "w12.txt")
+    w15 = commit(repo, "builder-5/15", "w15.txt")
+    git(repo, "checkout", "-q", "-b", "dev-line", w12)
+    git(repo, "cherry-pick", w15)  # card 15 landed by patch, as a squash merge leaves it
+    (repo / "after.txt").write_text("after\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "after")
+    dev = git(repo, "rev-parse", "HEAD")
+    git(repo, "checkout", "-q", "main")
+    git(repo, "branch", "-q", "-D", "dev-line")
+    on_origin(repo, "dev", dev)
+    on_origin(repo, "builder-1/12", w12)
+    on_origin(repo, "builder-5/15", w15)
+    on_origin(repo, "demo/batch-b1", w12)
+    on_origin(repo, "builder-3/14", w12)  # merged, but card 14 is still open
+    on_origin(repo, "feat/open", w12)  # merged, but its pull request is open
+    on_origin(repo, "release/1", w12)  # protected by [safety] protect
+    on_origin(repo, "colony-shared", w12)
+    on_origin(repo, "fresh", dev)  # just made from dev, with no work of its own yet
+    on_origin(repo, "builder-2/13", commit(repo, "builder-2/13", "w13.txt"))  # work dev doesn't have
+    git(repo, "branch", "-q", "-D", "builder-2/13")
+    return repo
+
+
+def config(**tidy_table):
+    """The test config, with [safety] protect and, when given, a [tidy] table."""
+    return {**CONFIG, "safety": {"protect": ["release/*"]}, **({"tidy": tidy_table} if tidy_table else {})}
+
+
+def test_tidy_deletes_branches_whose_work_is_on_dev_by_commit_or_by_patch_and_keeps_the_rest(gh, branched,  # noqa: F811
+                                                                                            capsys):
+    quiet(gh, issues=[{"number": 14, "title": "builder-3: card 14"}])
+    gh.answer("pr list", [{"headRefName": "feat/open", "state": "OPEN"}])
+    assert tidy.run_tidy(config(), branched) == 0
+    assert deleted(gh) == ["builder-1/12", "builder-5/15", "demo/batch-b1"]
+    assert git(branched, "branch", "--list", "builder-1/12", "builder-5/15") == ""
+    left = git(branched, "for-each-ref", "--format=%(refname:short)", "refs/remotes/origin/")
+    assert set(left.split()) == {"origin/dev", "origin/builder-3/14", "origin/feat/open", "origin/release/1",
+                                 "origin/colony-shared", "origin/fresh", "origin/builder-2/13"}
+    out = capsys.readouterr().out
+    assert "delete the branch builder-1/12 (origin and here): merged into origin/dev" in out
+    assert "delete the branch builder-5/15 (origin and here): landed on origin/dev by patch" in out
+    assert "branches: 3 deleted, 1 kept with work on no target" in out
+
+
+def test_tidy_dry_run_plans_the_branch_deletions_and_deletes_nothing(gh, branched, capsys):  # noqa: F811
+    quiet(gh)
+    assert tidy.run_tidy(config(), branched, dry=True) == 0
+    assert deleted(gh) == [] and "builder-1/12" in git(branched, "branch", "--list", "builder-1/12")
+    out = capsys.readouterr().out
+    assert "  - delete the branch demo/batch-b1 (origin): merged into origin/dev" in out
+    assert "branches: 5 deleted, 1 kept with work on no target (planned)" in out
+
+
+def test_tidy_leaves_branches_alone_when_delete_branches_is_off(gh, branched, capsys):  # noqa: F811
+    quiet(gh)
+    assert tidy.run_tidy(config(delete_branches=False), branched) == 0
+    assert deleted(gh) == []
+    assert "branches: off ([tidy] delete_branches)" in capsys.readouterr().out
+    with pytest.raises(cli.ColonyError, match="must be true or false"):
+        tidy.deletes_branches(config(delete_branches="no"))
+
+
+def test_tidy_deletes_the_branch_of_a_worktree_it_removes_in_the_same_run_and_keeps_one_still_checked_out(
+        gh, branched, capsys):  # noqa: F811
+    done = branched.parent / "builder-1-12"
+    git(branched, "worktree", "add", "-q", str(done), "builder-1/12")  # card 12 is closed: its worktree goes
+    working = branched.parent / "builder-5-15"
+    git(branched, "worktree", "add", "-q", str(working), "builder-5/15")
+    quiet(gh, issues=[{"number": 15, "title": "builder-5: card 15"}])
+    gh.answer("issue view", {"state": "CLOSED"})
+    assert tidy.run_tidy(config(), branched) == 0
+    assert not done.exists() and working.exists()
+    assert "builder-1/12" in deleted(gh) and "builder-5/15" not in deleted(gh)
+    assert git(branched, "branch", "--list", "builder-1/12") == ""

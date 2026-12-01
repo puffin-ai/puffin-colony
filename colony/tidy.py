@@ -19,8 +19,10 @@
   whatever branch it merged into, or whose Status is Done (finished_steps); closes a card with no update in
   `[limits] stale_days`, or moves it to future-work when its work never started; rotates the long issues; archives Done items after `[limits] archive_days`; turns on the repo's
   `delete_branch_on_merge`; and removes each finished worktree that is clean (`finished`), keeping and naming a dirty
-  one, with the space it freed. `--dry-run` also lists the worktrees it leaves, with each one's size and last commit
-  date. It prints the counts before and after. `colony batch` runs it at its end.
+  one, with the space it freed; and deletes each branch whose work is on origin's integration branch or base, on
+  origin and here (branch_steps), unless `[tidy] delete_branches` is false. `--dry-run` also lists the worktrees it
+  leaves, with each one's size and last commit date. It prints the counts before and after. `colony batch` runs it
+  at its end.
 """
 from __future__ import annotations
 
@@ -34,6 +36,7 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from fnmatch import fnmatch
 from pathlib import Path
 
 from colony import board, cli, portable, wait
@@ -510,7 +513,11 @@ class Tally:
     freed: int = 0
     kept: list[str] = field(default_factory=list)
     others: list[str] = field(default_factory=list)
+    removing: list[str] = field(default_factory=list)
     setting: str = "not read"
+    deleted: int = 0
+    unmerged: int = 0
+    branches: str = ""
 
 
 @dataclass
@@ -826,6 +833,7 @@ def worktree_steps(config: dict, root: Path, issues: list[dict], closing: set, b
             before.others.append(tree["path"])
             continue
         leaving.append((tree["path"], why, own))
+    before.removing += [path for path, _, _ in leaving]
     measured = sizes([path for path, _, _ in leaving])
     for path, why, own in leaving:
         steps.append(Step(f"remove the worktree {path}: {why}, and the worktree is clean ({human(measured[path])})",
@@ -849,6 +857,109 @@ def other_worktrees(paths: list[str]) -> list[str]:
     measured = sizes(paths)
     return [f"  - {path}: {human(measured[path])}, last commit {last_commit(path)}"
             for path in sorted(paths, key=lambda p: -measured[p])]
+
+
+def deletes_branches(config: dict) -> bool:
+    """`[tidy] delete_branches`, on unless the config turns it off."""
+    value = (config.get("tidy") or {}).get("delete_branches", True)
+    if not isinstance(value, bool):
+        raise cli.ColonyError(f"[tidy] delete_branches must be true or false, not {value!r}")
+    return value
+
+
+def refs(root: Path, prefix: str) -> dict[str, str]:
+    """Each branch under a ref prefix, such as refs/heads/, with the commit it points at."""
+    run = subprocess.run(["git", "-C", str(root), "for-each-ref", "--format=%(objectname) %(refname)", prefix],
+                         capture_output=True, text=True)
+    if run.returncode:
+        raise cli.ColonyError(f"git for-each-ref {prefix} failed: {run.stderr.strip()[:200]}")
+    found = {}
+    for line in run.stdout.splitlines():
+        sha, _, ref = line.partition(" ")
+        if ref.startswith(prefix) and ref != f"{prefix}HEAD":
+            found[ref.removeprefix(prefix)] = sha
+    return found
+
+
+def landed(root: Path, ref: str, targets: list[str]) -> str:
+    """Where a branch's work is: "merged into origin/dev" when its head is in a target, "landed on origin/dev by
+    patch" when each of its commits has a copy there, as a squash or rebase merge leaves, else ""."""
+    for target in targets:
+        if not subprocess.run(["git", "-C", str(root), "merge-base", "--is-ancestor", ref, target],
+                              capture_output=True).returncode:
+            return f"merged into {target}"
+    for target in targets:
+        run = subprocess.run(["git", "-C", str(root), "cherry", target, ref], capture_output=True, text=True)
+        if not run.returncode and not any(line.startswith("+") for line in run.stdout.splitlines()):
+            return f"landed on {target} by patch"
+    return ""
+
+
+def delete_branch(root: Path, repo: str, name: str, on_origin: bool, here: bool) -> None:
+    """Delete a branch on origin, through the GitHub API, and in this clone. A branch origin already lost counts as
+    deleted there."""
+    if on_origin:
+        try:
+            wait.gh("api", "-X", "DELETE", f"repos/{repo}/git/refs/heads/{name}")
+        except cli.ColonyError as e:
+            if "Reference does not exist" not in str(e):
+                raise
+        subprocess.run(["git", "-C", str(root), "update-ref", "-d", f"refs/remotes/origin/{name}"], capture_output=True)
+    if here:
+        run = subprocess.run(["git", "-C", str(root), "branch", "-D", name], capture_output=True, text=True)
+        if run.returncode:
+            raise cli.ColonyError(f"git branch -D {name}: {run.stderr.strip()[:200]}")
+
+
+def branch_steps(config: dict, root: Path, issues: list[dict], closing: set, before: Tally,
+                 pull_list: Callable[[], list[dict]] | None = None) -> list[Step]:
+    """Delete each branch whose work is on origin's integration branch or base, on origin and in this clone, so
+    branches a batch merged locally, which GitHub's delete_branch_on_merge never sees, go too. It keeps the protected
+    branches and colony-shared, a branch with an open pull request, one a worktree tidy leaves has checked out, a
+    card's branch while its card is open and its pull request not merged, and a branch still at a target's head,
+    which has no work of its own yet. A branch with work on no target stays, and is counted."""
+    if not deletes_branches(config):
+        before.branches = "off ([tidy] delete_branches)"
+        return []
+    from colony import branches, share
+
+    repo, found = config["project"]["repo"], branches.names(config)
+    remote, local = refs(root, "refs/remotes/origin/"), refs(root, "refs/heads/")
+    targets = [f"origin/{b}" for b in dict.fromkeys((found.integration, found.base)) if b in remote]
+    if not targets:
+        before.branches = f"not read: this clone has no origin/{found.integration} or origin/{found.base}"
+        return []
+    keep = [*branches.protected(config, root), share.BRANCH]
+    heads = {remote[target.removeprefix("origin/")] for target in targets}
+    states = states_of(pull_list()) if pull_list else pull_states(repo)
+    leaving = set(before.removing)
+    checked_out = {tree["branch"] for tree in worktrees(root)
+                   if tree["branch"] and (tree["main"] or tree["path"] not in leaving)}
+    open_numbers = {issue["number"] for issue in issues}
+    steps = []
+    for name in sorted(set(remote) | set(local)):
+        if any(fnmatch(name, pattern) for pattern in keep) or "OPEN" in states.get(name, set()):
+            continue
+        if name in checked_out:
+            continue
+        copies = {sha: ref for sha, ref in ((local.get(name), f"refs/heads/{name}"),
+                                             (remote.get(name), f"refs/remotes/origin/{name}")) if sha}
+        if set(copies) & heads:
+            continue
+        whys = [landed(root, ref, targets) for ref in copies.values()]  # each copy's work, when the two differ
+        why = whys[-1] if all(whys) else ""
+        if not why:
+            before.unmerged += 1
+            continue
+        card = CARD_BRANCH.fullmatch(name)
+        if card and int(card[1]) in open_numbers and int(card[1]) not in closing \
+                and "MERGED" not in states.get(name, set()):
+            continue
+        where = " and ".join(w for w, there in (("origin", name in remote), ("here", name in local)) if there)
+        steps.append(Step(f"delete the branch {name} ({where}): {why}",
+                          lambda name=name, o=name in remote, h=name in local: delete_branch(root, repo, name, o, h),
+                          lambda t: setattr(t, "deleted", t.deleted + 1)))
+    return steps
 
 
 def plan(config: dict, root: Path, now: datetime) -> tuple[Tally, list[Step]]:
@@ -887,6 +998,7 @@ def plan(config: dict, root: Path, now: datetime) -> tuple[Tally, list[Step]]:
         steps += stale + archive_steps(config, found, items, now)
     steps += rotation_steps(config, issues, before)
     steps += worktree_steps(config, root, issues, closing, before, pulls)
+    steps += branch_steps(config, root, issues, closing, before, pulls)
     return before, steps
 
 
@@ -902,6 +1014,8 @@ def report(before: Tally, after: Tally, dry: bool) -> list[str]:
              f"rotations: {after.rotated}", f"board items archived: {after.archived}",
              f"worktrees: {after.removed} removed, {human(after.freed)} freed, {len(after.kept)} kept" +
              (f": {'; '.join(after.kept)}" if after.kept else ""),
+             f"branches: {before.branches}" if before.branches else
+             f"branches: {after.deleted} deleted, {before.unmerged} kept with work on no target",
              f"delete_branch_on_merge: {before.setting}" +
              (f" → {after.setting}" if after.setting != before.setting else "")]
     return [f"  {line}" for line in lines] if not dry else [f"  {line} (planned)" for line in lines]
@@ -912,7 +1026,8 @@ def run_tidy(config: dict, root: Path | None = None, dry: bool = False, now: dat
     that fails says so and the others go on; the result is 1 when one failed."""
     root, now = Path(root or cli.repo_root()), now or board.utcnow()
     before, steps = plan(config, root, now)
-    after = Tally(dict(before.cards), dict(before.comments), kept=list(before.kept), setting=before.setting)
+    after = Tally(dict(before.cards), dict(before.comments), kept=list(before.kept), setting=before.setting,
+                  unmerged=before.unmerged, branches=before.branches)
     print(f"{cli.NAME} tidy: " + ("dry run, nothing changes. The plan:" if dry else
                                   f"{len(steps)} {'change' if len(steps) == 1 else 'changes'}"))
     failed = 0
@@ -955,8 +1070,8 @@ def relax_batch(sub) -> None:
 
 def add_commands(sub) -> None:
     """cli.py's route to this module: `colony tidy`, `colony idea` and `colony card new`."""
-    p = sub.add_parser("tidy", help="close stale cards, rotate long issues, archive done items and remove finished "
-                                    "clean worktrees; prints the counts before and after")
+    p = sub.add_parser("tidy", help="close stale cards, rotate long issues, archive done items, remove finished "
+                                    "clean worktrees and delete merged branches; prints the counts before and after")
     p.add_argument("--dry-run", action="store_true", help="print the plan and the other worktrees' sizes and "
                                                           "dates, and change nothing")
     p.set_defaults(run=tidy)
