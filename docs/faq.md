@@ -31,7 +31,7 @@ A card In progress whose Last update on the board is over 2.5 hours old gives th
 
 ## Speed baseline, 2026-12-01
 
-These come from one team's runs: Puffin Calendar's bench baseline, made on 2026-12-01 at 11:36 UTC from its cards, batch reports, pull requests and lead sessions. They are one team's runs, not a benchmark, and your numbers will differ. The bench file is `tools/bench/results/baseline.json` in that team's private repo, at commit `f2538db65d`.
+These come from one team's runs: the bench baseline of Puffin Calendar, a calendar app whose team builds Colony, made on 2026-12-01 at 11:36 UTC from its cards, batch reports, pull requests and lead sessions. They are one team's runs, not a benchmark, and your numbers will differ. The bench file is `tools/bench/results/baseline.json` in that team's private repo, at commit `f2538db65d`.
 
 Each cell is a median in minutes, with its sample count in brackets. A dash marks a step with no meaning for the case.
 

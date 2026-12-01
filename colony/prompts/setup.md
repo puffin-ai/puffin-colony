@@ -39,7 +39,7 @@ Find out, and keep each answer for the later steps:
 This message is the only time you ask. Number the 5 questions, and give your default after each, so "defaults" is a full answer:
 1. Who is on the team, and which Claude accounts (settings folders) does each one use? Default: you alone, with the folders found on this computer.
 2. Which branch do PRs go to? Default: the default branch.
-3. Which rules: `lean` (short generic rules, the default), `puffin` (Puffin's full engineering rule set, written for Next.js and FastAPI), or `own` (only what the repo already has)?
+3. Which rules: `lean` (short generic rules, the default), `puffin` (a long rule set for a Next.js app and a Python service: performance, accessibility, security, database, testing and git rules, each with its reason), or `own` (only what the repo already has)?
 4. Any spend limit on model calls inside the app's own evals? Default: $0.
 5. Anything agents must never do here? Default: nothing beyond the rules.
 

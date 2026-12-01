@@ -7,7 +7,7 @@ Your own `CLAUDE.md` and `AGENTS.md` always count, whichever preset you pick. Se
 | Preset | Pick it when |
 | --- | --- |
 | `lean` (default) | You want short, sensible rules now and will grow them later. |
-| `puffin` | You want a full engineering system, written for a Next.js app and a Python service. |
+| `puffin` | You want long rules with reasons for a Next.js app, a Python service, or both: performance, accessibility, security, database, testing, commits and pull requests. |
 | `own` | Your repo already has the rules it needs in `CLAUDE.md` or `AGENTS.md`. |
 
 Hack mode asks for no preset. It uses a hack core of about 300 words: honesty, ownership of folders, and duties on the board. Solo uses `lean` by default. See [modes.md](modes.md).
@@ -56,7 +56,7 @@ Setup fills in your real source folders, test folder and check commands, and cha
 
 ## `puffin`
 
-Puffin Calendar's engineering system, minus the product. It ships in [`colony/presets/puffin/`](../colony/presets/puffin/), with Puffin's own names taken out. It is far longer than `lean`, because every line names its reason.
+15 rule files for a Next.js app and a Python service, from performance and accessibility to the database and pull requests. It is the engineering system of Puffin Calendar, a calendar app whose team builds Colony, minus the product. It ships in [`colony/presets/puffin/`](../colony/presets/puffin/), with Puffin's own names taken out. It is far longer than `lean`, because every line names its reason.
 
 - **Core:** the same duties as `lean`'s, and the per-change and per-batch checks.
 - **Essentials:** a Next.js app gets the Next.js, React and TanStack Query lines. A Python service gets the FastAPI, Pydantic, SQLAlchemy and Postgres lines. Any other app gets the generic lines.

@@ -4,7 +4,17 @@ You need [Claude Code](https://code.claude.com) (signed in), `git`, and the GitH
 
 ## Every way to install
 
+Colony isn't on PyPI or npm yet, so today every working route installs it from GitHub:
+
 | Way | Command | What you get |
+| --- | --- | --- |
+| uv tool | `uv tool install git+https://github.com/puffin-ai/puffin-colony` | `colony` and `puffin-colony` on your PATH for good. Add `@v<version>` to pin a release. Update with `uv tool upgrade puffin-colony`. |
+| uvx | `uvx --from git+https://github.com/puffin-ai/puffin-colony colony` | Runs Colony once, without installing it. Sessions need `colony` on PATH, so install it with uv tool before setup. |
+| From source | `git clone https://github.com/puffin-ai/puffin-colony && cd puffin-colony && uv tool install --editable .` | The command runs your clone, so your edits take effect at once. |
+
+These package routes come with the first PyPI and npm release, and fail until then, because PyPI and npm have no `puffin-colony` package yet:
+
+| Way | Command | What you'll get |
 | --- | --- | --- |
 | uvx | `uvx puffin-colony` | Runs the latest release, and on the first run installs it for good with `uv tool install puffin-colony`, so `colony` is on your PATH after. |
 | npx | `npx puffin-colony` | The same, for people with Node. It runs `uvx puffin-colony`, or `python3 -m colony` when uv is missing and the package is installed, and says how to install uv when neither works. |
@@ -12,9 +22,14 @@ You need [Claude Code](https://code.claude.com) (signed in), `git`, and the GitH
 | npm | `npm install -g puffin-colony` | `colony` and `puffin-colony` on your PATH, through the same wrapper as npx. |
 | curl installer | `curl -LsSf https://raw.githubusercontent.com/puffin-ai/puffin-colony/main/install.sh \| sh` | Installs uv first when it is missing (it says so before it does, with Astral's official installer), then runs `uv tool install puffin-colony`. |
 | pipx | `pipx install puffin-colony` | The same as uv tool, with pipx. |
-| From source | `git clone https://github.com/puffin-ai/puffin-colony && cd puffin-colony && uv tool install --editable .` | The command runs your clone, so your edits take effect at once. |
 
-The sessions Colony opens run `colony` commands themselves (`colony`, `colony wait`, `colony helpers`), so Colony must be on PATH. A first `uvx` or `npx` run takes care of that: it installs Colony for good with `uv tool install puffin-colony`, once, and says so. uv tool, npm, the curl installer and pipx install it for good directly.
+The sessions Colony opens run `colony` commands themselves (`colony`, `colony wait`, `colony helpers`), so Colony must be on PATH. `uv tool install` puts it there for good. Once the package is published, a first `uvx` or `npx` run will do the same, once, and say so.
+
+Installing the command doesn't set your repo up. Setup runs inside Claude Code: open your repo there and say hi. `colony` in a plain terminal prints the setup prompt, which is written for the agent.
+
+### A helper's first start
+
+`colony helpers --open` starts each helper in a new terminal workspace. When a helper runs on a different Claude settings folder from yours, such as a second account's, Claude Code may first ask in that workspace whether you trust the repo's folder, and the helper waits there until someone answers. Open the workspace the first time, check the folder is your repo, and choose to trust it. After that, helpers on that account start without asking.
 
 ### The walker's browser
 
