@@ -360,7 +360,7 @@ Optional. What one helper, test run and build needs on this computer, and what s
 | `test_cores`, `build_cores` | `2`, `2` | The cores one test run or one build keeps busy. |
 | `keep_free_gb` | `2` | Memory left for the person and the system, in GB. |
 | `keep_free_disk_gb` | `10` | Below this much free disk where worktrees go, the computer counts as busy. |
-| `busy_load` | `1` | At or past this load per core, the computer counts as busy: no new helper opens, and test runs and builds drop toward one at a time. |
+| `busy_load` | `1` | At or past this load per core, the computer counts as busy: no new helper opens, and test runs and builds drop toward one at a time. Times the cores, it is the load limit: past it, a new helper or batch check waits its turn for room. See [capacity.md](capacity.md#the-load-limit). |
 | `max_helpers` | `[project] max_builders` | The most helpers on this computer, whatever its size. |
 | `max_tests`, `max_builds` | none | The most test runs or builds at once, whatever the computer's size. |
 

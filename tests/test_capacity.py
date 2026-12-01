@@ -2,6 +2,7 @@
 its usage limit resets, service checks, the account a session really runs on, this computer's limits, named locks,
 and starting again what stopped while the computer slept."""
 import argparse
+import contextlib
 import io
 import json
 import subprocess
@@ -13,7 +14,7 @@ from pathlib import Path
 import pytest
 
 from conftest import REAL_READ_LOAD, stub_path
-from colony import capacity, cli, guards, presence, wait
+from colony import capacity, cli, guards, portable, presence, wait
 
 CONFIG = """
 [project]
@@ -865,12 +866,74 @@ def test_colony_capacity_shows_the_computer_the_accounts_and_their_helpers(host,
     out = capsys.readouterr().out
     assert "This computer: 8 cores, load 1.0; memory 16.0 GB, 12.0 GB free; disk 100.0 GB free." in out
     assert "At once: 4 helpers (0 running, 4 more now), 3 test runs, 3 builds." in out
+    assert "Load limit: 8.0, [machine] busy_load 1 a core on 8 cores: past it, no new helper or batch check starts." \
+        in out and "Waiting for room: nothing." in out
     assert "- main: 5h 40% (resets " in out and "billing: subscription; helpers 1 of 3 (builder-1)" in out
     assert "- spare: reserved, used only with --account." in out
     assert cli.main(["capacity", "--json", "--person", "ana"]) == 0
     data = json.loads(capsys.readouterr().out)
     assert data["machine"]["tests"] == 3 and data["policy"]["reserve"] == ["spare"]
     assert [account["billing"] for account in data["accounts"]] == ["subscription", "unknown", "unknown"]
+
+
+# 11b. The load queue
+
+
+@contextlib.contextmanager
+def queued(session: str, since: float):
+    """A start waiting in the load queue, holding its ticket the way wait_for_room does, until the block ends."""
+    folder = capacity.queue_dir()
+    folder.mkdir(parents=True, exist_ok=True)
+    ticket = f"{since:017.6f}-1"
+    with open(folder / f"{ticket}.lock", "a") as handle, portable.lock(handle, block=False):
+        wait.write_json(folder / f"{ticket}.json", {"session": session, "command": "pytest", "since": since})
+        yield
+
+
+def test_a_start_past_the_load_limit_waits_and_goes_once_the_load_drops(host, monkeypatch, capsys):
+    config = load("[machine]\nbusy_load = 1.5\n")
+    monkeypatch.setattr(capacity, "cores", lambda: 4)
+    assert capacity.load_limit(config) == 6.0
+    loads = iter([9.0, 9.0, 9.0, 2.0])
+    monkeypatch.setattr(capacity, "read_load", lambda count: next(loads))
+    monkeypatch.setattr(capacity, "LOAD_GAP", 0)
+    seen = []
+    monkeypatch.setattr(capacity, "SLEEP", lambda seconds: seen.append([e["session"] for e in capacity.load_queue()]))
+    capacity.wait_for_room(6.0, {"session": "builder-2", "command": "pytest"})
+    assert seen == [["builder-2"], ["builder-2"]]  # held twice at load 9, let through at 2
+    assert capacity.load_queue() == []
+    assert "load is 9.0, its limit 6.0: waiting for room, 0 ahead" in capsys.readouterr().err
+    monkeypatch.setattr(capacity, "read_load", lambda count: 2.0)
+    monkeypatch.setattr(capacity, "SLEEP", lambda seconds: pytest.fail("the load is under the limit"))
+    assert capacity.wait_for_room(6.0, {"session": "builder-3"}) == 0.0
+
+
+def test_a_start_waits_behind_the_one_ahead_even_at_a_low_load_and_capacity_names_the_line(host, monkeypatch, capsys):
+    load()
+    monkeypatch.setattr(capacity, "LOAD_GAP", 0)
+    ahead = contextlib.ExitStack()
+    ahead.enter_context(queued("builder-1", time.time() - 60))
+    assert capacity.must_wait(6.0, load=0.0)  # the load is low, but one waits already
+    seen = []
+
+    def sleep(seconds):
+        seen.append([e["session"] for e in capacity.load_queue()])
+        ahead.close()  # the one ahead goes, and its ticket's lock is free
+
+    monkeypatch.setattr(capacity, "SLEEP", sleep)
+    capacity.wait_for_room(6.0, {"session": "builder-2", "command": "pytest"})
+    assert seen == [["builder-1", "builder-2"]]
+    assert "waiting for room, 1 ahead" in capsys.readouterr().err
+    with queued("builder-4", time.time()):
+        assert capacity.describe_holders(capacity.load_queue()).startswith("builder-4 (pytest) for ")
+
+
+def test_a_start_that_died_frees_its_place_in_the_load_queue(host):
+    folder = capacity.queue_dir()
+    folder.mkdir(parents=True)
+    wait.write_json(folder / "0000000001.000000-9.json", {"session": "gone", "since": 1})
+    (folder / "0000000001.000000-9.lock").write_text("")
+    assert capacity.load_queue() == [] and not capacity.must_wait(6.0, load=0.0)
 
 
 # 12. Locks

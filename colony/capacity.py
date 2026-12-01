@@ -14,7 +14,9 @@ Seven parts, each with its own section below:
 - The right account: the account a session really runs on, from the folder that holds its own transcript, and a line
   when that differs from the account it was opened for (session_account, account_line).
 - This computer: its cores, memory, free disk and load, read with the standard library on macOS, Linux and Windows,
-  and how many helpers, test runs and builds may run at once, fewer while it is busy (machine, limits).
+  and how many helpers, test runs and builds may run at once, fewer while it is busy (machine, limits). Past its load
+  limit, `[machine] busy_load` a core, no new helper or batch check starts: each waits its turn in the load queue
+  until the load drops (wait_for_room).
 - Locks: named locks with slots for what can't be shared, such as one test database or one port (hold, `colony lock`).
 - Sleep: a gap the computer slept through, after which the waits and helpers that stopped start again (slept,
   restart).
@@ -1710,6 +1712,93 @@ def machine_line(config: dict, held: dict) -> list[str]:
     return []
 
 
+# The load queue: no new helper or batch check starts past the load limit
+
+
+LOAD_POLL = 5.0  # seconds between a waiting start's looks at the load
+LOAD_GAP = 20.0  # seconds between two starts let through from the queue, so the 1-minute load catches up with each
+LOAD_WAIT_MINUTES = 30  # a start that waited this long goes anyway, so no work waits forever
+
+
+def load_limit(config: dict, count: int | None = None) -> float:
+    """This computer's load limit: `[machine] busy_load` a core, the stricter of the project's and a profile's, times
+    its cores. Past it the computer is busy, and no new helper or batch check starts."""
+    return machine_policy(config).busy_load * (count or cores())
+
+
+def queue_dir(folder: Path | None = None) -> Path:
+    """Where the starts that wait for room hold their tickets: ~/.colony/locks/load-queue, one queue for the computer,
+    whichever project waits."""
+    return (folder or locks_dir()) / "load-queue"
+
+
+def load_queue(folder: Path | None = None) -> list[dict]:
+    """The starts waiting for room, first in line first, each with its ticket's path. A ticket whose start died, its
+    file lock free, is stale, and goes."""
+    found, where = [], queue_dir(folder)
+    for note in sorted(where.glob("*.json")) if where.is_dir() else []:
+        path = note.with_suffix(".lock")
+        if path.exists():
+            with open(path, "a") as handle, portable.lock(handle, block=False) as free:
+                if free:
+                    note.unlink(missing_ok=True)
+                    path.unlink(missing_ok=True)
+                    continue
+        held = wait.read_json(note, {})
+        if isinstance(held, dict):
+            found.append({**held, "ticket": note.stem})
+    return found
+
+
+def must_wait(limit: float, folder: Path | None = None, load: float | None = None) -> bool:
+    """Whether a new start waits: the load is at or past the limit, or other starts already wait their turn."""
+    load = read_load(cores()) if load is None else load
+    return (load is not None and load >= limit) or bool(load_queue(folder))
+
+
+def wait_for_room(limit: float, note: dict, minutes: float = LOAD_WAIT_MINUTES, folder: Path | None = None,
+                  stop=None) -> float:
+    """Wait in order until this computer's load is under `limit`, and return the seconds waited. A start with no one
+    ahead and the load under the limit goes at once. Otherwise it takes a ticket at the back of the load queue, a
+    file it holds locked so a start that dies frees its place, and goes when it is first in line, the load is under
+    the limit, and LOAD_GAP has passed since the queue last let one through. After `minutes` it goes anyway. `stop`,
+    when given, is asked between looks, and a true answer ends the wait with a ColonyError."""
+    if not must_wait(limit, folder):
+        return 0.0
+    where = queue_dir(folder)
+    where.mkdir(parents=True, exist_ok=True)
+    began = time.time()
+    ticket = f"{began:017.6f}-{os.getpid()}"
+    last = where / "let-through"
+    with open(where / f"{ticket}.lock", "a") as handle, portable.lock(handle, block=False):
+        wait.write_json(where / f"{ticket}.json", {**note, "since": began, "limit": limit})
+        said = False
+        try:
+            while True:
+                waiting = [entry["ticket"] for entry in load_queue(folder)]
+                load = read_load(cores())
+                gap = time.time() - float(wait.read_json(last, {}).get("at") or 0)
+                if waiting[:1] == [ticket] and (load is None or load < limit) and gap >= LOAD_GAP:
+                    break
+                if time.time() - began >= minutes * 60:
+                    print(f"{cli.NAME}: waited {minutes:g} minutes for the load to drop under {limit:.1f}, so "
+                          f"{note.get('command') or 'this start'} goes anyway", file=sys.stderr, flush=True)
+                    break
+                if stop is not None and stop():
+                    raise cli.ColonyError(f"asked to stop while it waited for the load to drop under {limit:.1f}")
+                if not said:
+                    ahead = max(0, waiting.index(ticket) if ticket in waiting else len(waiting))
+                    print(f"{cli.NAME}: this computer's load is {'unknown' if load is None else f'{load:.1f}'}, its "
+                          f"limit {limit:.1f}: waiting for room, {ahead} ahead", file=sys.stderr, flush=True)
+                    said = True
+                SLEEP(LOAD_POLL)
+            wait.write_json(last, {"at": time.time()})
+        finally:
+            (where / f"{ticket}.json").unlink(missing_ok=True)
+    (where / f"{ticket}.lock").unlink(missing_ok=True)
+    return time.time() - began
+
+
 # Locks: what one run at a time may use
 
 
@@ -1966,8 +2055,10 @@ def show(config: dict, args) -> int:
     waiting = limited(config)
     locked = {path.name.split(".")[0] for path in locks_dir().glob("*.json")} if locks_dir().is_dir() else set()
     held = {name: found for name in sorted(locked) if (found := holders(name))}
+    limit, queued = load_limit(config, room["cores"]), load_queue()
     if args.json:
         print(json.dumps({"machine": room, "accounts": accounts, "limited": waiting, "locks": held,
+                          "load_limit": limit, "load_queue": queued,
                           "policy": {**asdict(pool), "reserve": sorted(pool.reserve)}}, default=str))
         return 0
     if note:
@@ -1978,6 +2069,10 @@ def show(config: dict, args) -> int:
     print(f"At once: {room['helpers']} helpers ({room['running']} running, {room['open_now']} more now), "
           f"{room['tests']} test runs, {room['builds']} builds.")
     print(f"Busy: {'; '.join(room['why'])}." if room["busy"] else "Busy: no.")
+    print(f"Load limit: {limit:.1f}, [machine] busy_load {machine_policy(config).busy_load:g} a core on "
+          f"{room['cores']} cores: past it, no new helper or batch check starts.")
+    print(f"Waiting for room, first in line first: {describe_holders(queued)}." if queued
+          else "Waiting for room: nothing.")
     order = {"pace": "of the most weekly room an hour until each reset", "reset": "of the soonest weekly reset"}
     print(f"Accounts, in the order {order.get(pool.order, 'listed')}:")
     for account in accounts:

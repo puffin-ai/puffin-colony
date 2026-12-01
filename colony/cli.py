@@ -1381,6 +1381,9 @@ def open_builder(config: dict, args) -> int:
 
     capacity.choose_helper_account(config, args)  # an account under its cap of busy helpers, unless --account
     lead = os.environ.get(wait.LEAD_ENV, "").lower()
+    if not args.dry_run:  # past this computer's load limit, the helper waits its turn for room
+        capacity.wait_for_room(capacity.load_limit(config), {"pid": os.getpid(), "session": args.name,
+                                                             "command": f"{NAME} open {args.name}"})
     if lead and not args.dry_run:
         wait.expect_status(config["project"]["name"], lead, args.name)
     from colony import boot
