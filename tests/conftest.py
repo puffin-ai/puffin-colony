@@ -10,9 +10,10 @@ from pathlib import Path
 
 import pytest
 
-from colony import cli, portable
+from colony import capacity, cli, portable
 
 REAL_FIRST_RUN = cli.first_run
+REAL_READ_LOAD = capacity.read_load
 
 
 def system_path() -> list[str]:
@@ -34,6 +35,13 @@ SYSTEM_PATH = system_path()
 def stub_path(*folders) -> str:
     """A PATH with the stub folders first, then the system's own tools: `<folders>:/usr/bin:/bin` on POSIX."""
     return os.pathsep.join([*map(str, folders), *SYSTEM_PATH])
+
+
+@pytest.fixture(autouse=True)
+def idle_load(monkeypatch):
+    """The machine running the suite may be busy, and a busy computer opens no helper and runs one test at a time, so
+    every test reads an idle load. A test of the reader itself puts back REAL_READ_LOAD."""
+    monkeypatch.setattr(capacity, "read_load", lambda count: 0.0)
 
 
 @pytest.fixture(autouse=True)
