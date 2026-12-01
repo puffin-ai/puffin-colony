@@ -14,7 +14,8 @@ walker   = { model = "claude-opus-5-5", effort = "medium" }
 fixer    = { model = "claude-opus-5-5", effort = "medium" }
 
 [gate]
-check = "full"                     # a batch runs [project] checks
+check = "fast"                     # a batch runs [project] fast_check for the areas a round touches; "full" runs
+                                   # [project] checks, the whole suites
 review = true                      # and a fresh reviewer reads every round
 walk = false                       # true walks the changed screens in a browser too
 rubric = ["bugs", "security and privacy", "tests", "performance", "accessibility"]

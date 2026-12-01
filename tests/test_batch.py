@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from colony import batch, checks, cli
+from colony import batch, checks, cli, configs
 from colony.batch import Finding
 
 RUBRIC = ["bugs", "security and privacy", "data loading", "contract and write path",
@@ -227,7 +227,7 @@ def test_dry_run_prints_the_plan_and_runs_no_claude(repo, config, stubs, capsys)
     assert not stubs["claude"].exists()
     assert not Path(config["project"]["worktrees"]).exists()
     for expected in ("demo/batch-b1 from origin/main", "git merge --no-ff --no-edit card/b", "--model m-reviewer",
-                     "open: N", "8. library use", "done at checks pass, open: 0", "origin/main...HEAD", "--- walker", "--- fixer, for card #11",
+                     "open: N", "8. library use", "done at the fast check passes, open: 0", "origin/main...HEAD", "--- walker", "--- fixer, for card #11",
                      "refs/heads/demo/batch-b1:refs/heads/demo/batch-b1", "gh pr create --repo example/demo --base main"):
         assert expected in out
     assert re.search(r"\{\w+\}", out) is None
@@ -486,7 +486,7 @@ def test_paid_checks_never_run_at_a_zero_budget_and_a_spend_past_the_budget_stop
     assert git(repo.parent / "origin.git", "branch", "--list", "demo/batch-b2") == ""
 
 
-def test_fast_runs_the_full_checks_once_with_no_agents_and_writes_gate_fast_in_the_pr(repo, config, stubs, capsys):
+def test_fast_runs_the_fast_check_once_with_no_agents_and_writes_gate_fast_in_the_pr(repo, config, stubs, capsys):
     args = batch_args(repo, "11=card/a", "12=card/b")
     args.fast = True
     assert batch.run_batch(config, args) == 0
@@ -503,7 +503,7 @@ def test_fast_stops_when_the_checks_fail_and_runs_no_fixer_or_pr(repo, config, s
     args = batch_args(repo, "11=card/a", "12=card/b")
     args.fast = True
     assert batch.run_batch(config, args) == 1
-    assert "the full checks failed, and --fast runs no fixers: checks failed: FAIL web lint" in capsys.readouterr().out
+    assert "the fast check failed, and --fast runs no fixers: checks failed: FAIL web lint" in capsys.readouterr().out
     assert not stubs["claude"].exists() and not stubs["gh"].exists()
     assert git(repo.parent / "origin.git", "branch", "--list", "demo/*") == ""
     args.dry_run, args.name = True, "b2"
@@ -548,6 +548,25 @@ def test_a_change_touches_the_areas_its_paths_are_in_and_an_unknown_path_touches
     assert batch.check_command(config, cmd, ["api", "web"]) == "python3 tools/agent_checks.py all --keep-going"
     assert batch.check_command(config, "true", ["api"]) == "true"
     assert batch.matches("apps/web/src/a.tsx", ["apps/*/src/*.tsx"]) and not batch.matches("web2/a", ["web/"])
+
+
+def test_a_round_runs_the_fast_check_for_the_areas_its_paths_touch_and_check_full_brings_the_suites_back(repo, config):
+    with_areas(config)
+    config["project"].update(fast_check="fast {areas}", checks="suite {areas}")
+    assert config["gate"]["check"] == "fast"  # every mode's default
+    b = batch.Batch.from_args(config, batch_args(repo, "11=card/a"))
+    assert checks.round_plan(b, ["web/page.tsx"], batch.round_areas(b, None, ["web/page.tsx"])).cmd == "fast web"
+    assert checks.round_plan(b, ["gen/api.json"], batch.round_areas(b, None, ["gen/api.json"])).cmd == "fast api"
+    assert checks.round_plan(b, ["tools/x.sh"], batch.round_areas(b, None, ["tools/x.sh"])).cmd == "fast all"
+    args = batch_args(repo, "11=card/a")
+    args.fast = True  # --fast: the fast check too, once
+    assert checks.round_plan(batch.Batch.from_args(config, args), ["web/page.tsx"], ["web"]).cmd == "fast web"
+    config["gate"]["check"] = "full"  # the project's setting turns the whole suites back on
+    b = batch.Batch.from_args(config, batch_args(repo, "11=card/a"))
+    assert checks.round_plan(b, ["web/page.tsx"], ["web"]).cmd == "suite web"
+    assert configs.batch_kind(b.config, False) == "checks"
+    args.fast = True
+    assert checks.round_plan(batch.Batch.from_args(config, args), ["web/page.tsx"], ["web"]).cmd == "fast web"
 
 
 def test_a_later_round_checks_the_areas_that_failed_and_the_areas_its_fixes_touched(repo, config):
@@ -1037,17 +1056,17 @@ def test_the_next_account_with_room_skips_the_limited_ones(config, tmp_path, mon
 
 def test_a_dry_run_names_the_areas_the_rerun_the_browser_and_the_three_rounds(repo, config, stubs, capsys):
     with_areas(config, rerun="uv run pytest {test}")
-    config["project"]["checks"] = "python3 tools/agent_checks.py {areas} --keep-going"
+    config["project"]["fast_check"] = "python3 tools/agent_checks.py {areas} --fast"
     config["walk"] = {"browser": "agent-browser"}
     config["gate"]["max_rounds"], config["gate"]["walk_paths"] = 5, ["gen/"]
     assert batch.run_batch(config, batch_args(repo, "11=card/a", dry_run=True)) == 0
     out = capsys.readouterr().out
-    for expected in ("checks, in the background, for the areas a round touches: $ python3 tools/agent_checks.py "
-                     "<areas> --keep-going", "areas: web = web/; api = api/, gen/; every area: all",
+    for expected in ("the fast check, in the background, for the areas a round touches: $ python3 "
+                     "tools/agent_checks.py <areas> --fast", "areas: web = web/; api = api/, gen/; every area: all",
                      "runs once more by itself: $ uv run pytest {test}", "on agent-browser:",
-                     "rounds: at most 3; done at checks pass, open: 0", "each finding still open becomes a card",
+                     "rounds: at most 3; done at the fast check passes, open: 0", "each finding still open becomes a card",
                      "Walk only the screens that use these changed files: `gen/api.json`.",
-                     "python3 tools/agent_checks.py all --keep-going"):
+                     "python3 tools/agent_checks.py all --fast"):
         assert expected in out, expected
     assert re.search(r"\{\w+\}", out.replace("{test}", "")) is None
 

@@ -2176,7 +2176,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--review", action="store_true",
                    help="add a fresh reviewer to a gate whose [gate] review is false, as in hack mode")
     p.add_argument("--fast", action="store_true",
-                   help="run the full checks once, with no reviewer, walk or fixers, and open the PR when they pass")
+                   help="run the fast check once, for the areas the cards touch, with no reviewer, walk or fixers, "
+                        "and open the PR when it passes")
     p.add_argument("--full", action="store_true",
                    help="run the full suite every round, [project] checks for every area, whatever [checks] scope says")
     p.add_argument("--dry-run", action="store_true", help="print the plan and run nothing")

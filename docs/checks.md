@@ -43,7 +43,7 @@ With `in`, the paths start from that folder, so the web command above gets `src/
 
 **Nothing goes unchecked.** A changed file that no test names is listed, as `note: no test names <file>`, and in the batch's `checks-<round>.md`. When no fast check, no guard and no test covers a code change, the check runs the area's check command instead, as the `areas` scope would.
 
-**In a batch.** Each round runs the related check for that round's change. A round after a fix also runs the tests that failed in the round before, so the fix is proven. `colony batch --full` runs the full suite every round. A fixer's prompt names the related check for its findings' files.
+**In a batch.** Each round runs the fast check for the check areas its change touches, `[project] fast_check`, and leaves the whole suites to CI and to release time; `[gate] check = "full"` runs `[project] checks` instead. In the related scope, each round runs the related check for that round's change. A round after a fix also runs the tests that failed in the round before, so the fix is proven. `colony batch --full` runs the full suite every round. A fixer's prompt names the related check for its findings' files.
 
 ## Every check fast, or in the background
 

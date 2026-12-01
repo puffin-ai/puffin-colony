@@ -214,7 +214,7 @@ def test_a_budget_of_zero_leaves_the_run_in_the_background_at_once_and_a_cap_sto
 
 
 def test_a_batch_round_past_its_cap_is_stopped_and_stops_the_batch(repo, config, stubs, capsys):
-    config["gate"].update(review=False, walk=False)
+    config["gate"].update(check="full", review=False, walk=False)  # the whole suites, under the `checks` cap
     config["project"]["checks"] = "sleep 20"
     config["checks"] = {"caps": {"checks": 1}}
     began = time.monotonic()

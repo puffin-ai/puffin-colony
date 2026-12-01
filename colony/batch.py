@@ -5,12 +5,14 @@ The command line in cli.py calls `run_batch(config, args)` and `batch_status(con
 optional `account`, `person`, `review` and `repo`. The account rules and the repository root come from cli.py. Each
 batch's reports go to `.colony/reports/<batch>/` in its worktree, and land on the batch branch.
 
-The mode's [gate] keys shape the gate: `check` is "full" ([project] checks) or "fast" ([project] fast_check alone,
-hack mode's), `review` runs a fresh reviewer each round (`--review` adds it when false), and `walk` walks the changed
-screens. Startup and solo run the full checks and the reviewer, and solo walks only when `walk` is true; hack runs the
+The mode's [gate] keys shape the gate: `check` is "fast" ([project] fast_check for the areas a round touches, every
+mode's default) or "full" ([project] checks, the whole suites, which a project turns back on), `review` runs a fresh
+reviewer each round (`--review` adds it when false), and `walk` walks the changed screens. The whole suites are left
+to CI and to release time. Startup and solo run the reviewer, and solo walks only when `walk` is true; hack runs the
 fast check alone. `[gate] paid_checks`, a command whose model calls cost money, runs once in the round that otherwise
-passes, only while `[budget] provider_dollars` is above 0 (paid_checks). `colony batch --fast` runs the full checks
-once, with no reviewer, walk or fixers, and opens the pull request when they pass, with `gate: fast` in its body.
+passes, only while `[budget] provider_dollars` is above 0 (paid_checks). `colony batch --fast` runs the fast check
+once, for the areas its cards touch, with no reviewer, walk or fixers, and opens the pull request when it passes, with
+`gate: fast` in its body.
 
 Fast batches. With `[checks] areas`, a round runs only the areas its change touched, through `{areas}` in the check
 command, and a round after a fix adds the areas that failed (round_areas). In the related scope, `[checks] scope`, a
@@ -211,7 +213,8 @@ def owner_of(path: str, card_branches, repo, base: str | None = None) -> str:
 
 
 def fast_gate(config: dict) -> bool:
-    """Whether the gate runs the fast check alone, `[gate] check = "fast"` (hack mode's), instead of the full checks."""
+    """Whether the gate runs the fast check, `[gate] check = "fast"` (every mode's default), instead of the whole
+    suites, `[project] checks`, which `[gate] check = "full"` turns back on."""
     return config["gate"]["check"] == "fast"
 
 
@@ -600,7 +603,7 @@ class Batch:
     account: tuple[str, str]
     dry: bool = False
     review: bool = True
-    checks_only: bool = False  # `colony batch --fast`: the full checks once, with no reviewer, walk or fixers
+    checks_only: bool = False  # `colony batch --fast`: the fast check once, with no reviewer, walk or fixers
     full: bool = False  # `colony batch --full`: every round runs the full suite, whatever [checks] scope says
     sender: str = ""  # the demo review's signature on its board line, the lead's `<login>-main-lead`
     person: str = ""  # whose accounts a rate-limited step moves to (switch_account)
@@ -635,7 +638,7 @@ class Batch:
         if checks_only and demo:
             raise SystemExit("colony batch --fast takes cards: --review alone reviews the demo build")
         if checks_only:
-            config = {**config, "gate": {**config["gate"], "check": "full", "walk": False, "max_rounds": 1}}
+            config = {**config, "gate": {**config["gate"], "check": "fast", "walk": False, "max_rounds": 1}}
             review = False
         check_settings(config)
         account = _account(config, args)
@@ -1769,7 +1772,7 @@ def run_rounds(b: Batch) -> int:
                 print(f"colony batch {b.name}: done in round {r}. {open_pr(b)}")
                 return 0
             if b.checks_only:
-                raise Stop(f"the full checks failed, and --fast runs no fixers: {findings[0].text}")
+                raise Stop(f"the fast check failed, and --fast runs no fixers: {findings[0].text}")
             if r == rounds:
                 failing = [f for f in findings if f.source == "checks"]
                 if failing:
