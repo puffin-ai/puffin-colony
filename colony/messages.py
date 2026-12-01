@@ -417,6 +417,28 @@ def read_starts(project: str, name: str) -> list[dict]:
         if isinstance(items, list) else []
 
 
+def drop_starts(project: str, name: str, gone) -> None:
+    """Drop the start lines `gone(item)` names from the ones the lead's wait checks, so none goes again. It never
+    raises: a failure goes to stderr."""
+    from colony import wait
+
+    try:
+        with starts_lock(project, name):
+            items = read_starts(project, name)
+            kept = [item for item in items if not gone(item)]
+            if len(kept) != len(items):
+                wait.write_json(starts_path(project, name), kept)
+    except OSError as e:
+        print(f"{cli.NAME}: the start lines' list was not changed: {e}", file=sys.stderr)
+
+
+def unsend(project: str, name: str, redirected: list) -> None:
+    """Stop sending each start that a helper redirected, given as [helper, card]: the helper belongs to another lead,
+    so sending it again only brings another redirect."""
+    pairs = {(str(helper).lower(), str(card)) for helper, card in redirected}
+    drop_starts(project, name, lambda item: (str(item.get("to", "")).lower(), str(item.get("card"))) in pairs)
+
+
 def team_check(config: dict):
     """Whether a GitHub login is the team's: one of [people] logins, or with none listed, a collaborator on the repo,
     as GitHub says. Each login is asked once per check."""

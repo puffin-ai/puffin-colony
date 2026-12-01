@@ -90,6 +90,7 @@ LEADING_MENTIONS = re.compile(r"^(?:@[A-Za-z0-9][A-Za-z0-9-]*[\s,:]*)+")
 ALL = "all"  # @all reaches every lead, and every builder whose lead signed it
 CARRIED = "carried: "  # before a line a board move copied into its closing note, which every wait read already
 REDIRECTED = "redirected: "  # before a line for one of the lead's helpers that the lead didn't sign
+WITHDRAWN = "withdrawn: "  # before a line its sender took back (withdraw), which no wait takes
 AGENT = "Claude"  # the agent in the post prefix, [<Name>'s Claude]
 ATTACHED = f"{cli.NAME}-attachment"  # the markers around a comment's attached file (transport.attachment)
 ATTACHMENT = re.compile(rf"<!--\s*{ATTACHED}\s*-->")  # where a comment's attachment starts: no line comes after it
@@ -295,6 +296,8 @@ def taken(body: str, me: Session, card: str, author: str = "") -> list[tuple[str
         text = MARKUP.sub("", PREFIX.sub("", line))
         if text.startswith(CARRIED):
             continue  # a copy a board move carried over: its first posting woke whoever it was for
+        if text.startswith(WITHDRAWN):
+            continue  # its sender took it back
         found = LINE.match(text)
         signed = SIGNED.search(text)
         sender = signed[1].lower() if signed else ""
@@ -327,12 +330,16 @@ def taken(body: str, me: Session, card: str, author: str = "") -> list[tuple[str
 
 
 MAX_REDIRECTS = 20  # the redirects a helper's wait keeps waiting to send at once
+KEEP_REDIRECTED = 200  # the redirected lines a wait remembers, so a line sent again is redirected once
+# A helper's redirect_text, as the lead that sent the skipped line reads it: the helper, and the card
+REDIRECT = re.compile(r"(?:urgent:\s*)?redirected:\s*([\w.-]+) is [\w.-]+'s helper, not yours, so it skipped your "
+                      r"line in comment \d+ on #(\d+)", re.I)
 
 
-def strays(body: str, me: Session) -> list[str]:
-    """The named leads other than its own that signed a line of one comment addressed to builder `me`: leads whose own
-    helper of the same name, likely on another computer, should have had it. The caller reads only comments the team's
-    own logins wrote."""
+def strays(body: str, me: Session) -> list[tuple[str, str]]:
+    """The named leads other than its own that signed a line of one comment addressed to builder `me`, each with its
+    line: leads whose own helper of the same name, likely on another computer, should have had it. The caller reads
+    only comments the team's own logins wrote."""
     if me.name == cli.LEAD:
         return []
     found = []
@@ -342,8 +349,19 @@ def strays(body: str, me: Session) -> list[str]:
         sender = signed[1].lower() if signed else ""
         if line and line[1].lower() in me.names and cli.lead_named(sender) and sender != cli.LEAD \
                 and sender not in me.leads:
-            found.append(sender)
+            found.append((sender, text))
     return list(dict.fromkeys(found))
+
+
+def redirected_once(state: dict, key: str) -> bool:
+    """Whether a redirected line is new: a line sent again in a new comment, such as an unacted start that the lead's
+    wait sent again, is the same line, and is redirected only the first time (state["redirected"])."""
+    done = state.setdefault("redirected", [])
+    if key in done:
+        return False
+    done.append(key)
+    del done[:-KEEP_REDIRECTED]
+    return True
 
 
 def redirect_text(me: str, own_lead: str, card: str, comment: int) -> str:
@@ -511,7 +529,11 @@ def poll(repo: str, state: dict, me: Session) -> bool:
     """Read the comments changed since state["since"] once, add the new lines `me` takes to state["pending"] and to
     the unread cache (state["unread"], with their texts in state["listed"]), and say whether a full page came. The
     read time moves to the newest comment, so the next poll asks only after it. A start sent again also goes in
-    state["resent"], for settle_resent."""
+    state["resent"], for settle_resent.
+
+    A line is redirected once (redirected_once): a helper sends another lead's line back once, and the lead takes a
+    line for its helper as `redirected:` once, however often it is sent again. A helper's redirect back to the lead
+    puts its helper and card in state["unsent"], so the lead's wait stops sending that start (messages.unsend)."""
     if SHARED_POLL:
         comments, full = shared_comments(repo, state["since"])
     else:
@@ -528,16 +550,19 @@ def poll(repo: str, state: dict, me: Session) -> bool:
         hint = attached_hint(repo, comment) if ATTACHMENT.search(body) else ""
         author = str((comment.get("user") or {}).get("login") or "").lower()
         # A stranger on a public repo could sign a line as any lead: only the team's own comments are sent back.
-        for sender in strays(body, me) if author in me.people else []:
-            key = f"{comment['id']}:stray:{sender}"
+        for sender, line in strays(body, me) if author in me.people else []:
             redirects = state.setdefault("redirects", [])
-            if key not in seen and len(redirects) < MAX_REDIRECTS:
-                seen.append(key)
+            if len(redirects) < MAX_REDIRECTS and redirected_once(state, f"{card}:{line}"):
                 redirects.append([sender, card, comment["id"]])
         for line, cant_wait in taken(body, me, card, author):
             key = f"{comment['id']}:{line}"
             if key not in seen:
                 seen.append(key)
+                if line.startswith(REDIRECTED) and not redirected_once(state, f"{card}:{line}"):
+                    continue  # the same line sent again: the lead heard it the first time
+                if me.name == cli.LEAD and author in me.people and (found := REDIRECT.match(sentence_of(line))):
+                    # A helper of another lead skipped this lead's line for it: its start goes again no more.
+                    state.setdefault("unsent", []).append([found[1].lower(), found[2]])
                 entry = unread_entry(repo, comment, card, line + hint)
                 text = unread_text(entry)
                 if me.name != cli.LEAD and note.get("ack") is True and START.match(sentence_of(line)):
@@ -985,6 +1010,8 @@ def _wait(repo, project, me, digest, clock, stale, heartbeat, status, outbox, si
                 print(f"{cli.NAME} wait: {e}; it keeps trying every {INTERVAL} seconds", flush=True)
                 lost = True
         messages.remember_names(project, state)
+        if state.get("unsent"):
+            messages.unsend(project, name, state.pop("unsent"))  # a redirected start goes again no more
         if me.name == cli.LEAD:
             from colony import watch
 
@@ -1344,13 +1371,18 @@ def post(config: dict, args) -> int:
     A line has a kind (tidy.check_kind): a helper sends done, question:, blocked: or urgent:, and the lead sends its
     helpers start:, answer: or urgent:. The lead's line for another lead or a person is free text. A helper's `done`
     also moves its card to In review on the board (in_review), and carries the branch's changed files, from its diff
-    against the base (cards.done_files)."""
+    against the base (cards.done_files). `--withdraw <comment>` takes a line back instead (withdraw)."""
     from colony import tidy, transport
 
     me = os.environ.get(cli.SESSION_ENV, "").lower()
     if not me:
         raise cli.ColonyError(f"set {cli.SESSION_ENV} to this session's name, such as lead")
     transport.check_transport(config)
+    if getattr(args, "withdraw", None) is not None:
+        return withdraw(config, args, me)
+    if getattr(args, "to", None) is None:
+        raise cli.ColonyError(f'post needs who the line is for and a sentence: {cli.NAME} post [<card>] <name> '
+                              '"<sentence>", or --withdraw <comment>')
     from colony import messages
 
     on_board, card = hack(config), getattr(args, "card", None)
@@ -1400,6 +1432,57 @@ def post(config: dict, args) -> int:
     return person_warning(config, to, said)
 
 
+def withdrawn(body: str, sender: str) -> tuple[str, list[str]]:
+    """A comment's body with `withdrawn: ` before each line `sender` signed, after a board post's prefix, and those
+    lines. Its attached file and its sender's note stay as they are."""
+    cut = ATTACHMENT.search(body)
+    end = cut.start() if cut else len(without_note(body))
+    lines, taken_back = [], []
+    for raw in body[:end].splitlines(keepends=True):
+        text = MARKUP.sub("", PREFIX.sub("", MARKUP.sub("", raw)))
+        signed = SIGNED.search(text)
+        if signed and signed[1].lower() == sender and not text.startswith(WITHDRAWN):
+            head = PREFIX.match(raw)
+            at = head.end() if head else len(raw) - len(raw.lstrip())
+            raw = raw[:at] + WITHDRAWN + raw[at:]
+            taken_back.append(text)
+        lines.append(raw)
+    return "".join(lines) + body[end:], taken_back
+
+
+def withdraw(config: dict, args, me: str) -> int:
+    """`colony post --withdraw <comment>`: take back the lines of an issue comment that this session signed. Each
+    gets `withdrawn: ` before it, so no wait takes it from then on, and a start among them goes again no more: the
+    lead's wait stops sending it, and a copy it already sent again is taken back too. A wait that printed a line
+    before showed it already: send a line that corrects it."""
+    from colony import messages
+
+    sender = lead_name(config, args) if me == cli.LEAD and (hack(config) or named()) else me
+    if getattr(args, "to", None) is not None:
+        raise cli.ColonyError(f"--withdraw takes the comment's number alone: {cli.NAME} post --withdraw <comment>")
+    repo, project, number = config["project"]["repo"], config["project"]["name"], int(args.withdraw)
+    found = json.loads(gh("api", f"repos/{repo}/issues/comments/{number}") or "{}")
+    card = str(found.get("issue_url", "")).rsplit("/", 1)[-1]
+    body, lines = withdrawn(found.get("body") or "", sender)
+    if not lines:
+        raise cli.ColonyError(f"comment {number} holds no line {sender} signed that isn't withdrawn already")
+    text = without_note(found.get("body") or "")
+    name = state_name(me)
+    copies = [item["comment"] for item in messages.read_starts(project, name)
+              if item["comment"] != number and str(item.get("card")) == card and item.get("text") == text]
+    gh("api", "-X", "PATCH", f"repos/{repo}/issues/comments/{number}", "-f", f"body={body}")
+    for line in lines:
+        print(f"#{card} {WITHDRAWN}{line}")
+    for copy in copies:  # the same start the lead's wait sent again, in a comment of its own
+        again = json.loads(gh("api", f"repos/{repo}/issues/comments/{copy}") or "{}")
+        body, lines = withdrawn(again.get("body") or "", sender)
+        if lines:
+            gh("api", "-X", "PATCH", f"repos/{repo}/issues/comments/{copy}", "-f", f"body={body}")
+            print(f"#{card} {WITHDRAWN}{lines[0]} (sent again in comment {copy})")
+    messages.drop_starts(project, name, lambda item: item["comment"] == number or item["comment"] in copies)
+    return 0
+
+
 def read_private(config: dict, args) -> int:
     """`colony private`: the private lines for this session (private.read)."""
     from colony import private
@@ -1439,6 +1522,9 @@ class PostWords(argparse.Action):
 
     def __call__(self, parser, namespace, values, option_string=None):
         words = list(values)
+        if not words:  # --withdraw takes no words; post refuses none without it
+            namespace.card = namespace.to = namespace.sentence = None
+            return
         card = int(words.pop(0).lstrip("#")) if words and re.fullmatch(r"#?\d+", words[0]) else None
         if len(words) < 2:
             parser.error(f'post needs who the line is for and a sentence: {cli.NAME} post [<card>] <name> '
@@ -1488,13 +1574,16 @@ def add_commands(sub, wait_parser) -> None:
     p.set_defaults(run=read_private)
     p = sub.add_parser("post", help="post a line for another session on a card (the board in hack mode), through "
                                     "the transport")
-    p.add_argument("words", nargs="+", action=PostWords, metavar="[card] name sentence",
+    p.add_argument("words", nargs="*", action=PostWords, metavar="[card] name sentence",
                    help="the card's number, such as 41, which hack mode needs not; who the line is for, such as "
                         "lead or builder-2, or @login for that person's lead, or @all; then one sentence of at most "
                         f"{MAX_LINE} characters, or several, each its own line, which go out together in one comment")
     p.add_argument("--urgent", action="store_true", help="start the sentence with urgent:, so it can't wait")
     p.add_argument("--dry-run", action="store_true", default=argparse.SUPPRESS,
                    help="print the lines it would post, and post nothing")
+    p.add_argument("--withdraw", type=int, metavar="COMMENT",
+                   help="take back the lines you signed in this comment, by its number, so no wait takes them and a "
+                        "start in it goes again no more")
     line_options(p)
     p.set_defaults(run=post)
 
