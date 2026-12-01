@@ -344,6 +344,52 @@ def test_the_later_waves_open_the_rest_and_give_up_with_a_line_when_no_room_come
     assert capacity.waves(config) == {}  # each run forgets itself when it ends
 
 
+def test_freed_slots_go_to_the_queued_waves_in_turn_with_each_leads_fair_share(host, monkeypatch, capsys):
+    """One lead's wave once waited 149 minutes while other leads took each freed slot: a slot went to whichever
+    lead asked first. Now the waves queue in order, and one that just opened a helper goes to the back."""
+    config = load("[pool]\nwave = 3\n")
+    opened, clock, free = wave_world(monkeypatch), [1000.0], [1]
+    monkeypatch.setattr(capacity.time, "time", lambda: clock[0])
+    monkeypatch.setattr(capacity, "open_later_processes", lambda: {101: "open-later", 102: "open-later"})
+    monkeypatch.setattr(capacity, "account_room", lambda config, args, counts, kept: free[0])
+    capacity.note_wave(config, "ana-web-lead", 3, pid=101)
+    clock[0] += 60
+    capacity.note_wave(config, "ana-api-lead", 3, pid=102)
+
+    def wave(key: str, lead: str) -> tuple[int, str]:
+        args = argparse.Namespace(person="ana", account=None, dry_run=False, lead_name=lead, wave_key=key)
+        return capacity.open_wave(config, args, 3, set())
+
+    given = []
+    for _ in range(4):  # one slot frees at a time, and the newcomer and the later-queued wave always ask first
+        clock[0] += 60
+        free[0] = 1
+        for key, lead in ((None, "ana-new-lead"), ("102", "ana-api-lead"), ("101", "ana-web-lead")):
+            if not free[0]:  # the slot is taken: every account is at its cap again, and place refuses
+                break
+            count, why = wave(key, lead)
+            if count:
+                given.append(lead)
+                free[0] -= count
+                capacity.note_wave(config, lead, 2, pid=int(key), served=True)
+            else:
+                assert why.startswith(f"{capacity.TURN}: 1 free slot goes to the ") and why.endswith(" ahead")
+    assert given == ["ana-web-lead", "ana-api-lead", "ana-web-lead", "ana-api-lead"]  # in turn, never the newcomer
+    assert len(opened) == 4
+
+    free[0] = 4  # four slots free at once with two leads waiting: two each, though a wave opens three
+    assert capacity.share(config, "101", "ana-web-lead", 4) == (2, 0)
+    assert capacity.share(config, "102", "ana-api-lead", 4) == (2, 1)
+    capacity.note_wave(config, "ana-web-lead", 2, pid=101, stuck=True)  # its own accounts took none: it keeps none
+    assert capacity.share(config, "102", "ana-api-lead", 4) == (4, 0)
+
+    monkeypatch.setenv(wait.LEAD_ENV, "ana-api-lead")
+    assert capacity.waves_command(config, argparse.Namespace(cancel=False, all=True)) == 0
+    shown = capsys.readouterr().out
+    assert "pid 101 for ana-web-lead: 2 helpers left, queued, place 1 of 2 for the next free slot" in shown
+    assert "pid 102 for ana-api-lead: 2 helpers left, queued, place 2 of 2 for the next free slot" in shown  # last served
+
+
 def test_a_cancelled_lead_s_queued_wave_quits_before_it_opens_anything(host, monkeypatch, capsys):
     """Three helpers once opened at 09:40 for a lead whose group finished an hour before, when an account's window
     reset: the queued wave knew no lead. Now a cancel for the lead (a stop, or `plan done`) ends it first."""
