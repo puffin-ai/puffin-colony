@@ -134,13 +134,13 @@ def agents_world(tmp_path, monkeypatch, listed_by_folder: dict, envs: dict):
 def test_running_sessions_finds_interactive_helpers_on_every_account_by_their_colony_name(tmp_path, monkeypatch):
     """The cause of "no session named builder-1 runs on this computer" all day: `claude agents --json` lists an
     interactive session, such as a helper in a cmux workspace, with no `id` and under a name Claude Code made up, such
-    as puffin-calendar-e2, and running_sessions kept only sessions with an id and a `<project>-` name. Its listing
+    as shop-e2, and running_sessions kept only sessions with an id and a `<project>-` name. Its listing
     went through only colony.toml's account folders too, so an account the config leaves out was never read."""
     (tmp_path / "repo" / ".worktrees" / "b1").mkdir(parents=True)
-    for folder in (".claude", ".claude-admin"):
+    for folder in (".claude", ".claude-work"):
         (tmp_path / folder).mkdir()
     config = {"project": {"name": "demo"}, "accounts": {"ana": {"config_dir": str(tmp_path / ".claude")}}}
-    admin = str(tmp_path / ".claude-admin")
+    admin = str(tmp_path / ".claude-work")
     listed = {admin: [
         {"kind": "interactive", "name": "demo-calendar-e2", "pid": 501, "sessionId": "s-b1",
          "cwd": str(tmp_path / "repo" / ".worktrees" / "b1")},

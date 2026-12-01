@@ -62,7 +62,7 @@ class Status:
 
 
 def computer() -> str:
-    """This computer's short name, such as Macs-Laptop."""
+    """This computer's short name, such as anas-laptop."""
     return platform.node().split(".")[0][:60] or "this computer"
 
 

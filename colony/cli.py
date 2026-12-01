@@ -1486,7 +1486,7 @@ def process_env(pid) -> dict[str, str]:
 
 def session_folders(config: dict) -> list[str]:
     """Every Claude Code settings folder on this computer a Colony session may run on: each account's in colony.toml,
-    then each other one `colony accounts scan` would find, such as ~/.claude-admin, so a session on an account this
+    then each other one `colony accounts scan` would find, such as ~/.claude-work, so a session on an account this
     computer's config leaves out is found too."""
     from colony import capacity
 
@@ -1757,7 +1757,7 @@ def free_helper(config: dict, alive: list, here: list[dict] | None = None, gone:
     """The next builder name no session uses, whichever lead, person or computer it serves: builder-1 up. A name is
     taken by a helper's status comment anywhere edited within HELPER_NAME_HELD, live or gone (`gone`, the statuses
     presence.everyone counts as gone), since a helper whose wait stopped, or whose computer slept, still runs under
-    its name though its status went stale, and Serdar's and Burak's leads each ran a builder-4 on two computers so. It
+    its name though its status went stale, and two people's leads each ran a builder-4 on two computers so. It
     is taken too by a Colony session running on this computer on any account (running_sessions, or
     `here` when the caller has it), a session Colony opened here within the time a status takes to count as alive
     (capacity.remember_opened), whose wait and status may not have started yet, and a wait on this computer that

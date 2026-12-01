@@ -76,6 +76,7 @@ What the agents learn stays in your repo as pages, not in a chat that ends. [Exp
 - [The cycle](docs/cycle.md), [The knowledge vault](docs/knowledge.md), [Decisions](docs/decisions.md) and [Profiles](docs/profiles.md)
 - [Checks](docs/checks.md), [Safety](docs/safety.md), [Capacity](docs/capacity.md) and [Watch](docs/watch.md)
 - [Starting a session](docs/boot.md), [Messages](docs/messages.md), [Presets](docs/presets.md), [Folders and worktrees](docs/folders.md), [Real-use testing](docs/testing.md) and [Releases](docs/releases.md)
+- [Examples](examples/): four complete setups to copy, from a solo Next.js app to a startup with the vault
 - [FAQ](docs/faq.md), with how Colony compares to other agent tools, and the [Roadmap](docs/roadmap.md)
 
 ## Develop

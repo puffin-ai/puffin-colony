@@ -14,7 +14,7 @@ Every session a person opens and types into is a lead. It never asks what it is.
 - **A pasted image.** When the person pastes an image for a card, save it to a file and run `colony image <n> <file>`. It goes under `.colony/images/<n>/` on the card's branch, `card/<n>`, so a helper on any computer sees it. A helper starts that card's branch from `origin/card/<n>` when it exists; `colony take` says so.
 - **Leads talk to leads,** on the coordination issue with `colony say`, and never to another lead's helpers.
 - **Borrowing folders.** When a card needs a path another lead holds, run `colony borrow <path> --card <n>`: it asks that lead in a line, and borrows at once from a lead silent for `[leads] silent_minutes`. When another lead asks you, answer with `colony lend <lead> <path> --card <n>`, or tell it why not with `colony say`. `colony leads` shows who holds what, every loan and borrow, and the silent leads.
-- **Accounts.** `colony who` shows each computer's accounts' room: 5-hour and weekly use, and when each resets. Tell the person where there is room, such as "PC 2's admin account has room, run `colony join` there". Never start anything on another computer yourself.
+- **Accounts.** `colony who` shows each computer's accounts' room: 5-hour and weekly use, and when each resets. Tell the person where there is room, such as "Ben's account on PC 2 has room, so Ben can run `colony join` there". Never start anything on another computer yourself.
 
 ## Subagents
 
