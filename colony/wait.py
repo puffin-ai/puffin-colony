@@ -285,8 +285,8 @@ def taken(body: str, me: Session, card: str, author: str = "") -> list[tuple[str
     A helper's `for lead:` line belongs to that helper's own lead: a lead takes it when the helper is one of its
     `helpers`, even when the lead answers to its name alone, and never when the helper is one of its `others`.
 
-    A builder also takes a line for it from its own person, whose `logins` it knows: one signed with one of those
-    logins, or unsigned in a comment one of them wrote (`author`). A line for its name that another person or another
+    A builder also takes a line for it from its own person, whose `logins` it knows: one in a comment one of them
+    wrote (`author`), unsigned or signed with one of those logins. A line for its name that another person or another
     lead wrote is never its own: another lead's goes back to that lead (strays).
     """
     lines = []
@@ -313,7 +313,8 @@ def taken(body: str, me: Session, card: str, author: str = "") -> list[tuple[str
         else:
             continue
         if me.name != cli.LEAD:
-            own_person = bool(found) and bool(me.logins) and (sender in me.logins or (not sender and author in me.logins))
+            # The comment's author must be the person too: anyone can type a signature, and agents sign with names.
+            own_person = bool(found) and author in me.logins and (not sender or sender in me.logins)
             if sender in me.leads or own_person:
                 lines.append((line, True))
         elif sender not in me.names and not (redirected and sender == cli.LEAD):
@@ -325,9 +326,13 @@ def taken(body: str, me: Session, card: str, author: str = "") -> list[tuple[str
     return lines
 
 
-def strays(body: str, me: Session) -> list[tuple[str, str]]:
-    """The lines of one comment addressed to builder `me` that another named lead signed: a lead whose own helper of
-    the same name, likely on another computer, should have had them. Each as (that lead, its sentence)."""
+MAX_REDIRECTS = 20  # the redirects a helper's wait keeps waiting to send at once
+
+
+def strays(body: str, me: Session) -> list[str]:
+    """The named leads other than its own that signed a line of one comment addressed to builder `me`: leads whose own
+    helper of the same name, likely on another computer, should have had it. The caller reads only comments the team's
+    own logins wrote."""
     if me.name == cli.LEAD:
         return []
     found = []
@@ -336,17 +341,15 @@ def strays(body: str, me: Session) -> list[tuple[str, str]]:
         line, signed = LINE.match(text), SIGNED.search(text)
         sender = signed[1].lower() if signed else ""
         if line and line[1].lower() in me.names and sender.endswith(f"-{cli.LEAD}") and sender not in me.leads:
-            found.append((sender, SIGNED.sub("", line[2]).strip()))
-    return found
+            found.append(sender)
+    return list(dict.fromkeys(found))
 
 
-def redirect_text(me: str, own_lead: str, card: str, sentence: str, limit: int = MAX_LINE) -> str:
-    """The sentence a builder sends another lead whose line for its name reached it: who it is, and that lead's line
-    again, cut to fit one line."""
-    head = (f"urgent: redirected: {me} on #{card} is {own_lead}'s helper, not yours, so it skipped your line; give "
-            f"yours another name and send it again: ")
-    room = max(0, limit - len(head))
-    return head + (sentence if len(sentence) <= room else sentence[:max(0, room - 1)] + "…")
+def redirect_text(me: str, own_lead: str, card: str, comment: int) -> str:
+    """The sentence a builder sends another lead whose line for its name reached it: who it is, and which comment it
+    skipped, never that comment's text, which the lead can read itself."""
+    return (f"urgent: redirected: {me} is {own_lead}'s helper, not yours, so it skipped your line in comment {comment} "
+            f"on #{card}; give yours another name and send it again")
 
 
 def send_redirects(config: dict, me: str, own_lead: str, state: dict) -> None:
@@ -356,9 +359,9 @@ def send_redirects(config: dict, me: str, own_lead: str, state: dict) -> None:
 
     kept = []
     for entry in state.get("redirects") or []:
-        to, card, sentence = entry
+        to, card, comment = entry
         try:
-            line = compose(to, redirect_text(me, own_lead, card, sentence), me)
+            line = compose(to, redirect_text(me, own_lead, card, comment), me)
             transport.send(config, to, line, int(card) if str(card).isdigit() else None)
         except (cli.ColonyError, OSError, ValueError, KeyError) as e:
             print(f"{cli.NAME} wait: {to}'s line for {me} was not sent back yet: {e}", file=sys.stderr)
@@ -523,11 +526,13 @@ def poll(repo: str, state: dict, me: Session) -> bool:
         note = note_of(body)
         hint = attached_hint(repo, comment) if ATTACHMENT.search(body) else ""
         author = str((comment.get("user") or {}).get("login") or "").lower()
-        for sender, sentence in strays(body, me):
-            key = f"{comment['id']}:stray:{sender}:{sentence}"
-            if key not in seen:
+        # A stranger on a public repo could sign a line as any lead: only the team's own comments are sent back.
+        for sender in strays(body, me) if author in me.people else []:
+            key = f"{comment['id']}:stray:{sender}"
+            redirects = state.setdefault("redirects", [])
+            if key not in seen and len(redirects) < MAX_REDIRECTS:
                 seen.append(key)
-                state.setdefault("redirects", []).append([sender, card, sentence])
+                redirects.append([sender, card, comment["id"]])
         for line, cant_wait in taken(body, me, card, author):
             key = f"{comment['id']}:{line}"
             if key not in seen:
@@ -1143,7 +1148,8 @@ def builder_session(config: dict, name: str, person: str = "") -> Session:
     else:
         leads = {f"{person.lower()}-{cli.LEAD}"} if hack(config) and person else {cli.LEAD}
     logins = person_logins(config, person) if person else frozenset()  # its person's own lines reach it too
-    return Session(name, frozenset({name}), logins=logins, leads=frozenset(leads))
+    people = frozenset(str(login).lower() for login in config.get("people", {}).get("logins", []))
+    return Session(name, frozenset({name}), people, logins=logins, leads=frozenset(leads))
 
 
 def session(config: dict, args, me: str) -> Session:
