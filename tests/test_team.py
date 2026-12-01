@@ -627,6 +627,38 @@ def test_the_briefing_warns_when_the_default_folder_is_named_for_another_person(
     assert accounts.other_person_lines(config, "burak") == []
 
 
+def test_each_computer_gives_its_default_folder_to_the_person_its_sign_in_shows_with_no_hand_edit(host):
+    """Lessons round 2, fix 6: the committed `[accounts.serdar] config_dir = "~/.claude"` made Burak's own burak@
+    account count as Serdar's on Burak's Mac, and only a hand edit of colony.local.toml fixed it. Now each computer
+    maps its default folder to the team person its sign-in shows, as the config loads, with no file changed."""
+    (host.parent / ".claude").mkdir()
+    team = '[accounts.serdar]\nconfig_dir = "~/.claude"\nperson = "serdar"\n[people.serdar]\nlogin = "JintusSerdar"\n' \
+           'accounts = ["serdar"]\n[people.burak]\nlogin = "aeburak"\naccounts = ["main"]\n'
+
+    def signed_in(name: str, email: str) -> None:
+        (host.parent / ".claude.json").write_text(json.dumps({"oauthAccount": {
+            "accountUuid": "x", "displayName": name, "emailAddress": email}}))
+
+    signed_in("Burak Arslan", "burak@example.com")  # Burak's Mac
+    config = load(team)
+    assert config["accounts"]["burak"] == {"config_dir": str(host.parent / ".claude"), "person": "burak"}
+    assert config["accounts"]["serdar"]["config_dir"] == accounts.not_here("serdar")
+    assert config["people"]["burak"]["accounts"] == ["main", "burak"]
+    assert capacity.accounts_in(config, str(host.parent / ".claude")) == ["burak"]
+    assert accounts.other_person_lines(config, "burak") == []  # mapped, so no warning
+    [note] = accounts.mapped_lines(config)
+    assert note.startswith("Note: account serdar is serdar's and names the default settings folder, ~/.claude, but "
+                           "that folder here is signed in as burak") and "burak@example.com" not in note
+    assert not (host / ".colony" / "colony.local.toml").exists()  # no hand edit, and no file written
+    signed_in("Serdar K", "serdar@example.com")  # Serdar's laptop: the team's mapping stands
+    config = load(team)
+    assert config["accounts"]["serdar"]["config_dir"] == str(host.parent / ".claude") and "burak" not in config["accounts"]
+    signed_in("Pat Doe", "pat@example.com")  # a sign-in that shows no team person stays unmapped, and warned
+    config = load(team)
+    assert config["accounts"]["serdar"]["config_dir"] == str(host.parent / ".claude")
+    assert accounts.other_person_lines(config, "burak") and accounts.mapped_lines(config) == []
+
+
 def test_the_leads_wait_flags_an_account_that_left_and_a_new_folder_once(host):
     config = load()
     held = {}

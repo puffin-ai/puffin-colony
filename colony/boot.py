@@ -1296,8 +1296,8 @@ def capacity_part(config: dict, person: str) -> list[str]:
         lines.append("Accounts: " + "; ".join(rooms) + ".")
     from colony import accounts, forecast  # accounts missing, signed out or new, and any that runs out before a reset
 
-    return (lines + accounts.briefing_lines(config, names) + accounts.other_person_lines(config, person)
-            + forecast.risk_lines(config, names))
+    return (lines + accounts.briefing_lines(config, names) + accounts.mapped_lines(config)
+            + accounts.other_person_lines(config, person) + forecast.risk_lines(config, names))
 
 
 def handover_part(config: dict, lead: str) -> str:
