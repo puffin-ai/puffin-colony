@@ -65,6 +65,15 @@ def outside_a_colony_session(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def runs_its_own_code(outside_a_colony_session, monkeypatch):
+    """The suite runs an editable install, which would hand a command in a repo with a launcher to the pinned release,
+    and the update notice would ask GitHub. A test of either turns it back on."""
+    from colony import repos
+    monkeypatch.setenv(repos.NO_HANDOFF_ENV, "1")
+    monkeypatch.setattr(repos, "NOTICE", False)
+
+
+@pytest.fixture(autouse=True)
 def one_session_one_read(monkeypatch):
     """Each wait reads GitHub itself, as one session alone does, so a test's queued answers go to its own polls; a test
     of the computer's shared read turns it on."""

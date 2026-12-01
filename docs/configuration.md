@@ -299,6 +299,7 @@ How a session works for its person and the team, such as how much a lead decides
 | --- | --- | --- |
 | `COLONY_CONFIG_HOME` | `~/dotfiles/colony` | The folder that holds your personal profile and your remembered repos. Without it: `%APPDATA%\colony` on Windows, else `$XDG_CONFIG_HOME/colony`, else `~/.config/colony`. |
 | `COLONY_REPO` | `~/code/shop` | The repo a command runs in when you run it outside a git checkout, ahead of the default. Inside a checkout it is ignored. See [Remembered repos](#remembered-repos). |
+| `COLONY_NO_HANDOFF` | `1` | Runs the `colony` you started with its own code, even where the repo's launcher pins another version. Without it, that `colony` hands the command to the launcher. See [commands.md](commands.md#any-folder). |
 
 ## Remembered repos
 

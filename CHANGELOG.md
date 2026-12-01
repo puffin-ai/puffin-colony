@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Your own `colony` follows the repo's pin inside a checkout too: when `.colony/bin/colony` pins another version, a `colony` you installed yourself hands the command to the launcher with the same arguments, before parsing it, as it already did outside a repo. The launcher's own install, a matching version, and an editable install inside the Colony repo itself run in place; an editable install matches no pin elsewhere. `COLONY_NO_HANDOFF=1` turns it off.
+- Your own `colony` says at most once a day, on stderr in one line, when it is older than the newest release on GitHub or the repo's pin, with the update command for how it was installed: `uv tool upgrade puffin-colony`, `git -C <clone> pull`, `npm install -g puffin-colony@latest` or `pipx upgrade puffin-colony`. It installs nothing itself, and stays silent offline and inside helper sessions.
+
 ## 0.7.1, 2026-12-01
 
 - Lessons from long orchestrator runs (#50): an orchestrator studies the product's own source of truth before each plan, and finished helpers and group leads are closed. `colony stop` finds every session it opened. Helper names stay unique across leads, people and computers. A finished group's folders stop blocking a new group. The kill guard no longer refuses plain text, and a start line counts as taken only once it is read. Long launch commands no longer cut off in cmux. `colony upgrade` keeps uncommitted local settings, and the push guard allows a push from a sibling repository. A merge into dev warns of an open bundle, and a batch agent's minutes count every turn.
