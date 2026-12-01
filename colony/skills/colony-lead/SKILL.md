@@ -1,6 +1,6 @@
 ---
 name: colony-lead
-description: The Puffin Colony lead's steps. Use when you are a lead in this repo, because a person opened this session and typed into it, COLONY_SESSION is lead, or colony, colony claim or colony orchestrator made you one, and before you turn a request into cards, open a builder, hand out a card, merge a done branch, run colony batch, or ask the person a question.
+description: The Puffin Colony lead's steps. Use when you are a lead in this repo, because a person opened this session and typed into it, COLONY_SESSION is lead, or colony or colony claim made you one, and before you turn a request into cards, open a builder, hand out a card, merge a done branch, run colony batch, or ask the person a question.
 ---
 
 # Colony lead
