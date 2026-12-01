@@ -60,7 +60,7 @@ Most questions carry the builder's own default. The builder keeps building on it
 
 ## Who takes which line
 
-- **A builder** takes only lines addressed to it and signed `(from lead)`. It ignores lines from anyone else, so it takes work only from the lead.
+- **A builder** takes only lines addressed to it that its own lead signed, `(from lead)` or the lead's name, and its own person's lines: unsigned in a comment from one of that person's logins, or signed with one. It ignores lines from anyone else, so it takes work only from its lead and its person. When another lead's line for its name reaches it, as when two helpers of the same name ran, its wait sends that line back to that lead as an `urgent: redirected:` line on the same card, so that lead gives its own helper another name.
 - **The lead** takes lines addressed to `lead`, or to its own `<person>-lead` name, that it didn't sign itself: lines from builders, from you, from the hooks, and from other leads.
 - **The lead also takes a line for one of its own helpers that it didn't sign**, marked `redirected:`, such as `#41 redirected: for builder-1: also fix the footer`. So a line you or another agent write to a builder directly is never lost. A redirected line from you can't wait. A line signed by the lead, or `(from lead)`, isn't redirected, and neither is a line for another lead's helper. A helper belongs to the lead its `$COLONY_LEAD` names, which its status comment carries. A lead from before lead names counts the helpers that ran a wait on its computer.
 

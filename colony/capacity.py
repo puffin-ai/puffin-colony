@@ -601,9 +601,9 @@ def open_wave(config: dict, args, count: int, taken: set[str]) -> tuple[int, str
     from colony import presence
 
     try:
-        alive = presence.everyone(config)[0]
+        alive, gone = presence.everyone(config)[:2]
     except (cli.ColonyError, OSError, ValueError, KeyError):
-        alive = []
+        alive, gone = [], []
     here = cli.running_sessions(config)
     counts = busy(config, alive, here)
     room = limits(config, running=len(local_helpers(config, here)))
@@ -626,7 +626,7 @@ def open_wave(config: dict, args, count: int, taken: set[str]) -> tuple[int, str
         if why.startswith(SHARED) and account not in warned:
             warned.add(account)
             print(shared_warning(config, account, kept[account], policy(config)), flush=True)
-        name = cli.free_helper(config, [*alive, *(presence.Status(t, "helper") for t in taken)], here)
+        name = cli.free_helper(config, [*alive, *(presence.Status(t, "helper") for t in taken)], here, gone)
         taken.add(name)
         counts.setdefault(account, set()).add(name)
         if lead and not args.dry_run:

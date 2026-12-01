@@ -23,7 +23,7 @@ Any provider can be in the pool. A Claude Code account's usage comes from its se
 
 Each queued wave belongs to the lead that ran `colony helpers`, and `~/.colony/<project>/waves` notes it with the helpers it still has to open. A wave quits before it opens anything more when its lead's group is marked done with `colony plan done`, when its lead is stopped with `colony stop`, or when its lead's wait last polled 15 minutes ago or more, so a finished group never gets new helpers. `colony waves` lists a lead's queued waves, and `colony waves --cancel` cancels them by hand.
 
-Helper names are unique on a computer across every lead. A new helper takes the first `builder-<n>` that no local session uses on any account, that no session opened in the last 15 minutes uses, and whose wait didn't poll in the last 15 minutes, so two leads never open two helpers of the same name.
+Helper names are unique across the whole project, across leads, people and computers. A new helper takes the first `builder-<n>` that no helper's status comment edited in the last 24 hours names, live or gone, that no local session uses on any account, that no session opened in the last 15 minutes uses, and whose wait didn't poll in the last 15 minutes. A helper whose wait stopped, or whose computer slept, still runs under its name after its status goes stale, so the stale status keeps holding the name, and two leads never open two helpers of the same name.
 
 `colony open <name>` and `colony join` follow the same caps for one helper. When every account is at its cap, they refuse and say so. `--account` always opens on the account you name.
 

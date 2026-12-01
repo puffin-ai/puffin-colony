@@ -266,7 +266,7 @@ def mentions(text: str) -> set[str]:
     return {login.lower().rstrip("-") for login in MENTION.findall(text)}
 
 
-def taken(body: str, me: Session, card: str) -> list[tuple[str, bool]]:
+def taken(body: str, me: Session, card: str, author: str = "") -> list[tuple[str, bool]]:
     """The lines of one comment on issue `card` that `me` takes, without their markdown, each with whether it can't
     wait for the lead's digest. A board post's `[<Name>'s <agent>]` prefix stays on the line, and is skipped to read it.
 
@@ -284,6 +284,10 @@ def taken(body: str, me: Session, card: str) -> list[tuple[str, bool]]:
 
     A helper's `for lead:` line belongs to that helper's own lead: a lead takes it when the helper is one of its
     `helpers`, even when the lead answers to its name alone, and never when the helper is one of its `others`.
+
+    A builder also takes a line for it from its own person, whose `logins` it knows: one signed with one of those
+    logins, or unsigned in a comment one of them wrote (`author`). A line for its name that another person or another
+    lead wrote is never its own: another lead's goes back to that lead (strays).
     """
     lines = []
     for raw in strip_extras(body).splitlines():
@@ -309,7 +313,8 @@ def taken(body: str, me: Session, card: str) -> list[tuple[str, bool]]:
         else:
             continue
         if me.name != cli.LEAD:
-            if sender in me.leads:
+            own_person = bool(found) and bool(me.logins) and (sender in me.logins or (not sender and author in me.logins))
+            if sender in me.leads or own_person:
                 lines.append((line, True))
         elif sender not in me.names and not (redirected and sender == cli.LEAD):
             done = DONE.match(sentence) is not None and (card in me.waiting or not me.waiting) and not redirected \
@@ -318,6 +323,47 @@ def taken(body: str, me: Session, card: str) -> list[tuple[str, bool]]:
                 sender in me.people or done
             lines.append((REDIRECTED + line if redirected else line, cant_wait))
     return lines
+
+
+def strays(body: str, me: Session) -> list[tuple[str, str]]:
+    """The lines of one comment addressed to builder `me` that another named lead signed: a lead whose own helper of
+    the same name, likely on another computer, should have had them. Each as (that lead, its sentence)."""
+    if me.name == cli.LEAD:
+        return []
+    found = []
+    for raw in strip_extras(body).splitlines():
+        text = MARKUP.sub("", PREFIX.sub("", MARKUP.sub("", raw)))
+        line, signed = LINE.match(text), SIGNED.search(text)
+        sender = signed[1].lower() if signed else ""
+        if line and line[1].lower() in me.names and sender.endswith(f"-{cli.LEAD}") and sender not in me.leads:
+            found.append((sender, SIGNED.sub("", line[2]).strip()))
+    return found
+
+
+def redirect_text(me: str, own_lead: str, card: str, sentence: str, limit: int = MAX_LINE) -> str:
+    """The sentence a builder sends another lead whose line for its name reached it: who it is, and that lead's line
+    again, cut to fit one line."""
+    head = (f"urgent: redirected: {me} on #{card} is {own_lead}'s helper, not yours, so it skipped your line; give "
+            f"yours another name and send it again: ")
+    room = max(0, limit - len(head))
+    return head + (sentence if len(sentence) <= room else sentence[:max(0, room - 1)] + "…")
+
+
+def send_redirects(config: dict, me: str, own_lead: str, state: dict) -> None:
+    """Send each line state["redirects"] holds back to the lead that signed it, on the card it came on, and keep the
+    ones that failed for the next poll. It never raises: a failure goes to stderr."""
+    from colony import transport
+
+    kept = []
+    for entry in state.get("redirects") or []:
+        to, card, sentence = entry
+        try:
+            line = compose(to, redirect_text(me, own_lead, card, sentence), me)
+            transport.send(config, to, line, int(card) if str(card).isdigit() else None)
+        except (cli.ColonyError, OSError, ValueError, KeyError) as e:
+            print(f"{cli.NAME} wait: {to}'s line for {me} was not sent back yet: {e}", file=sys.stderr)
+            kept.append(entry)
+    state["redirects"] = kept
 
 
 def learn_helpers(state: dict, comments: list, people: frozenset[str] = frozenset()) -> None:
@@ -476,7 +522,13 @@ def poll(repo: str, state: dict, me: Session) -> bool:
         card, body = str(comment.get("issue_url", "")).rsplit("/", 1)[-1], comment.get("body") or ""
         note = note_of(body)
         hint = attached_hint(repo, comment) if ATTACHMENT.search(body) else ""
-        for line, cant_wait in taken(body, me, card):
+        author = str((comment.get("user") or {}).get("login") or "").lower()
+        for sender, sentence in strays(body, me):
+            key = f"{comment['id']}:stray:{sender}:{sentence}"
+            if key not in seen:
+                seen.append(key)
+                state.setdefault("redirects", []).append([sender, card, sentence])
+        for line, cant_wait in taken(body, me, card, author):
             key = f"{comment['id']}:{line}"
             if key not in seen:
                 seen.append(key)
@@ -695,7 +747,8 @@ def catch_up(repo: str, state: dict, me: Session) -> None:
         comments = json.loads(gh("api", path) or "[]")
         for comment in comments:
             card, body = str(comment.get("issue_url", "")).rsplit("/", 1)[-1], comment.get("body") or ""
-            starts = {line for line, _ in taken(body, me, card) if START.match(sentence_of(line))}
+            author = str((comment.get("user") or {}).get("login") or "").lower()
+            starts = {line for line, _ in taken(body, me, card, author) if START.match(sentence_of(line))}
             for raw in reversed(strip_extras(body).splitlines()):  # a comment's later line is the newer one
                 line = MARKUP.sub("", raw)
                 signed = SIGNED.search(MARKUP.sub("", PREFIX.sub("", line)))
@@ -837,7 +890,7 @@ def stop_on_terminate():
 
 def wait(repo: str, project: str, me: Session, digest: float = DIGEST_MINUTES * 60, clock=None,
          stale=None, heartbeat=None, status=None, outbox=None, silent=None, freeze=None, follow: bool = False,
-         starts=None) -> int:
+         starts=None, redirect=None) -> int:
     """Poll until `me` has lines due, print them and return 0; return 1 after GIVE_UP failed polls in a row. A builder's
     lines are due at once. The lead's are due at the end of the first `digest` seconds that gathered one, or at once
     when one can't wait. Gathered lines stay in the state file until they print. `stale`, the lead's stale-card check
@@ -847,6 +900,7 @@ def wait(repo: str, project: str, me: Session, digest: float = DIGEST_MINUTES * 
     `outbox` posts the hooks' lines that failed to post (guards.flush_outbox) at each poll, and never raises. `silent`,
     the lead's silent_check and every session's standing-orders check (profile.watcher), gathers lines that can't
     wait at each poll, and so does `starts`, the lead's check of its unacknowledged start lines (messages.start_check).
+    `redirect`, a named lead's helper's, sends another lead's lines for its name back to that lead (send_redirects).
 
     With `follow`, the wait never ends on its lines: it prints each batch as it is due, flushed, and goes on, and past
     GIVE_UP failed polls it says so once and keeps trying. Either way it ends when a newer wait for the same session
@@ -859,7 +913,7 @@ def wait(repo: str, project: str, me: Session, digest: float = DIGEST_MINUTES * 
     try:
         with stop_on_terminate():
             return _wait(repo, project, me, digest, clock, stale, heartbeat, status, outbox, silent, freeze, follow,
-                         starts, listener)
+                         starts, listener, redirect)
     except Stopped:
         if still_listening(project, name, listener):
             print(f"{cli.NAME} wait for {me.name} stopped on a terminate signal", flush=True)
@@ -871,7 +925,7 @@ def wait(repo: str, project: str, me: Session, digest: float = DIGEST_MINUTES * 
 
 
 def _wait(repo, project, me, digest, clock, stale, heartbeat, status, outbox, silent, freeze, follow, starts,
-          listener) -> int:
+          listener, redirect=None) -> int:
     """The body of wait, once this wait listens for its session."""
     from colony import messages
 
@@ -944,6 +998,8 @@ def _wait(repo, project, me, digest, clock, stale, heartbeat, status, outbox, si
             status()  # edits the session's status comment, at most every 5 minutes, and never raises
         if outbox is not None:
             outbox()
+        if redirect is not None and state.get("redirects"):
+            redirect(state)  # another lead's lines for this name go back to it (send_redirects), and never raise
         if freeze is not None:
             freeze()  # the team lead's: posts the freeze once its time comes (demo.freeze_check), and never raises
         if silent is not None:
@@ -1080,12 +1136,14 @@ def lead_session(config: dict, name: str) -> Session:
 
 def builder_session(config: dict, name: str, person: str = "") -> Session:
     """A builder as its wait sees it: answering to its name, and taking the lines its lead signed, `lead`, or in hack
-    mode, where every person's builders read the one board, its person's `<person>-lead`."""
+    mode, where every person's builders read the one board, its person's `<person>-lead`, and its person's own lines,
+    by their `logins`."""
     if named():
         leads = {os.environ[LEAD_ENV].lower()}  # a helper belongs to one lead, and takes that lead's lines alone
     else:
         leads = {f"{person.lower()}-{cli.LEAD}"} if hack(config) and person else {cli.LEAD}
-    return Session(name, frozenset({name}), leads=frozenset(leads))
+    logins = person_logins(config, person) if person else frozenset()  # its person's own lines reach it too
+    return Session(name, frozenset({name}), logins=logins, leads=frozenset(leads))
 
 
 def session(config: dict, args, me: str) -> Session:
@@ -1093,7 +1151,13 @@ def session(config: dict, args, me: str) -> Session:
     (builder_session), whose person is needed only in hack mode. The wait and the prompt hook both read lines so."""
     if me == cli.LEAD:
         return lead_session(config, lead_name(config, args))
-    return builder_session(config, me, cli.person_of(config, args) if hack(config) else "")
+    if hack(config):
+        return builder_session(config, me, cli.person_of(config, args))
+    try:
+        person = cli.person_of(config, args)  # for its person's logins alone, so an unknown person takes no line
+    except (cli.ColonyError, OSError, KeyError):
+        person = ""
+    return builder_session(config, me, person)
 
 
 def run(config: dict, args, clock=None) -> int:
@@ -1124,8 +1188,10 @@ def run(config: dict, args, clock=None) -> int:
         from colony import watch  # its pulse, its reporting rhythm and its helper agents' time limit
 
         rhythm = watch.helper_watch(config, me, lead_name(config, args) if named() else cli.LEAD)
+        redirect = functools.partial(send_redirects, config, me, lead_name(config, args)) if named() else None
         return wait(repo, project, session(config, args, me), clock=clock, status=status, outbox=outbox,
-                    silent=lambda state: orders(state) + lookout(state) + rhythm(state), follow=follow)
+                    silent=lambda state: orders(state) + lookout(state) + rhythm(state), follow=follow,
+                    redirect=redirect)
     waiting_path = state_path(project, f"{state_name(me)}-waiting")
     if cards is not None:
         write_json(waiting_path, cards)

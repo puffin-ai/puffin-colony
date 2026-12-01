@@ -1660,9 +1660,15 @@ def pick_lead(config: dict, args, alive: list) -> str:
     raise ColonyError(f"{answer!r} is none of those leads")
 
 
-def free_helper(config: dict, alive: list, here: list[dict] | None = None) -> str:
-    """The next builder name no session uses, whichever lead it serves: builder-1 up. A name is taken by a live
-    helper's status comment anywhere, a Colony session running on this computer on any account (running_sessions, or
+HELPER_NAME_HELD = 24 * 3600  # a helper's status comment keeps its name from any new helper this long after its edit
+
+
+def free_helper(config: dict, alive: list, here: list[dict] | None = None, gone: list = ()) -> str:
+    """The next builder name no session uses, whichever lead, person or computer it serves: builder-1 up. A name is
+    taken by a helper's status comment anywhere edited within HELPER_NAME_HELD, live or gone (`gone`, the statuses
+    presence.everyone counts as gone), since a helper whose wait stopped, or whose computer slept, still runs under
+    its name though its status went stale, and Serdar's and Burak's leads each ran a builder-4 on two computers so. It
+    is taken too by a Colony session running on this computer on any account (running_sessions, or
     `here` when the caller has it), a session Colony opened here within the time a status takes to count as alive
     (capacity.remember_opened), whose wait and status may not have started yet, and a wait on this computer that
     polled within that time. Two leads on one computer once each opened a builder-2, and since one wait per name runs
@@ -1671,6 +1677,7 @@ def free_helper(config: dict, alive: list, here: list[dict] | None = None) -> st
 
     project, now = config["project"]["name"], time.time()
     used = {s.name.lower() for s in alive if s.kind == "helper"}
+    used |= {s.name.lower() for s in gone if s.kind == "helper" and now - float(s.at or 0) < HELPER_NAME_HELD}
     try:
         listed = running_sessions(config) if here is None else here
     except (ColonyError, OSError, ValueError, KeyError):
@@ -1708,11 +1715,11 @@ def join(config: dict, args) -> int:
     it claims the name with its status comment at once, so the lead sees it and gives it a card."""
     from colony import presence, wait
 
-    alive, _, note = presence.everyone(config)
+    alive, gone, note = presence.everyone(config)
     if note:
         print(note, file=sys.stderr)
     args.lead_name = pick_lead(config, args, alive)
-    name = free_helper(config, alive)
+    name = free_helper(config, alive, gone=gone)
     if getattr(args, "in_session", False) or in_claude_code():
         state: dict = {}
         try:
