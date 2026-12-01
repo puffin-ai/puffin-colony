@@ -297,7 +297,16 @@ How a session works for its person and the team, such as how much a lead decides
 
 | Name | Example | What it does |
 | --- | --- | --- |
-| `COLONY_CONFIG_HOME` | `~/dotfiles/colony` | The folder that holds your personal profile. Without it: `%APPDATA%\colony` on Windows, else `$XDG_CONFIG_HOME/colony`, else `~/.config/colony`. |
+| `COLONY_CONFIG_HOME` | `~/dotfiles/colony` | The folder that holds your personal profile and your remembered repos. Without it: `%APPDATA%\colony` on Windows, else `$XDG_CONFIG_HOME/colony`, else `~/.config/colony`. |
+| `COLONY_REPO` | `~/code/shop` | The repo a command runs in when you run it outside a git checkout, ahead of the default. Inside a checkout it is ignored. See [Remembered repos](#remembered-repos). |
+
+## Remembered repos
+
+`repos.json`, in the same folder as your personal profile, lists the repos Colony ran in on this computer, so a command works from any folder (see [commands.md](commands.md#any-folder)). Colony writes it, at most once a minute per repo, and a write that fails never stops a command. Change it with `colony repos default <path>` and `colony repos forget <path>`.
+
+```json
+{"default": "/Users/ana/code/shop", "repos": {"/Users/ana/code/shop": {"last_used": "2026-11-30T09:12:00+00:00"}}}
+```
 
 ## `[pool]`
 

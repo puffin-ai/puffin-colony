@@ -1,0 +1,234 @@
+"""The repos this computer has run Colony in, so `colony` works from any folder.
+
+- Each command that loads a repo's `.colony/colony.toml` records the repo's top folder and the time in `repos.json`,
+  in the personal config folder (profile.config_home), at most once a minute (remember). It records the clone's main
+  checkout, not a worktree, when the main checkout has the config too. A file it can't write never stops the command.
+- Outside a git checkout, a command that needs a repo picks one (choose): `$COLONY_REPO` when set, else the default the
+  person set, else the only remembered repo that still has its config. With several and no default it stops and lists
+  them; with none it stops and says to run `colony` once inside the repo.
+- It then runs there (run_there): one line on stderr, a change into the repo, and the repo's pinned launcher,
+  `.colony/bin/colony`, with the same arguments when the repo has one, so the repo's own Colony version runs. Without
+  a launcher the command carries on in this process. It can't loop: the launcher starts inside the repo, which was
+  checked to be a git checkout, so it never picks a repo again.
+- `colony repos` lists the remembered repos, marking the default and any that are gone. `colony repos default <path>`
+  sets the default, and `colony repos forget <path>` drops one.
+
+Python 3.11+ standard library only.
+"""
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+from colony import cli, portable, wait
+
+FILE = "repos.json"  # in the personal config folder: {"default": path, "repos": {path: {"last_used": iso time}}}
+REPO_ENV = f"{cli.NAME.upper()}_REPO"  # a repo to run in from any folder, ahead of the default
+EVERY = 60  # seconds: a repo's time is written again only when it is older than this
+ANYWHERE = ("profile", "prefer", "tools", "setup", "skill-install", "fix-links", "repos")  # these need no repo
+
+
+def path() -> Path:
+    """Where the remembered repos live: repos.json in the personal config folder."""
+    from colony import profile
+    return profile.config_home() / FILE
+
+
+def read() -> dict:
+    """The remembered repos and the default, empty when the file is missing or unreadable."""
+    data = wait.read_json(path(), {})
+    if not isinstance(data, dict):
+        data = {}
+    if not isinstance(data.get("repos"), dict):
+        data["repos"] = {}
+    return data
+
+
+def has_config(folder: Path) -> bool:
+    """Whether a folder holds a Colony repo's .colony/colony.toml."""
+    return (folder / cli.DIR / cli.CONFIG_NAME).is_file()
+
+
+def top(root: Path) -> Path:
+    """The folder to remember for a repo: the clone's main checkout when it has the config too, else `root`, so each
+    worktree of one clone counts as that one repo."""
+    from colony import folders
+    main = folders.main_checkout(root)
+    return (main if main and has_config(main) else root).resolve()
+
+
+def remember(root: Path | None = None, now: datetime | None = None) -> None:
+    """Record a repo, this one by default, and the time it was used. Best effort: a failure never stops the
+    command."""
+    try:
+        key = str(top(root or cli.repo_root()))
+        now = now or datetime.now(timezone.utc)
+        data = read()
+        entry = data["repos"].get(key)
+        last = entry.get("last_used", "") if isinstance(entry, dict) else ""
+        try:
+            if (now - datetime.fromisoformat(last)).total_seconds() < EVERY:
+                return
+        except (TypeError, ValueError):
+            pass
+        data["repos"][key] = {"last_used": now.isoformat(timespec="seconds")}
+        wait.write_json(path(), data)
+    except Exception:  # remembering is a convenience, and nothing in it may break a command
+        pass
+
+
+def in_checkout(folder: Path | None = None) -> bool:
+    """Whether a folder, this one by default, is in a git checkout."""
+    if folder is None:
+        try:
+            cli.repo_root()
+        except cli.ColonyError:
+            return False
+        return True
+    return bool(cli._out(["git", "-C", str(folder), "rev-parse", "--show-toplevel"]))
+
+
+def choose() -> Path:
+    """The repo to run in from outside one: $COLONY_REPO, else the default, else the only remembered repo that still
+    has its config. Stops with a clear error when there is no clear pick."""
+    named = os.environ.get(REPO_ENV, "")
+    if named:
+        folder = Path(named).expanduser().resolve()
+        if not has_config(folder):
+            raise cli.ColonyError(f"${REPO_ENV} is {named}, which has no {cli.DIR}/{cli.CONFIG_NAME}: point it at the "
+                                  "top folder of a Colony repo")
+        return folder
+    data = read()
+    default = data.get("default")
+    if isinstance(default, str) and default:
+        if not has_config(Path(default)):
+            raise cli.ColonyError(f"the default repo, {default}, has no {cli.DIR}/{cli.CONFIG_NAME} any more: set "
+                                  f"another with `{cli.NAME} repos default <path>`, or forget it with "
+                                  f"`{cli.NAME} repos forget {default}`")
+        return Path(default)
+    alive = [Path(repo) for repo in data["repos"] if has_config(Path(repo))]
+    if len(alive) == 1:
+        return alive[0]
+    if alive:
+        listed = "\n".join(f"  {repo}" for repo in sorted(alive))
+        raise cli.ColonyError(f"this folder is not in a git checkout, and {cli.NAME} knows {len(alive)} repos:\n"
+                              f"{listed}\nrun it inside one, set one with `{cli.NAME} repos default <path>`, or set "
+                              f"${REPO_ENV}")
+    raise cli.ColonyError(f"run {cli.NAME} inside a clone of your repo: this folder is not in a git checkout. Run "
+                          f"{cli.NAME} once inside the repo, and after that it works from any folder")
+
+
+def launcher(root: Path) -> list[str] | None:
+    """How to run the repo's pinned launcher, .colony/bin/colony, or None when it has none or it can't run here."""
+    script = root / cli.DIR / "bin" / cli.NAME
+    if not script.is_file():
+        return None
+    if portable.WINDOWS:  # a sh script, which Windows runs through Git's bash
+        bash = portable.git_bash()
+        return [bash, str(script)] if bash else None
+    return [str(script)] if os.access(script, os.X_OK) else None
+
+
+def run_there(argv: list[str]) -> int | None:
+    """Outside a git checkout, for a command that needs a repo: pick one, say so, and move into it. Returns the exit
+    code of the repo's launcher when it ran the command, or None when the command should carry on in this process
+    (it is in a checkout already, needs no repo, or the repo has no launcher)."""
+    if in_checkout():
+        return None
+    root = choose()
+    if not in_checkout(root):
+        raise cli.ColonyError(f"{root} is not a git checkout any more: run {cli.NAME} inside a clone of your repo")
+    print(f"{cli.NAME}: not in a repo, so running in {root}", file=sys.stderr)
+    os.chdir(root)
+    command = launcher(root)
+    if command is None:
+        return None
+    return subprocess.run([*command, *argv], cwd=root).returncode  # inside a checkout, so it never picks again
+
+
+# `colony repos`
+
+
+def known() -> tuple[list[tuple[str, str, bool]], str]:
+    """Each remembered repo as (path, last used, still has its config), the most recent first, and the default."""
+    data = read()
+    rows = [(repo, str(entry.get("last_used", "")) if isinstance(entry, dict) else "", has_config(Path(repo)))
+            for repo, entry in data["repos"].items()]
+    rows.sort(key=lambda row: row[1], reverse=True)
+    default = data.get("default")
+    return rows, default if isinstance(default, str) else ""
+
+
+def used_ago(when: str, now: datetime | None = None) -> str:
+    """When a repo was last used, such as `3 h ago`, or an empty string for a time it can't read."""
+    try:
+        seconds = ((now or datetime.now(timezone.utc)) - datetime.fromisoformat(when)).total_seconds()
+    except (TypeError, ValueError):
+        return ""
+    return f"{cli.ago(max(seconds, 0))} ago"
+
+
+def list_cmd(args) -> int:
+    """`colony repos`: the remembered repos, the default marked, and any that are gone."""
+    rows, default = known()
+    if default and default not in [row[0] for row in rows]:
+        rows.insert(0, (default, "", has_config(Path(default))))
+    if not rows:
+        print(f"No repos yet. Run {cli.NAME} once inside a repo, and it is remembered in {path()}.")
+        return 0
+    for repo, when, alive in rows:
+        notes = [note for note in ("default" if repo == default else "",
+                                   used_ago(when) and f"used {used_ago(when)}",
+                                   "" if alive else f"gone: no {cli.DIR}/{cli.CONFIG_NAME}") if note]
+        print(f"{'*' if repo == default else ' '} {repo}" + (f"  ({', '.join(notes)})" if notes else ""))
+    if not default:
+        print(f"No default. Set one with `{cli.NAME} repos default <path>`.")
+    return 0
+
+
+def default_cmd(args) -> int:
+    """`colony repos default <path>`: the repo to run in from outside one, when $COLONY_REPO is not set."""
+    folder = Path(args.path).expanduser().resolve()
+    if not has_config(folder):
+        raise cli.ColonyError(f"{folder} has no {cli.DIR}/{cli.CONFIG_NAME}: name the top folder of a Colony repo")
+    data = read()
+    data["default"] = str(folder)
+    data["repos"].setdefault(str(folder), {"last_used": ""})
+    wait.write_json(path(), data)
+    print(f"Default repo: {folder}. {cli.NAME} runs there from any folder outside a repo.")
+    return 0
+
+
+def forget_cmd(args) -> int:
+    """`colony repos forget <path>`: drop a remembered repo, and the default when it is that one."""
+    data = read()
+    given = Path(args.path).expanduser()
+    matches = {str(given), str(given.resolve()), str(given.absolute())}
+    found = [repo for repo in data["repos"] if repo in matches]
+    was_default = data.get("default") in matches
+    if not found and not was_default:
+        raise cli.ColonyError(f"{args.path} is not a remembered repo: `{cli.NAME} repos` lists them")
+    for repo in found:
+        del data["repos"][repo]
+    if was_default:
+        data.pop("default", None)
+    wait.write_json(path(), data)
+    print(f"Forgot {found[0] if found else args.path}" + (", which was the default." if was_default else "."))
+    return 0
+
+
+def register(sub) -> None:
+    """cli.py's route to this module: `colony repos`, `repos default` and `repos forget`."""
+    p = sub.add_parser("repos", help="list the repos colony remembers, which it runs in from outside a repo; set the "
+                                     "default or forget one")
+    p.set_defaults(run=list_cmd)
+    actions = p.add_subparsers(dest="action", metavar="action")
+    a = actions.add_parser("default", help="the repo to run in from outside one, when $COLONY_REPO is not set")
+    a.add_argument("path", help="the repo's top folder, which holds .colony/colony.toml")
+    a.set_defaults(run=default_cmd)
+    a = actions.add_parser("forget", help="drop a remembered repo, and the default when it is that one")
+    a.add_argument("path", help="the repo's folder, as `colony repos` lists it")
+    a.set_defaults(run=forget_cmd)
