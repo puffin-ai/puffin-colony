@@ -281,10 +281,11 @@ def judge(config: dict, name: str, now: datetime, pool: Policy | None = None) ->
         return 3, (), f"{name}: its folder is not on this computer"
     found = windows(config, name, now)
     if not found:
-        return 1, (), f"{name}: no saved reading, so its room is unknown"
+        return 1, (), f"{name}: no saved reading, so its room is unknown and it takes no helper"
     if (old := stale(config, name, pool)) is not None:
         return 1, (), (f"{name}: its last reading is {cli.ago(old)} old, past [pool] stale_minutes "
-                       f"({pool.stale_minutes:g}), so its room is unknown and its old numbers are not used")
+                       f"({pool.stale_minutes:g}), so its room is unknown, its old numbers are not used, and it takes "
+                       "no helper")
     five_used, five_reset = found.get("five_hour", (0.0, None))
     week_used, week_reset = found.get("seven_day", (0.0, None))
     five = f"5h {five_used:g}% used, resets in {cli.in_hours(five_reset, now)}"
@@ -427,6 +428,7 @@ def full_accounts(config: dict, counts: dict[str, set[str]], pool: Policy) -> se
 
 AT_CAP = "every account is at its cap of busy helpers"
 NO_FIT = "no account has room for one more helper before its window resets"
+NO_READING = "no account under its cap has a fresh usage reading, so none has known room for a helper"
 SHARED = "it shares the own account of"  # a why's start when a helper or agent shares a live lead's account
 
 
@@ -523,6 +525,14 @@ def shared_warning(config: dict, name: str, leads: list[str], pool: Policy) -> s
             "off it.")
 
 
+def cap_refusal(config: dict, name: str, counts: dict[str, set[str]]) -> str:
+    """Why an account named with --account takes no more helpers, or "": it runs its cap of busy helpers, which holds
+    with a usage reading or without one."""
+    here, most = len(counts.get(name, ())), cap(config, name, policy(config))
+    return (f"{name} runs {here} helpers, its cap of {most} ([accounts.{name}] max_busy, else [pool] max_busy)"
+            if here >= most else "")
+
+
 def refusal(config: dict, names: list[str], full: set[str], leads: dict[str, list[str]], pool: Policy,
             counts: dict[str, set[str]]) -> str:
     """Why no account takes a new helper, when each is at its cap, a lead's own account at its lower cap included,
@@ -545,11 +555,13 @@ def place(config: dict, args, counts: dict[str, set[str]],
     in that same ranking, the most weekly room an hour first, under a lower cap (lead_cap) and a fit check that keeps the
     lead room (forecast.fits with lead), and the why starts with SHARED. [pool] share_lead_accounts = true treats it
     as any other. When every account with room would run out before its reset, or every one is out of room, none (NO_FIT):
-    the helper waits for the soonest reset, or opens on an account named with --account. An account billed at API
-    prices takes no helper, named or not, until the person says yes for it (billing_refusal), and a refusal says so."""
+    the helper waits for the soonest reset, or opens on an account named with --account. An account with no usage
+    reading, or one older than [pool] stale_minutes, counts as no room (NO_READING). An account named with --account
+    still holds its cap (cap_refusal). An account billed at API prices takes no helper, named or not, until the person
+    says yes for it (billing_refusal), and a refusal says so."""
     if getattr(args, "account", None):
         found = cli.choose_account_why(config, args)
-        refused = billing_refusal(config, found[0])
+        refused = billing_refusal(config, found[0]) or cap_refusal(config, found[0], counts)
         return (None, refused) if refused else (found, "")
     order, last = cli.person_accounts(config, cli.person_of(config, args))
     billed = {name: refused for name in dict.fromkeys(order + last) if (refused := billing_refusal(config, name))}
@@ -575,8 +587,12 @@ def rank(config: dict, args, counts: dict[str, set[str]], kept: dict[str, list[s
     shared = [name for name in names if name in leads and len(counts.get(name, ())) < lead_cap(config, name, pool)]
     tight: list[str] = []
     skip = set(config["accounts"]) - set(usable) - set(shared)  # one ranking: a lead's own account in its place
+    now = datetime.now(timezone.utc)
     while (found := cli.pick_with_room(config, person, skip=skip)) is not None:
         name, folder, why = found
+        if judge(config, name, now, pool)[0] == 1:  # no reading, or a stale one: no known room
+            skip.add(name)
+            continue
         here, lead = len(counts.get(name, ())), name in leads
         fit, outlook = forecast.fits(config, name, here + 1, pool, lead=lead)
         if fit:
@@ -587,17 +603,21 @@ def rank(config: dict, args, counts: dict[str, set[str]], kept: dict[str, list[s
         skip.add(name)
     if tight:
         return None, f"{NO_FIT}: {'; '.join(tight)}"
-    now = datetime.now(timezone.utc)
-    out = [name for name in usable if judge(config, name, now, pool)[0] == 2]  # known to be out, not just unread
+    judged = {name: judge(config, name, now, pool) for name in usable + shared}
+    unread = [why for tier, _, why in judged.values() if tier == 1]
+    usable = [name for name in usable if judged[name][0] != 1]  # an unread account has no known room
+    out = [name for name in usable if judged[name][0] == 2]  # known to be out
     if usable and not alone and len(out) == len(usable):  # several accounts, each out: wait for the soonest reset
         listed = f"{', '.join(usable[:-1])} and {usable[-1]} are" if len(usable) > 1 else f"{usable[0]} is"
         until = "their windows reset" if len(usable) > 1 else "its window resets"
-        return None, f"{NO_FIT}: {listed} out of room until {until}"
-    # No account was picked, but not every one is known to be out of room, such as one with no reading, or it is the
-    # only account: the first is still named, as cli.pick names it, but never a lead's own account that is out of
-    # room, where a helper would only take the lead's window once it resets.
-    fallback = usable or [name for name in shared if judge(config, name, now, pool)[0] != 2]
+        return None, "; ".join([f"{NO_FIT}: {listed} out of room until {until}", *unread])
+    # No account was picked, but not every one is known to be out of room, such as one not on this computer, or it is
+    # the only account: the first is still named, as cli.pick names it, but never one with no fresh reading, nor a
+    # lead's own account that is out of room, where a helper would only take the lead's window once it resets.
+    fallback = usable or [name for name in shared if judged[name][0] not in (1, 2)]
     if not fallback:
+        if unread:
+            return None, f"{NO_READING}: {'; '.join(unread)}"
         if shared:
             others = "every other account is at its cap of busy helpers, and " if len(shared) < len(names) else ""
             return None, (f"{others}{shared[0]} is {' and '.join(leads[shared[0]])}'s own account and out of room: "
@@ -621,17 +641,22 @@ def choose_helper_account(config: dict, args) -> None:
     under each account's cap of busy helpers, a live lead's own in its place in the ranking under a cap one lower,
     and where it lasts until the account's reset.
     Refuses, saying why, when no account takes it. A named --account stays as it is, unless it is billed at API
-    prices with no yes from the person (billing_refusal)."""
+    prices with no yes from the person (billing_refusal) or runs its cap of busy helpers (cap_refusal)."""
     from colony import presence
 
-    if getattr(args, "account", None):
-        if args.account in config["accounts"] and (refused := billing_refusal(config, args.account)):
-            raise cli.ColonyError(refused)
+    named = getattr(args, "account", None)
+    if named and named in config["accounts"] and (refused := billing_refusal(config, named)):
+        raise cli.ColonyError(refused)
+    if named and named not in config["accounts"]:
         return
     try:
         alive = presence.everyone(config)[0]
     except (cli.ColonyError, OSError, ValueError, KeyError):
         alive = []
+    if named:
+        if refused := cap_refusal(config, named, busy(config, alive)):
+            raise cli.ColonyError(f"{refused}: wait for a helper to finish, or name another account")
+        return
     kept = lead_accounts(config, alive)
     found, why = place(config, args, busy(config, alive), kept)
     if found is None:
