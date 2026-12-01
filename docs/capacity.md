@@ -15,6 +15,8 @@ An account is one AI login a session can run on. For Claude Code it is a setting
 - **Accounts kept free.** An account in `reserve` is never picked. A session uses it only when you name it with `--account`.
 - **Helpers per account.** At most `max_busy` helpers (3 by default) run on one account at once, so they don't all hit its limit together. One account can set its own `max_busy`.
 
+**Billing.** Before `colony open`, `colony join` or a wave places a helper, Colony reads how the account is billed, from the `billingType` Claude Code saves with its sign-in. A plan's seat, such as a Pro, Max or Team subscription, takes helpers. An account billed at API prices, such as one signed in through the SDK's sign-in to a Console organization, or one with an API key and no sign-in, takes none, even when you name it with `--account`, until you say yes for that account with `[accounts.<name>] api_billing = true`. An account whose billing Colony can't read, such as another provider's, is placed as before. `colony capacity` and `colony accounts` show each account's billing kind.
+
 Any provider can be in the pool. A Claude Code account's usage comes from its settings folder. Any other account names a `usage_command`, which prints its usage in the same shape Claude Code saves, `{"five_hour": {"utilization": 40, "resets_at": "<ISO time>"}, "seven_day": {...}}`, and Colony judges it the same way.
 
 ## Helpers in waves
@@ -78,7 +80,7 @@ When no account has room, it says to open no more helpers there and let the ones
 
 ## Finding accounts
 
-`colony accounts` lists every account in the pool. Each one on this computer shows whether it is signed in, its live usage and reset times, how old the reading is, its helpers against its cap, and its forecast. An account whose folder is missing here says so. The accounts on other computers show as their sessions' status comments last showed them, with how long ago. New signed-in settings folders here come last.
+`colony accounts` lists every account in the pool. Each one on this computer shows whether it is signed in, its live usage and reset times, how old the reading is, its billing kind, its helpers against its cap, and its forecast. An account whose folder is missing here says so. The accounts on other computers show as their sessions' status comments last showed them, with how long ago. New signed-in settings folders here come last.
 
 `colony accounts scan` looks where `[pool] scan_folders` says (`~/.claude`, `~/.claude-*` and `~/.claude_*` by default) for signed-in settings folders that no `[accounts.<name>]` table names, and offers to add each one, named after its folder, such as `work` for `~/.claude-work`. In a terminal it asks for each; elsewhere it prints the command; `--add` adds them all. It finds Claude Code folders: an account of another provider is added by hand, with its `usage_command` and `auth_command`.
 

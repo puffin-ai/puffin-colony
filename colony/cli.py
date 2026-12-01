@@ -160,6 +160,8 @@ def load_config(path=None) -> dict:
         for key in ("config_dir", "person"):
             if key not in account:
                 raise ColonyError(f"{path}: [accounts.{name}] needs {key!r}")
+        if not isinstance(account.get("api_billing", False), bool):
+            raise ColonyError(f"{path}: [accounts.{name}] api_billing is true or false")
         account["config_dir"] = portable.native(os.path.expanduser(account["config_dir"]))
     project = config["project"]
     for person, table in config.get("people", {}).items():

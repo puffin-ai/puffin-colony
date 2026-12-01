@@ -226,6 +226,40 @@ def test_a_helper_opens_on_an_account_under_its_cap(host, monkeypatch):
     assert capacity.helper_account(config, args, counts) is None
 
 
+def bill(folder: Path, kind: str) -> None:
+    """Sign an account folder in with a billing type, as Claude Code saves it, keeping its usage reading."""
+    path = folder / ".claude.json"
+    state = json.loads(path.read_text()) if path.exists() else {}
+    path.write_text(json.dumps({**state, "oauthAccount": {"emailAddress": "ana@example.com", "billingType": kind}}))
+
+
+def test_a_helper_opens_on_a_subscription_account_and_never_on_an_api_billed_one_without_the_persons_yes(host):
+    for name in ("main", "team", "spare"):
+        usage(host.parent / name, five=10, week=10)
+    bill(host.parent / "main", "stripe_subscription")
+    bill(host.parent / "team", "prepaid")
+    bill(host.parent / "spare", "usage_based")
+    config = load('[pool]\norder = "listed"\n')
+    assert capacity.billing(config, "main") == capacity.SUBSCRIPTION
+    assert capacity.billing(config, "team") == capacity.API
+    args = argparse.Namespace(person="ana", account=None)
+    counts = {"main": set(), "team": set(), "spare": set()}
+    assert capacity.helper_account(config, args, counts)[0] == "main"
+    counts["main"] |= {"builder-1", "builder-2", "builder-3"}  # main is at its cap: only API-billed ones are left
+    found, why = capacity.place(config, args, counts)
+    assert found is None and "account team is billed at API prices" in why and "api_billing = true" in why
+    named = argparse.Namespace(person="ana", account="team")
+    assert capacity.place(config, named, counts)[0] is None
+    with pytest.raises(cli.ColonyError, match="account team is billed at API prices"):
+        capacity.choose_helper_account(config, named)
+    config["accounts"]["team"]["api_billing"] = True  # the person's yes for team, and only team
+    assert capacity.helper_account(config, args, counts)[0] == "team"
+    capacity.choose_helper_account(config, named)
+    assert named.account == "team"
+    assert capacity.billing_text(config, "team") == "billing: API, allowed by api_billing"
+    assert capacity.billing_text(config, "spare") == "billing: API, refused for helpers"
+
+
 def wave_world(monkeypatch, room=10, here=()):
     """Stand-ins for what a wave reads and does: no live statuses, the running sessions `here`, a computer with
     `room` helpers to open, and the launches it makes."""
@@ -724,6 +758,7 @@ def test_the_lead_hears_when_the_computer_turns_busy_and_when_it_calms(monkeypat
 def test_colony_capacity_shows_the_computer_the_accounts_and_their_helpers(host, monkeypatch, capsys):
     load('[pool]\nreserve = ["spare"]\n')
     usage(host.parent / "main", five=40, week=63)
+    bill(host.parent / "main", "stripe_subscription")
     monkeypatch.setattr(presence, "everyone", lambda config: ([presence.Status("builder-1", "helper",
                                                                                 account="main")], [], ""))
     monkeypatch.setattr(cli, "running_sessions", lambda config: [])
@@ -732,11 +767,12 @@ def test_colony_capacity_shows_the_computer_the_accounts_and_their_helpers(host,
     out = capsys.readouterr().out
     assert "This computer: 8 cores, load 1.0; memory 16.0 GB, 12.0 GB free; disk 100.0 GB free." in out
     assert "At once: 4 helpers (0 running, 4 more now), 3 test runs, 3 builds." in out
-    assert "- main: 5h 40% (resets " in out and "helpers 1 of 3 (builder-1)" in out
+    assert "- main: 5h 40% (resets " in out and "billing: subscription; helpers 1 of 3 (builder-1)" in out
     assert "- spare: reserved, used only with --account." in out
     assert cli.main(["capacity", "--json", "--person", "ana"]) == 0
     data = json.loads(capsys.readouterr().out)
     assert data["machine"]["tests"] == 3 and data["policy"]["reserve"] == ["spare"]
+    assert [account["billing"] for account in data["accounts"]] == ["subscription", "unknown", "unknown"]
 
 
 # 12. Locks
