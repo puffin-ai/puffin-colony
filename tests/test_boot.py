@@ -456,6 +456,26 @@ def test_closing_a_finished_group_cancels_its_waves_and_stops_its_lead_and_every
     assert "Kept demo-builder-3, with uncommitted work" in out
 
 
+def test_a_done_groups_folders_stop_counting_for_a_new_group_and_for_every_claim(repo, capsys, launched):
+    from colony import folders, presence
+
+    personal('mode = "orchestrator"\n')
+    run(capsys, "plan", "new", "Research the market")
+    run(capsys, "plan", "group", "research", "--folders", "knowledge/research/", "--done", "the report is written")
+    run(capsys, "plan", "start")
+    folders.write_leads({"ana-research-lead": {"person": "ana", "folders": ["knowledge/research/"]}})
+    run(capsys, "plan", "done", "research")
+    # A group marked done held knowledge/research/: a new group takes it, where `plan group` once refused it.
+    code, out = run(capsys, "plan", "group", "pricing", "--folders", "knowledge/research/", "--done", "prices found")
+    assert code == 0 and "Task group pricing: folders knowledge/research/" in out
+    assert "ana-research-lead" not in folders.leads()  # its claim left the registry
+    # Its lead's status may still list the folders until its next edit: no claim or plan counts them.
+    alive = [presence.Status("ana-research-lead", "lead", folders=["knowledge/research/"], at=time.time())]
+    assert presence.held_by_others(alive, "ana-pricing-lead", CONFIG) == {}
+    assert presence.held_by_others(alive, "ana-pricing-lead") == {"ana-research-lead": ["knowledge/research/"]}
+    assert folders.claim_check(CONFIG, alive, "ana-pricing-lead", ["knowledge/research/"]) == []
+
+
 def test_the_plan_is_shown_first_when_the_request_asks_and_the_yes_is_kept_word_for_word(repo, capsys, launched):
     run(capsys, "plan", "new", "Redo the settings page, but show me the plan first")
     run(capsys, "plan", "group", "web", "--folders", "web/", "--done", "settings save")

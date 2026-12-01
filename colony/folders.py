@@ -230,6 +230,13 @@ def mine(name: str, data: dict | None = None) -> dict:
             "asks": [strip(g) for g in data["asks"] if g.get("by") == name]}
 
 
+def release(name: str) -> None:
+    """Drop one lead's claim from this clone's registry, with its rest, loans, borrows and asks (changing), as when
+    its task group is done: its folders stop counting for every later claim and plan."""
+    with changing() as data:
+        data["leads"].pop(name, None)
+
+
 def strip(grant: dict) -> dict:
     """A grant without the lead it belongs to, as its lead's status carries it."""
     return {key: value for key, value in grant.items() if key not in ("by",) and not (key == "from" and "to" in grant)}
@@ -336,7 +343,7 @@ def why_not_take(config: dict, alive: list, lead: str, card: int, paths: list[st
             return ""
         return (f"{lead} holds no folders, and {owner} holds the rest of the repo: {lead} claims this card's folders "
                 f"with `{cli.NAME} claim --add`, or borrows them with `{cli.NAME} borrow`, before a helper takes it")
-    held = [(path, theirs, other) for other, owned in presence.held_by_others(alive, lead).items()
+    held = [(path, theirs, other) for other, owned in presence.held_by_others(alive, lead, config).items()
             for path in paths for theirs in owned if presence.overlaps(path, theirs) and not covered(path, extra)]
     if held:
         path, _, other = held[0]
@@ -356,7 +363,7 @@ def holders(config: dict, alive: list, me: str, paths: list[str], now: float | N
     for path in paths:
         if covered(path, mine_now):
             continue
-        named = [other for other, owned in presence.held_by_others(alive, me).items()
+        named = [other for other, owned in presence.held_by_others(alive, me, config).items()
                  if any(presence.overlaps(path, theirs) for theirs in owned)]
         if not named and owner and owner != me:
             named = [owner]
@@ -503,7 +510,7 @@ def claim_check(config: dict, alive: list, name: str, paths: list[str], now: flo
     each with what, for the lines that tell them."""
     now = time.time() if now is None else now
     taken, clash = [], []
-    for lead, owned in presence.held_by_others(alive, name).items():
+    for lead, owned in presence.held_by_others(alive, name, config).items():
         status = next(s for s in alive if s.name == lead and s.kind == "lead")
         hits = [f"{path} overlaps {theirs} of {lead}" for path in paths for theirs in owned
                 if presence.overlaps(path, theirs)]
@@ -581,7 +588,7 @@ def lend(config: dict, args) -> int:
     if own:
         not_mine = [path for path in paths if not covered(path, own)]
     elif rest_owner(config, alive) in ("", me):  # the rest of the repo: every path no other live lead holds
-        others = [theirs for owned in presence.held_by_others(alive, me).values() for theirs in owned]
+        others = [theirs for owned in presence.held_by_others(alive, me, config).values() for theirs in owned]
         not_mine = [path for path in paths if any(presence.overlaps(path, theirs) for theirs in others)]
     else:
         not_mine = paths

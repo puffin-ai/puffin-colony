@@ -694,6 +694,20 @@ ASKS_FOR_PLAN = re.compile(r"\b(plan first|show (me )?(the |your )?plan|before y
                            r"run it by me|check with me first)\b", re.I)
 
 
+def done_leads(config: dict) -> frozenset[str]:
+    """The leads of the task groups marked done in every plan on this computer: their folders count no more, though
+    a status comment of theirs may still name them until it is next edited or goes stale."""
+    folder = wait.state_path(config["project"]["name"], "plan-x").parent
+    found = set()
+    for path in sorted(folder.glob("plan-*.json")) if folder.is_dir() else []:
+        held = wait.read_json(path, None)
+        groups = held.get("groups") if isinstance(held, dict) else None
+        for group in groups if isinstance(groups, list) else []:
+            if isinstance(group, dict) and group.get("done_at") and group.get("lead"):
+                found.add(str(group["lead"]).lower())
+    return frozenset(found)
+
+
 def plan_path(config: dict, lead: str) -> Path:
     return state(config, f"plan-{lead}")
 
@@ -803,7 +817,7 @@ def plan_group(config: dict, args, lead: str) -> int:
     helpers = args.helpers if args.helpers is not None else min(2, most)
     if not 1 <= helpers <= most:
         raise cli.ColonyError(f"a group runs 1 to {most} helpers (team.helpers_per_lead)")
-    others = [g for g in held["groups"] if g["name"] != name]
+    others = [g for g in held["groups"] if g["name"] != name and not g.get("done_at")]  # a done group holds nothing
     clash = [f"{mine} overlaps {theirs} of {g['name']}" for g in others for mine in folders for theirs in g["folders"]
              if presence.overlaps(mine, theirs)]
     if clash:
@@ -951,6 +965,9 @@ def plan_done(config: dict, args, lead: str) -> int:
     group["done_at"] = time.time()
     write_plan(config, lead, held)
     if group.get("lead"):
+        from colony import folders
+
+        folders.release(group["lead"])  # a done group's folders stop counting, even while its lead is kept open
         close_group(config, group["lead"], getattr(args, "force", False))
     left = [g["name"] for g in held["groups"] if not g.get("done_at")]
     waiting = [g["name"] for g in held["groups"] if not g.get("started")]
