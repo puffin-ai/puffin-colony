@@ -454,8 +454,10 @@ def fast_plan(config: dict, root: Path, scope: str | None = None) -> Plan:
 
 def colony_home(config: dict) -> Path:
     """Where this computer keeps the project's check runs and ledger: ~/.colony/<project>/checks."""
-    top = HOME if HOME is not None else Path.home() / f".{cli.NAME}"
-    return top / config["project"]["name"] / "checks"
+    from colony import wait
+
+    name = config["project"]["name"]
+    return (HOME / name if HOME is not None else wait.state_folder(name)) / "checks"
 
 
 def code_id(root: Path) -> tuple[str, str, bool]:

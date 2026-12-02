@@ -119,7 +119,7 @@ def publish(config: dict, text: str, force: bool = False, now: float | None = No
     now = time.time() if now is None else now
     repo, path = config["project"]["repo"], state_path(config)
     held = wait.read_json(path, {})
-    held = held if isinstance(held, dict) else {}
+    held = held if isinstance(held, dict) and held.get("repo") == repo else {}  # saved for another repo: find it here
     number = issue(config, held)
     url = f"https://github.com/{repo}/issues/{number}"
     fresh = digest(text)
@@ -134,7 +134,7 @@ def publish(config: dict, text: str, force: bool = False, now: float | None = No
         held.pop("number")  # closed or gone: make or find it again next time
         wait.write_json(path, held)
         raise
-    wait.write_json(path, {"number": number, "digest": fresh, "at": now})
+    wait.write_json(path, {"repo": repo, "number": number, "digest": fresh, "at": now})
     return url
 
 
