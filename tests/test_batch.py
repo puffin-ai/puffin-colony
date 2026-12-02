@@ -32,6 +32,12 @@ if "fresh batch reviewer" in prompt:
 elif "fast builder" in prompt and os.environ.get("COLONY_STUB_MODE") == "hush":
     import time
     time.sleep(60)  # no output and no commit, until the batch stops it
+elif "fast builder" in prompt and os.environ.get("COLONY_STUB_MODE") == "edit-hush":
+    checkout = re.search(r"Work only in (\S+), on its branch", prompt)[1]
+    with open(Path(checkout, "b.txt"), "a") as fixed:
+        fixed.write("fixed\n")
+    import time
+    time.sleep(60)  # edited, then waits silently with nothing committed, until the batch stops it
 elif "fast builder" in prompt and os.environ.get("COLONY_STUB_MODE") == "hush-once" and \
         not Path(os.environ["COLONY_STUB_LOG"] + ".hushed").exists():
     Path(os.environ["COLONY_STUB_LOG"] + ".hushed").write_text("")
@@ -348,6 +354,60 @@ def test_a_fixer_silent_before_its_first_commit_starts_again_at_once_and_its_fix
     state = json.loads((reports / "state.json").read_text())
     assert state["rounds"][0]["restarted_fixers"] == ["12"] and "stopped_fixers" not in state["rounds"][0]
     assert (reports / "fix-r1-12.jsonl").exists() and (reports / "fix-r1-12-restart.jsonl").exists()
+
+
+def test_a_silent_fixers_uncommitted_edits_are_committed_and_merged_never_dropped(repo, config, stubs, capsys,
+                                                                                 monkeypatch):
+    """Regression (bench, batch ops-passkeys): a fixer that edited, then waited on its check with nothing committed,
+    was stopped as silent, and its worktree was removed with its edits, twice."""
+    monkeypatch.setenv("COLONY_STUB_MODE", "edit-hush")
+    monkeypatch.setattr(batch, "FIXER_SILENT_SECONDS", 1)
+    assert batch.run_batch(config, batch_args(repo, "11=card/a", "12=card/b")) == 0
+    out = capsys.readouterr().out
+    assert "It starts again now." in out and "Its 1 commit(s) merge into the batch" in out
+    assert "findings stay open" not in out and "done in round 2" in out
+    wt = Path(config["project"]["worktrees"])
+    assert (wt / "demo-batch-b1" / "b.txt").read_text().endswith("fixed\n")
+    log = git(wt / "demo-batch-b1", "log", "--format=%B")
+    assert "the stopped fixer's uncommitted edits for #12, round 1" in log and batch.trailer(config) in log
+    assert not (wt / "demo-fix-b1-12-r1").exists()
+
+
+def test_a_fixers_own_running_command_counts_as_work_until_it_ends(tmp_path):
+    """Regression (bench, batch ops-passkeys): a fixer waiting on its own check, with no output for 5 minutes, was
+    stopped as silent while the check still ran."""
+    started = {"type": "system", "subtype": "task_started", "task_id": "bg1", "tool_use_id": "t1"}
+    ended = {"type": "system", "subtype": "task_notification", "task_id": "bg1", "status": "completed"}
+    script = f"echo '{json.dumps(started)}'; sleep 1.5; echo '{json.dumps(ended)}'; sleep 30"
+    proc = subprocess.Popen(["sh", "-c", script], stdout=subprocess.PIPE, text=True, **batch.portable.own_group())
+    clock = time.monotonic()
+    stream, how = batch.watch_agent(proc, tmp_path / "fixer.jsonl", 0.3, lambda: False)
+    assert how == "stalled" and time.monotonic() - clock > 1.5 and '"task_notification"' in stream
+    running: set[str] = set()
+    call = {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "t2", "name": "Bash"}]}}
+    batch.track_commands(json.dumps(call), running)
+    assert running == {"call:t2"}  # a command in the foreground, until its result
+    batch.track_commands(json.dumps({"type": "user", "message": {"content": [
+        {"type": "tool_result", "tool_use_id": "t2", "content": "Command running in background with ID: bg2"}]}}),
+        running)
+    batch.track_commands(json.dumps({**started, "task_id": "bg2"}), running)
+    assert running == {"task:bg2"}
+    batch.track_commands(json.dumps({"type": "system", "subtype": "background_tasks_changed", "tasks": []}), running)
+    assert running == set()
+    batch.track_commands("not json", running)
+
+
+def test_a_fixer_runs_only_the_fast_check_of_its_findings_areas_whatever_the_gate_runs(repo, config):
+    """Regression (bench, batch ops-passkeys): a fixer was told to run every area's full checks, `agent_checks.py all
+    --keep-going`, because one finding's file was in no area and the gate ran the full checks."""
+    with_areas(config)
+    config["project"].update(fast_check="fast {areas}", checks="suite {areas}")
+    config["gate"]["check"] = "full"
+    b = batch.Batch.from_args(config, batch_args(repo, "11=card/a"))
+    items = [Finding("web/page.tsx", 3, "wrong"), Finding("tools/x.sh", 0, "wrong too")]
+    prompt = batch.fixer_prompt(b, 1, items, repo, "fix")
+    assert "Run `fast web` in the foreground" in prompt and "`suite" not in prompt and "fast all" not in prompt
+    assert "Run `fast all`" in batch.fixer_prompt(b, 1, [Finding("tools/x.sh", 0, "wrong")], repo, "fix")
 
 
 def test_a_fixer_that_keeps_committing_is_never_counted_silent(tmp_path):

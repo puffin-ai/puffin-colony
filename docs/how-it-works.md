@@ -218,10 +218,11 @@ Every agent streams its events, and Colony watches the stream. When an agent's a
 Otherwise every finding becomes a fix item: each review finding, each failed walk flow, and each failing test the check output names. Each item goes to the card whose branch last changed its file. Each card with items gets one fixer, and the fixers run in parallel. Each fixer:
 
 - works on its own branch, `<project>/fix-<batch>-<card>-r<round>`, cut from the batch head;
-- fixes the code, adds a test that fails without the fix, and runs the checks;
-- commits, and does not push.
+- fixes the code, adds a test that fails without the fix, and commits;
+- runs only the fast check of its findings' check areas, in the foreground, whatever the gate runs, since the next round checks the whole change;
+- commits each fix the check needs, and does not push.
 
-The fix branches merge back into the batch, and the next round starts. A fixer with no output and no new commit for 5 minutes is stopped; each new commit counts as work, so the 5 minutes start again. A stopped fixer that made commits, such as one that committed and then waited on a background check, still has them merged, and the next round reviews them. One that made none starts again at once, once, in the same worktree, and the round's record names it. Stopped again with no commit, it merges nothing: the round goes on with its findings still open. The batch's `result.md` and pull request name each stopped fixer, and each finding it left open.
+The fix branches merge back into the batch, and the next round starts. A fixer with no output and no new commit for 5 minutes is stopped; each new commit counts as work, so the 5 minutes start again, and so does a command the fixer started and still waits on, in the foreground or the background, until the 20-minute stall. A stopped fixer's uncommitted edits are committed on its fix branch, never dropped with its worktree. A stopped fixer with commits, such as one that committed and then waited on a background check, has them merged, and the next round reviews them. One that made none starts again at once, once, in the same worktree with its edits, and the round's record names it. Stopped again with nothing to keep, it merges nothing: the round goes on with its findings still open. The batch's `result.md` and pull request name each stopped fixer, and each finding it left open.
 
 ### Stop rules
 

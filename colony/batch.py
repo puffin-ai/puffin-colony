@@ -619,6 +619,37 @@ def rate_limit_sign(line: str) -> str | None:
     return "moving" if kind in ("user", "stream_event") else None
 
 
+def track_commands(line: str, running: set[str]) -> None:
+    """Keep `running`, the commands a headless claude run started and still waits on, current with one line of its
+    stream: a tool call until its result comes back, and a background task from its start until its notification,
+    an update to a finished status, or a background_tasks_changed list without it."""
+    try:
+        data = json.loads(line)
+    except ValueError:
+        return
+    if not isinstance(data, dict):
+        return
+    kind, sub = data.get("type"), data.get("subtype")
+    if kind in ("assistant", "user"):
+        for part in (data.get("message") or {}).get("content") or []:
+            if not isinstance(part, dict):
+                continue
+            if part.get("type") == "tool_use" and part.get("id"):
+                running.add(f"call:{part['id']}")
+            elif part.get("type") == "tool_result":
+                running.discard(f"call:{part.get('tool_use_id')}")
+    elif kind == "system" and sub == "task_started" and data.get("task_id"):
+        running.add(f"task:{data['task_id']}")
+    elif kind == "system" and sub == "task_notification":
+        running.discard(f"task:{data.get('task_id')}")
+    elif kind == "system" and sub == "task_updated":
+        if (data.get("patch") or {}).get("status") in ("completed", "failed", "killed"):
+            running.discard(f"task:{data.get('task_id')}")
+    elif kind == "system" and sub == "background_tasks_changed":
+        live = {f"task:{t.get('task_id')}" for t in data.get("tasks") or [] if isinstance(t, dict)}
+        running -= {name for name in running if name.startswith("task:") and name not in live}
+
+
 # One batch
 
 
@@ -927,22 +958,23 @@ def walker_prompt(b: Batch, r: int, head: str, changed: list[str]) -> str:
 
 
 def fixer_prompt(b: Batch, r: int, items: list[Finding], checkout: Path, branch: str) -> str:
-    """Fill the fixer template with one card's findings, and the gate's check: the fast check for a fast gate, else
-    the full checks, each for the check areas its findings' files are in (areas_of). In the related scope it is the
-    round's check for the findings' files and failing tests (checks.round_plan)."""
+    """Fill the fixer template with one card's findings, and its check: the fast check, whatever the gate runs, for
+    the check areas its findings' files are in (areas_of), or every area only when none of them names one. The gate's
+    own round checks the whole change after. In the related scope of a fast gate it is the round's check for the
+    findings' files and failing tests (checks.round_plan)."""
     from colony import checks as scoped
 
     lines = []
     for f in items:
         place = f"{f.path}:{f.line} — " if f.path and f.line else f"{f.path} — " if f.path else ""
         lines.append(f"- {place}{f.text}")
-    cmd = fast_check(b.project) if fast_gate(b.config) else b.project["checks"]
+    cmd = fast_check(b.project)
     paths = [f.path for f in items]
-    areas = areas_of(b.config, paths) if paths and all(paths) else list(check_areas(b.config))
-    checks = check_command(b.config, cmd, areas or list(check_areas(b.config)))
-    if paths and all(paths) and (b.full or scoped.settings(b.config)["scope"] != "areas"):
-        planned = scoped.round_plan(b, paths, areas or list(check_areas(b.config)) or None,
-                                    [test_id(f) for f in items if test_id(f)])
+    named = [p for p in paths if p]
+    areas = areas_of(b.config, named, checked=True) or areas_of(b.config, named) or list(check_areas(b.config))
+    checks = check_command(b.config, cmd, areas)
+    if paths and all(paths) and fast_gate(b.config) and not b.full and scoped.settings(b.config)["scope"] != "areas":
+        planned = scoped.round_plan(b, paths, areas, [test_id(f) for f in items if test_id(f)])
         checks = planned.cmd or checks
     return fill(cli.package_file("prompts", "fixer.md"), project=b.tag, checkout=checkout, branch=branch, round=r,
                 batch=b.name, reports=b.reports, findings="\n".join(lines), checks=checks, trailer=b.trailer)
@@ -956,10 +988,12 @@ def watch_agent(proc: subprocess.Popen, log: Path, stall: float | None = None, m
     "limited" when its account hit the rate limit (rate_limit_sign): at once when the run gives up on it, or after
     RATE_LIMIT_GRACE seconds of retrying with no progress, and "stalled" after `stall` seconds, STALL_SECONDS by
     default, with no line at all and, when `moved` is given, no other sign of work: moved() says whether the run made
-    progress some other way, such as a new commit. A limited or stalled run is stopped with every process it started.
-    Returns (the stream, how it ended)."""
+    progress some other way, such as a new commit. A command the run started and still waits on (track_commands),
+    such as its own check in the foreground or the background, counts as work until STALL_SECONDS. A limited or
+    stalled run is stopped with every process it started. Returns (the stream, how it ended)."""
     stall = STALL_SECONDS if stall is None else stall
     lines: queue.Queue = queue.Queue()
+    running: set[str] = set()
 
     def read() -> None:
         for line in proc.stdout:
@@ -986,6 +1020,7 @@ def watch_agent(proc: subprocess.Popen, log: Path, stall: float | None = None, m
                 out.flush()
                 kept.append(line)
                 heard = now
+                track_commands(line, running)
                 sign = rate_limit_sign(line)
                 if sign == "limited":
                     how = "limited"
@@ -995,7 +1030,7 @@ def watch_agent(proc: subprocess.Popen, log: Path, stall: float | None = None, m
                     waiting = None
             if not how and waiting is not None and now - waiting >= RATE_LIMIT_GRACE:
                 how = "limited"
-            if not how and now - heard >= stall:
+            if not how and now - heard >= stall and not (running and now - heard < STALL_SECONDS):
                 if moved is not None and moved():
                     heard = now
                 else:
@@ -1638,7 +1673,8 @@ def _resolve(b: Batch, path: str) -> str:
 def fix_card(b: Batch, r: int, card: str, items: list[Finding], head: str) -> tuple[str, Path]:
     """Cut one card's fix branch from the batch head, run its fixer there, and return the branch once it holds a commit.
     A fixer with no output and no new commit for FIXER_SILENT_SECONDS is stopped. One stopped so before its first
-    commit starts again at once in the same worktree, once; stopped so again, or after a commit, it raises Silent."""
+    commit starts again at once in the same worktree, with its edits, once; stopped so again, or after a commit, it
+    raises Silent."""
     branch, path = b.fix_names(card, r)
     _git(b.root, *folders.worktree_arguments(b.root, path, "-b", branch, start=head))
     b.install(path)
@@ -1667,11 +1703,23 @@ def fix_card(b: Batch, r: int, card: str, items: list[Finding], head: str) -> tu
     return branch, path
 
 
+def keep_edits(b: Batch, path: Path, card: str, r: int) -> bool:
+    """Commit the edits a stopped fixer left uncommitted in its worktree, on its fix branch, so they merge with its
+    commits and the next round reviews them, never dropped with the worktree. Says whether there were any."""
+    if not _git(path, "status", "--porcelain", check=False):
+        return False
+    _git(path, "add", "-A")
+    _git(path, "commit", "-q", "-m", f"fix: the stopped fixer's uncommitted edits for #{card}, round {r}\n\n"
+                                     f"Colony committed them when it stopped the fixer as silent.\n\n{b.trailer}")
+    return True
+
+
 def fix_round(b: Batch, r: int, findings: list[Finding]) -> None:
     """Route the findings to their cards, run one fixer per card in parallel, and merge every fix branch into the batch.
-    A fixer stopped as silent (fix_card) still merges the commits it made, such as one that committed and then waited
-    on a background check, and the next round reviews them. One with no commit merges nothing: the round goes on with
-    its findings still open. The round's record names each stopped fixer for the reports (stopped_lines)."""
+    A fixer stopped as silent (fix_card) has the edits it left uncommitted committed on its branch (keep_edits), and
+    its commits merge, such as one that committed and then waited on a background check, and the next round reviews
+    them. One with no commit and no edit merges nothing: the round goes on with its findings still open. The round's
+    record names each stopped fixer for the reports (stopped_lines)."""
     head = b.git("rev-parse", "HEAD")
     groups: dict[str, list[Finding]] = {}
     for f in findings:
@@ -1685,6 +1733,7 @@ def fix_round(b: Batch, r: int, findings: list[Finding]) -> None:
             fixed.append(job.result())
         except Silent as e:
             branch, path = b.fix_names(card, r)
+            keep_edits(b, path, card, r)
             commits = int(_git(path, "rev-list", "--count", f"{head}..HEAD", check=False) or 0)
             stopped = {"card": card, "why": str(e), "findings": [f.text for f in groups[card]], "merged": commits}
             b.state["rounds"][-1].setdefault("stopped_fixers", []).append(stopped)
