@@ -18,8 +18,8 @@ round runs the tests for its change and the guards instead, beside the fast chec
 (checks.round_plan). A pass on the same code with the same command is reused from the ledger, and the first failing
 line shows in state.json the moment it streams (checks.py). A failing test whose output names a timeout
 or a time limit runs once more by itself with `[checks] rerun`, and counts only when it fails again (rerun_timeouts).
-The walk runs only when the change touches `[gate] walk_paths`, and walks only the screens the changed files feed
-(`[walk] screens`), with the browser `[walk] browser` names. minutes.md records the minutes each skip saved. A batch
+The walk runs only when the change touches `[gate] walk_paths`, and a round that skips it says why (walk_skip). It
+walks only the screens the changed files feed (`[walk] screens`), with the browser `[walk] browser` names. minutes.md records the minutes each skip saved. A batch
 runs at most MAX_ROUNDS rounds: after the last, each finding still open becomes a card the pull request lists, while
 failing checks still stop it (carry_over). An agent that hits its account's rate limit, a 429 that lasts
 RATE_LIMIT_GRACE seconds or a message that gives up on it, is stopped and its step runs again on the person's next
@@ -470,21 +470,30 @@ def other_failures(output: str, tests: set[str]) -> list[str]:
 
 
 def should_walk(settings: dict, rounds: list[dict], changed: list[str]) -> bool:
-    """Say whether this round walks: when the last walk failed, or the change touches walk_paths.
+    """Say whether this round walks: when the last walk failed, or the change touches walk_paths (walk_skip)."""
+    return not walk_skip(settings, rounds, changed)
+
+
+def walk_skip(settings: dict, rounds: list[dict], changed: list[str]) -> str:
+    """Why this round skips the walk, or "" when it walks: when the last walk failed, or the change touches
+    `[gate] walk_paths`, every path when that is empty.
 
     Once a walk has passed, a later round walks only when its change touches a screen file under walk_paths, one
     ending in a screen_suffixes entry (".tsx" and ".css" by default), so a fix that only moves code does not wait
     on a second walk of the same screens.
     """
     if not settings.get("walk"):
-        return False
+        return "[gate] walk is off"
     if rounds and rounds[-1]["walk"] == "fail":
-        return True
+        return ""
     paths = settings.get("walk_paths") or [""]
     if any(x["walk"] == "pass" for x in rounds):
         suffixes = tuple(settings.get("screen_suffixes") or (".tsx", ".css"))
-        changed = [path for path in changed if path.endswith(suffixes)]
-    return _touches(changed, paths)
+        if not _touches([path for path in changed if path.endswith(suffixes)], paths):
+            return (f"a walk passed, and this change touches no screen file ({', '.join(suffixes)}) under "
+                    f"[gate] walk_paths ({', '.join(paths)})")
+        return ""
+    return "" if _touches(changed, paths) else f"this change touches none of [gate] walk_paths ({', '.join(paths)})"
 
 
 def walk_browser(config: dict) -> str:
@@ -1330,7 +1339,10 @@ def gate(b: Batch, r: int, last: bool = False) -> list[Finding]:
     areas = round_areas(b, prev, changed)
     planned = scoped.round_plan(b, changed, areas, (prev or {}).get("failed_tests") or [])
     cmd = planned.cmd or ""
-    walk = should_walk(settings, b.state["rounds"], changed)
+    skip = walk_skip(settings, b.state["rounds"], changed)
+    walk = not skip
+    if skip and settings.get("walk"):
+        print(f"colony batch {b.name}: round {r} skips the walk: {skip}", flush=True)
     b.state["round"] = r
     log = b.reports / f"checks-{r}.log"
     started, clock = time.time(), time.strftime("%H:%M")
