@@ -3,6 +3,7 @@
 ## Unreleased
 
 - A new helper's first wait delivers every start line for it in the comment that holds its lead's newest one, in order, such as `start: take #41` and `start: then take #42` posted while the helper was still opening. Before, it caught up only the comment's last line, so the helper got its first card only with the lead's resend 10 minutes later.
+- A macOS host replies "opened" only once the session it opened in cmux runs. Its cmux workspace runs the same `colony host-session` launcher as a Windows window, and the host waits up to 60 seconds for its word, else replies "not opened" with why. Before, it replied "opened" as soon as `cmux new-workspace` ended 0, so a session that never started still counted as opened and the lead's fallback never fired.
 
 ## 0.7.6, 2026-12-02
 
