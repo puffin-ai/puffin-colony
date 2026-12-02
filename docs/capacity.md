@@ -128,6 +128,21 @@ The computer is **busy** while its load per core is at or past `busy_load`, its 
 
 The **load limit** is `busy_load` times the cores, 8.0 on an 8-core computer by default. Past it, no new helper or batch check starts: `colony open`, a batch round's checks and every background check run, such as `colony fast-check`'s, wait in the **load queue** instead. Each waits its turn, first come first served, and goes when it is first in line and the load is under the limit, at most one every 20 seconds, so the 1-minute load catches up with each start before the next. While others wait, a new start joins the back of the line even at a low load. A start that waited 30 minutes goes anyway, so no work waits forever. The queue is one for the computer, under `~/.colony/locks/load-queue/`, and a start that dies frees its place. `colony capacity` shows the load limit and what waits on it.
 
+## Hosts
+
+A second computer becomes a host with one command, pasted once: `colony host`. It says what the computer still lacks (a clone, the `claude` login, `gh auth`), then installs itself to start at every login: a Task Scheduler task on Windows, a launchd agent on macOS, a systemd user unit on Linux. From then on it keeps one status comment on the coordination issue, of kind `host`, edited every 5 minutes, with:
+
+- the computer's name and system, its cores, its load and its free memory;
+- its helper cap and how many more may open now, by the rules of [This computer](#this-computer), and whether it is busy and why;
+- the helpers running there;
+- each of the person's accounts signed in there, with its live usage, reset times and how old that reading is.
+
+`colony who`, `colony capacity` and `colony accounts` list each live host with its room, beside this computer's. A host whose comment is older than 15 minutes counts as gone. Only a comment one of the host person's own logins wrote counts, `[people.<person>] login` or `[people] logins`: a teammate's or an outsider's is ignored, so no one else can make a host look free. `colony host --status` says whether it runs, and `colony host --stop` removes it. A host only reads and reports.
+
+**One cap per account, across computers.** An account signed in on two computers has one `[pool] max_busy` cap. Each helper's own status comment names its account, so its helpers on every computer count against that one cap, each once; a host's list of its helpers adds none twice.
+
+**No permission prompt on another computer.** A session opened on a computer whose config sets no `permission_mode` for its role, such as a host or one that ran `colony join`, starts in the mode its lead published for that role, with the same allow list ([configuration.md](configuration.md)). A helper on Windows once waited 8 minutes on a Bash permission prompt because its computer lacked the lead's local mode.
+
 ## Locks
 
 Some things only one run can use at a time, such as a shared local test database or a fixed port. Run such a command under a named lock:

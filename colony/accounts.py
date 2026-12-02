@@ -301,12 +301,17 @@ def list_accounts(config: dict, args) -> int:
              "folder": short_path(config["accounts"][name]["config_dir"])} for name in names]
     computer = presence.computer()
     elsewhere: dict[str, dict] = {}
+    hosts = [status for status in presence.hosts(alive) if status.computer != computer]
     for status in sorted(alive, key=lambda s: -s.at):
+        if status.computer in {host.computer for host in hosts}:
+            continue  # a host's own comment shows that computer, read live there
         if status.computer and status.computer != computer and status.room and status.computer not in elsewhere:
             elsewhere[status.computer] = {"at": status.at, "room": status.room}
     new = [short_path(path) for path in new_folders(config)]
     if args.json:
-        print(json.dumps({"computer": computer, "accounts": rows, "elsewhere": elsewhere, "new": new}, default=str))
+        print(json.dumps({"computer": computer, "accounts": rows, "elsewhere": elsewhere, "new": new,
+                          "hosts": [{"computer": h.computer, "person": h.person, "at": h.at, **h.host} for h in hosts]},
+                         default=str))
         return 0
     if note:
         print(note, file=sys.stderr)
@@ -327,6 +332,10 @@ def list_accounts(config: dict, args) -> int:
         print("On other computers, as their sessions' status comments last showed them:")
         for where, seen in elsewhere.items():
             print(f"- {where}, {cli.ago(max(0.0, time.time() - seen['at']))} ago: {'; '.join(seen['room'])}.")
+    if hosts:
+        print("On hosts, other computers `colony host` keeps reporting:")
+        for host in sorted(hosts, key=lambda h: h.name):
+            print(presence.describe_host(host, time.time()))
     if new:
         print(f"New here, signed in, in no [accounts.<name>] table: {', '.join(new)}. `{cli.NAME} accounts scan` offers "
               "to add each.")

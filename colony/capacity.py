@@ -2059,9 +2059,11 @@ def show(config: dict, args) -> int:
     locked = {path.name.split(".")[0] for path in locks_dir().glob("*.json")} if locks_dir().is_dir() else set()
     held = {name: found for name in sorted(locked) if (found := holders(name))}
     limit, queued = load_limit(config, room["cores"]), load_queue()
+    hosts = [h for h in presence.hosts(alive) if h.computer != presence.computer()]  # this one shows above
     if args.json:
         print(json.dumps({"machine": room, "accounts": accounts, "limited": waiting, "locks": held,
                           "load_limit": limit, "load_queue": queued,
+                          "hosts": [{"computer": h.computer, "person": h.person, "at": h.at, **h.host} for h in hosts],
                           "policy": {**asdict(pool), "reserve": sorted(pool.reserve)}}, default=str))
         return 0
     if note:
@@ -2076,6 +2078,10 @@ def show(config: dict, args) -> int:
           f"{room['cores']} cores: past it, no new helper or batch check starts.")
     print(f"Waiting for room, first in line first: {describe_holders(queued)}." if queued
           else "Waiting for room: nothing.")
+    if hosts:
+        print("Hosts, other computers `colony host` keeps reporting; an account's helpers count on every computer:")
+        for host in sorted(hosts, key=lambda h: h.name):
+            print(presence.describe_host(host, time.time()))
     order = {"pace": "of the most weekly room an hour until each reset", "reset": "of the soonest weekly reset"}
     print(f"Accounts, in the order {order.get(pool.order, 'listed')}:")
     for account in accounts:

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `colony host` makes a second computer a host, pasted once: it names what the computer lacks, installs itself to start at every login (a Task Scheduler task on Windows, a launchd agent on macOS, a systemd user unit on Linux), and keeps a status comment with the computer's room and each signed-in account's usage. `colony who`, `colony capacity` and `colony accounts` list each live host; an account's helpers on every computer count against its one cap. A session opened on another computer starts in the permission mode its lead published, so a helper on Windows no longer waits on a permission prompt. `--stop` removes the host and `--status` says whether it runs.
+
 ## 0.7.1, 2026-12-01
 
 - Lessons from long orchestrator runs (#50): an orchestrator studies the product's own source of truth before each plan, and finished helpers and group leads are closed. `colony stop` finds every session it opened. Helper names stay unique across leads, people and computers. A finished group's folders stop blocking a new group. The kill guard no longer refuses plain text, and a start line counts as taken only once it is read. Long launch commands no longer cut off in cmux. `colony upgrade` keeps uncommitted local settings, and the push guard allows a push from a sibling repository. A merge into dev warns of an open bundle, and a batch agent's minutes count every turn.
