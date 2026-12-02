@@ -490,12 +490,11 @@ def test_tidy_archives_done_items_after_7_days(gh, repo, capsys):  # noqa: F811
     assert "board items archived: 1" in capsys.readouterr().out
 
 
-def test_tidy_turns_on_delete_branch_on_merge_and_says_so(gh, repo, capsys):  # noqa: F811
+def test_tidy_leaves_delete_branch_on_merge_off_and_says_so(gh, repo, capsys):  # noqa: F811
     quiet(gh, info={"delete_branch_on_merge": False})
     assert tidy.run_tidy(CONFIG, repo) == 0
-    assert gh.called("api", "-X", "PATCH") == [["api", "-X", "PATCH", "repos/acme/demo", "-F",
-                                                "delete_branch_on_merge=true"]]
-    assert "delete_branch_on_merge: off → turned on" in capsys.readouterr().out
+    assert gh.called("api", "-X") == []
+    assert "delete_branch_on_merge: off, left as it is" in capsys.readouterr().out
 
 
 # Worktrees
@@ -604,9 +603,10 @@ def test_tidy_dry_run_prints_the_plan_and_changes_nothing(gh, repo, tmp_path, ca
     assert not (tmp_path / "home" / ".colony" / "demo" / "lead-coordination.json").exists()
     out = capsys.readouterr().out
     for planned in ("dry run, nothing changes", "#20: closed:", "#21: moved to future-work",
-                    "rotate #5 Colony: coordination: 250 comments", "archive #40", "turn on delete_branch_on_merge",
+                    "rotate #5 Colony: coordination: 250 comments", "archive #40",
                     f"remove the worktree {clean}", "ana-lead 2 → 0 (planned)"):
         assert planned in out, planned
+    assert "turn on delete_branch_on_merge" not in out and "delete_branch_on_merge: off, left as it is" in out
 
 
 def test_a_failing_step_says_so_and_the_others_go_on(gh, repo, capsys):  # noqa: F811
