@@ -47,6 +47,40 @@ def test_the_local_file_counts_over_the_tracked_one_in_every_worktree_and_git_ne
     assert cli.load_config()["checks"]["caps"] == {"fast": 600}  # the main checkout's local file counts here too
 
 
+def env_files(host, team: str, local: str | None = None) -> None:
+    """The team's check_env_file in the tracked colony.toml, and this computer's own in colony.local.toml."""
+    (host / ".colony").mkdir()
+    (host / ".colony" / "colony.toml").write_text(CONFIG.replace("[project]\n", f'[project]\ncheck_env_file = "{team}"\n'))
+    if local is not None:
+        (host / ".colony" / configs.LOCAL).write_text(f'[project]\ncheck_env_file = "{local}"\n')
+
+
+def test_a_computers_own_check_env_file_counts_over_the_teams(home, host):
+    mine = home / "mine.env"
+    mine.write_text("CHECK_TOKEN=mine\n")
+    env_files(host, (home / "on-the-mac" / "check.env").as_posix(), mine.as_posix())
+    config = cli.load_config()
+    assert batch.env_file(config, host) == mine
+    assert batch.checks_env(config, host)["CHECK_TOKEN"] == "mine"
+
+
+def test_the_teams_check_env_file_missing_here_runs_the_checks_without_it_and_says_so_once(home, host, capsys):
+    env_files(host, (home / "on-the-mac" / "check.env").as_posix())
+    batch.noted.clear()
+    config = cli.load_config()
+    assert batch.env_file(config, host) is None
+    assert "CHECK_TOKEN" not in batch.checks_env(config, host)
+    err = capsys.readouterr().err
+    assert err.count("note: [project] check_env_file names") == 1  # once, though read twice
+    assert "so the checks run without it" in err and f"under [project] in .colony/{configs.LOCAL}" in err
+
+
+def test_this_computers_own_check_env_file_that_is_missing_still_stops(home, host):
+    env_files(host, (home / "on-the-mac" / "check.env").as_posix(), (home / "typo.env").as_posix())
+    with pytest.raises(cli.ColonyError, match=rf"check_env_file in \.colony/{configs.LOCAL} names .*typo\.env"):
+        batch.env_file(cli.load_config(), host)
+
+
 def test_uncommitted_edits_of_the_tracked_file_move_into_the_local_file(home, tracked, capsys):
     path = tracked / ".colony" / "colony.toml"
     before = cli.load_config()

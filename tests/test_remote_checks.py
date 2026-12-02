@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from colony import capacity, hosting, presence, remote_checks
+from colony import capacity, cli, hosting, presence, remote_checks
 
 CONFIG = {"project": {"name": "demo", "repo": "ana/demo"}, "people": {"ana": {"login": "ana-gh"}},
           "locks": {"tests": {"slots": 1}}}
@@ -162,6 +162,14 @@ def test_the_host_runs_a_check_once_and_its_reply_carries_no_env_value(monkeypat
     kind, reply = hosting.parse(setting[-1])
     assert reply["state"] == "done" and not reply["passed"]
     assert "s3cr3t-value" not in setting[-1]
+
+
+def test_a_host_without_the_teams_check_env_file_declines_another_computers_checks(tmp_path):
+    """The env file can carry the private test database settings, so a host never runs a batch's checks without it."""
+    config = {**CONFIG, "project": {**CONFIG["project"], "check_env_file": (tmp_path / "check.env").as_posix()}}
+    data = {"id": "c1", "commit": "abc1234", "branch": "colony/check-c1", "cmd": "make check"}
+    with pytest.raises(cli.ColonyError, match=r"check_env_file names .*check\.env, which is in neither"):
+        remote_checks.run_here(config, data, root=tmp_path)
 
 
 def test_a_command_this_computer_has_not_got_replies_cant_run_here():

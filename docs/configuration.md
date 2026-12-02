@@ -29,6 +29,8 @@ Paths may start with `~`. Every command checks the required keys when it starts,
 
 `check_env_file` accepts `export KEY=VALUE`, skips `#` lines, and strips quotes around a value.
 
+`check_env_file` is often a path on one computer, so each computer can set its own: put `[project] check_env_file = "<path>"` in `.colony/colony.local.toml`, which counts over the team's value and which git never tracks (`colony config local` makes it). When the team's file is missing on a computer that sets no value of its own, that computer's own checks, such as `colony fast-check`, `colony merge` and a batch's rounds, run without it. Colony prints one note naming the setting and the local file. A value in `colony.local.toml` that names a missing file still stops with an error, since that is a typo on this computer. A host never runs another computer's batch checks without the file: it answers "can't run here", and the batch moves on to a computer that has it, because the file can carry the private test database settings.
+
 ## `[accounts.<name>]`
 
 One table per Claude Code settings folder. You need at least one.
