@@ -669,12 +669,18 @@ def cmux_launcher(config: dict, title: str, command: list[str]) -> Path:
     that, so the workspace was left holding a cut-off line and the session never started. The file holds the whole
     command, prompt and settings included, and the line cmux types stays far below the limit whatever the prompt holds.
     """
+    path = launch_path(config, title, ".sh")
+    path.write_text("#!/bin/sh\nexec " + shlex.join(command) + "\n")
+    return path
+
+
+def launch_path(config: dict, title: str, suffix: str) -> Path:
+    """A session's launch file, ~/.colony/<project>/launch/<title><suffix>, with its folder made."""
     from colony import wait
 
     path = wait.state_path(config["project"]["name"], "launch").parent / "launch" / \
-        f"{re.sub(r'[^A-Za-z0-9._-]+', '-', title)}.sh"
+        f"{re.sub(r'[^A-Za-z0-9._-]+', '-', title)}{suffix}"
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("#!/bin/sh\nexec " + shlex.join(command) + "\n")
     return path
 
 
@@ -749,8 +755,10 @@ def launch(config: dict, args, session: str, role: str, prompt: str, title: str 
                "--command", shlex.join(["sh", str(script)])]
         cmd += [part for key, value in env.items() for part in ("--env", f"{key}={value}")]
         return subprocess.run(cmd).returncode
-    if mode == "window":
-        return portable.new_window(argv, title, root, portable.process_env(inherited, env, is_default_dir(config_dir)))
+    if mode == "window":  # a host's open, which returns once the session runs, else raises why it did not start
+        drop = [*([] if keep_key else ["ANTHROPIC_API_KEY"]),
+                *(["CLAUDE_CONFIG_DIR"] if is_default_dir(config_dir) and "CLAUDE_CONFIG_DIR" not in env else [])]
+        return hosting.open_window(config, title, argv, env, drop, root)
     if mode == "background":
         at = argv.index("claude") + 1
         background = [*argv[:at], "--bg", "--name", title, *argv[at:]]

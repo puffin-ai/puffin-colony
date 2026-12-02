@@ -10,9 +10,14 @@ The host's loop runs `serve` each pass. It acts on a request only when it names 
 the person's own logins, it is younger than PATIENCE, no reply answers it yet, and the lead it names is live. It opens
 the session with `colony open`'s own rules (cli.launch: the account's cap, the trust-prompt check, the lead's
 published standing orders, the launchers' permission mode and allow list), in a new window: Windows Terminal or a
-console window on Windows, cmux on macOS. It answers no Claude Code prompt. It replies "opened <name> on <computer>,
-account <a>", or exactly why not. A stop request stops a session it runs the same way. A check request runs a batch
-round's checks here (remote_checks).
+console window on Windows, cmux on macOS. On Windows the window runs `colony window-session` (open_window), which
+says when the session has run STARTUP seconds. It answers no Claude Code prompt. It replies "opened <name> on
+<computer>, account <a>" only once the session runs, or exactly why not, the launcher's error included. A stop request
+stops a session it runs the same way. A check request runs a batch round's checks here (remote_checks).
+
+Only a live `colony open`, `colony helpers --open` or group lead's open posts an open request: a queued wave
+(capacity.open_later) opens on this computer. `colony stop <name>` posts a stop request for a session a host runs,
+which it finds by the session's status, else by the host's "opened" reply (remote).
 
 The lead's wait reads the replies (`check_pending`): a request no host took within PATIENCE falls back to this
 computer's wave queue (capacity.open_later), and the lead hears it.
@@ -21,12 +26,15 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
+import subprocess
 import sys
 import time
 import uuid
+from pathlib import Path
 
-from colony import cli, wait
+from colony import cli, portable, wait
 
 SERVE_EVERY = 30  # seconds between a host's passes over the requests
 PATIENCE = 3 * 60  # seconds a host has to take a request; after that the lead's own wave queue opens it
@@ -152,7 +160,7 @@ def pending_path(config: dict):
 
 def request_open(config: dict, args, host, session: str, role: str, title: str, prompt: str) -> int:
     """Post an open request for `host`, remember it for the fallback, and say where the session opens."""
-    lead = "" if role == "lead" else (getattr(args, "lead_name", "") or __import__("os").environ.get(wait.LEAD_ENV, ""))
+    lead = "" if role == "lead" else (getattr(args, "lead_name", "") or os.environ.get(wait.LEAD_ENV, ""))
     data = {"id": uuid.uuid4().hex[:12], "to": host.computer, "name": session, "title": title, "lead": lead.lower(),
             "role": role, "card": str(getattr(args, "card", "") or ""), "account": args.account,
             "person": cli.person_of(config, args), "at": time.time()}
@@ -176,8 +184,10 @@ def request_stop(config: dict, name: str, computer: str) -> None:
     print(f"asked {computer} to stop {name}; its host replies on the coordination issue")
 
 
-def remote(config: dict, names: list[str], alive: list | None = None) -> dict[str, str]:
-    """The named sessions that run on a live host, each with that host's computer."""
+def remote(config: dict, names: list[str], alive: list | None = None, comments: list[dict] | None = None,
+           person: str = "") -> dict[str, str]:
+    """The named sessions that run on a live host, each with that host's computer: by the session's status, else, for
+    one that never posted a status, by the host's last "opened" reply to an open request for it (opened_on)."""
     from colony import presence
 
     if alive is None:
@@ -188,8 +198,39 @@ def remote(config: dict, names: list[str], alive: list | None = None) -> dict[st
     computers = {status.computer for status in hosts(alive)}
     project = config["project"]["name"]
     wanted = {name.strip().lower().removeprefix(f"{project}-") for name in names}
-    return {status.name: status.computer for status in alive
-            if status.kind in ("helper", "lead") and status.name in wanted and status.computer in computers}
+    found = {status.name: status.computer for status in alive
+             if status.kind in ("helper", "lead") and status.name in wanted and status.computer in computers}
+    if wanted - set(found) and computers:
+        if comments is None:
+            try:
+                comments = presence.read_comments(config)
+            except (cli.ColonyError, OSError, ValueError, KeyError):
+                comments = []
+        opened = opened_on(comments, own_logins(config, person))
+        found |= {name: opened[name] for name in wanted - set(found) if opened.get(name) in computers}
+    return found
+
+
+def opened_on(comments: list[dict], logins: frozenset[str]) -> dict[str, str]:
+    """Each session a host replied it opened, with that host's computer, the latest reply winning; only the person's
+    own logins' requests and replies count (requests)."""
+    asked = {}
+    opened = {}
+    for comment in comments:
+        if str((comment.get("user") or {}).get("login") or "").lower() not in logins:
+            continue
+        parsed = parse(comment.get("body", ""))
+        if parsed is None:
+            continue
+        kind, data = parsed
+        if kind == "open":
+            asked[data["id"]] = data
+        elif kind == "reply" and (request := asked.get(data["id"])) is not None:
+            if str(data.get("text", "")).startswith("opened "):
+                opened[str(request.get("name", ""))] = str(request.get("to", ""))
+            else:
+                opened.pop(str(request.get("name", "")), None)
+    return opened
 
 
 # The host's side
@@ -275,6 +316,69 @@ def open_here(config: dict, data: dict, person: str) -> str:
     if code:
         return f"not opened {name} on {here}: claude ended with {code}"
     return f"opened {name} on {here}, account {args.account}"
+
+
+def open_window(config: dict, title: str, argv: list[str], env: dict[str, str], drop: list[str], root: str) -> int:
+    """Open a session in a window of its own on Windows (portable.new_window) and return once it runs, else raise why
+    not. The window runs no `claude` line itself: `wt` cut that line at the first `;` of the prompt and could start
+    the tab without the session's environment. It runs `colony window-session <file>` (window_session), which reads
+    the session's command, the environment it adds and the names it drops from a launch file, and writes how the
+    start went beside it. The file holds the session's own variables and settings, never an inherited token."""
+    path = cli.launch_path(config, title, ".json")
+    status = path.with_suffix(".status.json")
+    status.unlink(missing_ok=True)
+    path.write_text(json.dumps({"argv": argv, "env": env, "drop": drop, "status": str(status)}))
+    launcher = [portable.console_python(), "-X", "utf8", "-m", cli.NAME, "window-session", str(path)]
+    kind = portable.window_kind()
+    try:
+        window = portable.new_window(launcher, title, root, {**os.environ, **env})
+    except OSError as e:
+        raise cli.ColonyError(f"the {kind} did not open: {e}")
+    return started(window, status, kind)
+
+
+STARTUP = 20  # seconds a host-opened session runs before its launcher says it started
+OPEN_WAIT = STARTUP + 40  # seconds the host waits for that word before it replies that the session did not start
+SLEEP = time.sleep  # the tests stub it
+
+
+def started(window, status, kind: str) -> int:
+    """Wait until the launcher's status says the session runs (0), or raise why it did not start: the launcher's
+    error, the window's process ending with an error, or no word within OPEN_WAIT."""
+    deadline = time.monotonic() + OPEN_WAIT
+    while True:
+        found = wait.read_json(status, {})
+        if found.get("state") == "running":
+            return 0
+        if found.get("state") == "failed":
+            raise cli.ColonyError(str(found.get("error") or "its launcher failed"))
+        if code := window.poll():  # `wt` ends 0 once the tab opens; a console window's process is the launcher
+            raise cli.ColonyError(f"the {kind} ended with {code} before the session started")
+        if time.monotonic() >= deadline:
+            raise cli.ColonyError(f"no session started within {OPEN_WAIT} s: the {kind} never ran "
+                                  f"`{cli.NAME} window-session`")
+        SLEEP(1)
+
+
+def window_session(config: dict, args) -> int:
+    """`colony window-session <file>`, what a host's window runs (open_window): start the session's command with its
+    environment, write "running" to the status file once it has run STARTUP seconds, else "failed" with why, and
+    return the session's exit code."""
+    data = json.loads(Path(args.file).read_text())
+    status, argv = Path(data["status"]), [str(part) for part in data["argv"]]
+    env = {**{key: value for key, value in os.environ.items() if key not in data.get("drop", [])}, **data["env"]}
+    try:
+        session = subprocess.Popen([portable.program(argv[0]), *argv[1:]], env=env)
+    except OSError as e:
+        wait.write_json(status, {"state": "failed", "error": f"{argv[0]} did not run: {e}"})
+        return 1
+    try:
+        code = session.wait(timeout=STARTUP)
+    except subprocess.TimeoutExpired:
+        wait.write_json(status, {"state": "running", "pid": session.pid})
+        return session.wait()
+    wait.write_json(status, {"state": "failed", "error": f"{argv[0]} ended with {code} within {STARTUP} s"})
+    return code
 
 
 def stop_here(config: dict, data: dict, person: str) -> str:

@@ -336,7 +336,7 @@ def test_helpers_open_the_first_wave_now_and_leave_the_rest_to_a_background_run(
     assert [name for name, _ in opened] == ["builder-1", "builder-2"]
     # The background run names the lead it serves, so that lead's stop or finished group cancels it.
     assert spawned[0][2:] == [cli.NAME, "open-later", "3", "--taken", "builder-1,builder-2", "--lead", "ana-lead",
-                              "--person", "ana"]
+                              "--asked", "5", "--person", "ana"]
     assert "3 more helpers open in 2 later waves, 2 every 90 s" in capsys.readouterr().out
 
 
@@ -1191,3 +1191,28 @@ def test_a_limit_inside_claude_code_starts_one_follower_to_wake_it_at_the_reset(
     monkeypatch.setenv("CLAUDECODE", "1")
     assert capacity.note_limited(config, "builder-2", "rate_limit")
     assert started == [[cli.NAME, "wake", "--follow"]]
+
+
+def test_a_queued_wave_opens_here_and_ends_once_replaced_or_met(host, monkeypatch, capsys):
+    """At 02:56 on 2026-12-02 a wave queued by an earlier `colony helpers 2 --open` replayed as two host open requests,
+    builder-9 and builder-11, which no lead asked for. A queued wave never asks a host, a newer `colony helpers
+    --open` of its lead replaces it, and it ends once the lead has the helpers it asked for."""
+    config = load("[pool]\nwave = 2\n")
+    asked_hosts = []
+    monkeypatch.setattr(capacity, "SLEEP", lambda seconds: None)
+    wave_world(monkeypatch)
+    monkeypatch.setattr(cli, "launch", lambda config, args, name, role, prompt: asked_hosts.append(args.hosts) or 0)
+    args = argparse.Namespace(count=1, taken="", lead="ana-web-lead", person="ana", account=None, asked=0)
+    assert capacity.open_later(config, args) == 0
+    assert asked_hosts == [False]  # it opened here, with no open request
+    capacity.note_wave(config, "ana-web-lead", 2, pid=101, asked=3)
+    mine = [presence.Status(f"builder-{n}", "helper", lead="ana-web-lead") for n in (1, 2)]
+    assert capacity.wave_ended(config, "ana-web-lead", pid=101, alive=mine) == ""
+    assert capacity.wave_ended(config, "ana-web-lead", pid=101, alive=[*mine, mine[0]]) == (
+        "ana-web-lead already has the 3 helpers it asked for")
+    monkeypatch.setattr(capacity, "spawn", lambda argv, log: None)
+    monkeypatch.setenv(wait.LEAD_ENV, "ana-web-lead")
+    newer = argparse.Namespace(count=1, open=True, paste=False, person="ana", account=None, dry_run=False)
+    assert cli.helpers(config, newer) == 0
+    assert capacity.waves(config)["101"].get("cancelled")
+    assert "Dropped 2 queued helpers of an earlier" in capsys.readouterr().out

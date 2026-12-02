@@ -1,5 +1,6 @@
 """Leads open helpers on a `colony host` computer: the pick, the requests, the host's side and the fallback."""
 import argparse
+import json
 
 import pytest
 
@@ -119,6 +120,8 @@ def test_the_windows_open_line_uses_wt_and_falls_back_to_a_console_window(monkey
     line, flags = portable.window_line(["claude", "--permission-mode", "x"], "demo-builder-3", "C:/repo")
     assert line[:6] == ["C:/wt.exe", "-w", "0", "new-tab", "--title", "demo-builder-3"] and flags == 0
     assert line[-2:] == ["--permission-mode", "x"]
+    line, _ = portable.window_line(["claude", "one; two"], "t", "C:/repo")
+    assert line[-1] == "one\\; two"  # wt reads a bare ; as its next command
     monkeypatch.setattr(portable.shutil, "which", lambda name: None)
     line, flags = portable.window_line(["claude", "-p"], "t", "C:/repo")
     assert line == ["claude", "-p"] and flags == portable.CREATE_NEW_CONSOLE
@@ -131,3 +134,93 @@ def test_open_on_names_a_live_host_or_this_computer():
     assert hosting.choose(CONFIG, args(on=HERE), "a", alive) is None
     with pytest.raises(hosting.cli.ColonyError, match="no live host named gone-pc"):
         hosting.choose(CONFIG, args(on="gone-pc"), "a", alive)
+
+
+def test_stop_reaches_a_host_opened_session_that_never_posted_a_status(monkeypatch, setting):
+    """On 2026-12-02 `colony stop builder-11` on the Mac answered "no session named builder-11 runs on this
+    computer": Zerzar's host had opened it, but it never posted a status. The host's "opened" reply names the
+    computer, so the stop request goes there; a "not opened" reply, or another login's, sends none."""
+    alive = [host("win", 2)]
+    monkeypatch.setattr(presence, "everyone", lambda config, now=None: (alive, [], ""))
+    request = dict(to="win", name="builder-11", role="builder", lead="ana-main-lead", account="a", at=1000.0)
+    comments = [comment("ana-gh", "open", id="o1", **request),
+                comment("ana-gh", "reply", id="o1", text="opened builder-11 on win, account a"),
+                comment("ana-gh", "open", id="o2", **{**request, "name": "builder-12"}),
+                comment("ana-gh", "reply", id="o2", text="not opened builder-12 on win: no session started"),
+                comment("mallory", "open", id="o3", **{**request, "name": "builder-13"}),
+                comment("mallory", "reply", id="o3", text="opened builder-13 on win, account a")]
+    monkeypatch.setattr(presence, "read_comments", lambda config: comments)
+    assert stop.stop(CONFIG, argparse.Namespace(names=["builder-11"], force=False, person="ana")) == 0
+    assert [hosting.parse(text)[1]["to"] for text in setting] == ["win"]
+    assert hosting.remote(CONFIG, ["builder-12", "builder-13"], alive, comments, "ana") == {}
+
+
+class Window:
+    """A stand-in for the process portable.new_window starts: `wt`, which ends 0 once its tab opens."""
+
+    def __init__(self, code=None):
+        self.code = code
+
+    def poll(self):
+        return self.code
+
+
+def test_a_host_opened_window_runs_the_launcher_and_says_opened_only_once_the_session_runs(monkeypatch, tmp_path):
+    """At 03:05 on 2026-12-02 Zerzar's host replied "opened builder-10", yet builder-10 never started: the host ran
+    `wt new-tab ... claude <prompt>`, and `wt` cut that line at the prompt's first `;`. The window now runs `colony
+    window-session <file>`, whose command line holds no prompt, and the host replies "opened" only once that launcher
+    says the session runs, else with the launcher's error."""
+    monkeypatch.setattr(hosting, "SLEEP", lambda seconds: None)
+    monkeypatch.setattr(portable, "window_kind", lambda: "Windows Terminal tab")
+    lines, outcome = [], {"state": "running"}
+
+    def opens(argv, title, cwd, env):
+        lines.append(argv)
+        launch = json.loads(open(argv[-1]).read())
+        hosting.wait.write_json(hosting.Path(launch["status"]), outcome)
+        return Window()
+
+    monkeypatch.setattr(portable, "new_window", opens)
+    argv = ["claude", "--permission-mode", "x", "Rename this one; when you have none, skip."]
+    env = {"COLONY_SESSION": "builder-10"}
+    assert hosting.open_window(CONFIG, "demo-builder-10", argv, env, ["ANTHROPIC_API_KEY"], str(tmp_path)) == 0
+    assert lines[0][-2:-1] == ["window-session"] and not any(";" in part for part in lines[0])
+    assert json.loads(open(lines[0][-1]).read())["argv"] == argv  # the prompt travels in the file, whole
+    outcome.update(state="failed", error="claude ended with 1 within 20 s")
+    with pytest.raises(hosting.cli.ColonyError, match="claude ended with 1 within 20 s"):
+        hosting.open_window(CONFIG, "demo-builder-10", argv, env, [], str(tmp_path))
+    monkeypatch.setattr(portable, "new_window", lambda argv, title, cwd, env: Window())  # the launcher never ran
+    monkeypatch.setattr(hosting, "OPEN_WAIT", 0)
+    with pytest.raises(hosting.cli.ColonyError, match="never ran `colony window-session`"):
+        hosting.open_window(CONFIG, "demo-builder-10", argv, env, [], str(tmp_path))
+    monkeypatch.setattr(portable, "new_window", lambda argv, title, cwd, env: Window(code=2))
+    with pytest.raises(hosting.cli.ColonyError, match="ended with 2 before the session started"):
+        hosting.open_window(CONFIG, "demo-builder-10", argv, env, [], str(tmp_path))
+
+
+def test_the_window_session_starts_claude_with_its_env_and_says_how_the_start_went(monkeypatch, tmp_path):
+    started_with = []
+
+    class Session:
+        pid = 4321
+
+        def __init__(self, argv, env):
+            started_with.append((argv, env))
+
+        def wait(self, timeout=None):
+            if timeout is not None and self.runs:
+                raise hosting.subprocess.TimeoutExpired("claude", timeout)
+            return 0 if self.runs else 1
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "set")
+    path, status = tmp_path / "launch.json", tmp_path / "launch.status.json"
+    path.write_text(json.dumps({"argv": ["claude", "a; b"], "env": {"COLONY_SESSION": "builder-10"},
+                                "drop": ["ANTHROPIC_API_KEY"], "status": str(status)}))
+    for runs, state in ((True, "running"), (False, "failed")):
+        Session.runs = runs
+        monkeypatch.setattr(hosting.subprocess, "Popen", Session)
+        hosting.window_session(CONFIG, argparse.Namespace(file=str(path)))
+        assert json.loads(status.read_text())["state"] == state
+    argv, env = started_with[0]
+    assert argv[1:] == ["a; b"] and env["COLONY_SESSION"] == "builder-10" and "ANTHROPIC_API_KEY" not in env
+    assert "within 20 s" in json.loads(status.read_text())["error"]
