@@ -2173,6 +2173,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("name", type=builder_name, help="the builder's name, such as builder-2")
     p.add_argument("--person", help="whose accounts to use")
     p.add_argument("--account", metavar="NAME", help=ACCOUNT_HELP)
+    p.add_argument("--on", metavar="COMPUTER", help="open it on this live host, or on this computer by its name")
     p.add_argument("--dry-run", action="store_true", help="print the command and the env names, and run nothing")
     p.set_defaults(run=open_builder)
     p = sub.add_parser("helpers", help="the lead needs n helpers: ask open-or-paste with the last answer as the "

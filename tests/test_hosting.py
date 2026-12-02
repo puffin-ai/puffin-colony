@@ -121,3 +121,11 @@ def test_the_windows_open_line_uses_wt_and_falls_back_to_a_console_window(monkey
     line, flags = portable.window_line(["claude", "-p"], "t", "C:/repo")
     assert line == ["claude", "-p"] and flags == portable.CREATE_NEW_CONSOLE
     assert not any("cmux" in part for part in line)
+
+
+def test_open_on_names_a_live_host_or_this_computer():
+    alive = [host("win", 0), host("box", 3)]
+    assert hosting.choose(CONFIG, args(on="win"), "a", alive).computer == "win"
+    assert hosting.choose(CONFIG, args(on=HERE), "a", alive) is None
+    with pytest.raises(hosting.cli.ColonyError, match="no live host named gone-pc"):
+        hosting.choose(CONFIG, args(on="gone-pc"), "a", alive)

@@ -33,6 +33,7 @@ STATUS_STALE = 15 * 60  # three missed edits: the session counts as gone
 MARK = f"{cli.NAME}-status"
 HIDDEN = re.compile(rf"<!--\s*{MARK}\s+(\{{.*?\}})\s*-->", re.S)
 STREAM = re.compile(r"[a-z0-9][a-z0-9-]*")
+COMPUTER_ENV = f"{cli.NAME.upper()}_COMPUTER"  # names this computer for a test host run beside a lead
 
 
 @dataclass
@@ -63,7 +64,10 @@ class Status:
 
 
 def computer() -> str:
-    """This computer's short name, such as anas-laptop."""
+    """This computer's short name, such as anas-laptop, or $COLONY_COMPUTER's, which runs a test host beside a lead on
+    one computer."""
+    if given := clean_text(os.environ.get(COMPUTER_ENV), HOST):
+        return given
     return platform.node().split(".")[0][:60] or "this computer"
 
 

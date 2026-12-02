@@ -46,6 +46,12 @@ def hosts(alive: list) -> list:
     return [status for status in presence.hosts(alive) if status.computer and status.computer != here]
 
 
+def presence_computer() -> str:
+    from colony import presence
+
+    return presence.computer()
+
+
 def room(status) -> tuple[int, float]:
     """A host's free helper slots and its load per core, from its status comment's host part."""
     host = getattr(status, "host", None) or {}
@@ -85,6 +91,12 @@ def choose(config: dict, args, account: str, alive: list | None = None):
             alive = presence.everyone(config)[0]
         except (cli.ColonyError, OSError, ValueError, KeyError):
             return None
+    if named := getattr(args, "on", None):  # `colony open --on <computer>` names the host outright
+        if named == presence_computer():
+            return None
+        if (found := next((status for status in hosts(alive) if status.computer == named), None)) is None:
+            raise cli.ColonyError(f"no live host named {named}: `{cli.NAME} who` lists the live hosts")
+        return found
     found = [status for status in hosts(alive) if signed_in(status, account) and room(status)[0] > 0]
     if not found:
         return None
