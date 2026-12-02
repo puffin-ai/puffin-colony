@@ -607,6 +607,21 @@ def test_who_lists_every_live_lead_and_helper_across_computers(home, config, git
     assert "- ana-lead: ana on " in out
 
 
+def test_who_warns_of_two_live_helpers_with_one_name(home, config, github, capsys, monkeypatch):
+    """A status comment holds one session per name: the Mac's builder-2 shows its status, and Zerzar's builder-2 shows
+    in Zerzar's host status alone."""
+    now = time.time()
+    alive = [presence.Status("builder-2", "helper", person="ana", lead="ana-engine-lead", computer="Ana-Mac", at=now),
+             presence.Status("host-zerzar", "host", person="ana", computer="Zerzar", at=now,
+                             host={"helpers": ["builder-2", "builder-3"], "max_helpers": 8})]
+    monkeypatch.setattr(presence, "everyone", lambda config, now=None: (alive, [], ""))
+    assert cli.main(["who"]) == 0
+    out = capsys.readouterr().out
+    assert "Warning: two live helpers are named builder-2, on Ana-Mac and Zerzar. Lines and stops for builder-2 need " \
+           "--on <computer>; keep one and stop the other with `colony stop builder-2 --on <computer>`." in out
+    assert "builder-3" not in out.split("Warning:")[1]  # one live builder-3: no warning
+
+
 def test_who_and_status_print_the_live_commit_outside_hack_mode_too(home, config, github, capsys):
     # Work merges through pull requests here, and the person asks "is it live?" all the same.
     assert cli.main(["who"]) == 0

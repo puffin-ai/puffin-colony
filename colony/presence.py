@@ -177,6 +177,130 @@ def hosts(alive: list[Status]) -> list[Status]:
     return [status for status in alive if status.kind == "host"]
 
 
+def polling_here(project: str, now: float | None = None) -> list[str]:
+    """The helpers whose wait on this computer polled within STATUS_STALE, by their wait's state file: a helper that
+    runs here, whatever its status comment shows."""
+    from colony import wait
+
+    now = time.time() if now is None else now
+    folder = wait.state_path(project, cli.LEAD).parent
+    found = []
+    for path in sorted(folder.glob("*.json")) if folder.is_dir() else []:
+        if cli.lead_named(path.stem) or not cli.SESSION_NAME.fullmatch(path.stem):
+            continue
+        state = wait.read_json(path, None)
+        polled = state.get("polled_at") if isinstance(state, dict) else None
+        if isinstance(polled, (int, float)) and now - polled < STATUS_STALE:
+            found.append(path.stem.lower())
+    return found
+
+
+def clashes(alive: list[Status], here: list[str] = (), computer_here: str = "") -> dict[str, list[str]]:
+    """Each helper name two live helpers share, with the computers they run on: from the live helpers' statuses,
+    each live host's helpers, and `here`, the helpers running on `computer_here` (polling_here). A status comment
+    holds one session per name, so two same-named helpers show as one status and the other's host or wait."""
+    seen: dict[str, dict[str, str]] = {}
+
+    def add(name: str, where_: str) -> None:
+        if name and where_:
+            seen.setdefault(name.lower(), {}).setdefault(where_.lower(), where_)
+
+    for status in alive:
+        if status.kind == "helper":
+            add(status.name, status.computer)
+        elif status.kind == "host":
+            for name in (status.host or {}).get("helpers") or ():
+                add(str(name), status.computer)
+    for name in here:
+        add(name, computer_here)
+    return {name: sorted(computers.values(), key=str.lower) for name, computers in sorted(seen.items())
+            if len(computers) > 1}
+
+
+def clashes_now(config: dict, alive: list[Status] | None = None) -> dict[str, list[str]]:
+    """The helper names two live helpers share now (clashes), reading the statuses when `alive` is None, and this
+    computer's polling waits. It notes what it found for known_clashes."""
+    from colony import capacity, wait
+
+    project = config["project"]["name"]
+    if alive is None:
+        alive = everyone(config)[0]
+    found = clashes(alive, polling_here(project), computer())
+    wait.write_json(capacity.state(project, "clashes"), {"at": time.time(), "found": found})
+    return found
+
+
+def known_clashes(config: dict, now: float | None = None) -> dict[str, list[str]]:
+    """The shared helper names clashes_now found last on this computer, within STATUS_STALE: what the waits and
+    `colony who` saw, read with no call to GitHub."""
+    from colony import capacity
+
+    now = time.time() if now is None else now
+    held = capacity.read(config["project"]["name"], "clashes")
+    at, found = held.get("at"), held.get("found")
+    if not isinstance(at, (int, float)) or now - at >= STATUS_STALE or not isinstance(found, dict):
+        return {}
+    return {str(name): [str(c) for c in computers] for name, computers in found.items() if isinstance(computers, list)}
+
+
+def clash_text(name: str, computers: list[str]) -> str:
+    """Two live helpers share `name`, in words that name each computer."""
+    return f"two live helpers are named {name}, on {' and '.join(computers)}"
+
+
+def check_unique(config: dict, names: list[str], command: str, on: str | None, known: bool = False) -> None:
+    """Refuse `command` for a helper name two live helpers share, when `on` names no computer: Colony never guesses
+    which helper a line or a stop is for. With `on`, it must name one of their computers. `<name>` in `command`
+    becomes the shared name. `known` takes what this computer found last (known_clashes) instead of reading the
+    statuses, so a line goes out with no extra call to GitHub."""
+    wanted = {name.strip().lower() for name in names}
+    if all(cli.lead_named(name) for name in wanted):
+        return
+    try:
+        found = known_clashes(config) if known else clashes_now(config)
+    except (cli.ColonyError, OSError, ValueError, KeyError):
+        return  # the statuses can't be read: nothing to compare with, as before
+    for name in sorted(wanted & set(found)):
+        computers = found[name]
+        if on is None:
+            raise cli.ColonyError(f"{clash_text(name, computers)}, so {cli.NAME} won't guess which one: say which "
+                                  f"computer with `{command.replace('<name>', name)} --on <computer>`, one of "
+                                  f"{', '.join(computers)}")
+        if on.lower() not in {c.lower() for c in computers}:
+            raise cli.ColonyError(f"{clash_text(name, computers)}, and --on {on} is neither")
+
+
+CLASH_EVERY = STATUS_EVERY  # a wait looks for two live helpers with one name this often
+
+
+def clash_check(config: dict, me: str):
+    """What a wait runs at each poll: every CLASH_EVERY after the first poll, an urgent line for each helper name two
+    live helpers share, once until the computers sharing it change. A lead's wait flags every such name, a helper's
+    its own. It never raises."""
+    def check(waited: dict) -> list[str]:
+        held = waited.setdefault("clashes", {})
+        now = time.time()
+        if "at" not in held:  # the first poll: the check starts one interval later, never in a short wait
+            held["at"] = now
+            return []
+        if now - float(held["at"]) < CLASH_EVERY:
+            return []
+        held["at"] = now
+        try:
+            found = clashes_now(config)
+        except (cli.ColonyError, OSError, ValueError, KeyError):
+            return []
+        if not cli.lead_named(me):
+            found = {name: computers for name, computers in found.items() if name == me.lower()}
+        known = held.setdefault("known", {})
+        lines = [f"urgent: {clash_text(name, computers)}: lines and stops for {name} need --on <computer> now; keep "
+                 f"one and stop the other with `{cli.NAME} stop {name} --on <computer>`"
+                 for name, computers in found.items() if known.get(name) != computers]
+        held["known"] = found
+        return lines
+    return check
+
+
 def host_name(name: str) -> str:
     """A host's status name, host-<computer> in lower case, such as host-serdar-pc."""
     return "host-" + re.sub(r"[^a-z0-9.-]+", "-", name.lower()).strip("-.")
@@ -596,7 +720,7 @@ def describe_host(status: Status, now: float) -> str:
 
 def who(config: dict, args) -> int:
     """`colony who`: every live lead and helper, across people and computers, with their folders and their
-    accounts' room, and the gone ones."""
+    accounts' room, a warning for each helper name two live helpers share (clashes), and the gone ones."""
     from colony import demo, live
 
     now = time.time()
@@ -633,6 +757,9 @@ def who(config: dict, args) -> int:
     print(f"Helpers ({len(helpers)}):" if helpers else "Helpers: none alive.")
     for status in sorted(helpers, key=lambda s: (s.lead, s.name)):
         print(describe(status, now, config))
+    for name, computers in clashes_now(config, alive).items():
+        print(f"Warning: {clash_text(name, computers)}. Lines and stops for {name} need --on <computer>; keep one "
+              f"and stop the other with `{cli.NAME} stop {name} --on <computer>`.")
     from colony import folders
 
     gone, left_out = folders.long_gone(config, gone, now)

@@ -214,13 +214,20 @@ def stop(config: dict, args) -> int:
     names = getattr(args, "names", []) or []
     from colony import hosting  # a session a host opened is stopped by that host
 
+    on = getattr(args, "on", None)
+    if names:  # two live helpers with one name: never guess which one to stop
+        presence.check_unique(config, [name.strip().lower().removeprefix(f"{project}-") for name in names],
+                              f"{cli.NAME} stop <name>", on)
+    here = bool(on) and on.lower() == presence.computer().lower()  # `--on` this computer: its own stop below alone
     person = getattr(args, "person", None) or os.environ.get(cli.PERSON_ENV, "")  # with none, this gh login's
     # A session a host hasn't opened yet: its open request is cancelled, so neither the host nor the fallback opens it.
-    cancelled = hosting.cancel_open(config, names, person=person) if names and not getattr(args, "on", None) else {}
+    cancelled = hosting.cancel_open(config, names, person=person) if names and not on else {}
     names = [name for name in names if name.strip().lower().removeprefix(f"{project}-") not in cancelled]
     if cancelled and not names:
         return 0
-    if on := getattr(args, "on", None):  # `--on <computer>` names the host outright
+    if here:
+        far = {}
+    elif on:  # `--on <computer>` names the host outright
         far = {name.strip().lower().removeprefix(f"{project}-"): on for name in names}
     else:
         far = hosting.remote(config, names, person=person) if names else {}
