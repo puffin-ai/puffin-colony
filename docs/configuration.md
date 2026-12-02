@@ -481,7 +481,7 @@ Optional. How the lead's wait treats the lead's queue of To do cards. See [cycle
 
 | Key | Default | What it does |
 | --- | --- | --- |
-| `auto_start` | `"waits"` | Which ready cards the lead's wait starts by itself, for the helper the card's title names, when that helper is live and free: `"waits"`, a card whose `Waits for:` cards just landed; `"all"`, any ready card; `"off"`, none, so the lead hands out each one. |
+| `auto_start` | `"waits"` | Which ready cards the lead's wait starts by itself, for the helper the card's title names, when that helper is live and free: `"waits"`, a card whose `Waits for:` cards just landed; `"all"`, any ready card; `"off"`, none, so the lead hands out each one. Unless it is `"off"`, a ready card that names no helper and predicts size S starts for the first free helper. |
 | `remind_minutes` | `60` | How long before the lead's wait names the same queued card again, while the queue and the free helpers stay the same. |
 
 ```toml
