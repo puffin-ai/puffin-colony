@@ -203,6 +203,9 @@ def load_config(path=None) -> dict:
         project["worktrees"] = portable.native(os.path.normpath((main or path.resolve().parent.parent)
                                                                 / project["worktrees"]))
     folders.validate(config)
+    from colony import wait  # this repo's own state folder, never one another repo of the same name holds
+
+    wait.claim_folder(project["name"], project["repo"])
     return config
 
 
