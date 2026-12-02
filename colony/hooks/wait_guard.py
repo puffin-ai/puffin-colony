@@ -29,7 +29,9 @@ branch checked out must not be protected either, and nothing earlier on the line
 whatever its words when its line sets a GIT_, HOME or XDG_CONFIG_HOME variable, moves it to another folder (a cd, `git
 -C`, `env -C`, `sudo -D`), points git elsewhere (`-c`, --config-env, --git-dir, --work-tree), or runs a `git config`,
 `git branch` or `git remote` before it: working out where git then pushes is a guess, and the guard doesn't guess.
-Land work on a protected branch through a pull request. A line whose quoting it can't read is refused whenever it
+Land work on a protected branch through a pull request. A tag push runs only in one form, `git push [-q] <remote>
+refs/tags/<tag>`, for a tag a `[safety] push_tags` pattern matches in both the working copy and the copy on the
+remote's default branch (tag_refusal); with none, every tag push is refused. A line whose quoting it can't read is refused whenever it
 holds `git` and `push`: run such a push on its own. One push from another folder runs: `git -C <path> push -u
 origin HEAD:refs/heads/<branch>` alone on its line, when <path> is in a repository `[safety] push_from` in this
 computer's .colony/colony.local.toml lists, or a worktree of one, checked in that repository, and never into
@@ -923,23 +925,23 @@ class Allowance:
     is read once, and only when a branch the working copy names is asked about, so a push of an agent's own branch
     makes no network call. When the host can't be read, nothing is allowed."""
 
-    def __init__(self, cwd: str, destination: str = "origin") -> None:
-        self.cwd, self.destination = cwd, destination
-        self.named = strings(table(colony_toml(cwd), SAFETY), "merge_into") or []
+    def __init__(self, cwd: str, destination: str = "origin", key: str = "merge_into") -> None:
+        self.cwd, self.destination, self.key = cwd, destination, key
+        self.named = strings(table(colony_toml(cwd), SAFETY), key) or []
         self.trusted: list[str] | None = None
 
     def host_named(self) -> list[str]:
-        """The merge_into patterns the copy on the destination's default branch names."""
+        """The patterns under `key`, merge_into or push_tags, the copy on the destination's default branch names."""
         if self.trusted is None:
             self.trusted = []
             host, repo = repo_of(remote_url(self.cwd, self.destination))
             if same_repo((host, repo), origin_repo(self.cwd)):
                 default = host_toml(host, repo)
-                self.trusted = (strings(table(default, SAFETY), "merge_into") or []) if default is not None else []
+                self.trusted = (strings(table(default, SAFETY), self.key) or []) if default is not None else []
         return self.trusted
 
     def permits(self, branch: str) -> bool:
-        """Whether the person allows merges and pushes into this branch."""
+        """Whether the person allows merges and pushes into this branch, or for push_tags, a push of this tag."""
         patterns = [pattern for pattern in self.named if fnmatch.fnmatchcase(branch, pattern)]
         return bool(patterns) and any(pattern in self.host_named() for pattern in patterns)
 
@@ -1155,6 +1157,10 @@ def push_refusal(arguments: list[str], cwd: str, protected: list[str], changed: 
     remote, spec = words
     if not REMOTE_NAME.fullmatch(remote) or remote not in remotes(cwd):
         return f"`{remote}` is no remote this clone names"
+    if spec.startswith("refs/tags/"):
+        allowance = Allowance(cwd, remote, "push_tags")
+        if allowance.named:
+            return tag_refusal(arguments, remote, spec[len("refs/tags/"):], allowance, cwd)
     source, colon, destination = spec.partition(":")
     if not colon or not destination.startswith("refs/heads/"):
         return f"`{spec}` names no full destination, such as HEAD:refs/heads/<branch>"
@@ -1178,6 +1184,31 @@ def push_refusal(arguments: list[str], cwd: str, protected: list[str], changed: 
             return "HEAD is no branch here"
         if hit := reached(current, protected):
             return f"{hit}, the branch checked out, is protected"
+    fetch, push = remote_url(cwd, remote, push=False), remote_url(cwd, remote, push=True)
+    if not fetch or not push:
+        return f"git can't say where `{remote}` pushes"
+    if not one_repo(fetch, push):
+        return f"`{remote}` pushes to {push}, not to the repo it fetches from"
+    return ""
+
+
+def tag_refusal(arguments: list[str], remote: str, tag: str, allowance: Allowance, cwd: str) -> str:
+    """Why `git push <remote> refs/tags/<tag>` isn't allowed, or "". The person allows a tag whose name a [safety]
+    push_tags pattern matches, in the working copy and in the copy on the remote's default branch, read from the code
+    host. The push names the tag in full, with no colon, so git sends the local tag under its own name. It can only
+    create a tag: git refuses to move a tag the remote has unless the push is forced, so `--force-with-lease` is
+    refused here, and a `+`, a delete, `--force`, `--tags` and `--mirror` never take this form. The remote is checked
+    as for a branch."""
+    if "--force-with-lease" in arguments:
+        return "`--force-with-lease` can move a tag the remote has, and a tag push may only create one"
+    if not BRANCH.fullmatch(tag):
+        return f"`refs/tags/{tag}` is not a plain tag name"
+    if not allowance.permits(tag):
+        return (f"`{tag}` matches no [safety] push_tags pattern that both this copy and the colony.toml on "
+                f"`{remote}`'s default branch name")
+    for key in (f"remote.{remote}.push", f"remote.{remote}.mirror"):
+        if git_config(cwd, key):
+            return f"`{remote}` has {key} in git config, which can send a push elsewhere"
     fetch, push = remote_url(cwd, remote, push=False), remote_url(cwd, remote, push=True)
     if not fetch or not push:
         return f"git can't say where `{remote}` pushes"

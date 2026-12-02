@@ -3,6 +3,7 @@
 ## Unreleased
 
 - A helper's own line on a card ends its start line's resends: `colony post <n>` from the helper acknowledges that card's starts, and the lead's wait also counts any line the helper signed on the card since the start went, so a helper that posted `done` within the acknowledgement window never gets the start again.
+- `[safety] push_tags`, such as `["v*"]`, lets the push guard pass `git push <remote> refs/tags/<tag>` for a matching tag, which only creates one: a forced push, a delete, `--tags` and `--mirror` stay refused. A pattern counts only when the working copy and the colony.toml on GitHub's default branch both name it. Empty, the default, every tag push is refused as before. Colony's own repo sets `["v*"]`, so an agent can push a release's tag.
 
 ## 0.7.5, 2026-12-02
 

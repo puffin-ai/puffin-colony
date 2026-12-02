@@ -1,2 +1,3 @@
 [safety]
 merge_into = ["main"]
+push_tags = ["v*"]
