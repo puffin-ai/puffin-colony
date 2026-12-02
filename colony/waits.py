@@ -7,8 +7,9 @@ never touched. `colony waits` lists every wait on the computer, the leftovers am
 names, such as one from an older Colony; `--stop <pid>` stops one, and `--stop-leftovers` stops this project's
 leftovers, each by its exact process id. Nothing here ever stops a process by a name pattern.
 
-On Windows a process's command line isn't read, so a new wait leaves the older one to stop at its next poll, as it
-always did, and `colony waits` lists without stopping.
+On Windows a process's command line is read from Windows' process table (windows_command), so `colony waits` lists
+only live waits and `--stop` ends a listed one there too, by its exact process id once it is checked to be a colony
+wait. A new wait still leaves the older one to stop at its next poll there, as it always did.
 """
 from __future__ import annotations
 
@@ -17,7 +18,7 @@ import shlex
 import signal
 import subprocess
 import time
-from pathlib import Path, PurePath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from colony import cli, portable
 
@@ -74,9 +75,10 @@ def alive(pid: int) -> bool:
 
 
 def command_of(pid: int) -> str | None:
-    """A process's command line, or None when it isn't running or can't be read, as on Windows."""
+    """A process's command line, or None when it isn't running or can't be read: `ps`, or on Windows
+    windows_command."""
     if portable.WINDOWS:
-        return None
+        return windows_command(pid)
     try:
         run = subprocess.run(["ps", "-p", str(pid), "-o", "command="], capture_output=True, text=True, timeout=10)
     except (OSError, subprocess.SubprocessError):
@@ -84,14 +86,31 @@ def command_of(pid: int) -> str | None:
     return (run.stdout.strip() or None) if run.returncode == 0 else None
 
 
-def is_wait(command: str) -> bool:
-    """Whether a command line is a `colony wait`: a `colony` program, or `-m colony`, whose command is `wait`."""
+def windows_command(pid: int) -> str | None:
+    """A process's command line on Windows, from Windows' process table through PowerShell, or None when it isn't
+    running or can't be read. Only a whole number goes into the query."""
+    if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
+        return None
+    query = f"(Get-CimInstance Win32_Process -Filter 'ProcessId={pid}').CommandLine"
     try:
-        words = shlex.split(command)
+        run = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", query], capture_output=True,
+                             text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return (run.stdout.strip() or None) if run.returncode == 0 else None
+
+
+def is_wait(command: str) -> bool:
+    """Whether a command line is a `colony wait`: a `colony` program, or `-m colony`, whose command is `wait`. A
+    Windows command line is split, and its paths read, the Windows way, so its backslashes stay in its paths."""
+    try:
+        words = ([word.strip('"') for word in shlex.split(command, posix=False)] if portable.WINDOWS
+                 else shlex.split(command))
     except ValueError:
         words = command.split()
+    path = PureWindowsPath if portable.WINDOWS else PurePosixPath
     for at, word in enumerate(words):
-        name = PurePath(word).name.lower().removesuffix(".exe")
+        name = path(word).name.lower().removesuffix(".exe")
         if name not in (cli.NAME, f"puffin-{cli.NAME}") and not (word == cli.NAME and at and words[at - 1] == "-m"):
             continue
         rest = words[at + 1:]
@@ -110,7 +129,8 @@ def ours(pid) -> bool:
 
 
 def stop(pid: int, seconds: float = STOP_SECONDS) -> bool:
-    """Send one colony wait a terminate signal, which it ends on cleanly, and say whether it ended in `seconds`."""
+    """Send one colony wait a terminate signal, which it ends on cleanly, and say whether it ended in `seconds`. On
+    Windows the signal ends the process at once, as Windows' TerminateProcess does."""
     try:
         os.kill(pid, signal.SIGTERM)
     except ProcessLookupError:
@@ -134,8 +154,8 @@ def replace(project: str, pid, name: str) -> bool:
 
 
 def listed(project: str) -> list[dict]:
-    """The waits on this computer's list for `project`, each with `state`: listening, a leftover, or gone. A gone
-    one's file is removed."""
+    """The live waits on this computer's list for `project`, each with `state`: listening or a leftover. A wait that
+    no longer runs, on Windows too (alive), has its file removed and is left out."""
     from colony import wait
 
     found = []
@@ -143,7 +163,7 @@ def listed(project: str) -> list[dict]:
         entry = wait.read_json(path, None)
         if not isinstance(entry, dict) or not isinstance(entry.get("pid"), int):
             continue
-        if not portable.WINDOWS and not alive(entry["pid"]):
+        if not alive(entry["pid"]):
             path.unlink(missing_ok=True)
             continue
         held = wait.read_json(wait.state_path(project, f"{entry.get('session')}-listener"), None)
@@ -184,9 +204,6 @@ def run(config: dict, args) -> int:
     project = config["project"]["name"]
     entries = listed(project)
     if args.stop or args.stop_leftovers:
-        if portable.WINDOWS:
-            raise cli.ColonyError("colony waits lists the waits on Windows, and stops none: a wait there stops at its "
-                                  "next poll once a newer one starts")
         targets = list(dict.fromkeys(args.stop or []))
         if args.stop_leftovers:
             targets += [entry["pid"] for entry in entries if entry["state"] == "leftover" and entry["pid"] not in targets]
