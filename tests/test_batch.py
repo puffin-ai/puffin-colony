@@ -225,6 +225,9 @@ def test_minutes_table_sums_each_kind_of_step():
     assert "| assemble | 1 | 0.5 | $0.00 |" in table
     assert "| review | 2 | 5.0 | $0.75 |" in table
     assert "| **total** | 4 | 9.5 | $0.75 |" in table
+    table = batch.minutes_table(["10:00 checks-queue-r1 2.5", "10:03 checks-r1 4.0", "10:07 start-checks-r1 3.0"])
+    assert "| checks-queue | 1 | 2.5 | $0.00 |" in table and "| checks | 1 | 4.0 | $0.00 |" in table
+    assert "| start-checks | 1 | 3.0 | $0.00 |" in table
 
 
 def test_agents_run_on_the_picked_account_without_an_api_key(repo, config, monkeypatch):
@@ -1551,6 +1554,59 @@ def test_ctrl_c_stops_every_running_agent_and_ends_the_batch_without_waiting_on_
     while time.monotonic() < deadline and not all(gone(pid) for pid in every):
         time.sleep(0.1)
     assert all(gone(pid) for pid in every), every
+
+
+class AheadClock:
+    """batch's time module with a clock that a test moves ahead, as a wait would."""
+    def __init__(self):
+        self.ahead = 0.0
+
+    def __getattr__(self, name):
+        return getattr(time, name)
+
+    def time(self) -> float:
+        return time.time() + self.ahead
+
+
+def minute_lines(config, name="b1") -> list[str]:
+    reports = Path(config["project"]["worktrees"]) / f"demo-batch-{name}" / ".colony" / "reports" / name
+    return [line.split(" ", 1)[1] for line in (reports / "minutes.md").read_text().splitlines()]
+
+
+def test_a_round_that_waits_for_a_check_slot_writes_the_wait_apart_from_its_check_minutes(repo, config, stubs,
+                                                                                           monkeypatch):
+    """Regression (bench #2677): `checks-r<n>` was timed from before the wait for a slot, so the bench could not tell
+    queue wait from check time."""
+    clock, hold = AheadClock(), batch.hold_slots
+    monkeypatch.setattr(batch, "time", clock)
+
+    def waits(b, what, stack):
+        clock.ahead += 150  # two and a half minutes in the slot's queue
+        return hold(b, what, stack)
+
+    monkeypatch.setattr(batch, "hold_slots", waits)
+    assert batch.run_batch(config, batch_args(repo, "11=card/a")) == 0
+    lines = minute_lines(config)
+    queue, checks_r1 = lines.index("checks-queue-r1 2.5"), lines.index("checks-r1 0.0")
+    assert queue < checks_r1  # the wait, then the checks alone: 2.5 + 0.0 minutes, the round's wall time
+
+
+def test_a_round_that_takes_a_free_check_slot_writes_no_queue_line(repo, config, stubs):
+    assert batch.run_batch(config, batch_args(repo, "11=card/a")) == 0
+    lines = minute_lines(config)
+    assert "checks-r1 0.0" in lines and not any(line.startswith("checks-queue") for line in lines)
+
+
+def test_a_hosts_wait_for_its_check_slot_is_written_apart_from_its_check_minutes(repo, config, stubs, monkeypatch):
+    from colony import remote_checks
+
+    assert remote_checks.reply_fields(0, "9 passed", 60.0, 90.0)["queued"] == 90.0
+    monkeypatch.setattr(remote_checks, "free_slots", lambda config: 0)
+    monkeypatch.setattr(remote_checks, "run_round", lambda b, r, cmd, areas, head: {
+        "computer": "win", "passed": True, "code": 0, "seconds": 60, "queued": 90, "last": "9 passed"})
+    assert batch.run_batch(config, batch_args(repo, "11=card/a")) == 0
+    lines = minute_lines(config)
+    assert lines.index("checks-queue-r1 1.5") < lines.index("checks-r1 1.0")
 
 
 def test_a_round_with_no_free_test_slot_here_takes_a_hosts_checks_as_its_result(repo, config, stubs, monkeypatch,
