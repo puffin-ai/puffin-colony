@@ -19,6 +19,7 @@ STUB = r'''#!{python}
 import json, os, subprocess, sys
 from urllib.parse import parse_qs, urlsplit
 
+sys.stdout.reconfigure(newline="\n")  # as the real gh writes, on Windows too, where dash keeps a CR in $(...)
 path = os.environ["STUB_DB"]
 with open(path) as f:
     db = json.load(f)
@@ -154,8 +155,12 @@ class Board:
         return [json.loads(line) for line in self.log.read_text().splitlines()] if self.log.exists() else []
 
     def run(self, *args: str, stdin: str | None = None, **env: str) -> subprocess.CompletedProcess:
-        return subprocess.run([self.shell, str(SCRIPT), *args], cwd=self.root, input=stdin, capture_output=True,
-                              text=True, env={**self.env, **env}, timeout=30)
+        """Run the script, with stdin sent as written: in text mode Windows' Python would send each \\n as \\r\\n. Its
+        output is read as text mode reads it, \\r\\n as \\n."""
+        run = subprocess.run([self.shell, str(SCRIPT), *args], cwd=self.root, capture_output=True, timeout=30,
+                             input=None if stdin is None else stdin.encode(), env={**self.env, **env})
+        out, err = (stream.decode().replace("\r\n", "\n") for stream in (run.stdout, run.stderr))
+        return subprocess.CompletedProcess(run.args, run.returncode, out, err)
 
     def cursor(self) -> Path:
         return self.home / ".colony" / "board" / f"acme_app-{ISSUE}" / "codex" / "cursor"

@@ -71,7 +71,10 @@ def test_the_plugins_bin_is_no_uvx_run_that_installs_colony_for_good(tmp_path):
     assert run.stdout == "VIRTUAL_ENV=|run|-q|--no-project|--python|>=3.11|python|-P|-m|colony|--version|"
     probe = (f"import sys; sys.path.insert(0, {str(ROOT)!r}); from colony import cli; "
              f"print(bool(cli.EPHEMERAL.search(sys.prefix)))")
+    # Outside this test's own uv run, as Claude Code starts bin/colony: with no uv cache env on PATH either, where uv
+    # would find its python first on a computer whose only Pythons are on PATH, as on GitHub's Windows runner
     env = {k: v for k, v in os.environ.items() if k != "VIRTUAL_ENV"}
+    env["PATH"] = os.pathsep.join(p for p in env["PATH"].split(os.pathsep) if not cli.EPHEMERAL.search(p + os.sep))
     run = subprocess.run([shutil.which("uv"), "run", "-q", "--no-project", "--python", ">=3.11", "python", "-P", "-c",
                           probe], capture_output=True, text=True, cwd=tmp_path, env=env, timeout=120)
     assert run.stdout.strip() == "False"
