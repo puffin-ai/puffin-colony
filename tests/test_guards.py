@@ -18,6 +18,7 @@ from pathlib import Path
 import pytest
 
 from colony import cli, guards, portable, wait
+from conftest import stub_path
 
 PACKAGE = Path(str(resources.files("colony")))
 GUARD = PACKAGE / "hooks" / "wait_guard.py"
@@ -392,7 +393,7 @@ def sibling(on_feature, tmp_path_factory):
     git_in(folder, "commit", "-q", "--allow-empty", "-m", "base")
     git_in(folder, "checkout", "-q", "-b", "ana/tools")
     git_in(folder, "worktree", "add", "-q", "-b", "ana/other", str(folder / ".worktrees" / "other"))
-    (on_feature / ".colony" / "colony.local.toml").write_text(f'[safety]\npush_from = ["{folder}"]\n')
+    (on_feature / ".colony" / "colony.local.toml").write_text(f'[safety]\npush_from = ["{folder.as_posix()}"]\n')
     return folder
 
 
@@ -400,9 +401,9 @@ def test_a_listed_sibling_repo_pushes_its_own_branch_in_the_one_form(on_feature,
     """Regression: a session in one repo couldn't push a branch from a sibling repo the person works in, in any form,
     so the person pushed by hand. `git -C <path> push -u origin HEAD:refs/heads/<branch>` now runs for a repo
     `[safety] push_from` lists in colony.local.toml, from its main checkout or a worktree of it."""
-    assert push_guard(f"git -C {sibling} push -u origin HEAD:refs/heads/ana/tools", on_feature).returncode == 0
+    assert push_guard(f"git -C {sibling.as_posix()} push -u origin HEAD:refs/heads/ana/tools", on_feature).returncode == 0
     worktree = sibling / ".worktrees" / "other"
-    assert push_guard(f"git -C {worktree} push -u origin HEAD:refs/heads/ana/other", on_feature).returncode == 0
+    assert push_guard(f"git -C {worktree.as_posix()} push -u origin HEAD:refs/heads/ana/other", on_feature).returncode == 0
 
 
 @pytest.mark.parametrize("push, reason", [
@@ -419,13 +420,13 @@ def test_a_listed_sibling_repo_pushes_its_own_branch_in_the_one_form(on_feature,
 def test_a_listed_sibling_repos_push_to_dev_main_or_another_form_stays_refused(push, reason, on_feature, sibling):
     (sibling / ".colony").mkdir()
     (sibling / ".colony" / "colony.toml").write_text('[project]\nbase = "main"\n\n[safety]\nprotect = ["staging"]\n')
-    run = push_guard(push.format(sibling=sibling), on_feature)
+    run = push_guard(push.format(sibling=sibling.as_posix()), on_feature)
     assert push_refused(run, reason), (push, run.stderr)
 
 
 def test_a_sibling_repo_checked_out_on_a_protected_branch_stays_refused(on_feature, sibling):
     git_in(sibling, "checkout", "-q", "main")
-    run = push_guard(f"git -C {sibling} push -u origin HEAD:refs/heads/ana/tools", on_feature)
+    run = push_guard(f"git -C {sibling.as_posix()} push -u origin HEAD:refs/heads/ana/tools", on_feature)
     assert push_refused(run, "main, the branch checked out, is protected"), run.stderr
 
 
@@ -434,14 +435,14 @@ def test_an_unlisted_repo_or_one_listed_only_in_the_shared_config_stays_refused(
     subprocess.run(["git", "init", "-q", "-b", "ana/x", str(other)], check=True)
     git_in(other, "remote", "add", "origin", "https://github.com/acme/other.git")
     git_in(other, "commit", "-q", "--allow-empty", "-m", "base")
-    run = push_guard(f"git -C {other} push -u origin HEAD:refs/heads/ana/x", on_feature)
+    run = push_guard(f"git -C {other.as_posix()} push -u origin HEAD:refs/heads/ana/x", on_feature)
     assert push_refused(run, "`git -C` on this line can change where git pushes, and"), run.stderr
     assert "is in no repository `[safety] push_from` lists" in run.stderr
     # The shared colony.toml, which every computer reads, lists nothing for this one.
     (on_feature / ".colony" / "colony.local.toml").unlink()
     (on_feature / ".colony" / "colony.toml").write_text(f'[project]\nbase = "main"\n\n[safety]\n'
-                                                        f'push_from = ["{sibling}"]\n')
-    run = push_guard(f"git -C {sibling} push -u origin HEAD:refs/heads/ana/tools", on_feature)
+                                                        f'push_from = ["{sibling.as_posix()}"]\n')
+    run = push_guard(f"git -C {sibling.as_posix()} push -u origin HEAD:refs/heads/ana/tools", on_feature)
     assert push_refused(run, "`git -C` on this line can change where git pushes, and"), run.stderr
 
 
@@ -906,8 +907,8 @@ def test_a_script_run_after_a_folder_change_is_read_from_that_folder(command, re
     (on_feature / "outer.sh").write_text("cd sub\nbash run.sh\n")
     run = push_guard(command, on_feature)
     assert run.returncode == 2 and run.stderr.startswith(reason), (command, run.stderr)
-    assert push_guard(f"cd sub && bash {on_feature / 'sub' / 'run.sh'}", on_feature).returncode == 2  # read there
-    assert push_guard(f"cd sub && bash {on_feature / 'run.sh'}", on_feature).returncode == 0  # a full path is clear
+    assert push_guard(f"cd sub && bash {(on_feature / 'sub' / 'run.sh').as_posix()}", on_feature).returncode == 2  # read there
+    assert push_guard(f"cd sub && bash {(on_feature / 'run.sh').as_posix()}", on_feature).returncode == 0  # a full path is clear
 
 
 @pytest.mark.parametrize("command", ["cat push.sh | sh", "cat push.sh | bash -s", "cat push.sh | bash /dev/stdin",
@@ -1002,8 +1003,10 @@ fi
 
 
 def executable(path: Path, text: str) -> Path:
+    """Write a script with LF line ends on every system, as the repo's .gitattributes checks one out: Windows' text
+    mode would write CRLF, and bash reads a CR as part of the command."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text)
+    path.write_text(text, newline="\n")
     path.chmod(0o755)
     return path
 
@@ -1028,8 +1031,9 @@ def test_ordinary_build_and_test_lines_run(command, on_feature):
     executable(modules / "typescript" / "bin" / "tsc", "#!/usr/bin/env node\nrequire('../lib/tsc.js')\n")
     executable(modules / "playwright" / "cli.js", "#!/usr/bin/env node\n/**\n * Copyright\n */\nrequire('./x')\n")
     (modules / ".bin").mkdir(parents=True)
-    (modules / ".bin" / "tsc").symlink_to("../typescript/bin/tsc")
-    (modules / ".bin" / "playwright").symlink_to("../playwright/cli.js")
+    # A Path target, so Windows writes its own separator: it follows no relative link written with `/`.
+    (modules / ".bin" / "tsc").symlink_to(Path("..", "typescript", "bin", "tsc"))
+    (modules / ".bin" / "playwright").symlink_to(Path("..", "playwright", "cli.js"))
     executable(modules / ".bin" / "vitest", PNPM_LAUNCHER)
     executable(on_feature / "scripts" / "check.sh", "#!/bin/sh\nnpm test\n")
     executable(on_feature / ".colony" / "bin" / "colony", guards.launcher())
@@ -1853,16 +1857,25 @@ def test_hooks_install_local_writes_the_machine_settings_only(tmp_path, monkeypa
 
 def script(path: Path, body: str) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(f"#!/bin/sh\n{body}\n")
+    path.write_text(f"#!/bin/sh\n{body}\n", newline="\n")
     path.chmod(0o755)
     return path
 
 
-def run_launcher(tmp_path, *args, path: str = "/usr/bin:/bin"):
+def cygpath(path, form: str = "-u") -> str:
+    """On Windows, a path as Git's bash names it (-u: /tmp/... or /c/...) or as Windows does (-w); elsewhere the
+    path as it is, since bash and Python name it alike."""
+    if not portable.WINDOWS:
+        return str(path)
+    return subprocess.run(["bash", "-c", f'cygpath {form} "$1"', "_", str(path)], capture_output=True, text=True,
+                          check=True).stdout.strip()
+
+
+def run_launcher(tmp_path, *args, path: str = stub_path()):
     """Write the launcher into a repo of its own and run it, with HOME and the cache folder in tmp_path."""
     launcher = tmp_path / "repo" / guards.LAUNCHER
     launcher.parent.mkdir(parents=True, exist_ok=True)
-    launcher.write_text(guards.launcher("9.9.9"))
+    launcher.write_text(guards.launcher("9.9.9"), newline="\n")
     launcher.chmod(0o755)
     env = {"PATH": path, "HOME": str(tmp_path / "home"), "XDG_CACHE_HOME": str(tmp_path / "cache"),
            "VIRTUAL_ENV": "/somewhere/archive-v0/env"}
@@ -1887,13 +1900,13 @@ def test_the_launcher_runs_the_cached_pin_with_its_folder_first_on_path(tmp_path
     script(tmp_path / "cache" / CACHED / "bin" / "python", FAKE_PYTHON)
     run = run_launcher(tmp_path, "wait", "--x")
     assert run.returncode == 0, run.stderr
-    assert run.stdout.strip() == f"PATH={tmp_path / 'repo' / cli.DIR / 'bin'} VIRTUAL_ENV= args=-P -m colony wait --x"
+    assert run.stdout.strip() == f"PATH={cygpath(tmp_path / 'repo' / cli.DIR / 'bin')} VIRTUAL_ENV= args=-P -m colony wait --x"
     assert run.stderr == ""
 
 
 def fake_uv(path: Path, log: Path) -> Path:
     """A uv that logs each call, and whose `venv` makes a folder with the fake Python in it."""
-    return script(path, f'echo "VIRTUAL_ENV=$VIRTUAL_ENV $*" >> {log}\nfor last; do :; done\n'
+    return script(path, f'echo "VIRTUAL_ENV=$VIRTUAL_ENV $*" >> {log.as_posix()}\nfor last; do :; done\n'
                         f'if [ "$1" = venv ]; then mkdir -p "$last/bin"; printf \'#!/bin/sh\\n%s\\n\' '
                         f'{shlex.quote(FAKE_PYTHON)} > "$last/bin/python"; chmod +x "$last/bin/python"; fi')
 
@@ -1901,7 +1914,7 @@ def fake_uv(path: Path, log: Path) -> Path:
 def test_the_launcher_installs_the_pin_from_its_github_tag_once(tmp_path):
     bin_dir, log = tmp_path / "bin", tmp_path / "uv.log"
     fake_uv(bin_dir / "uv", log)
-    run = run_launcher(tmp_path, "--version", path=f"{bin_dir}:/usr/bin:/bin")
+    run = run_launcher(tmp_path, "--version", path=stub_path(bin_dir))
     assert run.returncode == 0, run.stderr
     assert run.stdout.strip().endswith("VIRTUAL_ENV= args=-P -m colony --version")
     assert "fetching Puffin Colony v9.9.9 for this repo, once per computer" in run.stderr
@@ -1910,8 +1923,8 @@ def test_the_launcher_installs_the_pin_from_its_github_tag_once(tmp_path):
     staged = venv.rsplit(" ", 1)[1]
     assert install == (f"VIRTUAL_ENV={staged} pip install -q "
                        "puffin-colony @ git+https://github.com/puffin-ai/puffin-colony@v9.9.9")
-    assert (tmp_path / "cache" / CACHED / "bin" / "python").exists() and not Path(staged).exists()
-    again = run_launcher(tmp_path, "--version", path=f"{bin_dir}:/usr/bin:/bin")
+    assert (tmp_path / "cache" / CACHED / "bin" / "python").exists() and not Path(cygpath(staged, "-w")).exists()
+    again = run_launcher(tmp_path, "--version", path=stub_path(bin_dir))
     assert again.stderr == "" and len(log.read_text().splitlines()) == 2
 
 
@@ -1919,8 +1932,8 @@ def test_the_launcher_installs_uv_with_astrals_installer_when_there_is_none(tmp_
     template = fake_uv(tmp_path / "template" / "uv", tmp_path / "uv.log")
     uv = tmp_path / "home" / ".local" / "bin" / "uv"
     script(tmp_path / "bin" / "curl",
-           f'[ "$2" = "{guards.UV_INSTALLER}" ] || exit 7\necho "mkdir -p {uv.parent}; cp {template} {uv}"')
-    run = run_launcher(tmp_path, path=f"{tmp_path / 'bin'}:/usr/bin:/bin")
+           f'[ "$2" = "{guards.UV_INSTALLER}" ] || exit 7\necho "mkdir -p {uv.parent.as_posix()}; cp {template.as_posix()} {uv.as_posix()}"')
+    run = run_launcher(tmp_path, path=stub_path(tmp_path / "bin"))
     assert "installing uv, which runs Puffin Colony, with Astral's installer" in run.stderr
     assert run.returncode == 0 and run.stdout.strip().endswith("args=-P -m colony"), run.stderr
     assert uv.exists()
@@ -1928,7 +1941,7 @@ def test_the_launcher_installs_uv_with_astrals_installer_when_there_is_none(tmp_
 
 def test_the_launcher_stops_with_a_reason_when_uv_cannot_install(tmp_path):
     script(tmp_path / "bin" / "curl", "exit 6")
-    run = run_launcher(tmp_path, path=f"{tmp_path / 'bin'}:/usr/bin:/bin")
+    run = run_launcher(tmp_path, path=stub_path(tmp_path / "bin"))
     assert run.returncode == 127 and "uv did not install" in run.stderr
 
 
@@ -1936,14 +1949,17 @@ def test_the_repos_session_start_hook_puts_the_launcher_first_on_the_bash_path(t
     [(event, _, hook, _)] = [entry for entry in guards.hook_entries() if entry[3] == "CLAUDE_ENV_FILE"]
     assert event == "SessionStart"
     env_file = tmp_path / "env"
-    env_file.write_text("export A=1\n")
-    env = {"PATH": "/usr/bin:/bin", "CLAUDE_PROJECT_DIR": str(tmp_path), "CLAUDE_ENV_FILE": str(env_file)}
+    env_file.write_text("export A=1\n", newline="\n")
+    # Claude Code names the project's folder with forward slashes on Windows too: C:/Users/...
+    env = {"PATH": "/usr/bin:/bin", "CLAUDE_PROJECT_DIR": tmp_path.as_posix(), "CLAUDE_ENV_FILE": str(env_file)}
     assert subprocess.run(["sh", "-c", hook["command"]], env=env).returncode == 0
     assert env_file.read_text() == "export A=1\n"  # no launcher yet: nothing to put on PATH
     script(tmp_path / guards.LAUNCHER, "echo repo-colony")
     assert subprocess.run(["sh", "-c", hook["command"]], env=env).returncode == 0
-    assert env_file.read_text() == f'export A=1\nexport PATH="{tmp_path}/.colony/bin:$PATH"\n'
-    run = subprocess.run(["bash", "-c", f". {env_file}; colony"], capture_output=True, text=True,
+    # Regression (#2737): on Windows the line held C:/..., which bash's PATH splits at the colon, so `colony` ran
+    # whatever came first on PATH, not the repo's launcher. It names the folder as Git's bash does, /c/... or /tmp/...
+    assert env_file.read_text() == f'export A=1\nexport PATH="{cygpath(tmp_path)}/.colony/bin:$PATH"\n'
+    run = subprocess.run(["bash", "-c", f". {env_file.as_posix()}; colony"], capture_output=True, text=True,
                          env={"PATH": "/usr/bin:/bin"})
     assert run.stdout == "repo-colony\n"
 
@@ -2017,7 +2033,7 @@ def test_upgrade_moves_the_pin_on_a_branch_and_commits_the_refreshed_files(tmp_p
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
     # The new release's cached Python stands in for its `colony upgrade --refresh`, which rewrites the copied files.
     script(tmp_path / "cache" / "puffin-colony/v99.0.0/bin/python",
-           f'echo "$*" > {tmp_path / "refresh"}; mkdir -p .colony/hooks; echo new > .colony/hooks/wait_guard.py')
+           f'echo "$*" > {(tmp_path / "refresh").as_posix()}; mkdir -p .colony/hooks; echo new > .colony/hooks/wait_guard.py')
     assert guards.upgrade({}, argparse.Namespace(refresh=False, to="v99.0.0", dry_run=False)) == 0
     assert (tmp_path / "refresh").read_text() == "-P -m colony upgrade --refresh\n"
     git = lambda *args: subprocess.run(["git", *args], cwd=root, capture_output=True, text=True).stdout.strip()
@@ -2434,7 +2450,9 @@ def test_a_merge_whose_github_reads_outlast_the_guards_deadline_is_refused_in_ti
     """A GitHub that never answers can't hold the guard past its deadline: each read gets only the time left, and a
     call the guard can't finish checking in time is refused, never let through by Claude Code's timeout."""
     (hosted / ".colony" / "colony.toml").write_text(ALLOW_DEV)
-    executable(tmp_path / "slow" / "gh", "#!/bin/sh\nexec sleep 30\n")
+    # One process that never answers, as gh is: on Windows a sh stub runs as bash under Git's bash, whose sleep
+    # outlives the kill and holds the guard's pipes open.
+    executable(tmp_path / "slow" / "gh", "#!/usr/bin/env python3\nimport time\ntime.sleep(30)\n")
     monkeypatch.setenv("COLONY_GUARD_DEADLINE", "2")
     started = time.monotonic()
     run = push_guard("gh pr merge 5", hosted, path=str(tmp_path / "slow"))
@@ -2478,6 +2496,25 @@ def test_a_script_that_names_its_own_folder_by_a_common_idiom_runs_what_it_names
     executable(on_feature / "scripts" / "lib" / "run.sh", "#!/bin/sh\ngreet() { echo hi; }\n")
     run = push_guard("./scripts/ci.sh", on_feature)
     assert (run.returncode, run.stderr) == (0, ""), (assignment, runs, run.stderr)
+
+
+def test_a_crlf_script_reads_as_gits_bash_runs_it_on_windows_and_stays_refused_elsewhere(on_feature):
+    """Regression (#2737): on Windows the guard refused a script with CRLF line ends, as core.autocrlf checks one out,
+    since the CR left `DIR=$(dirname "$0")` unresolved, though Git's bash drops the CR and runs it. Elsewhere bash
+    keeps the CR as part of the word, so DIR names another folder, and the guard still refuses."""
+    ci = on_feature / "scripts" / "ci.sh"
+    ci.parent.mkdir(parents=True)
+    ci.write_bytes(b'#!/usr/bin/env bash\r\nDIR=$(dirname "$0")\r\nbash "$DIR/lib/run.sh"\r\n')
+    ci.chmod(0o755)
+    executable(on_feature / "scripts" / "lib" / "run.sh", "#!/bin/sh\ngit push origin HEAD:refs/heads/main\n")
+    run = push_guard("./scripts/ci.sh", on_feature)
+    if not portable.WINDOWS:
+        assert run.returncode == 2 and "with a variable the guard can't resolve" in run.stderr, run.stderr
+        return
+    assert run.returncode == 2 and "holds a `git push`" in run.stderr, run.stderr
+    executable(on_feature / "scripts" / "lib" / "run.sh", "#!/bin/sh\necho harmless\n")
+    run = push_guard("./scripts/ci.sh", on_feature)
+    assert (run.returncode, run.stderr) == (0, ""), run.stderr
 
 
 @pytest.mark.parametrize("text, lib", [

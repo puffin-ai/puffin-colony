@@ -227,10 +227,12 @@ REPO_BIN = f'"$CLAUDE_PROJECT_DIR/{LAUNCHER}"'  # the launcher, as the repo's ho
 
 def path_command() -> str:
     """The repo's SessionStart hook that puts the launcher's folder first on the Bash tool's PATH, through the
-    CLAUDE_ENV_FILE Claude Code runs before each Bash command, so a plain `colony` runs the repo's pin."""
+    CLAUDE_ENV_FILE Claude Code runs before each Bash command, so a plain `colony` runs the repo's pin. On Windows,
+    Git's bash gets the folder in its own form from cygpath, /c/..., since bash splits PATH at the colon of C:/..."""
     line = f'export PATH="%s/{cli.DIR}/bin:$PATH"\\n'
-    return (f'[ -n "$CLAUDE_ENV_FILE" ] && [ -x {REPO_BIN} ] && '
-            f"printf '{line}' \"$CLAUDE_PROJECT_DIR\" >> \"$CLAUDE_ENV_FILE\"; exit 0")
+    return (f'[ -n "$CLAUDE_ENV_FILE" ] && [ -x {REPO_BIN} ] && {{ top=$CLAUDE_PROJECT_DIR; '
+            f'! command -v cygpath >/dev/null 2>&1 || top=$(cygpath -u "$top"); '
+            f"printf '{line}' \"$top\" >> \"$CLAUDE_ENV_FILE\"; }}; exit 0")
 
 
 # The tools the guard reads before they run: every Bash call, and the GitHub tools that merge a pull request or commit
