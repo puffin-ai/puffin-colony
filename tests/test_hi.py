@@ -4,6 +4,7 @@ heartbeats, and the accounts' usage, resets and order."""
 import argparse
 import json
 import multiprocessing
+import os
 import shlex
 import subprocess
 import time
@@ -337,6 +338,21 @@ def test_a_stale_status_counts_as_gone(home, config, github, capsys):
     assert "Gone, no status in 15 minutes: ana-engine-lead" in capsys.readouterr().out
 
 
+def test_a_lead_whose_session_ended_counts_as_gone_at_once(home, config, github, capsys, monkeypatch):
+    ended = subprocess.Popen(["true"])
+    ended.wait()  # a process id that has ended
+    monkeypatch.setenv(wait.CLAUDE_PID_ENV, str(ended.pid))
+    assert "this session leads ana-main-lead" in hi(capsys)
+    beat = wait.read_heartbeat("demo", "ana-main-lead")
+    assert beat["pid"] == ended.pid and time.time() - beat["at"] < wait.HEARTBEAT_FRESH
+    github.add(lead(name="ana-main-lead", computer=presence.computer()))  # its status comment is fresh too
+    assert "ana-main-lead" not in [status.name for status in presence.everyone(config)[0]]
+    monkeypatch.setenv(wait.CLAUDE_PID_ENV, str(os.getpid()))  # a new session, alive
+    assert "this session leads ana-main-lead" in hi(capsys)
+    assert wait.read_heartbeat("demo", "ana-main-lead")["pid"] == os.getpid()
+    assert "ana-main-lead" in [status.name for status in presence.everyone(config)[0]]
+
+
 def test_a_lead_session_colony_opened_claims_its_name_when_it_runs_colony(home, config, github, capsys, monkeypatch):
     monkeypatch.setenv(cli.SESSION_ENV, "lead")
     assert "this session leads ana-main-lead" in hi(capsys)
@@ -421,6 +437,32 @@ def test_join_with_two_leads_and_no_terminal_names_them_instead_of_guessing(home
 def test_join_with_no_lead_alive_says_to_say_hi_first(home, config, github):
     with pytest.raises(cli.ColonyError, match="open a session in the repo and say hi first"):
         join(config, in_session=True)
+
+
+def test_a_second_computers_join_skips_a_name_whose_session_has_not_started_yet(home, config, github, capsys,
+                                                                               monkeypatch):
+    github.add(lead(folders=["apps/api/"]))
+    monkeypatch.setattr(cli, "launch", lambda *parts, **flags: 0)  # its session and wait haven't started yet
+    monkeypatch.setattr(cli, "join_missing", lambda config, args: [])
+    monkeypatch.setattr("colony.capacity.choose_helper_account", lambda config, args: None)
+    monkeypatch.setenv(presence.COMPUTER_ENV, "Macs-Laptop")
+    join(config, dry_run=False, account="admin")
+    claimed = presence.parse(github.comments[-1]["body"])
+    assert (claimed.name, claimed.computer, claimed.account) == ("builder-1", "Macs-Laptop", "admin")
+    monkeypatch.setenv(presence.COMPUTER_ENV, "Zerzar")
+    capsys.readouterr()
+    join(config, dry_run=False)
+    assert "Joining ana-engine-lead as builder-2." in capsys.readouterr().out
+
+
+def test_open_refuses_a_name_live_on_another_computer(home, config, github, monkeypatch):
+    github.add(lead(folders=["apps/api/"]))
+    github.add(presence.Status("builder-2", "helper", person="ana", lead="ana-web-lead", computer="Zerzar",
+                               at=time.time()))
+    monkeypatch.setenv(wait.LEAD_ENV, "ana-engine-lead")
+    args = argparse.Namespace(name="builder-2", person="ana", account=None, on=None, here=True, dry_run=True)
+    with pytest.raises(cli.ColonyError, match="builder-2 is live on Zerzar for ana-web-lead"):
+        cli.open_builder(config, args)
 
 
 def test_a_helper_refuses_a_card_outside_its_leads_folders(home, config, github, monkeypatch):
@@ -942,6 +984,45 @@ def test_open_them_stops_before_a_background_helper_would_wait_on_the_mcp_questi
     (host / ".claude" / "settings.local.json").write_text(json.dumps({"enabledMcpjsonServers": SERVERS}))
     helpers(config, open=True)
     assert "would stop" not in capsys.readouterr().out
+
+
+# A helper whose account never trusted the repo waits on Claude Code's trust question, which only the person answers
+
+def trust(folder: str, *paths: str) -> None:
+    """Write the account's state file as Claude Code does once the person trusts each of `paths`."""
+    state = cli.usage_file(folder)
+    state.parent.mkdir(parents=True, exist_ok=True)
+    state.write_text(json.dumps({"projects": {path: {"hasTrustDialogAccepted": True} for path in paths}}))
+
+
+def test_an_account_trusts_the_repo_by_its_own_entry_or_a_folder_above_it(home, host):
+    folder = str(home / ".claude-work")
+    assert not cli.trusted(folder, str(host))  # no state file yet
+    trust(folder, f"{host}-other", str(host / "apps"))  # another repo, and a folder inside this one
+    assert not cli.trusted(folder, str(host))
+    cli.usage_file(folder).write_text(json.dumps({"projects": {str(host): {"hasTrustDialogAccepted": False}}}))
+    assert not cli.trusted(folder, str(host))
+    trust(folder, f"{host}/")
+    assert cli.trusted(folder, str(host)) and cli.trusted(folder, str(host / ".worktrees" / "card"))
+    trust(folder, str(host.parent))
+    assert cli.trusted(folder, str(host))
+
+
+def test_opening_a_helper_names_the_trust_question_it_waits_on_and_never_answers_it(home, config, github, capsys,
+                                                                                   monkeypatch):
+    monkeypatch.setenv(wait.LEAD_ENV, "ana-main-lead")
+    monkeypatch.setattr(cli, "cmux_usable", lambda: False)
+    host = cli.repo_root()
+    helpers(config, count=1, open=True)
+    out = capsys.readouterr().out
+    assert "would wait: demo-builder-1 waits on Claude Code's trust question" in out
+    assert "the person answers \"Yes, I trust this folder\" there once. Colony never answers it" in out
+    folders = [str(home / ".claude"), str(home / ".claude-work")]
+    assert not any(cli.usage_file(folder).exists() for folder in folders)  # nothing answered for the person
+    for folder in folders:
+        trust(folder, str(host))
+    helpers(config, count=1, open=True)
+    assert "would wait" not in capsys.readouterr().out
 
 
 # A pasted image goes on the card's branch

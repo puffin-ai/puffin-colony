@@ -229,7 +229,8 @@ def make_card(config: dict, title: str, body: str, size: str, lead: str, capped:
     on_board = bool(config.get("features", {}).get("board", True))
     issues = open_issues(repo) if issues is None else issues
     found = board.need_board(config) if on_board else None
-    count = len(lead_cards(board.items(found), lead)) if found else \
+    on = board.items(found) if found else []
+    count = len(lead_cards(on, lead)) if found else \
         len([issue for issue in issues if not is_tracking(issue.get("title", ""))])
     if capped and count >= limit:
         raise cli.ColonyError(f"{lead} has {count} open cards, and [limits] open_cards_per_lead is {limit}: close or "
@@ -237,6 +238,15 @@ def make_card(config: dict, title: str, body: str, size: str, lead: str, capped:
     same = duplicate(title, issues)
     if same is not None:
         raise Duplicate(same["number"], same.get("title", ""))
+    from colony import cards, presence
+
+    named = cards.title_helper(title)  # a builder another lead's open card names is that lead's (cards.reserved)
+    if found and named in cards.reserved(on, lead):
+        try:  # unless the helper that took that card has stopped
+            alive = {s.name.lower() for s in presence.everyone(config)[0] if s.kind == "helper"}
+        except (cli.ColonyError, OSError, ValueError, KeyError):
+            alive = None
+        cards.refuse_reserved(named, cards.reserved(on, lead, alive), "no card made")
     number = issue_number(wait.gh("issue", "create", "--repo", repo, "--title", title, "--body", body))
     if found:
         try:

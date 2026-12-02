@@ -206,6 +206,10 @@ The core and the stop list are instructions, not locks: a model can still get on
 - **The researcher fetches public pages** to cite them, and pays for no source.
 - **Context7,** when you accept it, sends library lookups to its service. Playwright runs on your machine.
 
+## Hosts
+
+A `colony host` opens and stops sessions only on requests one of the person's own logins wrote, `[people.<person>] login` or the host's own `gh` login, for a lead that is live, and under 3 minutes old. It never reads a request from another person's login, and the lead reads replies from the same logins only. A request carries a session's name, its lead, role, card and account, never a token or a `.env` value. Approvals stay per computer ([decisions.md](decisions.md)): a host opens with its own approvals, never one from the lead's computer, and it answers no Claude Code prompt.
+
 ## Accounts
 
 Colony uses your Claude Code login. Most teams list one account per person in `colony.toml`. Spreading one person's work across several seats may conflict with [Anthropic's terms](https://www.anthropic.com/legal), so check them before you list more than one for yourself.

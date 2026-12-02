@@ -21,7 +21,7 @@ Paths may start with `~`. Every command checks the required keys when it starts,
 | `checks` | yes | `"python3 tools/checks.py {areas}"` | The full check a batch runs. It runs through your shell, so `&&` works. Setup adds `&& colony suppressions` to it. With `[checks] areas`, `{areas}` takes the names of the areas a round runs. |
 | `backend_paths` | no | `["api/", "server/"]` | Path prefixes whose change is never TINY. |
 | `generated` | no | `["src/generated/*"]` | Globs for files a build writes. When a merge conflicts only in these, Colony takes the card's side and runs `regen`. Their lines don't count toward a tier. |
-| `regen` | no | `"npm run codegen"` | The command that rebuilds the generated files. |
+| `regen` | no | `"npm run codegen"` | The command that rebuilds the generated files. In `colony batch`, before regen runs, `install` runs once in the batch's worktree. Then each package folder regen runs in gets `npm ci`, or `npm install` without a package-lock.json, when it has a package.json and no node_modules. Colony reads those folders from the regen command itself: each folder it `cd`s into, and the folder of each file it names, such as `tools/api-generator` for `node tools/api-generator/generate.mjs`. |
 | `check_env_file` | no | `"~/.config/myapp/check.env"` | A local file of `KEY=VALUE` lines added to the checks' environment. A relative path starts at the checkout the command runs in, and when the file isn't there, at the repo's main checkout, so a helper's worktree and the merge worktree use the main checkout's `.env.local`. Keep it out of git. Colony never prints its values. When it names a database on another computer, such as a hosted Postgres, `colony merge` and `colony batch` print a note once a day with the host alone: every check run writes to that database, and a shared one slows as runs pile up. |
 | `deploy_environment` | no | `"Production"` | The GitHub deployment environment that is the live app, which hosts such as Vercel and Netlify record. `colony who` and `colony status` print its newest successful deploy and what landed on the base since. Default: `Production`. A hack config from before this key names it under `[hack]`, which still counts. |
 | `install` | no | `"npm ci"` | Runs in each new worktree: the batch's, the walker's and each fixer's. |
@@ -81,7 +81,7 @@ Each role takes a `model` and an `effort`. The first five are required. `spec` a
 | `model` | yes | `"claude-opus-5-5"` | The model the role runs on |
 | `effort` | yes | `"medium"` | Claude Code's effort level for the role, such as `medium` or `high` |
 | `agent` | no | `"ui-check"` | For a headless role, a Claude Code subagent to run as (`claude -p --agent <name>`). The interactive roles ignore it. |
-| `permission_mode` | no | `"auto"` | For the interactive roles, Claude Code's permission mode. Default `auto`. Headless roles always run in `auto`. |
+| `permission_mode` | no | `"auto"` | For the interactive roles, Claude Code's permission mode: `default`, `acceptEdits`, `plan`, `auto`, `dontAsk` or `bypassPermissions`. Default `auto`. Headless roles always run in `auto`. A lead publishes its roles' modes with its orders for helpers (`colony orders --publish`), and a session opened on a computer that sets none for its role, such as a host or a computer that ran `colony join`, starts in the mode its lead published, with the same allow list. Only a comment one of the lead's person's own logins wrote counts. |
 
 ```toml
 [roles]
@@ -103,7 +103,7 @@ researcher = { model = "claude-opus-5-5", effort = "high" }
 | `max_rounds` | yes | `3` | The most rounds a batch runs, at most 3. When the last round passes its checks with review or walk findings open, each becomes a card and the PR opens listing them. Failing checks in the last round stop the batch. |
 | `check` | no | `"full"` | What a batch round runs: `"fast"`, `[project] fast_check` for the check areas the round touches, or `"full"`, the whole `[project] checks`. Default `"fast"` in every mode: the whole suites are left to CI and to release time, and `"full"` turns them back on for this project's batches. `colony batch --full` runs the full suite for one batch. |
 | `walk` | yes | `true` | Whether to walk the changed screens in a browser. Set `false` for a repo with no web UI. |
-| `walk_paths` | no | `["web/", "app/"]` | The user-facing files, as path prefixes or globs. A round that changes none of them skips the walk, unless the last walk failed. Empty walks every round. |
+| `walk_paths` | no | `["web/", "app/"]` | The user-facing files, as path prefixes or globs. A round that changes none of them skips the walk, unless the last walk failed, and prints one line that says so and why. Empty walks every round. |
 | `paid_checks` | no | `"npm run eval"` | A command whose model calls cost money, such as your app's evals. A batch runs it once, in the round whose checks, review and walk pass, or in the last round when its checks pass, only while `[budget] provider_dollars` is above 0. It gets the dollars the batch has left as `COLONY_SPEND_CEILING`, must stop there, and must print `spent: $<dollars>`. The batch stops when it prints none or spends past the budget, and the PR lists what it spent. Empty by default. |
 | `merge_after_fast_check` | no | `true` | Hack only. `true` lets `colony merge <branch>` push the base after the fast check passes on the merged result. Otherwise `colony merge` opens a PR. Setup asks, with yes as the default. |
 
@@ -113,7 +113,7 @@ Optional. It lets a batch check only the areas a change touches. Without `areas`
 
 | Key | Required | Example | What it does |
 | --- | --- | --- | --- |
-| `areas` | no | `{ web = ["apps/web/"], backend = ["apps/backend/"] }` | Each check area and its paths, as prefixes or globs. A round runs the areas its changed paths are in; a changed path no area names runs every area. The area names fill `{areas}` in `[project] checks`. |
+| `areas` | no | `{ web = ["apps/web/"], backend = ["apps/backend/"] }` | Each check area and its paths, as prefixes or globs. A check runs the areas its changed paths are in. A changed path no area names runs its own tests through `related` when it is one command and a test names it; otherwise the check ends `not run` and names it, never passed or skipped. The area names fill `{areas}` in `[project] checks`. |
 | `all` | no | `"all"` | What `{areas}` takes when every area runs. Empty joins every area's name. |
 | `skip` | no | `["docs/", "*.md"]` | Paths whose change runs no check, such as docs. A round that changes only these skips the checks. |
 | `rerun` | no | `"cd apps/backend && uv run pytest {test}"` | A failing test whose every failure reason names a timeout or a time limit runs once more by itself with this command, `{test}` its id as the output named it. It counts only when it fails again, and the round passes on its reruns only when nothing else in the output failed. Empty reruns nothing. |
@@ -302,6 +302,7 @@ How a session works for its person and the team, such as how much a lead decides
 | --- | --- | --- |
 | `COLONY_CONFIG_HOME` | `~/dotfiles/colony` | The folder that holds your personal profile and your remembered repos. Without it: `%APPDATA%\colony` on Windows, else `$XDG_CONFIG_HOME/colony`, else `~/.config/colony`. |
 | `COLONY_REPO` | `~/code/shop` | The repo a command runs in when you run it outside a git checkout, ahead of the default. Inside a checkout it is ignored. See [Remembered repos](#remembered-repos). |
+| `COLONY_NO_HANDOFF` | `1` | Runs the `colony` you started with its own code, even where the repo's launcher pins another version. Without it, that `colony` hands the command to the launcher. See [commands.md](commands.md#any-folder). |
 
 ## Remembered repos
 
@@ -361,7 +362,7 @@ Optional. What one helper, test run and build needs on this computer, and what s
 | `test_cores`, `build_cores` | `2`, `2` | The cores one test run or one build keeps busy. |
 | `keep_free_gb` | `2` | Memory left for the person and the system, in GB. |
 | `keep_free_disk_gb` | `10` | Below this much free disk where worktrees go, the computer counts as busy. |
-| `busy_load` | `1` | At or past this load per core, the computer counts as busy: no new helper opens, and test runs and builds drop toward one at a time. |
+| `busy_load` | `1` | At or past this load per core, the computer counts as busy: no new helper opens, and test runs and builds drop toward one at a time. Times the cores, it is the load limit: past it, a new helper or batch check waits its turn for room. See [capacity.md](capacity.md#the-load-limit). |
 | `max_helpers` | `[project] max_builders` | The most helpers on this computer, whatever its size. |
 | `max_tests`, `max_builds` | none | The most test runs or builds at once, whatever the computer's size. |
 
@@ -482,7 +483,7 @@ Optional. How the lead's wait treats the lead's queue of To do cards. See [cycle
 
 | Key | Default | What it does |
 | --- | --- | --- |
-| `auto_start` | `"waits"` | Which ready cards the lead's wait starts by itself, for the helper the card's title names, when that helper is live and free: `"waits"`, a card whose `Waits for:` cards just landed; `"all"`, any ready card; `"off"`, none, so the lead hands out each one. |
+| `auto_start` | `"waits"` | Which ready cards the lead's wait starts by itself, for the helper the card's title names, when that helper is live and free: `"waits"`, a card whose `Waits for:` cards just landed; `"all"`, any ready card; `"off"`, none, so the lead hands out each one. Unless it is `"off"`, a ready card that names no helper and predicts size S starts for the first free helper. |
 | `remind_minutes` | `60` | How long before the lead's wait names the same queued card again, while the queue and the free helpers stay the same. |
 
 ```toml

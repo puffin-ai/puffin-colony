@@ -258,6 +258,23 @@ def mcp_step(unanswered: list[str], root: str, account: str, config_dir: str) ->
             f"pick an answer, close it, then run this again. Colony changes no setting for you")
 
 
+def trusted(config_dir: str, root: str, windows: bool = portable.WINDOWS) -> bool:
+    """Whether the account has trusted `root`, or a folder above it, so a session there opens without Claude Code's
+    one-time trust question, which only the person answers: hasTrustDialogAccepted in the folder's project entry in
+    the account's state file. Nothing here changes a setting."""
+    projects = _state(config_dir).get("projects")
+    folders = [str(folder) for folder in [Path(root), *Path(root).parents]]
+    return isinstance(projects, dict) and any(
+        isinstance(entry, dict) and entry.get("hasTrustDialogAccepted") is True
+        and any(portable.same_path(key, folder, windows) for folder in folders) for key, entry in projects.items())
+
+
+def trust_step(title: str, where: str, account: str) -> str:
+    """The one line that tells the lead which session waits on Claude Code's trust question, and what to answer."""
+    return (f"{title} waits on Claude Code's trust question in {where}, as account {account} has not trusted this "
+            f"folder yet: the person answers \"Yes, I trust this folder\" there once. Colony never answers it")
+
+
 def signed_in(config_dir: str) -> bool:
     """Whether the account's state file records a claude login."""
     return bool(_state(config_dir).get("oauthAccount"))
@@ -561,13 +578,45 @@ def session_settings(config: dict, env: dict[str, str], masked: bool = False) ->
     return json.dumps(settings, ensure_ascii=False)
 
 
-def claude_argv(config: dict, role: str, title: str, config_dir: str, prompt: str, settings: str = "") -> list[str]:
+PERMISSION_MODES = ("default", "acceptEdits", "plan", "auto", "dontAsk", "bypassPermissions")  # Claude Code's own
+
+
+def own_modes(config: dict) -> dict[str, str]:
+    """The permission mode each role sets on this computer, in colony.toml or this computer's colony.local.toml. A
+    lead publishes them with its orders (boot.publish_orders), so its sessions open alike on every computer."""
+    return {role: str(table["permission_mode"]) for role, table in config.get("roles", {}).items()
+            if isinstance(table, dict) and table.get("permission_mode")}
+
+
+def permission_mode(config: dict, role: str, lead: str = "") -> str:
+    """The permission mode a role's session opens in: the role's own on this computer, else the one its lead
+    published for that role (boot.published), so a helper on another computer, such as a Windows host, opens as the
+    lead's computer opens its helpers, else auto."""
+    if mode := own_modes(config).get(role):
+        return mode
+    if lead and config.get("project", {}).get("repo"):
+        from colony import boot, wait
+
+        held = wait.read_json(boot.orders_path(config, lead), None)
+        modes = held.get("modes") if isinstance(held, dict) and isinstance(held.get("modes"), dict) else None
+        if modes is None:
+            try:
+                modes = boot.published(config, lead)["modes"]
+            except (ColonyError, OSError, ValueError, wait.GhError):
+                modes = {}
+        if (mode := modes.get(role)) in PERMISSION_MODES:
+            return mode
+    return "auto"
+
+
+def claude_argv(config: dict, role: str, title: str, config_dir: str, prompt: str, settings: str = "",
+                mode: str = "") -> list[str]:
     """A session's command line: Remote Control under its title, the role's model and effort, its settings
-    (session_settings), and the first prompt."""
+    (session_settings), its permission mode (permission_mode), and the first prompt."""
     role_settings = config["roles"][role]
     argv = ["claude", "--remote-control", title, "--model", role_settings["model"], "--effort", role_settings["effort"],
             *(["--settings", settings] if settings else []),
-            "--permission-mode", role_settings.get("permission_mode", "auto"), prompt]
+            "--permission-mode", mode or permission_mode(config, role), prompt]
     # The default folder also drops a CLAUDE_CONFIG_DIR inherited from the caller's shell.
     if portable.WINDOWS:  # no `env` there: launch's portable.process_env drops it
         return argv
@@ -602,6 +651,8 @@ def where_to_open(args) -> str:
     terminal."""
     if getattr(args, "background", False):
         return "cmux" if cmux_usable() else "background"
+    if getattr(args, "window", False):  # a host opens each session in a window of its own: cmux on macOS
+        return "window" if portable.WINDOWS else ("cmux" if cmux_usable() else "background")
     if getattr(args, "here", False):
         return "terminal"
     if cmux_usable():
@@ -646,16 +697,27 @@ def launch(config: dict, args, session: str, role: str, prompt: str, title: str 
     account, config_dir, why = choose_account_why(config, args)
     title = title or f"{config['project']['name']}-{session}"
     lead = "" if session == LEAD else (getattr(args, "lead_name", "") or os.environ.get(LEAD_ENV, ""))
+    from colony import hosting  # a host with more room than this computer opens it instead
+
+    if session != LEAD or title:  # a group lead or a helper, never the person's own lead
+        args.account = account
+        if (host := hosting.choose(config, args, account)) is not None:
+            return hosting.request_open(config, args, host, session, role, title, prompt)
     env = session_env(person, session, config_dir, lead, account)
-    argv = claude_argv(config, role, title, config_dir, prompt, session_settings(config, env, masked=args.dry_run))
+    if computer := os.environ.get(f"{NAME.upper()}_COMPUTER"):  # a test host's sessions keep its name
+        env[f"{NAME.upper()}_COMPUTER"] = computer
+    argv = claude_argv(config, role, title, config_dir, prompt, session_settings(config, env, masked=args.dry_run),
+                       permission_mode(config, role, lead))
     if resumed := getattr(args, "resume", ""):  # `colony resume`: the session's own conversation, by its id
         at = argv.index("claude") + 1
         argv[at:at] = ["--resume", resumed]
     root = str(repo_root())
     mode = where_to_open(args)
     where = {"cmux": f"a new cmux workspace at {root}", "terminal": f"this terminal at {root}",
+             "window": f"a new {portable.window_kind()} at {root}",
              "background": f"a background session at {root}; follow it in the Claude app or with `claude attach`"}[mode]
     unanswered = unanswered_mcp(config_dir, root) if mode == "background" else []
+    untrusted = mode != "terminal" and not trusted(config_dir, root)  # in this terminal the person sees the question
     if args.dry_run:
         print("command:", shlex.join(argv))
         print("env:", " ".join(env))
@@ -663,12 +725,16 @@ def launch(config: dict, args, session: str, role: str, prompt: str, title: str 
         print(f"why: {why}")
         if unanswered:
             print(f"would stop: {mcp_step(unanswered, root, account, config_dir)}")
+        if untrusted:
+            print(f"would wait: {trust_step(title, where, account)}")
         return 0
     if unanswered:
         raise ColonyError(f"{title} not opened: {mcp_step(unanswered, root, account, config_dir)}")
     if shutil.which("claude") is None:
         raise ColonyError("claude is not on PATH")
     print(f"Opening {title} on account {account}, in {where}. Why: {why}.", flush=True)
+    if untrusted:
+        print(f"Tell the lead: {trust_step(title, where, account)}.", flush=True)
     from colony import capacity
 
     capacity.remember_opened(config, session, role, account, person, lead)
@@ -683,6 +749,8 @@ def launch(config: dict, args, session: str, role: str, prompt: str, title: str 
                "--command", shlex.join(["sh", str(script)])]
         cmd += [part for key, value in env.items() for part in ("--env", f"{key}={value}")]
         return subprocess.run(cmd).returncode
+    if mode == "window":
+        return portable.new_window(argv, title, root, portable.process_env(inherited, env, is_default_dir(config_dir)))
     if mode == "background":
         at = argv.index("claude") + 1
         background = [*argv[:at], "--bg", "--name", title, *argv[at:]]
@@ -1379,12 +1447,22 @@ def open_builder(config: dict, args) -> int:
 
     from colony import capacity
 
-    capacity.choose_helper_account(config, args)  # an account under its cap of busy helpers, unless --account
+    from colony import cards
+
     lead = os.environ.get(wait.LEAD_ENV, "").lower()
+    cards.refuse_reserved(args.name, cards.reserved_now(config, lead), f"{args.name} did not open")
+    if (held := holder(config, args.name, lead)) is not None:
+        raise ColonyError(f"{args.name} is live on {held.computer or 'another computer'} for "
+                          f"{held.lead or 'another lead'}: name a free one, or let `{NAME} helpers <n> --open` pick it")
+    capacity.choose_helper_account(config, args)  # an account under its cap of busy helpers, unless --account
+    if not args.dry_run:  # past this computer's load limit, the helper waits its turn for room
+        capacity.wait_for_room(capacity.load_limit(config), {"pid": os.getpid(), "session": args.name,
+                                                             "command": f"{NAME} open {args.name}"})
     if lead and not args.dry_run:
         wait.expect_status(config["project"]["name"], lead, args.name)
     from colony import boot
 
+    args.hosts = True  # a host with more room may open it (hosting.choose)
     return launch(config, args, args.name, "builder", builder_prompt(args.name, config, boot.helper_brief(config)))
 
 
@@ -1753,7 +1831,7 @@ def pick_lead(config: dict, args, alive: list) -> str:
 HELPER_NAME_HELD = 24 * 3600  # a helper's status comment keeps its name from any new helper this long after its edit
 
 
-def free_helper(config: dict, alive: list, here: list[dict] | None = None, gone: list = ()) -> str:
+def free_helper(config: dict, alive: list, here: list[dict] | None = None, gone: list = (), held=()) -> str:
     """The next builder name no session uses, whichever lead, person or computer it serves: builder-1 up. A name is
     taken by a helper's status comment anywhere edited within HELPER_NAME_HELD, live or gone (`gone`, the statuses
     presence.everyone counts as gone), since a helper whose wait stopped, or whose computer slept, still runs under
@@ -1762,11 +1840,12 @@ def free_helper(config: dict, alive: list, here: list[dict] | None = None, gone:
     `here` when the caller has it), a session Colony opened here within the time a status takes to count as alive
     (capacity.remember_opened), whose wait and status may not have started yet, and a wait on this computer that
     polled within that time. Two leads on one computer once each opened a builder-2, and since one wait per name runs
-    on a computer, one of them lost every line its lead sent."""
+    on a computer, one of them lost every line its lead sent. `held` names the builders other leads' open cards
+    reserve (cards.reserved_now), which are taken too: two leads' cards each once named a builder-8."""
     from colony import capacity, presence, wait
 
     project, now = config["project"]["name"], time.time()
-    used = {s.name.lower() for s in alive if s.kind == "helper"}
+    used = {s.name.lower() for s in alive if s.kind == "helper"} | {name.lower() for name in held}
     used |= {s.name.lower() for s in gone if s.kind == "helper" and now - float(s.at or 0) < HELPER_NAME_HELD}
     try:
         listed = running_sessions(config) if here is None else here
@@ -1785,6 +1864,34 @@ def free_helper(config: dict, alive: list, here: list[dict] | None = None, gone:
         if name not in used and not busy:
             return name
         n += 1
+
+
+def claim_name(config: dict, args, name: str) -> None:
+    """Post the helper's status comment under `name` at once, before its session or its wait starts, so a join or an
+    open on any computer counts the name taken (free_helper), and its wait edits this same comment later. Without it,
+    a second computer's join in the minute before the first wait started took the same name, and lines meant for one
+    lead's helper reached another lead's."""
+    from colony import presence, wait
+
+    state: dict = {}
+    try:
+        status = presence.mine(config, args, name, "helper", args.lead_name)
+        status.account = getattr(args, "account", None) or status.account
+        presence.keep(config, status, state)
+        wait.write_json(wait.state_path(config["project"]["name"], f"{name}-status"), state)
+    except (ColonyError, OSError, ValueError, KeyError) as e:
+        print(f"{NAME}: the status comment waits for the first `{NAME} wait`: {e}", file=sys.stderr)
+
+
+def holder(config: dict, name: str, lead: str):
+    """The live helper status holding `name` on another computer or for another lead, else None: one name is one
+    session across every computer, since each wait reads the lines sent to its name."""
+    from colony import presence
+
+    alive, _, _ = presence.everyone(config)
+    here = presence.computer()
+    return next((s for s in alive if s.kind == "helper" and s.name.lower() == name.lower()
+                 and (s.computer not in (here, "") or (lead and s.lead and s.lead != lead))), None)
 
 
 def tell_lead_joined(config: dict, lead: str, name: str) -> None:
@@ -1809,15 +1916,11 @@ def join(config: dict, args) -> int:
     if note:
         print(note, file=sys.stderr)
     args.lead_name = pick_lead(config, args, alive)
-    name = free_helper(config, alive, gone=gone)
+    from colony import cards
+
+    name = free_helper(config, alive, gone=gone, held=cards.reserved_now(config, args.lead_name, alive))
     if getattr(args, "in_session", False) or in_claude_code():
-        state: dict = {}
-        try:
-            status = presence.mine(config, args, name, "helper", args.lead_name)
-            presence.keep(config, status, state)
-            wait.write_json(wait.state_path(config["project"]["name"], f"{name}-status"), state)
-        except (ColonyError, OSError, ValueError, KeyError) as e:
-            print(f"{NAME}: the status comment waits for the first `{NAME} wait`: {e}", file=sys.stderr)
+        claim_name(config, args, name)
         how = identity_note((SESSION_ENV, name), (wait.LEAD_ENV, args.lead_name), (PERSON_ENV, person_of(config, args)))
         tell_lead_joined(config, args.lead_name, name)
         account = current_account(config)
@@ -1848,6 +1951,7 @@ def join(config: dict, args) -> int:
         return 1
     print(f"Joining {args.lead_name} as {name}.")
     if not args.dry_run:
+        claim_name(config, args, name)
         wait.expect_status(config["project"]["name"], args.lead_name, name)
         tell_lead_joined(config, args.lead_name, name)
     from colony import boot
@@ -2106,6 +2210,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("name", type=builder_name, help="the builder's name, such as builder-2")
     p.add_argument("--person", help="whose accounts to use")
     p.add_argument("--account", metavar="NAME", help=ACCOUNT_HELP)
+    p.add_argument("--on", metavar="COMPUTER", help="open it on this live host, or on this computer by its name")
     p.add_argument("--dry-run", action="store_true", help="print the command and the env names, and run nothing")
     p.set_defaults(run=open_builder)
     p = sub.add_parser("helpers", help="the lead needs n helpers: ask open-or-paste with the last answer as the "
@@ -2180,6 +2285,9 @@ def build_parser() -> argparse.ArgumentParser:
                         "and open the PR when it passes")
     p.add_argument("--full", action="store_true",
                    help="run the full suite every round, [project] checks for every area, whatever [checks] scope says")
+    p.add_argument("--tiny", action="store_true",
+                   help="one TINY card, size S with a TINY diff: the fast check and one cheap reviewer, no walk or "
+                        "fixers, to its own PR; any other card takes the ordinary batch")
     p.add_argument("--dry-run", action="store_true", help="print the plan and run nothing")
     p.set_defaults(run=batch)
 
@@ -2212,6 +2320,7 @@ def build_parser() -> argparse.ArgumentParser:
                                     "the board")
     p.add_argument("names", nargs="*", metavar="name", help="the sessions to stop, such as staff; none for all of them")
     p.add_argument("--force", action="store_true", help="stop one whose folder holds uncommitted work too")
+    p.add_argument("--on", metavar="COMPUTER", help="ask this host to stop the named sessions")
     p.set_defaults(run=stop_sessions)
     p = sub.add_parser("handoff", help="hack mode: hand this person's open work and claimed paths to another person's "
                                        "lead")
@@ -2249,6 +2358,8 @@ def build_parser() -> argparse.ArgumentParser:
     watch.register(sub)
     from colony import folders  # the lead registry's leads, lend and borrow, and worktree
     folders.register(sub)
+    from colony import host  # a second computer that keeps itself running and reports its room
+    host.add_commands(sub)
     from colony import configs  # config layers and migrations: `colony config`
     configs.register(sub)
 
@@ -2288,13 +2399,21 @@ def main(argv=None) -> int:
     """Parse the command line and run one command: setup when the repo has no .colony/colony.toml, else the one asked."""
     if portable.needs_utf8():
         return portable.relaunch_in_utf8(sys.argv[1:] if argv is None else list(argv))
+    from colony import repos  # the repo's pin decides the version, before parsing, and an old install says so
+    if note := repos.update_notice():
+        print(note, file=sys.stderr)
+    words = sys.argv[1:] if argv is None else list(argv)
+    handed = repos.hand_off(words)
+    if handed is not None:
+        return handed
+    if words[:1] == ["help"]:  # `colony help [command]` reads as `colony [command] --help`
+        argv = [*words[1:2], "--help"]
     args = build_parser().parse_args(argv)
     load_identity()
     if not getattr(args, "dry_run", False):
         first_run()
-    from colony import repos  # outside a repo, run in a remembered one (repos.py)
     try:
-        if args.command not in repos.ANYWHERE:
+        if args.command not in repos.ANYWHERE:  # outside a repo, run in a remembered one (repos.py)
             moved = repos.run_there(sys.argv[1:] if argv is None else list(argv))
             if moved is not None:
                 return moved

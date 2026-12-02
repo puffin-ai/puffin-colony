@@ -14,7 +14,9 @@ Seven parts, each with its own section below:
 - The right account: the account a session really runs on, from the folder that holds its own transcript, and a line
   when that differs from the account it was opened for (session_account, account_line).
 - This computer: its cores, memory, free disk and load, read with the standard library on macOS, Linux and Windows,
-  and how many helpers, test runs and builds may run at once, fewer while it is busy (machine, limits).
+  and how many helpers, test runs and builds may run at once, fewer while it is busy (machine, limits). Past its load
+  limit, `[machine] busy_load` a core, no new helper or batch check starts: each waits its turn in the load queue
+  until the load drops (wait_for_room).
 - Locks: named locks with slots for what can't be shared, such as one test database or one port (hold, `colony lock`).
 - Sleep: a gap the computer slept through, after which the waits and helpers that stopped start again (slept,
   restart).
@@ -33,7 +35,7 @@ import sys
 import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -702,6 +704,9 @@ def open_wave(config: dict, args, count: int, taken: set[str]) -> tuple[int, str
     here = cli.running_sessions(config)
     counts = busy(config, alive, here)
     room = limits(config, running=len(local_helpers(config, here)))
+    from colony import hosting  # a live host's free slots count too: launch sends a session there when it has more
+
+    room["open_now"] += sum(max(0, hosting.room(host)[0]) for host in hosting.hosts(alive))
     if room["open_now"] <= 0:
         return 0, room_reason(room)
     from colony import forecast
@@ -720,6 +725,9 @@ def open_wave(config: dict, args, count: int, taken: set[str]) -> tuple[int, str
     from colony import boot  # each helper starts with its lead's standing orders, read through profile.py
 
     orders = boot.helper_brief(config, lead)
+    from colony import cards
+
+    held = cards.reserved_now(config, lead, alive)  # names other leads' open cards reserve
     for _ in range(min(count, room["open_now"])):
         found, refused = place(config, args, counts, kept)
         if found is None:
@@ -728,12 +736,12 @@ def open_wave(config: dict, args, count: int, taken: set[str]) -> tuple[int, str
         if why.startswith(SHARED) and account not in warned:
             warned.add(account)
             print(shared_warning(config, account, kept[account], policy(config)), flush=True)
-        name = cli.free_helper(config, [*alive, *(presence.Status(t, "helper") for t in taken)], here, gone)
+        name = cli.free_helper(config, [*alive, *(presence.Status(t, "helper") for t in taken)], here, gone, held)
         taken.add(name)
         counts.setdefault(account, set()).add(name)
         if lead and not args.dry_run:
             wait.expect_status(config["project"]["name"], lead, name)
-        opening = argparse.Namespace(**{**vars(args), "name": name, "here": False, "account": account,
+        opening = argparse.Namespace(**{**vars(args), "name": name, "here": False, "account": account, "hosts": True,
                                         "account_why": why})
         code = cli.launch(config, opening, name, "builder", cli.builder_prompt(name, config, orders))
         if code:
@@ -1710,6 +1718,96 @@ def machine_line(config: dict, held: dict) -> list[str]:
     return []
 
 
+# The load queue: no new helper or batch check starts past the load limit
+
+
+LOAD_POLL = 5.0  # seconds between a waiting start's looks at the load
+LOAD_GAP = 20.0  # seconds between two starts let through from the queue, so the 1-minute load catches up with each
+LOAD_WAIT_MINUTES = 30  # a start that waited this long goes anyway, so no work waits forever
+
+
+def load_limit(config: dict, count: int | None = None) -> float:
+    """This computer's load limit: `[machine] busy_load` a core, the stricter of the project's and a profile's, times
+    its cores. Past it the computer is busy, and no new helper or batch check starts."""
+    return machine_policy(config).busy_load * (count or cores())
+
+
+def queue_dir(folder: Path | None = None) -> Path:
+    """Where the starts that wait for room hold their tickets: ~/.colony/locks/load-queue, one queue for the computer,
+    whichever project waits."""
+    return (folder or locks_dir()) / "load-queue"
+
+
+def load_queue(folder: Path | None = None) -> list[dict]:
+    """The starts waiting for room, first in line first, each with its ticket's path. A ticket whose start died, its
+    file lock free, is stale, and goes. Its lock file goes only once closed, since Windows deletes no open file, and
+    stays for a later look while another reader still has it open."""
+    found, where = [], queue_dir(folder)
+    for note in sorted(where.glob("*.json")) if where.is_dir() else []:
+        path = note.with_suffix(".lock")
+        if path.exists():
+            with open(path, "a") as handle, portable.lock(handle, block=False) as free:
+                stale = bool(free)
+            if stale:
+                note.unlink(missing_ok=True)
+                with suppress(OSError):
+                    path.unlink(missing_ok=True)
+                continue
+        held = wait.read_json(note, {})
+        if isinstance(held, dict):
+            found.append({**held, "ticket": note.stem})
+    return found
+
+
+def must_wait(limit: float, folder: Path | None = None, load: float | None = None) -> bool:
+    """Whether a new start waits: the load is at or past the limit, or other starts already wait their turn."""
+    load = read_load(cores()) if load is None else load
+    return (load is not None and load >= limit) or bool(load_queue(folder))
+
+
+def wait_for_room(limit: float, note: dict, minutes: float = LOAD_WAIT_MINUTES, folder: Path | None = None,
+                  stop=None) -> float:
+    """Wait in order until this computer's load is under `limit`, and return the seconds waited. A start with no one
+    ahead and the load under the limit goes at once. Otherwise it takes a ticket at the back of the load queue, a
+    file it holds locked so a start that dies frees its place, and goes when it is first in line, the load is under
+    the limit, and LOAD_GAP has passed since the queue last let one through. After `minutes` it goes anyway. `stop`,
+    when given, is asked between looks, and a true answer ends the wait with a ColonyError."""
+    if not must_wait(limit, folder):
+        return 0.0
+    where = queue_dir(folder)
+    where.mkdir(parents=True, exist_ok=True)
+    began = time.time()
+    ticket = f"{began:017.6f}-{os.getpid()}"
+    last = where / "let-through"
+    with open(where / f"{ticket}.lock", "a") as handle, portable.lock(handle, block=False):
+        wait.write_json(where / f"{ticket}.json", {**note, "since": began, "limit": limit})
+        said = False
+        try:
+            while True:
+                waiting = [entry["ticket"] for entry in load_queue(folder)]
+                load = read_load(cores())
+                gap = time.time() - float(wait.read_json(last, {}).get("at") or 0)
+                if waiting[:1] == [ticket] and (load is None or load < limit) and gap >= LOAD_GAP:
+                    break
+                if time.time() - began >= minutes * 60:
+                    print(f"{cli.NAME}: waited {minutes:g} minutes for the load to drop under {limit:.1f}, so "
+                          f"{note.get('command') or 'this start'} goes anyway", file=sys.stderr, flush=True)
+                    break
+                if stop is not None and stop():
+                    raise cli.ColonyError(f"asked to stop while it waited for the load to drop under {limit:.1f}")
+                if not said:
+                    ahead = max(0, waiting.index(ticket) if ticket in waiting else len(waiting))
+                    print(f"{cli.NAME}: this computer's load is {'unknown' if load is None else f'{load:.1f}'}, its "
+                          f"limit {limit:.1f}: waiting for room, {ahead} ahead", file=sys.stderr, flush=True)
+                    said = True
+                SLEEP(LOAD_POLL)
+            wait.write_json(last, {"at": time.time()})
+        finally:
+            (where / f"{ticket}.json").unlink(missing_ok=True)
+    (where / f"{ticket}.lock").unlink(missing_ok=True)
+    return time.time() - began
+
+
 # Locks: what one run at a time may use
 
 
@@ -1839,7 +1937,8 @@ def lock_command(config: dict, args) -> int:
         if len(command) == 1:  # one string: a shell line, such as "pytest -q && npm test"
             run_args, use_shell, env = portable.shell(command[0], env)
             return subprocess.run(run_args, shell=use_shell, env=env).returncode
-        return subprocess.run(command, env=env).returncode
+        env = portable.with_python(env)  # Windows: `python3 tools/check.py` runs, with no python3 on PATH
+        return subprocess.run([portable.program(command[0], env.get("PATH")), *command[1:]], env=env).returncode
 
 
 # The waits' parts: one callable each, which a wait runs at every poll
@@ -1908,6 +2007,9 @@ def lead_check(config: dict, name: str):
             if limited(config):
                 start_follower(config)
                 lines += [f"urgent: {line}" for line in wake_due(config, now)]
+            from colony import hosting  # replies to open requests, and the ones no host took fall back here
+
+            lines += hosting.check_pending(config, now=now)
             lines += service_lines(config, held, now)
             lines += machine_line(config, held)
             from colony import accounts, forecast  # warnings ahead of a reset; accounts gone, signed out or new
@@ -1966,8 +2068,12 @@ def show(config: dict, args) -> int:
     waiting = limited(config)
     locked = {path.name.split(".")[0] for path in locks_dir().glob("*.json")} if locks_dir().is_dir() else set()
     held = {name: found for name in sorted(locked) if (found := holders(name))}
+    limit, queued = load_limit(config, room["cores"]), load_queue()
+    hosts = [h for h in presence.hosts(alive) if h.computer != presence.computer()]  # this one shows above
     if args.json:
         print(json.dumps({"machine": room, "accounts": accounts, "limited": waiting, "locks": held,
+                          "load_limit": limit, "load_queue": queued,
+                          "hosts": [{"computer": h.computer, "person": h.person, "at": h.at, **h.host} for h in hosts],
                           "policy": {**asdict(pool), "reserve": sorted(pool.reserve)}}, default=str))
         return 0
     if note:
@@ -1978,6 +2084,14 @@ def show(config: dict, args) -> int:
     print(f"At once: {room['helpers']} helpers ({room['running']} running, {room['open_now']} more now), "
           f"{room['tests']} test runs, {room['builds']} builds.")
     print(f"Busy: {'; '.join(room['why'])}." if room["busy"] else "Busy: no.")
+    print(f"Load limit: {limit:.1f}, [machine] busy_load {machine_policy(config).busy_load:g} a core on "
+          f"{room['cores']} cores: past it, no new helper or batch check starts.")
+    print(f"Waiting for room, first in line first: {describe_holders(queued)}." if queued
+          else "Waiting for room: nothing.")
+    if hosts:
+        print("Hosts, other computers `colony host` keeps reporting; an account's helpers count on every computer:")
+        for host in sorted(hosts, key=lambda h: h.name):
+            print(presence.describe_host(host, time.time()))
     order = {"pace": "of the most weekly room an hour until each reset", "reset": "of the soonest weekly reset"}
     print(f"Accounts, in the order {order.get(pool.order, 'listed')}:")
     for account in accounts:

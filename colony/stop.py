@@ -109,9 +109,10 @@ def close(config: dict, names: list[str], force: bool = False, missing_ok: bool 
     """Stop this project's sessions by name, or every other one when `names` is empty, on any account and in any
     terminal: background and interactive sessions `claude agents` lists on each settings folder, and, for a name it
     lists nowhere, the cmux workspace Colony opened it in. It never stops the session that runs it, and keeps one
-    whose own folders (own_folders) hold uncommitted work unless `force`. A stopped lead's queued waves are cancelled. Returns the names
-    stopped and the names kept; a name found nowhere raises, unless `missing_ok`."""
-    from colony import capacity, recover
+    whose own folders (own_folders) hold uncommitted work unless `force`. A stopped lead's queued waves are cancelled,
+    and a stopped session's start lines go again no more. Returns the names stopped and the names kept; a name found
+    nowhere raises, unless `missing_ok`."""
+    from colony import capacity, messages, recover
 
     me = os.environ.get(cli.CLAUDE_SESSION_ENV, "")
     own_space = os.environ.get(cli.CMUX_WORKSPACE_ENV, "")
@@ -148,6 +149,7 @@ def close(config: dict, names: list[str], force: bool = False, missing_ok: bool 
         print(f"stopped {name}{how}")
         if capacity.is_lead(short(project, agent)) and (left := capacity.cancel_waves(config, short(project, agent))):
             print(f"cancelled {left} helper{'s' if left != 1 else ''} still queued for {short(project, agent)}")
+        messages.forget_starts(config, short(project, agent))
         try:
             recover.note_stopped(config, agent, recover.session_name() or "a person")
         except (OSError, ValueError) as e:
@@ -159,7 +161,19 @@ def stop(config: dict, args) -> int:
     """`colony stop [<name> ...] [--force]`: see the module's docstring and close. Returns 1 when it kept a
     session."""
     project = config["project"]["name"]
-    stopped, kept = close(config, getattr(args, "names", []) or [], args.force)
+    names = getattr(args, "names", []) or []
+    from colony import hosting  # a session a host opened is stopped by that host
+
+    if on := getattr(args, "on", None):  # `--on <computer>` names the host outright
+        far = {name.strip().lower().removeprefix(f"{project}-"): on for name in names}
+    else:
+        far = hosting.remote(config, names) if names else {}
+    for name, computer in far.items():
+        hosting.request_stop(config, name, computer)
+    names = [name for name in names if name.strip().lower().removeprefix(f"{project}-") not in far]
+    if far and not names:
+        return 0
+    stopped, kept = close(config, names, args.force)
     if not stopped and not kept:
         print(f"No other {cli.DISPLAY} session of {project} runs on this computer.")
         return 0

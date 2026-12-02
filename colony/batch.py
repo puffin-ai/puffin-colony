@@ -20,13 +20,18 @@ round runs the tests for its change and the guards instead, beside the fast chec
 (checks.round_plan). A pass on the same code with the same command is reused from the ledger, and the first failing
 line shows in state.json the moment it streams (checks.py). A failing test whose output names a timeout
 or a time limit runs once more by itself with `[checks] rerun`, and counts only when it fails again (rerun_timeouts).
-The walk runs only when the change touches `[gate] walk_paths`, and walks only the screens the changed files feed
-(`[walk] screens`), with the browser `[walk] browser` names. minutes.md records the minutes each skip saved. A batch
+The walk runs only when the change touches `[gate] walk_paths`, and a round that skips it says why (walk_skip). It
+walks only the screens the changed files feed (`[walk] screens`), with the browser `[walk] browser` names. minutes.md records the minutes each skip saved. A batch
 runs at most MAX_ROUNDS rounds: after the last, each finding still open becomes a card the pull request lists, while
 failing checks still stop it (carry_over). An agent that hits its account's rate limit, a 429 that lasts
 RATE_LIMIT_GRACE seconds or a message that gives up on it, is stopped and its step runs again on the person's next
 account with room (run_agent). Ctrl-C or SIGTERM stops every agent, check and rerun the batch has running, each in its
 own process group, and ends the batch at once (stop_on_signal).
+
+`colony batch --tiny` takes one TINY card (cards.tiny_reasons: predicted size S and a TINY diff) straight through:
+the fast check once and one cheap reviewer, the reviewer's model at low effort, with no walk or fixers, and opens
+its own pull request, with `gate: tiny` in its body, whose CI gates the merge. A card that is no TINY card, or a
+larger diff, falls back to the ordinary batch, and says why (tiny_or_batch).
 
 In hack mode, `colony batch --review --name <n>` with no `--card` reviews the demo build: one fresh reviewer reads
 origin/<base> as it stands, beside the fast check, with no fixers, and one line on the board gives the open count and
@@ -52,7 +57,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import NamedTuple
 
-from colony import cli, folders, portable
+from colony import cli, folders, portable, remote_checks
 
 REPORTS = f"{cli.DIR}/reports"  # each batch's reports folder, inside its worktree
 RISKS_PLACE = "- the batch's risk list, from `colony tier` at each round's head"  # a dry run's stand-in
@@ -88,6 +93,7 @@ SUBSCRIPTION_LIMIT = re.compile(r"^\W*(you['’]ve hit your (\w+ )?limit\b|(clau
                                 r"[\w -]{0,30}\blimit reached\b.{0,80}\bresets?\b)", re.I)
 RATE_LIMIT_GRACE = 300  # seconds an agent may wait on its account's rate limit before the step moves accounts
 STALL_SECONDS = 1200  # an agent that prints nothing this long has hung, and its run ends as failed
+FIXER_SILENT_SECONDS = 300  # a fixer with no output and no new commit this long is stopped, and its round goes on
 BROWSERS = ("playwright", "agent-browser")  # [walk] browser
 
 
@@ -103,6 +109,10 @@ class Finding(NamedTuple):
 
 class Stop(Exception):
     """A stop rule fired; the message says why."""
+
+
+class Silent(Exception):
+    """A fixer went silent, with no output and no new commit for FIXER_SILENT_SECONDS, and was stopped."""
 
 
 # Pure helpers
@@ -334,16 +344,26 @@ def check_areas(config: dict) -> dict[str, list[str]]:
     return dict(config.get("checks", {}).get("areas") or {})
 
 
-def areas_of(config: dict, paths) -> list[str]:
+def areas_of(config: dict, paths, checked: bool = False) -> list[str]:
     """The check areas a change to `paths` touches, in `[checks] areas` order. A path under `[checks] skip` touches
-    none, such as a docs page; a path no area names touches every area, so an unknown file never goes unchecked."""
+    none, such as a docs page; a path no area names touches every area, so an unknown file never goes unchecked. With
+    `checked`, for planning a check, it touches none: its folder's own tests check it, or the check says it was not
+    run (outside_areas, checks.scoped)."""
     areas, skip, touched = check_areas(config), config.get("checks", {}).get("skip") or [], set()
     for path in paths:
         if matches(path, skip):
             continue
         mine = {name for name, patterns in areas.items() if matches(path, patterns)}
-        touched |= mine or set(areas)
+        touched |= mine or (set() if checked else set(areas))
     return [name for name in areas if name in touched]
+
+
+def outside_areas(config: dict, paths) -> list[str]:
+    """The paths no check area names and `[checks] skip` leaves in, when the repo names areas: no area's check covers
+    them."""
+    areas, skip = check_areas(config), config.get("checks", {}).get("skip") or []
+    return [path for path in paths if areas and not matches(path, skip)
+            and not any(matches(path, patterns) for patterns in areas.values())]
 
 
 def check_command(config: dict, cmd: str, areas: list[str] | None) -> str:
@@ -453,21 +473,30 @@ def other_failures(output: str, tests: set[str]) -> list[str]:
 
 
 def should_walk(settings: dict, rounds: list[dict], changed: list[str]) -> bool:
-    """Say whether this round walks: when the last walk failed, or the change touches walk_paths.
+    """Say whether this round walks: when the last walk failed, or the change touches walk_paths (walk_skip)."""
+    return not walk_skip(settings, rounds, changed)
+
+
+def walk_skip(settings: dict, rounds: list[dict], changed: list[str]) -> str:
+    """Why this round skips the walk, or "" when it walks: when the last walk failed, or the change touches
+    `[gate] walk_paths`, every path when that is empty.
 
     Once a walk has passed, a later round walks only when its change touches a screen file under walk_paths, one
     ending in a screen_suffixes entry (".tsx" and ".css" by default), so a fix that only moves code does not wait
     on a second walk of the same screens.
     """
     if not settings.get("walk"):
-        return False
+        return "[gate] walk is off"
     if rounds and rounds[-1]["walk"] == "fail":
-        return True
+        return ""
     paths = settings.get("walk_paths") or [""]
     if any(x["walk"] == "pass" for x in rounds):
         suffixes = tuple(settings.get("screen_suffixes") or (".tsx", ".css"))
-        changed = [path for path in changed if path.endswith(suffixes)]
-    return _touches(changed, paths)
+        if not _touches([path for path in changed if path.endswith(suffixes)], paths):
+            return (f"a walk passed, and this change touches no screen file ({', '.join(suffixes)}) under "
+                    f"[gate] walk_paths ({', '.join(paths)})")
+        return ""
+    return "" if _touches(changed, paths) else f"this change touches none of [gate] walk_paths ({', '.join(paths)})"
 
 
 def walk_browser(config: dict) -> str:
@@ -605,12 +634,15 @@ class Batch:
     review: bool = True
     checks_only: bool = False  # `colony batch --fast`: the fast check once, with no reviewer, walk or fixers
     full: bool = False  # `colony batch --full`: every round runs the full suite, whatever [checks] scope says
+    tiny: bool = False  # `colony batch --tiny` on a TINY card: the fast check and one cheap reviewer, no walk or fixers
     sender: str = ""  # the demo review's signature on its board line, the lead's `<login>-main-lead`
     person: str = ""  # whose accounts a rate-limited step moves to (switch_account)
+    lead: str = ""  # the lead that runs the batch, which a host checks is live before it runs a round's checks
     limited: set = field(default_factory=set)  # the accounts that hit their rate limit in this batch
     lock: threading.RLock = field(default_factory=threading.RLock)
     procs: set = field(default_factory=set)  # the agents, checks and reruns running now, each in its own group
     stopping: bool = False  # Ctrl-C or SIGTERM came: every running process is being stopped (stop_on_signal)
+    installed: set = field(default_factory=set)  # the worktrees installed for a regen (install_for_regen)
     state: dict = field(default_factory=lambda: {"round": 0, "running": {}, "rounds": [], "paid_spent": 0.0,
                                                        "switches": []})
 
@@ -640,14 +672,24 @@ class Batch:
         if checks_only:
             config = {**config, "gate": {**config["gate"], "check": "fast", "walk": False, "max_rounds": 1}}
             review = False
+        tiny = bool(getattr(args, "tiny", False))
+        if tiny and (len(cards) != 1 or checks_only or getattr(args, "full", False)):
+            raise SystemExit("colony batch --tiny takes one --card, without --fast or --full")
+        if tiny:
+            reviewer = {**config["roles"]["reviewer"], "effort": "low"}  # one cheap reviewer
+            config = {**config, "gate": {**config["gate"], "check": "fast", "walk": False, "max_rounds": 1},
+                      "roles": {**config["roles"], "reviewer": reviewer}}
+            review = True
         check_settings(config)
         account = _account(config, args)
         b = cls(config, name, cards, start, _root(config, args), account,
                 bool(getattr(args, "dry_run", False)), review, checks_only, bool(getattr(args, "full", False)),
-                person=_person(config, args, account[0]))
-        if demo:
-            from colony import wait
+                person=_person(config, args, account[0]), tiny=tiny)
+        from colony import wait
 
+        with contextlib.suppress(cli.ColonyError):
+            b.lead = wait.lead_name(config, args)
+        if demo:
             b.sender = wait.lead_name(config, args)
         return b
 
@@ -747,6 +789,46 @@ class Batch:
         """Install packages in a new worktree when the config names an install command."""
         if self.project.get("install"):
             self.shell("install", self.project["install"], cwd)
+
+    def install_for_regen(self) -> None:
+        """Before regen: the worktree's install, once, then each package folder the regen command runs in
+        (regen_folders) that the install left without node_modules, by its lockfile: `npm ci`, else `npm install`.
+        assemble installs again after the last merge, since a later card may change the lockfile."""
+        if self.wt not in self.installed:
+            self.install(self.wt)
+            self.installed.add(self.wt)
+        for folder in regen_folders(self.wt, self.project.get("regen", "")):
+            path = self.wt / folder
+            if not (path / "node_modules").is_dir():
+                npm = "npm ci" if (path / "package-lock.json").is_file() else "npm install"
+                self.shell(f"install {folder}", f"{npm} --no-audit --no-fund", path)
+
+
+def regen_folders(root: Path, cmd: str) -> list[str]:
+    """The package folders, relative to `root`, that a regen command runs in, read from the command itself: each
+    folder it `cd`s into and the folder of each file it names, that holds a package.json. For `node
+    tools/api-generator/generate.mjs` that is tools/api-generator, which a workspace's install never covers."""
+    try:
+        words = shlex.split(cmd)
+    except ValueError:
+        return []
+    found, here, after_cd = [], Path("."), False
+    for word in words:
+        if word in ("&&", "||", ";", "|"):
+            after_cd = False
+            continue
+        if after_cd:
+            here, after_cd = Path(os.path.normpath(here / word)), False
+            candidate = here
+        elif word == "cd":
+            after_cd = True
+            continue
+        else:
+            candidate = Path(os.path.normpath(here / word))
+            candidate = candidate.parent if (root / candidate).is_file() else candidate
+        if (root / candidate / "package.json").is_file() and candidate.as_posix() not in found:
+            found.append(candidate.as_posix())
+    return found
 
 
 def _root(config: dict, args=None) -> Path:
@@ -866,11 +948,14 @@ def fixer_prompt(b: Batch, r: int, items: list[Finding], checkout: Path, branch:
 # The run
 
 
-def watch_agent(proc: subprocess.Popen, log: Path) -> tuple[str, str]:
+def watch_agent(proc: subprocess.Popen, log: Path, stall: float | None = None, moved=None) -> tuple[str, str]:
     """Copy a headless claude run's stream to `log` as it comes, and say how the run ended: "done" when it exited,
     "limited" when its account hit the rate limit (rate_limit_sign): at once when the run gives up on it, or after
-    RATE_LIMIT_GRACE seconds of retrying with no progress, and "stalled" after STALL_SECONDS with no line at all. A
-    limited or stalled run is stopped with every process it started. Returns (the stream, how it ended)."""
+    RATE_LIMIT_GRACE seconds of retrying with no progress, and "stalled" after `stall` seconds, STALL_SECONDS by
+    default, with no line at all and, when `moved` is given, no other sign of work: moved() says whether the run made
+    progress some other way, such as a new commit. A limited or stalled run is stopped with every process it started.
+    Returns (the stream, how it ended)."""
+    stall = STALL_SECONDS if stall is None else stall
     lines: queue.Queue = queue.Queue()
 
     def read() -> None:
@@ -907,8 +992,11 @@ def watch_agent(proc: subprocess.Popen, log: Path) -> tuple[str, str]:
                     waiting = None
             if not how and waiting is not None and now - waiting >= RATE_LIMIT_GRACE:
                 how = "limited"
-            if not how and now - heard >= STALL_SECONDS:
-                how = "stalled"
+            if not how and now - heard >= stall:
+                if moved is not None and moved():
+                    heard = now
+                else:
+                    how = "stalled"
             if how:
                 portable.stop_group(proc)
                 return "".join(kept), how
@@ -934,10 +1022,11 @@ def switch_account(b: Batch, name: str, step: str) -> None:
 
 
 def run_agent(b: Batch, role: str, prompt: str, cwd: Path, step: str, report: Path | None = None,
-              parse=None, add_dirs=()) -> dict:
+              parse=None, add_dirs=(), silent: float | None = None, moved=None) -> dict:
     """Run one headless claude session, watching its stream (watch_agent), and record its minutes and cost. It runs
     once more when it fails, stalls or leaves no valid report. When its account hits the rate limit, it runs again
-    on the next account with room (switch_account), and that run is not one of its two tries."""
+    on the next account with room (switch_account), and that run is not one of its two tries. With `silent`, a run
+    with no output, and no progress moved() sees, for that many seconds is stopped and raises Silent, with no retry."""
     cmd = claude_cmd(b.config, role, prompt, add_dirs)
     attempt, label = 1, step
     while True:
@@ -948,7 +1037,7 @@ def run_agent(b: Batch, role: str, prompt: str, cwd: Path, step: str, report: Pa
                                 stderr=subprocess.STDOUT, text=True, errors="replace", **portable.own_group())
         b.track(proc)
         try:
-            stdout, how = watch_agent(proc, b.reports / f"{label}.jsonl")
+            stdout, how = watch_agent(proc, b.reports / f"{label}.jsonl", silent, moved)
         finally:
             b.track(proc, on=False)
         b.running(label, False)
@@ -959,6 +1048,9 @@ def run_agent(b: Batch, role: str, prompt: str, cwd: Path, step: str, report: Pa
             switch_account(b, account, step)
             label = f"{step}{'-retry' if attempt == 2 else ''}-{b.account[0]}"
             continue
+        if how == "stalled" and silent is not None:
+            raise Silent(f"{step} was silent {silent / 60:g} minutes, with no output and no new commit; its log is "
+                         f"{b.reports / f'{label}.jsonl'}")
         ok = how == "done" and proc.returncode == 0 and not data.get("is_error")
         if ok and report is not None:
             ok = report.exists() and (parse is None or parse(report.read_text()) is not None)
@@ -982,6 +1074,7 @@ def merge_into_batch(b: Batch, ref: str) -> None:
     try:
         b.git("checkout", "--theirs", "--", *paths)
         if b.project.get("regen"):
+            b.install_for_regen()  # a fresh batch worktree has no packages yet: regen's imports need them
             b.shell("regen", b.project["regen"], b.wt)
         b.git("add", "-A", "--", ".", f":(exclude){REPORTS}/{b.name}")
         b.git("commit", "--no-edit")
@@ -1028,7 +1121,7 @@ def round_areas(b: Batch, prev: dict | None, changed: list[str]) -> list[str] | 
     every = list(check_areas(b.config))
     if not every or b.demo:
         return every or None
-    areas = set(areas_of(b.config, changed)) | set((prev or {}).get("failed_areas") or [])
+    areas = set(areas_of(b.config, changed, checked=True)) | set((prev or {}).get("failed_areas") or [])
     return [name for name in every if name in areas]
 
 
@@ -1148,11 +1241,16 @@ def run_checks(b: Batch, r: int, cmd: str, proc: subprocess.Popen, log: Path, st
 def hold_slots(b: Batch, what: str, stack: contextlib.ExitStack) -> dict:
     """Take a slot of each lock a check run holds (checks.run_locks), `tests` and each `[checks] locks` lock, into
     `stack`, which frees them when it closes; return the environment that names the slots (capacity.slot_env). A slot
-    that stays held past capacity.LOCK_WAIT_MINUTES stops the batch."""
+    that stays held past capacity.LOCK_WAIT_MINUTES stops the batch. First the check waits its turn while this
+    computer is past its load limit (capacity.wait_for_room)."""
     from colony import capacity, checks
 
     note = {"pid": os.getpid(), "session": os.environ.get(cli.SESSION_ENV, ""),
             "command": f"{cli.NAME} batch {b.name}: {what}"}
+    try:
+        capacity.wait_for_room(capacity.load_limit(b.config), note, stop=lambda: b.stopping)
+    except cli.ColonyError as e:
+        raise Stop(f"{what} did not start: {e}") from None
     try:
         held = stack.enter_context(capacity.hold_all(checks.run_locks(b.config), capacity.LOCK_WAIT_MINUTES, note))
     except cli.ColonyError as e:
@@ -1294,7 +1392,10 @@ def gate(b: Batch, r: int, last: bool = False) -> list[Finding]:
     areas = round_areas(b, prev, changed)
     planned = scoped.round_plan(b, changed, areas, (prev or {}).get("failed_tests") or [])
     cmd = planned.cmd or ""
-    walk = should_walk(settings, b.state["rounds"], changed)
+    skip = walk_skip(settings, b.state["rounds"], changed)
+    walk = not skip
+    if skip and settings.get("walk"):
+        print(f"colony batch {b.name}: round {r} skips the walk: {skip}", flush=True)
     b.state["round"] = r
     log = b.reports / f"checks-{r}.log"
     started, clock = time.time(), time.strftime("%H:%M")
@@ -1304,14 +1405,14 @@ def gate(b: Batch, r: int, last: bool = False) -> list[Finding]:
         key = scoped.commit_key(b, "HEAD", cmd)
         reused = scoped.reusable_pass(b.config, key[0])
     slots = contextlib.ExitStack()  # the round's checks hold their slots until run_checks returns (hold_slots)
-    if planned.cmd is not None and not reused:
-        b.running(f"checks-r{r}", True)
+
+    def start_here() -> tuple[subprocess.Popen, threading.Thread]:
         slot_env = hold_slots(b, f"round {r}'s checks", slots)
         with log.open("wb") as out:
             command, shell, env = portable.shell(cmd, {**b.check_env(), **slot_env})
-            proc = subprocess.Popen(command, shell=shell, cwd=b.wt, env=env, stdout=out, stderr=subprocess.STDOUT,
-                                    **portable.own_group())
-            b.track(proc)
+            started_proc = subprocess.Popen(command, shell=shell, cwd=b.wt, env=env, stdout=out,
+                                            stderr=subprocess.STDOUT, **portable.own_group())
+            b.track(started_proc)
 
         def first_failure(line: str) -> None:
             with b.lock:
@@ -1320,19 +1421,46 @@ def gate(b: Batch, r: int, last: bool = False) -> list[Finding]:
             print(f"colony batch {b.name}: round {r}'s checks: first failure at {time.strftime('%H:%M')}: {line}",
                   flush=True)
 
-        watcher = scoped.watch_log(log, proc, first_failure, scoped.settings(b.config)["failure"])
+        return started_proc, scoped.watch_log(log, started_proc, first_failure, scoped.settings(b.config)["failure"])
+
+    remote, remote_reply = None, None  # with no free test slot here, a host with one may run them (remote_checks)
+    if planned.cmd is not None and not reused:
+        b.running(f"checks-r{r}", True)
+        if not b.dry and remote_checks.free_slots(b.config) <= 0:
+            remote = futures.ThreadPoolExecutor(max_workers=1)
+            remote_reply = remote.submit(remote_checks.run_round, b, r, cmd, areas, head)
+        else:
+            proc, watcher = start_here()
     review_report, walk_report = b.reports / f"review-{r}.md", b.reports / f"walk-{r}.md"
     with slots, futures.ThreadPoolExecutor(max_workers=2) as pool:
         review = pool.submit(run_agent, b, "reviewer", reviewer_prompt(b, r, head, prev, risk_list(b, head)), b.wt,
                              f"review-r{r}", review_report, parse_open) if b.review else None
         walking = pool.submit(walk_round, b, r, head, changed) if walk else None
-        on_start, start_sha = [], ""
-        if reused:
+        on_start, start_sha, reply = [], "", None
+        if remote is not None:
+            reply = remote_reply.result()
+            remote.shutdown()
+            if reply is None:
+                proc, watcher = start_here()  # no host took them: wait for a slot here, as before
+        if reply is not None:
+            b.running(f"checks-r{r}", False)
+            b.minute(f"checks-r{r}", float(reply.get("seconds") or 0) / 60, clock=clock)
+            passed, line, check_findings, check_minutes = remote_checks.result(b, r, cmd, reply)
+            if passed and not line.startswith(ONLY_NOT_RUN):
+                scoped.keep(b, key[0], key[1], key[2], cmd, "pass", line, check_minutes)
+            elif not passed:
+                scoped.keep(b, key[0], key[1], key[2], cmd, "fail", line, check_minutes,
+                            {failure_key(f) for f in check_findings})
+        elif reused:
             line = (f"reused: passed on this same code at {scoped.clock(reused.get('at', 0))}: "
                     f"{reused.get('line', '')}")
             passed, check_findings, check_minutes = True, [], 0.0
             (b.reports / f"checks-{r}.md").write_text(f"checks: pass\n\n`{cmd}` {line}\n")
             b.saved(f"checks-r{r}", float(reused.get("seconds") or 0) / 60)
+        elif proc is None and planned.unchecked:
+            line = ONLY_NOT_RUN + scoped.uncovered(planned.unchecked)
+            passed, check_findings, check_minutes = True, [], 0.0
+            (b.reports / f"checks-{r}.md").write_text(f"checks: not run\n\n{line}\n")
         elif proc is None:
             passed, line, check_findings, check_minutes = True, "skipped: the change touches no check area", [], 0.0
             (b.reports / f"checks-{r}.md").write_text(f"checks: skipped\n\n{line}\n")
@@ -1350,6 +1478,11 @@ def gate(b: Batch, r: int, last: bool = False) -> list[Finding]:
         if planned.untested:
             with (b.reports / f"checks-{r}.md").open("a") as out:
                 out.write("".join(f"- no test names `{path}`\n" for path in planned.untested[:30]))
+        if passed and planned.unchecked and not line.startswith(ONLY_NOT_RUN):
+            # The checks that ran passed, and no check covers the rest, so the round's checks count as not run.
+            line = f"{ONLY_NOT_RUN}{scoped.uncovered(planned.unchecked)}; the rest passed: {line}"
+            with (b.reports / f"checks-{r}.md").open("a") as out:
+                out.write("".join(f"- no check covers `{path}`\n" for path in planned.unchecked[:30]))
         if review:
             review.result()
         walked = walking.result() if walking else None
@@ -1361,7 +1494,7 @@ def gate(b: Batch, r: int, last: bool = False) -> list[Finding]:
     walk_text = walk_report.read_text() if walk else ""
     walk_result = parse_walk(walk_text) if walk else "skipped"
     signature = sorted(DURATION.sub("", f.text) for f in check_findings)
-    ran = proc is not None or bool(reused)
+    ran = proc is not None or reply is not None or bool(reused) or bool(planned.unchecked)
     checks = "skipped" if not ran else "fail" if not passed else "not run" if line.startswith(ONLY_NOT_RUN) \
         else "pass"
     b.state["rounds"].append({"round": r, "head": head, "open": open_count if b.review else "skipped", "walk": walk_result,
@@ -1445,28 +1578,60 @@ def _resolve(b: Batch, path: str) -> str:
 
 
 def fix_card(b: Batch, r: int, card: str, items: list[Finding], head: str) -> tuple[str, Path]:
-    """Cut one card's fix branch from the batch head, run its fixer there, and return the branch once it holds a commit."""
+    """Cut one card's fix branch from the batch head, run its fixer there, and return the branch once it holds a commit.
+    A fixer with no output and no new commit for FIXER_SILENT_SECONDS is stopped, and raises Silent."""
     branch, path = b.fix_names(card, r)
     _git(b.root, *folders.worktree_arguments(b.root, path, "-b", branch, start=head))
     b.install(path)
-    run_agent(b, "fixer", fixer_prompt(b, r, items, path, branch), path, f"fix-r{r}-{card}", add_dirs=[b.reports])
+    seen = [head]
+
+    def moved() -> bool:
+        now = _git(path, "rev-parse", "HEAD", check=False)
+        changed, seen[0] = now != seen[0], now
+        return changed
+
+    run_agent(b, "fixer", fixer_prompt(b, r, items, path, branch), path, f"fix-r{r}-{card}", add_dirs=[b.reports],
+              silent=FIXER_SILENT_SECONDS, moved=moved)
     if _git(path, "rev-list", "--count", f"{head}..HEAD") == "0":
         raise Stop(f"the fixer for #{card} in round {r} committed nothing")
     return branch, path
 
 
 def fix_round(b: Batch, r: int, findings: list[Finding]) -> None:
-    """Route the findings to their cards, run one fixer per card in parallel, and merge every fix branch into the batch."""
+    """Route the findings to their cards, run one fixer per card in parallel, and merge every fix branch into the batch.
+    A fixer stopped as silent (fix_card) merges nothing: the round goes on with its findings still open, and the round's
+    record names it and them for the reports (stopped_lines)."""
     head = b.git("rev-parse", "HEAD")
     groups: dict[str, list[Finding]] = {}
     for f in findings:
         f = f._replace(path=_resolve(b, f.path))
         groups.setdefault(owner_of(f.path, b.cards, b.wt, b.start), []).append(f)
     with futures.ThreadPoolExecutor(max_workers=len(groups)) as pool:
-        jobs = [pool.submit(fix_card, b, r, card, items, head) for card, items in groups.items()]
-    for branch, path in [job.result() for job in jobs]:
+        jobs = {card: pool.submit(fix_card, b, r, card, items, head) for card, items in groups.items()}
+    fixed = []
+    for card, job in jobs.items():
+        try:
+            fixed.append(job.result())
+        except Silent as e:
+            stopped = {"card": card, "why": str(e), "findings": [f.text for f in groups[card]]}
+            b.state["rounds"][-1].setdefault("stopped_fixers", []).append(stopped)
+            b.save()
+            _git(b.root, "worktree", "remove", "--force", str(b.fix_names(card, r)[1]), check=False)
+            print(f"colony batch {b.name}: the fixer for #{card} in round {r} was stopped: {e}. The round goes on, and "
+                  f"its {len(groups[card])} findings stay open.", flush=True)
+    for branch, path in fixed:
         merge_into_batch(b, branch)
         _git(b.root, "worktree", "remove", "--force", str(path))
+
+
+def stopped_lines(b: Batch) -> list[str]:
+    """The reports' lines for each fixer stopped as silent: its round, card and why, then each finding it left open."""
+    lines = []
+    for x in b.state["rounds"]:
+        for s in x.get("stopped_fixers", []):
+            lines.append(f"- Round {x['round']}, the fixer for #{s['card']}: {s['why']}")
+            lines += [f"  - left open: {text}" for text in s["findings"]]
+    return lines
 
 
 def carry_over(b: Batch, r: int, findings: list[Finding]) -> list[str]:
@@ -1511,8 +1676,9 @@ def commit_reports(b: Batch, result: str) -> None:
     b.state["result"] = result
     b.save()
     rounds = [f"- Round {x['round']}: open {x['open']}, walk {x['walk']}, checks {x['checks']}" for x in b.state["rounds"]]
-    carried = b.state.get("carried", [])
+    carried, stopped = b.state.get("carried", []), stopped_lines(b)
     rounds += ["", "Left open, now cards:", *carried] if carried else []
+    rounds += ["", "Fixers stopped as silent:", *stopped] if stopped else []
     (b.reports / "result.md").write_text("\n".join([f"result: {result}", "", *rounds]) + "\n")
     b.git("add", "--", *sorted(str(p.relative_to(b.wt)) for p in b.reports.glob("*.md")))
     if _run(["git", "diff", "--cached", "--quiet"], b.wt, check=False).returncode:
@@ -1540,6 +1706,8 @@ def checks_line(x: dict) -> str:
     """One round's line in the PR body's checks section: its command and result, or why it skipped them."""
     if x["checks"] == "skipped":
         return f"- Round {x['round']}: skipped, {x['checks_line'].removeprefix('skipped: ')}"
+    if not x["checks_cmd"]:
+        return f"- Round {x['round']}: {x['checks']}, {x['checks_line'].removeprefix(ONLY_NOT_RUN)}"
     return f"- Round {x['round']}: `{x['checks_cmd']}` {x['checks']}: {x['checks_line']}"
 
 
@@ -1551,6 +1719,7 @@ def pr_body(b: Batch) -> str:
     minutes = (b.reports / "minutes.md").read_text().splitlines() if (b.reports / "minutes.md").exists() else []
     return "\n".join([
         *(["gate: fast", ""] if b.checks_only else []),
+        *(["gate: tiny", ""] if b.tiny else []),
         "## Cards", *[f"- Closes #{n}, from `{ref}`" for n, ref in b.cards.items()], "",
         *(["## Left open, now cards", f"Round {len(rounds)}, the last, left these open; the merge leaves them open.",
            *carried, ""] if carried else []),
@@ -1561,6 +1730,7 @@ def pr_body(b: Batch) -> str:
         "## Paid checks", *paid_lines(b), "",
         *(["## Account switches", *[f"- {s['at']} {s['step']} hit the rate limit on {s['from']}, and ran again on "
                                     f"{s['to']}" for s in switches], ""] if switches else []),
+        *(["## Fixers stopped as silent", *stopped_lines(b), ""] if stopped_lines(b) else []),
         "## Removed tests", *([f"- `{p}`" for p in removed_tests(b)] or ["None."]), "",
         "## Minutes", minutes_table(minutes), "",
         "## Card stats", card_stats(b), "",
@@ -1773,6 +1943,9 @@ def run_rounds(b: Batch) -> int:
                 return 0
             if b.checks_only:
                 raise Stop(f"the fast check failed, and --fast runs no fixers: {findings[0].text}")
+            if b.tiny:
+                raise Stop(f"the TINY path runs no fixers, and round 1 left {len(findings)} open: {findings[0].text}; "
+                           "fix it on the card's branch, or run the ordinary `colony batch` for it")
             if r == rounds:
                 failing = [f for f in findings if f.source == "checks"]
                 if failing:
@@ -1812,10 +1985,36 @@ def stop_on_signal(b: Batch) -> dict:
     return {signum: signal.signal(signum, stop) for signum in (signal.SIGINT, signal.SIGTERM)}
 
 
+def tiny_or_batch(config: dict, args):
+    """`colony batch --tiny`'s args as they stand when its one card is a TINY card (cards.tiny_reasons), else the
+    args of the ordinary batch for it, after a line that says why it falls back."""
+    import argparse
+
+    from colony import cards, wait
+
+    if not getattr(args, "tiny", False) or not getattr(args, "card", None) or len(args.card) != 1:
+        return args
+    number, _, ref = args.card[0].partition("=")
+    root = _root(config, args)
+    _git(root, "fetch", "origin", check=False)
+    try:
+        found = json.loads(wait.gh("issue", "view", number.strip("# "), "--repo", config["project"]["repo"], "--json",
+                                   "body") or "{}")
+        reasons = cards.tiny_reasons(config, found.get("body") or "", ref.strip(), root)
+    except (cli.ColonyError, ValueError, OSError) as e:
+        reasons = [f"its card or branch could not be read: {e}"]
+    if not reasons:
+        return args
+    print(f"colony batch: #{number.strip('# ')} is no TINY card ({'; '.join(reasons)}), so it takes the ordinary batch",
+          flush=True)
+    return argparse.Namespace(**{**vars(args), "tiny": False})
+
+
 def run_batch(config: dict, args) -> int:
     """Run `colony batch`: the rounds for the cards (run_rounds), or in hack mode with no cards the demo review
-    (review_demo), then `colony tidy` (tidy_at_end). Ctrl-C stops every agent the batch has running (stop_on_signal)."""
-    b = Batch.from_args(config, args)
+    (review_demo), then `colony tidy` (tidy_at_end). Ctrl-C stops every agent the batch has running (stop_on_signal).
+    `--tiny` takes a TINY card's fast path, or falls back to the ordinary batch (tiny_or_batch)."""
+    b = Batch.from_args(config, tiny_or_batch(config, args))
     if b.dry:
         print(demo_plan(b) if b.demo else plan(b))
         return 0

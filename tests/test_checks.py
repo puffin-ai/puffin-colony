@@ -137,15 +137,39 @@ def test_a_builders_fast_check_runs_the_tests_for_its_change_and_the_guards_besi
 
 
 def test_a_change_no_test_names_says_so_and_a_docs_only_change_runs_nothing(card, config, capsys, tmp_path):
-    commit(card, {"setup.cfg": "x\n"}, "config")
+    commit(card, {"src/setup.cfg": "x\n"}, "config")
     assert checks.run_fast_check(config, fast_args()) == 0
     out = capsys.readouterr().out
-    assert "note: no test names setup.cfg; the guards and the fast check cover it" in out
+    assert "note: no test names src/setup.cfg; the guards and the fast check cover it" in out
     assert lines(tmp_path / "ran.txt") == ["ran tests/test_arch.py"]
     git(card, "checkout", "-q", "-b", "builder-1/8", "main")
     commit(card, {"docs/guide.md": "more\n"}, "docs")
     assert checks.run_fast_check(config, fast_args()) == checks.NOT_RUN_EXIT
     assert capsys.readouterr().out.splitlines() == ["fast check: not run, the change touches no check area"]
+
+
+def test_a_path_no_area_names_runs_its_own_tests_or_ends_not_run_naming_it(card, config, capsys, tmp_path):
+    commit(card, {"tools/build.py": "x\n", "tools/test_build.py": "t\n"}, "a tool and its test")
+    assert checks.run_fast_check(config, fast_args()) == 0
+    assert capsys.readouterr().out.splitlines()[-1].startswith("fast check: passed")
+    assert lines(tmp_path / "ran.txt") == ["ran tools/test_build.py"] and lines(tmp_path / "quick.txt") == []
+    commit(card, {"setup.cfg": "x\n"}, "a file no test names")
+    assert checks.run_fast_check(config, fast_args()) == checks.NOT_RUN_EXIT
+    assert capsys.readouterr().out.splitlines()[-1].startswith(
+        "fast check: not run, no check covers setup.cfg, since no check area names it; the rest passed: ")
+    commit(card, {"src/board.py": "b2\n"}, "a change in an area")
+    assert checks.run_fast_check(config, fast_args()) == checks.NOT_RUN_EXIT
+    assert capsys.readouterr().out.splitlines()[-1].startswith(
+        "fast check: not run for py, no check covers setup.cfg, since no check area names it; the rest passed: ")
+    assert lines(tmp_path / "quick.txt") == ["quick py"]
+    # With no [checks] related, nothing runs a path no area names: never every area, and never a pass.
+    config["checks"] = {"areas": {"web": ["web/"], "py": ["src/", "tests/"]}, "skip": ["docs/"]}
+    git(card, "checkout", "-q", "-b", "builder-1/9", "main")
+    commit(card, {"tools/build.py": "x\n", "tools/test_build.py": "t\n"}, "a tool and its test")
+    assert checks.run_fast_check(config, fast_args()) == checks.NOT_RUN_EXIT
+    assert capsys.readouterr().out.splitlines() == [
+        "fast check: not run, no check covers tools/build.py, tools/test_build.py, since no check area names them"]
+    assert lines(tmp_path / "quick.txt") == ["quick py"]
 
 
 def test_a_batch_in_the_related_scope_checks_the_tests_for_its_cards_and_then_the_tests_that_failed(repo, config,

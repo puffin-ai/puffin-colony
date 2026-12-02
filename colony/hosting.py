@@ -1,0 +1,330 @@
+"""Leads open helpers on a `colony host` computer when it has more room than this one.
+
+When a lead opens a session (`colony helpers --open`, `colony open`, an orchestrator's group lead), `choose` picks
+the live computer with the most room: this one, or a host whose status comment (presence.hosts) shows more free
+helper slots, the lower load per core breaking a tie, and the session's account signed in there. The account is
+already picked across computers under its one cap (capacity.place). For a host, `request_open` posts an open request
+on the coordination issue: the session's name, its lead, the role, the card and the account, as a hidden JSON copy.
+
+The host's loop runs `serve` each pass. It acts on a request only when it names this computer, its author is one of
+the person's own logins, it is younger than PATIENCE, no reply answers it yet, and the lead it names is live. It opens
+the session with `colony open`'s own rules (cli.launch: the account's cap, the trust-prompt check, the lead's
+published standing orders, the launchers' permission mode and allow list), in a new window: Windows Terminal or a
+console window on Windows, cmux on macOS. It answers no Claude Code prompt. It replies "opened <name> on <computer>,
+account <a>", or exactly why not. A stop request stops a session it runs the same way. A check request runs a batch
+round's checks here (remote_checks).
+
+The lead's wait reads the replies (`check_pending`): a request no host took within PATIENCE falls back to this
+computer's wave queue (capacity.open_later), and the lead hears it.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import sys
+import time
+import uuid
+
+from colony import cli, wait
+
+SERVE_EVERY = 30  # seconds between a host's passes over the requests
+PATIENCE = 3 * 60  # seconds a host has to take a request; after that the lead's own wave queue opens it
+MARK = {"open": f"{cli.NAME}-host-open", "stop": f"{cli.NAME}-host-stop", "check": f"{cli.NAME}-host-check",
+        "reply": f"{cli.NAME}-host-reply"}
+HIDDEN = re.compile(rf"<!--\s*({'|'.join(MARK.values())})\s+(\{{.*?\}})\s*-->", re.S)
+PENDING = "host-requests"  # the lead's requests no reply answered yet, under ~/.colony/<project>/
+planned: dict[str, int] = {}  # sessions this process sent to each computer, which its later picks count
+
+
+# The pick
+
+
+def hosts(alive: list) -> list:
+    """The live hosts among the statuses, never this computer's own."""
+    from colony import presence
+
+    here = presence.computer()
+    return [status for status in presence.hosts(alive) if status.computer and status.computer != here]
+
+
+def presence_computer() -> str:
+    from colony import presence
+
+    return presence.computer()
+
+
+def room(status) -> tuple[int, float]:
+    """A host's free helper slots and its load per core, from its status comment's host part."""
+    host = getattr(status, "host", None) or {}
+    free = int(host.get("open_now") or 0) - planned.get(status.computer, 0)
+    cores = max(1, int(host.get("cores") or 1))
+    return free, float(host.get("load") or 0.0) / cores
+
+
+def signed_in(status, account: str) -> bool:
+    """Whether a host lists the account among its signed-in ones."""
+    host = getattr(status, "host", None) or {}
+    return account in {str(item.get("name")) for item in host.get("accounts") or [] if isinstance(item, dict)}
+
+
+def local_room(config: dict) -> tuple[int, float]:
+    """This computer's free helper slots and load per core (capacity.limits)."""
+    from colony import capacity, presence
+
+    here = presence.computer()
+    machine = capacity.machine(config)
+    found = capacity.limits(config, machine, running=len(capacity.local_helpers(config, cli.running_sessions(config))))
+    return found["open_now"] - planned.get(here, 0), (machine.load or 0.0) / max(1, capacity.cores())
+
+
+def choose(config: dict, args, account: str, alive: list | None = None):
+    """The host a new session opens on, or None for this computer: the live host with the most free slots, the lower
+    load per core first on a tie, where the account is signed in, and only when it has more room than this computer.
+    With no host, None, so everything opens here as before. Only the lead's opens ask (args.hosts): `colony open`,
+    `colony helpers --open` and an orchestrator's group lead, never a person's `colony join` here."""
+    if not getattr(args, "hosts", False) or getattr(args, "here", False) or getattr(args, "on_host", False) \
+            or getattr(args, "resume", ""):
+        return None
+    if alive is None:
+        from colony import presence
+
+        try:
+            alive = presence.everyone(config)[0]
+        except (cli.ColonyError, OSError, ValueError, KeyError):
+            return None
+    if named := getattr(args, "on", None):  # `colony open --on <computer>` names the host outright
+        if named == presence_computer():
+            return None
+        if (found := next((status for status in hosts(alive) if status.computer == named), None)) is None:
+            raise cli.ColonyError(f"no live host named {named}: `{cli.NAME} who` lists the live hosts")
+        return found
+    found = [status for status in hosts(alive) if signed_in(status, account) and room(status)[0] > 0]
+    if not found:
+        return None
+    best = max(found, key=lambda status: (room(status)[0], -room(status)[1]))
+    free, load = room(best)
+    here_free, here_load = local_room(config)
+    return best if (free, -load) > (here_free, -here_load) else None
+
+
+# The requests
+
+
+def body(kind: str, data: dict) -> str:
+    """A request's or reply's comment: one readable line and the hidden JSON copy."""
+    if kind == "open":
+        line = f"open request: {data['name']} ({data['role']} of {data['lead'] or 'the person'}) on {data['to']}, " \
+               f"account {data['account']}" + (f", card #{data['card']}" if data.get("card") else "")
+    elif kind == "stop":
+        line = f"stop request: {data['name']} on {data['to']}"
+    elif kind == "check":
+        line = f"check request: round {data['round']} of batch {data['batch']} ({data['lead']}) on {data['to']}, " \
+               f"commit {data['commit'][:9]}"
+    else:
+        line = data["text"]
+    return f"{line}\n\n<!-- {MARK[kind]} {json.dumps(data, separators=(',', ':'))} -->"
+
+
+def parse(text: str) -> tuple[str, dict] | None:
+    """A comment's request or reply, as (kind, data), or None."""
+    found = HIDDEN.search(text or "")
+    if not found:
+        return None
+    try:
+        data = json.loads(found[2])
+    except ValueError:
+        return None
+    kind = next(key for key, mark in MARK.items() if mark == found[1])
+    return (kind, data) if isinstance(data, dict) and isinstance(data.get("id"), str) else None
+
+
+def post(config: dict, text: str) -> None:
+    """Post one comment on the coordination issue (presence.where)."""
+    from colony import presence
+
+    wait.gh("api", f"repos/{config['project']['repo']}/issues/{presence.where(config)}/comments", "-f", f"body={text}")
+
+
+def pending_path(config: dict):
+    return wait.state_path(config["project"]["name"], PENDING)
+
+
+def request_open(config: dict, args, host, session: str, role: str, title: str, prompt: str) -> int:
+    """Post an open request for `host`, remember it for the fallback, and say where the session opens."""
+    lead = "" if role == "lead" else (getattr(args, "lead_name", "") or __import__("os").environ.get(wait.LEAD_ENV, ""))
+    data = {"id": uuid.uuid4().hex[:12], "to": host.computer, "name": session, "title": title, "lead": lead.lower(),
+            "role": role, "card": str(getattr(args, "card", "") or ""), "account": args.account,
+            "person": cli.person_of(config, args), "at": time.time()}
+    if role == "lead":  # a group lead's brief comes from the plan this computer holds
+        data["prompt"] = prompt
+    if args.dry_run:
+        print(f"dry run: {title} would open on {host.computer}, account {args.account}, through an open request")
+        return 0
+    post(config, body("open", data))
+    planned[host.computer] = planned.get(host.computer, 0) + 1
+    held = wait.read_json(pending_path(config), {})
+    held[data["id"]] = data
+    wait.write_json(pending_path(config), held)
+    print(f"{title} opens on {host.computer}, account {args.account}: an open request is posted, and the host "
+          f"replies within {PATIENCE // 60} minutes, else it opens here from the wave queue.", flush=True)
+    return 0
+
+
+def request_stop(config: dict, name: str, computer: str) -> None:
+    post(config, body("stop", {"id": uuid.uuid4().hex[:12], "to": computer, "name": name, "at": time.time()}))
+    print(f"asked {computer} to stop {name}; its host replies on the coordination issue")
+
+
+def remote(config: dict, names: list[str], alive: list | None = None) -> dict[str, str]:
+    """The named sessions that run on a live host, each with that host's computer."""
+    from colony import presence
+
+    if alive is None:
+        try:
+            alive = presence.everyone(config)[0]
+        except (cli.ColonyError, OSError, ValueError, KeyError):
+            return {}
+    computers = {status.computer for status in hosts(alive)}
+    project = config["project"]["name"]
+    wanted = {name.strip().lower().removeprefix(f"{project}-") for name in names}
+    return {status.name: status.computer for status in alive
+            if status.kind in ("helper", "lead") and status.name in wanted and status.computer in computers}
+
+
+# The host's side
+
+
+def own_logins(config: dict, person: str) -> frozenset[str]:
+    """The person's own logins: `[people.<person>] login` and this computer's gh login, which the host runs as."""
+    table = config.get("people", {}).get(person, {})
+    given = table.get("login", "") if isinstance(table, dict) else ""
+    logins = {str(item).lower() for item in (given if isinstance(given, list) else [given]) if item}
+    return frozenset(logins | ({login} if (login := cli.gh_login()) else set()))
+
+
+def requests(config: dict, comments: list[dict], logins: frozenset[str]) -> tuple[list[tuple[str, dict]], set[str]]:
+    """The requests the person's own logins wrote, oldest first, and the ids a reply already answers."""
+    found, answered = [], set()
+    for comment in comments:
+        if str((comment.get("user") or {}).get("login") or "").lower() not in logins:
+            continue  # never a request from another person's login
+        parsed = parse(comment.get("body", ""))
+        if parsed is None:
+            continue
+        kind, data = parsed
+        if kind == "reply":
+            answered.add(data["id"])
+        else:
+            found.append((kind, data))
+    return found, answered
+
+
+def serve(config: dict, person: str, comments: list[dict] | None = None, alive: list | None = None,
+          now: float | None = None) -> list[str]:
+    """One pass of the host: act on each open, stop or check request for this computer that waits, and reply to it. A
+    check request runs in the background (remote_checks.take), which replies when it ends. Returns the lines."""
+    from colony import presence, remote_checks
+
+    now = time.time() if now is None else now
+    here = presence.computer()
+    if comments is None:
+        comments = presence.read_comments(config)
+    if alive is None:
+        alive = presence.everyone(config, now)[0]
+    found, answered = requests(config, comments, own_logins(config, person))
+    leads = {status.name for status in alive if status.kind == "lead"}
+    lines = []
+    for kind, data in found:
+        if data.get("to") != here or data["id"] in answered or now - float(data.get("at") or 0) > PATIENCE:
+            continue
+        lead = str(data.get("lead") or "")
+        if kind in ("open", "check") and lead and lead not in leads or kind == "check" and not lead:
+            continue  # a dead lead's request is ignored, and the lead's fallback takes it if it comes back
+        if kind == "check":
+            if taken := remote_checks.take(config, data, person):
+                lines.append(taken)
+            continue
+        text = (open_here if kind == "open" else stop_here)(config, data, person)
+        post(config, body("reply", {"id": data["id"], "text": text}))
+        answered.add(data["id"])
+        lines.append(text)
+    return lines
+
+
+def open_here(config: dict, data: dict, person: str) -> str:
+    """Open a requested session on this computer with `colony open`'s rules, and say how it went."""
+    from colony import boot, capacity, presence
+
+    here, name, role = presence.computer(), str(data.get("name", "")), str(data.get("role", "builder"))
+    if not cli.SESSION_NAME.fullmatch(name):
+        return f"not opened {name!r} on {here}: that is not a session's name"
+    args = argparse.Namespace(name=name, person=person, account=str(data.get("account", "")), here=False,
+                              dry_run=False, on_host=True, window=True, lead_name=str(data.get("lead", "")),
+                              card=str(data.get("card", "")))
+    try:
+        if role == "lead":
+            code = cli.launch(config, args, cli.LEAD, "lead", str(data.get("prompt", "")),
+                              title=str(data.get("title", "")))
+        else:
+            capacity.choose_helper_account(config, args)  # the account's one cap across computers still holds
+            orders = boot.helper_brief(config, args.lead_name, fetch=True)  # the lead's published standing orders
+            code = cli.launch(config, args, name, "builder", cli.builder_prompt(name, config, orders))
+    except cli.ColonyError as e:
+        return f"not opened {name} on {here}: {e}"
+    if code:
+        return f"not opened {name} on {here}: claude ended with {code}"
+    return f"opened {name} on {here}, account {args.account}"
+
+
+def stop_here(config: dict, data: dict, person: str) -> str:
+    from colony import presence, stop
+
+    here, name = presence.computer(), str(data.get("name", ""))
+    try:
+        stopped, kept = stop.close(config, [name])
+    except cli.ColonyError as e:
+        return f"not stopped {name} on {here}: {e}"
+    if kept:
+        return f"not stopped {name} on {here}: its folder holds uncommitted work"
+    stop.tell_stopped(config, stopped, kept)
+    return f"stopped {name} on {here}"
+
+
+# The lead's side
+
+
+def check_pending(config: dict, comments: list[dict] | None = None, now: float | None = None) -> list[str]:
+    """For the lead's wait: each request a host answered is dropped, with its reply as a line, and each one no host
+    took within PATIENCE falls back to this computer's wave queue, and the lead hears it."""
+    from colony import capacity, presence
+
+    held = wait.read_json(pending_path(config), {})
+    if not held:
+        return []
+    now = time.time() if now is None else now
+    if comments is None:
+        comments = presence.read_comments(config)
+    logins = frozenset().union(*(own_logins(config, str(data.get("person", ""))) for data in held.values()))
+    parsed = [parse(comment.get("body", "")) for comment in comments
+              if str((comment.get("user") or {}).get("login") or "").lower() in logins]
+    replies = {found[1]["id"]: str(found[1].get("text", "")) for found in parsed if found and found[0] == "reply"}
+    lines = []
+    for key, data in list(held.items()):
+        if key in replies:
+            lines.append(replies[key])
+            del held[key]
+        elif now - float(data.get("at") or 0) > PATIENCE:
+            del held[key]
+            if data.get("role") == "lead":
+                lines.append(f"{data['to']} did not take {data['name']} within {PATIENCE // 60} minutes: open it "
+                             "again here")
+                continue
+            log = capacity.state(config["project"]["name"], "helpers-waves").with_suffix(".log")
+            capacity.spawn([sys.executable, "-m", cli.NAME, "open-later", "1", "--lead", data.get("lead") or "",
+                            "--taken", data["name"], *(["--person", data["person"]] if data.get("person") else [])],
+                           log)
+            lines.append(f"{data['to']} did not take {data['name']} within {PATIENCE // 60} minutes, so one helper "
+                         "waits in this computer's wave queue instead")
+    wait.write_json(pending_path(config), held)
+    return lines
