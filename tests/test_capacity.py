@@ -1174,24 +1174,95 @@ def test_a_sleep_is_the_wall_clock_running_ahead_of_the_awake_clock_and_a_restar
     assert capacity.slept(clock, wall=4700, awake=5) == -1
 
 
-def test_after_a_sleep_the_helpers_that_stopped_start_again(host, monkeypatch):
+def test_after_a_sleep_the_leads_and_helpers_that_stopped_start_again(host, monkeypatch):
+    """Regression: a restart after a sleep left every lead alone and remember_seen never noted one, so a lead the
+    sleep stopped stayed down until a person came back: everything stopped from 07:57 to 08:28. A lead now opens
+    again under its own id, as `colony resume` opens it, in its window or not, and the note keeps it."""
     config = load()
     log = stub(host.parent, "claude", 'echo "$*" >> "$LOG"')
     team = host.parent / "team"
     capacity.remember_seen(config, [running("builder-1", team, session="sid-1", cwd=str(host)),
                                     running("builder-2", team, kind="interactive", session="sid-2"),
-                                    running("builder-3", team, session="sid-3", cwd=str(host)), running("lead", team)])
+                                    running("builder-3", team, session="sid-3", cwd=str(host)),
+                                    running("lead", team, kind="interactive", session="sid-4", cwd=str(host))])
+    assert set(capacity.read("demo", "seen")) == {"builder-1", "builder-2", "builder-3", "lead"}
     wait.write_json(wait.state_path("demo", "builder-3"), {"polled_at": time.time() - 3600})
     monkeypatch.setattr(cli, "running_sessions", lambda config: [running("builder-3", team, session="sid-3",
                                                                          cwd=str(host))])
     lines = capacity.restart(config, capacity.SLEPT_PROMPT, reopen=True)
     assert lines[0] == "builder-1: no longer ran; started again under its own id"
     assert lines[1] == "builder-2: its window closed; open it again with `colony open builder-2`"
-    assert lines[2] == "builder-3: its wait had stopped; started again under its own id"
+    assert lines[2] == "lead: no longer ran; started again under its own id"
+    assert lines[3] == "builder-3: its wait had stopped; started again under its own id"
     calls = log.read_text().splitlines()
-    assert calls[0].startswith("--bg --name demo-builder-1 --resume sid-1 ") and calls[1] == "stop 3"
-    assert "--resume sid-3" in calls[2]
+    assert calls[0].startswith("--bg --name demo-builder-1 --resume sid-1 ")
+    assert "--resume sid-4" in calls[1] and calls[2] == "stop 3"
+    assert "--resume sid-3" in calls[3]
     assert set(capacity.read("demo", "seen")) == {"builder-3"}
+
+
+def test_after_a_sleep_a_session_that_said_it_is_done_stays_closed(host, monkeypatch):
+    """A person who ends a session with `colony intent done` stopped it on purpose, as `colony stop` does, so a
+    restart after a sleep never opens it again."""
+    from colony import watch
+
+    config = load()
+    capacity.remember_seen(config, [running("builder-1", host.parent / "team", session="sid-1"),
+                                    running("lead", host.parent / "team", session="sid-2")])
+    watch.set_intent("demo", "builder-1", "done", "card 12 landed")
+    watch.set_intent("demo", "lead", "done", "the person ended the day")
+    monkeypatch.setattr(cli, "running_sessions", lambda config: [])
+    assert capacity.restart(config, capacity.SLEPT_PROMPT, reopen=True) == []
+
+
+def test_claude_code_restarting_reads_as_every_background_session_gone_two_checks_in_a_row(home, monkeypatch):
+    """A restart of Claude Code with no sleep shows in no clock: every background session Colony saw is gone at once.
+    One listing that failed reads the same, so it takes two checks in a row, and one a person ended with `colony stop`
+    never counts."""
+    config = {"project": {"name": "demo"}, "accounts": {}}
+    team = home / "team"
+    capacity.remember_seen(config, [running("builder-1", team, session="sid-1"),
+                                    running("builder-2", team, kind="interactive", session="sid-2")])
+    held: dict = {}
+    assert not capacity.claude_restarted(config, held, [running("builder-1", team, session="sid-1")])
+    assert not capacity.claude_restarted(config, held, [])  # one check that found none
+    assert not capacity.claude_restarted(config, held, [running("builder-1", team, session="sid-1")])
+    assert not capacity.claude_restarted(config, held, [])
+    assert capacity.claude_restarted(config, held, [])  # the second in a row
+    assert not capacity.claude_restarted(config, held, [])  # and once, not at every check after
+    capacity.forget_seen(config, ["builder-1"])  # colony stop
+    assert not capacity.claude_restarted(config, {}, []) and not capacity.claude_restarted(config, {"gone": 1}, [])
+
+
+def test_the_leads_wait_names_what_it_started_again_on_the_coordination_issue(home, monkeypatch):
+    """The card's line: after a sleep, or once Claude Code restarted, the lead's wait names what it started again in
+    one line on the coordination issue, not only in its own window."""
+    from colony import guards
+
+    config = {"project": {"name": "demo"}, "accounts": {}}
+    posts = []
+    monkeypatch.setattr(guards, "post", lambda config, to, sentence, sender: posts.append((to, sentence, sender)))
+    monkeypatch.setattr(capacity, "restart", lambda config, prompt, reopen=False: ["lead-2: no longer ran; x"])
+    monkeypatch.setattr(capacity, "slept", lambda clock: 1860.0)
+    assert capacity.lead_check(config, "ana-main-lead")({}) == [
+        "urgent: this computer slept for 31 minutes; lead-2: no longer ran; x"]
+    assert posts == [("lead", "this computer slept for 31 minutes; lead-2: no longer ran; x", "colony")]
+    posts.clear()
+    monkeypatch.setattr(capacity, "slept", lambda clock: 0.0)
+    monkeypatch.setattr(capacity, "claude_restarted", lambda config, held, found=None: True)
+    monkeypatch.setattr(cli, "running_sessions", lambda config: [])
+    waited = {"capacity": {"at": 0, "seen_at": 0, "account_for": "once"}}
+    monkeypatch.setattr(capacity, "account_line", lambda config, name: "")
+    monkeypatch.setattr(capacity, "service_lines", lambda config, held, now: [])
+    monkeypatch.setattr(capacity, "machine_line", lambda config, held: [])
+    from colony import accounts, forecast, hosting
+
+    monkeypatch.setattr(hosting, "check_pending", lambda config, now=None: [])
+    monkeypatch.setattr(forecast, "lead_part", lambda config, held, now: [])
+    monkeypatch.setattr(accounts, "wait_lines", lambda config, held, now: [])
+    assert "urgent: this computer saw Claude Code restart; lead-2: no longer ran; x" in \
+        capacity.lead_check(config, "ana-main-lead")(waited)
+    assert posts == [("lead", "this computer saw Claude Code restart; lead-2: no longer ran; x", "colony")]
 
 
 def test_a_plain_wake_never_reopens_a_helper_that_was_stopped_on_purpose(host, monkeypatch):

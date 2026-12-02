@@ -133,6 +133,40 @@ def test_the_leads_wait_part_runs_only_while_no_leads_wait_runs_here(home, monke
     assert watchdog.tick(CONFIG, S, {}) == []
 
 
+def test_a_watchdog_the_computer_starts_after_a_restart_starts_every_lead_and_helper_again_and_says_so(
+        home, monkeypatch, posted):
+    """Regression: the watchdog kept its sleep clock in memory alone, so one the computer started after a restart
+    saw no restart and opened nothing again. Its clock now outlives it, and what it starts again goes in one line on
+    the coordination issue."""
+    monkeypatch.setattr(cli, "running_sessions", lambda config: [])
+    monkeypatch.setattr(statuspage, "keep", lambda config, s, now: "")
+    restarts = []
+    monkeypatch.setattr(capacity, "restart", lambda config, prompt, reopen=False: restarts.append(reopen) or
+                        ["ana-main-lead: no longer ran; started again under its own id"])
+    wait.write_json(watchdog.path("demo", "watchdog-clock"),
+                    {"wall": time.time() - 120, "awake": capacity.awake_clock() + 10 ** 9})  # before the restart
+    assert watchdog.run(CONFIG, Namespace(stay=False, once=True)) == 0
+    assert restarts == [True]
+    assert posted == [("lead", "this computer restarted; ana-main-lead: no longer ran; started again under its own id",
+                       "colony")]
+    assert wait.read_json(watchdog.path("demo", "watchdog-clock"), {})["awake"] <= capacity.awake_clock()
+    wait.write_json(watchdog.path("demo", "watchdog-clock"), {"wall": time.time() - 25 * 3600, "awake": 10 ** 12})
+    assert watchdog.kept_clock("demo", S.quit_hours) == {}  # a day old: what ran then has long ended
+
+
+def test_the_watchdog_starts_everything_again_once_claude_code_restarted(home, monkeypatch, posted):
+    agents = [{"name": "demo-builder-2", "sessionId": "id-2", "kind": "background", "config_dir": str(home)}]
+    monkeypatch.setattr(cli, "running_sessions", lambda config: agents)
+    monkeypatch.setattr(capacity, "restart", lambda config, prompt, reopen=False: ["builder-2: no longer ran; x"])
+    held: dict = {}
+    assert watchdog.tick(CONFIG, S, held) == []
+    assert set(capacity.read("demo", "seen")) == {"builder-2"}  # each pass notes what runs here
+    agents.clear()
+    assert watchdog.tick(CONFIG, S, held) == [] and posted == []  # one listing with none could have failed
+    assert watchdog.tick(CONFIG, S, held) == ["this computer saw Claude Code restart; builder-2: no longer ran; x"]
+    assert posted == [("lead", "this computer saw Claude Code restart; builder-2: no longer ran; x", "colony")]
+
+
 def test_one_watchdog_runs_per_project_and_its_heartbeat_goes_with_it(home, monkeypatch, capsys):
     monkeypatch.setattr(watchdog, "tick", lambda config, s, held, now=None: ["did one pass"])
     args = Namespace(stay=False, once=True)
