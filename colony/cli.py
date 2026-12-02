@@ -1487,7 +1487,7 @@ def open_builder(config: dict, args) -> int:
     args.hosts = True  # a host with more room may open it (hosting.choose)
     if not args.dry_run:  # never past this computer's slots unless a host takes it; past its load limit, it waits
         capacity.refuse_past_room(config, args, args.name)
-        capacity.wait_for_room(capacity.load_limit(config), {"pid": os.getpid(), "session": args.name,
+        capacity.wait_for_room(capacity.load_limit(config), {"pid": os.getpid(), "session": args.name, "lead": lead,
                                                              "command": f"{NAME} open {args.name}"})
     if lead and not args.dry_run:
         wait.expect_status(config["project"]["name"], lead, args.name)
