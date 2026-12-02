@@ -91,12 +91,18 @@ def window_kind() -> str:
     return "Windows Terminal tab" if shutil.which("wt") else "console window"
 
 
+WT_WINDOW = "colony-host"  # the Windows Terminal window a host's sessions open in
+
+
 def window_line(argv: list[str], title: str, cwd: str) -> tuple[list[str], int]:
     """The command that opens `argv` in a window of its own on Windows, never cmux, and its process flags: a new tab in
-    Windows Terminal (`wt`), or a new console window when `wt` is missing. `wt` reads every `;` in its command line
-    as the start of its next command, quoted or not, so each one in `argv` goes in escaped, as `\\;`."""
+    the Windows Terminal (`wt`) window named WT_WINDOW, or a new console window when `wt` is missing. `wt` starts
+    that window when it's missing and adds the tab to it when it's there; `-w 0`, the most recent window, waited
+    without a tab when the only one was the person's own, started from Explorer, which a host's scheduled task can't
+    reach. `wt` reads every `;` in its command line as the start of its next command, quoted or not, so each one in
+    `argv` goes in escaped, as `\\;`."""
     if wt := shutil.which("wt"):
-        return [wt, "-w", "0", "new-tab", "--title", title, "-d", cwd,
+        return [wt, "-w", WT_WINDOW, "new-tab", "--title", title, "-d", cwd,
                 *(part.replace(";", "\\;") for part in [program(argv[0]), *argv[1:]])], 0
     return [program(argv[0]), *argv[1:]], CREATE_NEW_CONSOLE
 

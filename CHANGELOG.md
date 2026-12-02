@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- A Windows host opens each session in a Windows Terminal window of its own, named `colony-host`: `wt` starts it when it's missing and adds the tab to it when it's there. Before, the host opened with `wt -w 0`, the most recent window, and when the only one was the person's own, started from Explorer, the host's scheduled task got no tab until a window it could reach existed, so every open failed with "the Windows Terminal tab never ran colony host-session".
+
 ## 0.7.7, 2026-12-02
 
 A remote open waits for the host's word that the helper registered, `colony stop` cancels a pending open, an open bundle no longer freezes landings, a host without the check env file runs the checks that need none of it, and a removed batch's rerun clears its old fix branches.
