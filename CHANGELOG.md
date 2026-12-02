@@ -4,6 +4,7 @@
 
 - Your own `colony` follows the repo's pin inside a checkout too: when `.colony/bin/colony` pins another version, a `colony` you installed yourself hands the command to the launcher with the same arguments, before parsing it, as it already did outside a repo. The launcher's own install, a matching version, and an editable install inside the Colony repo itself run in place; an editable install matches no pin elsewhere. `COLONY_NO_HANDOFF=1` turns it off.
 - Your own `colony` says at most once a day, on stderr in one line, when it is older than the newest release on GitHub or the repo's pin, with the update command for how it was installed: `uv tool upgrade puffin-colony`, `git -C <clone> pull`, `npm install -g puffin-colony@latest` or `pipx upgrade puffin-colony`. It installs nothing itself, and stays silent offline and inside helper sessions.
+- `colony host` makes a second computer a host, pasted once: it names what the computer lacks, installs itself to start at every login (a Task Scheduler task on Windows, a launchd agent on macOS, a systemd user unit on Linux), and keeps a status comment with the computer's room and each signed-in account's usage. `colony who`, `colony capacity` and `colony accounts` list each live host; an account's helpers on every computer count against its one cap. A session opened on another computer starts in the permission mode its lead published, so a helper on Windows no longer waits on a permission prompt. `--stop` removes the host and `--status` says whether it runs.
 
 ## 0.7.1, 2026-12-01
 

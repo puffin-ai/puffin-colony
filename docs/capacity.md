@@ -27,7 +27,7 @@ Each queued wave belongs to the lead that ran `colony helpers`, and `~/.colony/<
 
 **Freed slots go out in turn.** The queued waves on this computer form one queue, in the order they were queued. When a helper slot frees, the wave first in line gets it, and a wave that just opened a helper goes to the back, so the leads take turns. A new `colony helpers --open` stands at the back too, so it can't jump ahead of a wave that is already waiting. While several leads wait, no wave takes more than its fair share: the free slots divided by the waiting leads, at least one. A wave whose own accounts took no helper last time keeps no place ahead, so a wave held up by its own accounts never blocks the rest.
 
-Helper names are unique across the whole project, across leads, people and computers. A new helper takes the first `builder-<n>` that no helper's status comment edited in the last 24 hours names, live or gone, that no local session uses on any account, that no session opened in the last 15 minutes uses, and whose wait didn't poll in the last 15 minutes. A helper whose wait stopped, or whose computer slept, still runs under its name after its status goes stale, so the stale status keeps holding the name, and two leads never open two helpers of the same name.
+Helper names are unique across the whole project, across leads, people and computers. A card whose title names a builder, such as `builder-8: the login form`, reserves that name for its lead until the card closes or the helper that took it stops: another lead's `colony card new` with that name is refused, naming the next free one, and so is `colony open` with it, and a new helper's name skips it. A new helper takes the first `builder-<n>` that no helper's status comment edited in the last 24 hours names, live or gone, that no local session uses on any account, that no session opened in the last 15 minutes uses, and whose wait didn't poll in the last 15 minutes. A helper whose wait stopped, or whose computer slept, still runs under its name after its status goes stale, so the stale status keeps holding the name, and two leads never open two helpers of the same name.
 
 `colony open <name>` and `colony join` follow the same caps for one helper. When every account is at its cap, they refuse and say so. `--account` opens on the account you name, whatever its room, but never past its cap, with a usage reading or without one.
 
@@ -86,6 +86,8 @@ When no account has room, it says to open no more helpers there and let the ones
 
 `colony accounts scan` looks where `[pool] scan_folders` says (`~/.claude`, `~/.claude-*` and `~/.claude_*` by default) for signed-in settings folders that no `[accounts.<name>]` table names, and offers to add each one, named after its folder, such as `work` for `~/.claude-work`. In a terminal it asks for each; elsewhere it prints the command; `--add` adds them all. It finds Claude Code folders: an account of another provider is added by hand, with its `usage_command` and `auth_command`.
 
+`colony accounts login <name>` is the short way to add or sign in an account here. A new account, or one whose folder is missing on this computer, gets a folder named after it, `~/.claude-<name>`, which `colony accounts scan` reads back to the same name, written as `colony accounts add` writes one. Then Claude Code's subscription login runs on that folder in your terminal. You sign in and pass any second step yourself, and Colony never sees what you type. `colony accounts` shows each account's folder.
+
 `colony accounts add <name> --dir <folder> [--person <person>]` writes the account into this computer's own layer, `.colony/colony.local.toml`, never the shared `.colony/colony.toml`, since a folder's path belongs to one computer. For an account the team's file already names, it writes only this computer's folder for it. The config must still load with it, or nothing changes. When `[people.<person>] accounts` lists that person's accounts by name, add the new one there too.
 
 The briefing flags any of your accounts that is missing on this computer or signed out, any new signed-in folder not yet in the pool, and another person's account whose folder is this computer's default, `~/.claude`, when that sign-in shows no sign of being theirs. When the sign-in shows exactly one other team person, this computer gives the default folder to that person as the config loads, with no file changed ([configuration.md](configuration.md)), and the briefing only notes it. The lead's wait flags, in its digest, an account whose folder leaves this computer and a new folder that appears. An expired sign-in is the service check's to flag, as an `urgent:` line; with `[services] builtin = false`, the wait flags that too.
@@ -123,6 +125,21 @@ From that it sets what runs at once:
 - **Test runs and builds:** the cores not busy now divided by `test_cores` or `build_cores`, and the free memory divided by `test_gb` or `build_gb`, at least 1 each.
 
 The computer is **busy** while its load per core is at or past `busy_load`, its free memory leaves less than one helper's share, or its free disk is under `keep_free_disk_gb`. While it is busy, no new helper opens here, test runs and builds drop toward 1, and the lead hears one line when it turns busy and one when it calms down.
+
+## Hosts
+
+A second computer becomes a host with one command, pasted once: `colony host`. It says what the computer still lacks (a clone, the `claude` login, `gh auth`), then installs itself to start at every login: a Task Scheduler task on Windows, a launchd agent on macOS, a systemd user unit on Linux. From then on it keeps one status comment on the coordination issue, of kind `host`, edited every 5 minutes, with:
+
+- the computer's name and system, its cores, its load and its free memory;
+- its helper cap and how many more may open now, by the rules of [This computer](#this-computer), and whether it is busy and why;
+- the helpers running there;
+- each of the person's accounts signed in there, with its live usage, reset times and how old that reading is.
+
+`colony who`, `colony capacity` and `colony accounts` list each live host with its room, beside this computer's. A host whose comment is older than 15 minutes counts as gone. Only a comment one of the host person's own logins wrote counts, `[people.<person>] login` or `[people] logins`: a teammate's or an outsider's is ignored, so no one else can make a host look free. `colony host --status` says whether it runs, and `colony host --stop` removes it. A host only reads and reports.
+
+**One cap per account, across computers.** An account signed in on two computers has one `[pool] max_busy` cap. Each helper's own status comment names its account, so its helpers on every computer count against that one cap, each once; a host's list of its helpers adds none twice.
+
+**No permission prompt on another computer.** A session opened on a computer whose config sets no `permission_mode` for its role, such as a host or one that ran `colony join`, starts in the mode its lead published for that role, with the same allow list ([configuration.md](configuration.md)). A helper on Windows once waited 8 minutes on a Bash permission prompt because its computer lacked the lead's local mode.
 
 ## Locks
 
