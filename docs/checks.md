@@ -28,6 +28,8 @@ So a repo that sets nothing new keeps checking the way it did.
 - `[checks] tests` maps any other file to its tests, such as `{ "setup.cfg" = ["tests/"] }`.
 - A file under `[checks] skip`, such as a docs page, counts for nothing.
 
+**A path no check area names.** A changed file outside every `[checks] areas` entry and outside `[checks] skip`, such as `setup.cfg` or a script under `tools/`, runs its own tests through `[checks] related` when that is one command with `{tests}` and a test names the file. When no test of its own covers it, or there is no such command, the check runs every area's check, `{areas}` filled with `[checks] all`, as the config says. So a change outside every area never goes unchecked, and never ends `not run` for that reason.
+
 **Guard tests** are the tests that protect the whole repo, such as architecture or import-boundary tests. `[checks] guards` lists them, and they run with every related check. As a table of check areas, each area's guards run when the change touches that area.
 
 **The command.** `[checks] related` is the command that runs the tests. `{tests}` in it takes the tests Colony found and the guards. `{files}` takes the changed files themselves, for a runner that finds the tests itself, such as `vitest related {files}` or `jest --findRelatedTests {files}`. In a repo with several apps, give each check area its own command, and its own folder with `in`:
@@ -43,7 +45,7 @@ With `in`, the paths start from that folder, so the web command above gets `src/
 
 **Nothing goes unchecked.** A changed file that no test names is listed, as `note: no test names <file>`, and in the batch's `checks-<round>.md`. When no fast check, no guard and no test covers a code change, the check runs the area's check command instead, as the `areas` scope would.
 
-**In a batch.** Each round runs the related check for that round's change. A round after a fix also runs the tests that failed in the round before, so the fix is proven. `colony batch --full` runs the full suite every round. A fixer's prompt names the related check for its findings' files.
+**In a batch.** Each round runs the fast check for the check areas its change touches, `[project] fast_check`, and leaves the whole suites to CI and to release time; `[gate] check = "full"` runs `[project] checks` instead. In the related scope, each round runs the related check for that round's change. A round after a fix also runs the tests that failed in the round before, so the fix is proven. `colony batch --full` runs the full suite every round. A fixer's prompt names the related check for its findings' files.
 
 ## Every check fast, or in the background
 
@@ -134,5 +136,5 @@ It keeps the result in the ledger, so `colony check status` shows CI on the chec
 | --- | --- |
 | 0 | Passed, or reused a pass |
 | 1 | Failed, or failing at its first failure with `--until-failure` |
-| 2 | Not run: the change touches no check area, a changed path no area names has no test that covers it (the line names it), or the output only says NOT RUN |
+| 2 | Not run: the change touches no check area, such as a docs-only change, or the output only says NOT RUN |
 | 3 | Still running in the background past its budget |

@@ -96,14 +96,12 @@ RUNNER = ("import sys; sys.path.insert(0, sys.argv[1]); from colony import check
 
 class Plan(NamedTuple):
     """What a check runs: its command (None when the change needs none), the check areas it runs (None when the repo
-    names none), the tests it picked for the change, the changed files no test names, and the changed files no check
-    covers at all, which make a passing check end `not run`."""
+    names none), the tests it picked for the change, and the changed files no test names."""
 
     cmd: str | None
     areas: list[str] | None
     tests: list[str]
     untested: list[str]
-    unchecked: tuple[str, ...] | list[str] = ()
 
 
 # Settings
@@ -391,22 +389,24 @@ def scoped(config: dict, root: Path, changed: list[str], areas: list[str] | None
     for `areas`, such as `[project] checks` or `[project] fast_check`; "full" runs `[project] checks` for every area.
     "related" runs `[project] fast_check` for the areas, when it is set, then the tests for the change and the
     guards; when nothing covers a code change that no test names, it runs `base` for the areas instead. The command
-    is None when the change touches no check area. A changed path no area names runs its own tests (own_steps); the
-    ones no check covers come back as `unchecked`, so the check ends `not run` and names them."""
+    is None when the change touches no check area. A changed path no area names runs its own tests (own_steps); one
+    no test of its own covers runs every area's check, as `[checks] areas` says, so it never goes unchecked."""
     project = config["project"]
     if scope == "full":
         return Plan(batch.every_area(config, project["checks"]), list(batch.check_areas(config)) or None, [], [])
     related = settings(config)["related"]
-    own, own_tests, unchecked = own_steps(config, root, batch.outside_areas(config, changed) if areas is not None
-                                          else [])
+    own, own_tests, everywhere = own_steps(config, root, batch.outside_areas(config, changed) if areas is not None
+                                           else [])
+    if everywhere:
+        areas = list(batch.check_areas(config))
     if areas == []:
-        return Plan(compose(own) if own else None, [], own_tests, [], unchecked)
+        return Plan(compose(own) if own else None, [], own_tests, [])
     if scope == "areas" or not related:
-        return Plan(compose([batch.check_command(config, base, areas), *own]), areas, own_tests, [], unchecked)
+        return Plan(compose([batch.check_command(config, base, areas), *own]), areas, own_tests, [])
     steps, tests, untested = related_steps(config, root, changed, extra)
-    if isinstance(related, str):
-        unchecked = [path for path in unchecked if path in untested]  # related_steps ran the others' tests
-    if isinstance(related, dict) and areas:
+    if everywhere:
+        steps.append(batch.check_command(config, base, areas))
+    elif isinstance(related, dict) and areas:
         # An area the change touches that names no related command runs its own check command, as before.
         uncovered = [name for name in areas if name not in related]
         if uncovered:
@@ -416,21 +416,22 @@ def scoped(config: dict, root: Path, changed: list[str], areas: list[str] | None
         steps = [batch.check_command(config, quick, areas), *steps]
     if not steps and (untested or not changed):
         steps = [batch.check_command(config, base, areas)]
-    return Plan(compose(steps) if steps else None, areas, tests, untested, unchecked)
+    steps = list(dict.fromkeys(steps))  # the fast check and every area's check can be the same command
+    return Plan(compose(steps) if steps else None, areas, tests, untested)
 
 
-def own_steps(config: dict, root: Path, outside: list[str]) -> tuple[list[str], list[str], list[str]]:
+def own_steps(config: dict, root: Path, outside: list[str]) -> tuple[list[str], list[str], bool]:
     """The tests of the changed paths no check area names (batch.outside_areas): the command that runs them through
-    `[checks] related` when it is one command with `{tests}`, the tests, and the paths no test covers. Without such a
-    command, every path is left unchecked."""
+    `[checks] related` when it is one command with `{tests}`, the tests, and whether a path is left that no test
+    covers, which runs every area's check instead (scoped). Without such a command, every path is left."""
     related = settings(config)["related"]
     if not outside or not isinstance(related, str) or "{tests}" not in related:
-        return [], [], list(outside)
+        return [], [], bool(outside)
     tests, untested = related_tests(config, root, outside)
     if not tests:
-        return [], [], list(outside)
+        return [], [], True
     files = [path for path in outside if (root / path).exists()]
-    return [related.replace("{tests}", _quoted(tests)).replace("{files}", _quoted(files))], tests, untested
+    return [related.replace("{tests}", _quoted(tests)).replace("{files}", _quoted(files))], tests, bool(untested)
 
 
 def fast_plan(config: dict, root: Path, scope: str | None = None) -> Plan:
@@ -692,7 +693,7 @@ def run_locks(config: dict) -> list[list]:
 
 def start(config: dict, root: Path, *, kind: str, label: str, command: str, key: str, commit: str, tree: str,
           env: dict, dirty: bool = False, areas=None, untested=(), pre: str = "", cleanup: dict | None = None,
-          lane: str = "", unchecked=()) -> dict:
+          lane: str = "") -> dict:
     """Start a check run in the background, or join the one already running the same check on the same code. A run
     in the same lane, the same checkout and kind, on other code is cancelled first: the newer code made it pointless.
     The runner gets `env`, the checks' environment, which never goes into a file. Returns the run's state."""
@@ -718,7 +719,7 @@ def start(config: dict, root: Path, *, kind: str, label: str, command: str, key:
 
     state = {"id": run_id, "kind": kind, "label": label, "lane": lane, "root": str(root), "commit": commit,
              "tree": tree, "dirty": dirty, "key": key, "command": command, "areas": areas,
-             "untested": list(untested), "unchecked": list(unchecked), "pre": pre,
+             "untested": list(untested), "pre": pre,
              "cleanup": cleanup, "status": "starting", "created": time.time(), "cap": caps.get(kind, 0),
              "failure_pattern": settings(config)["failure"], "ledger": str(colony_home(config)), "failures": [],
              "locks": run_locks(config), "locks_dir": str(capacity.locks_dir())}
@@ -921,14 +922,6 @@ def follow(config: dict, state: dict, budget: float | None = None, until_failure
         raise
 
 
-def uncovered(paths) -> str:
-    """The changed paths no check covers, for a `not run` line: up to 5 by name, and how many more."""
-    paths = list(paths)
-    more = f" and {len(paths) - 5} more" if len(paths) > 5 else ""
-    them = "it" if len(paths) == 1 else "them"
-    return f"no check covers {', '.join(paths[:5])}{more}, since no check area names {them}"
-
-
 def result_line(label: str, state: dict, named: str = "") -> tuple[str, int]:
     """The line a run ends a command on, and its exit code: passed, failed, not run, or still running."""
     status = state.get("status")
@@ -943,8 +936,6 @@ def result_line(label: str, state: dict, named: str = "") -> tuple[str, int]:
         return (f"{label}: running in the background{named}{past}, so work goes on: `{cli.NAME} check watch "
                 f"{state['id']}` follows it, and `{cli.NAME} check status` shows it", RUNNING_EXIT)
     last = state.get("last") or "no output"
-    if status == "pass" and state.get("unchecked"):
-        return f"{label}: not run{named}, {uncovered(state['unchecked'])}; the rest passed: {last}", NOT_RUN_EXIT
     if status == "pass":
         return f"{label}: passed{named}: {last}", 0
     if status == "not run":
@@ -963,8 +954,7 @@ def run_scoped(config: dict, root: Path, plan: Plan, *, kind: str, label: str, a
     background or join the same run, follow it up to its budget, and end on its result line."""
     named = f" for {' '.join(plan.areas)}" if plan.areas else ""
     if plan.cmd is None:
-        why = uncovered(plan.unchecked) if plan.unchecked else "the change touches no check area"
-        print(f"{label}: not run, {why}")
+        print(f"{label}: not run, the change touches no check area")
         return NOT_RUN_EXIT
     for path in plan.untested[:10]:
         print(f"note: no test names {path}; " + ("the guards and the fast check cover it" if
@@ -982,14 +972,10 @@ def run_scoped(config: dict, root: Path, plan: Plan, *, kind: str, label: str, a
             batch._git(Path(cleanup["root"]), "worktree", "remove", "--force", cleanup["path"], check=False)
         reused = (f"{hit.get('line', '')} (reused: it passed on this same code at {clock(hit.get('at', 0))}, in "
                   f"{span(hit.get('seconds', 0))}; --again runs it anyway)")
-        if plan.unchecked:
-            print(f"{label}: not run{named}, {uncovered(plan.unchecked)}; the rest passed: {reused}")
-            return NOT_RUN_EXIT
         print(f"{label}: passed{named}: {reused}")
         return 0
     state = start(config, root, kind=kind, label=label, command=plan.cmd, key=key, commit=commit, tree=tree, env=env,
-                  dirty=dirty, areas=plan.areas, untested=plan.untested, pre=pre, cleanup=cleanup,
-                  unchecked=plan.unchecked)
+                  dirty=dirty, areas=plan.areas, untested=plan.untested, pre=pre, cleanup=cleanup)
     if state.get("joined"):
         print(f"joining {state['id']}, which already runs this check on this same code", flush=True)
     wait = getattr(args, "wait", None)

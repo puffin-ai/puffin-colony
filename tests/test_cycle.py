@@ -482,6 +482,30 @@ def test_stats_sums_each_cards_predicted_and_actual_minutes_and_tokens(gh, tmp_p
     assert rows[2] == ["**total**", "", "", "", "60", "90.0", "3.0", "1.0M", "10K", ""]
 
 
+def test_a_card_with_no_start_line_counts_from_the_first_commit_on_its_branch(gh, tmp_path):  # noqa: F811
+    """Regression (bench-9): a card a builder took with no start line had empty stats."""
+    root = tmp_path / "repo"
+    root.mkdir()
+
+    def git(*args, at_minutes=None):
+        stamp = {} if at_minutes is None else {"GIT_AUTHOR_DATE": at(at_minutes), "GIT_COMMITTER_DATE": at(at_minutes)}
+        subprocess.run(["git", "-c", "user.name=T", "-c", "user.email=t@example.test", *args], cwd=root, check=True,
+                       capture_output=True, env={**os.environ, **stamp})
+
+    git("init", "-q", "-b", "main")
+    git("commit", "-q", "--allow-empty", "-m", "base", at_minutes=-60)
+    git("checkout", "-q", "-b", "builder-3/14")
+    git("commit", "-q", "--allow-empty", "-m", "first", at_minutes=5)
+    git("commit", "-q", "--allow-empty", "-m", "second", at_minutes=20)
+    gh.answer("issue view 14", card("the export", "predicted: S, 20 min",
+                                    (25, "for lead: done, builder-3/14 pushed, 4 passed (from builder-3)")))
+    transcript(tmp_path / "acct", root, "s1", "builder-3", [(6, "a", 2000), (7, "b", 1000)])
+    table = cycle.stats_table(CONFIG, {"14": "builder-3/14"}, base="main", now=T0 + timedelta(minutes=70),
+                              homes=[tmp_path / "acct"], root=root)
+    row = [cell.strip() for cell in table.splitlines()[2].strip("|").split("|")]
+    assert row[:9] == ["#14", "builder-3", "S", "done line", "20", "20.0", "1.0", "-", "3K"]
+
+
 def test_stats_reads_the_cards_given_on_the_command_line(gh, capsys, monkeypatch):  # noqa: F811
     monkeypatch.setattr(cycle, "main_root", lambda: Path("/nowhere"))
     gh.answer("issue view 7", card("builder-1: x", "no prediction"))

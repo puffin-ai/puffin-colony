@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from colony import batch, checks, cli
+from colony import batch, checks, cli, configs
 from colony.batch import Finding
 
 RUBRIC = ["bugs", "security and privacy", "data loading", "contract and write path",
@@ -36,6 +36,9 @@ elif "fast builder" in prompt and os.environ.get("COLONY_STUB_MODE") != "lazy":
     with open(Path(checkout, "b.txt"), "a") as fixed:
         fixed.write("fixed\n")
     subprocess.run(["git", "-C", checkout, "commit", "-qam", "fix b"], check=True)
+    if os.environ.get("COLONY_STUB_MODE") == "commit-hush":
+        import time
+        time.sleep(60)  # committed, then waits silently, as on a background check, until the batch stops it
 print(json.dumps({"type": "result", "total_cost_usd": 0.25, "duration_ms": 90000, "is_error": False}))
 '''
 
@@ -231,7 +234,7 @@ def test_dry_run_prints_the_plan_and_runs_no_claude(repo, config, stubs, capsys)
     assert not stubs["claude"].exists()
     assert not Path(config["project"]["worktrees"]).exists()
     for expected in ("demo/batch-b1 from origin/main", "git merge --no-ff --no-edit card/b", "--model m-reviewer",
-                     "open: N", "8. library use", "done at checks pass, open: 0", "origin/main...HEAD", "--- walker", "--- fixer, for card #11",
+                     "open: N", "8. library use", "done at the fast check passes, open: 0", "origin/main...HEAD", "--- walker", "--- fixer, for card #11",
                      "refs/heads/demo/batch-b1:refs/heads/demo/batch-b1", "gh pr create --repo example/demo --base main"):
         assert expected in out
     assert re.search(r"\{\w+\}", out) is None
@@ -257,7 +260,8 @@ def test_a_batch_loops_a_fix_to_its_card_and_opens_the_pr(repo, config, stubs, c
     create = gh.index("create") - 1  # after the card stats read each card with `gh issue view`
     assert gh[create:create + 3] == ["pr", "create", "--repo"] and "demo/batch-b1" in gh and "main" in gh
     assert gh[:3] == ["issue", "view", "11"]
-    assert "## Card stats\n" in body and "| #11 | builder-1 | S | no start line | 20 |" in body
+    # No start line, so the window opens at card/a's first commit, and no done line leaves it open.
+    assert "## Card stats\n" in body and "| #11 | builder-1 | S | open | 20 |" in body
     assert stubs["claude"].read_text().count("You are a fast builder") == 1
     assert batch.batch_status(config, Namespace(name="b1", repo=str(repo))) == 0
     status = capsys.readouterr().out
@@ -303,6 +307,25 @@ def test_a_silent_fixer_is_stopped_and_its_round_goes_on_with_its_findings_open(
     assert "## Fixers stopped as silent" in (reports / "pr.md").read_text()
 
 
+def test_a_fixer_stopped_as_silent_after_it_committed_has_its_commits_merged_before_the_next_review(repo, config, stubs,
+                                                                                                    capsys,
+                                                                                                    monkeypatch):
+    """Regression (bench-9): a fixer that committed and then waited on a background check was stopped as silent, and
+    its commit was never merged, so the next rounds reviewed an unchanged head."""
+    monkeypatch.setenv("COLONY_STUB_MODE", "commit-hush")
+    monkeypatch.setattr(batch, "FIXER_SILENT_SECONDS", 1)
+    assert batch.run_batch(config, batch_args(repo, "11=card/a", "12=card/b")) == 0
+    out = capsys.readouterr().out
+    assert "the fixer for #12 in round 1 was stopped: fix-r1-12 was silent " in out
+    assert "Its 1 commit(s) merge into the batch, and the next round reviews them." in out and "done in round 2" in out
+    wt = Path(config["project"]["worktrees"])
+    assert (wt / "demo-batch-b1" / "b.txt").read_text().endswith("fixed\n")
+    assert "fix b" in git(wt / "demo-batch-b1", "log", "--format=%s").splitlines()
+    assert not (wt / "demo-fix-b1-12-r1").exists()
+    body = (wt / "demo-batch-b1" / ".colony" / "reports" / "b1" / "pr.md").read_text()
+    assert "its 1 commit(s) were merged, and the next round reviewed them" in body and "left open" not in body
+
+
 def test_a_fixer_that_keeps_committing_is_never_counted_silent(tmp_path):
     log = tmp_path / "fixer.jsonl"
     proc = subprocess.Popen(["sh", "-c", "sleep 1.5; echo done"], stdout=subprocess.PIPE, text=True)
@@ -346,6 +369,48 @@ def test_a_conflict_outside_generated_paths_stops_the_batch(repo, config, stubs,
 
 
 # Colony 0.2: the reviewer's risk list, the card stats in the PR body, and the agents' account
+
+
+def behind_origin(repo):
+    """Publish card/a with one more commit than the local card/a has; return the local and origin commits."""
+    git(repo, "checkout", "-q", "card/a")
+    old = git(repo, "rev-parse", "HEAD")
+    commit(repo, {"a.txt": "a2\n"}, "fixed on origin")
+    git(repo, "push", "-q", "origin", "card/a")
+    new = git(repo, "rev-parse", "HEAD")
+    git(repo, "checkout", "-q", "main")
+    git(repo, "update-ref", "refs/heads/card/a", old)
+    return old, new
+
+
+def test_a_card_whose_local_branch_is_behind_origin_merges_origins_tip_and_says_so(repo, config, capsys):
+    old, new = behind_origin(repo)
+    b = batch.Batch.from_args(config, batch_args(repo, "11=card/a"))
+    batch.assemble(b)
+    assert b.cards == {"11": "origin/card/a"}
+    assert git(b.wt, "merge-base", "--is-ancestor", new, "HEAD") == ""
+    out = capsys.readouterr().out
+    assert f"card #11's local card/a at {old[:10]} is behind origin; it merges origin/card/a at {new[:10]}" in out
+
+
+def test_a_card_whose_local_and_origin_branches_diverged_stops_naming_both_commits(repo, config):
+    _, new = behind_origin(repo)
+    git(repo, "checkout", "-q", "card/a")
+    commit(repo, {"b.txt": "local only\n"}, "local only")
+    local = git(repo, "rev-parse", "HEAD")
+    git(repo, "checkout", "-q", "main")
+    b = batch.Batch.from_args(config, batch_args(repo, "11=card/a"))
+    with pytest.raises(batch.Stop, match=f"local card/a at {local[:10]} and origin/card/a at {new[:10]} have "
+                                         "diverged"):
+        batch.assemble(b)
+
+
+def test_a_card_named_as_origin_branch_merges_origins_tip(repo, config):
+    _, new = behind_origin(repo)
+    b = batch.Batch.from_args(config, batch_args(repo, "11=origin/card/a"))
+    batch.assemble(b)
+    assert b.cards == {"11": "origin/card/a"}
+    assert git(b.wt, "merge-base", "--is-ancestor", new, "HEAD") == ""
 
 
 def test_the_reviewer_reads_the_batch_risk_list_first(repo, config):
@@ -566,7 +631,7 @@ def test_paid_checks_never_run_at_a_zero_budget_and_a_spend_past_the_budget_stop
     assert git(repo.parent / "origin.git", "branch", "--list", "demo/batch-b2") == ""
 
 
-def test_fast_runs_the_full_checks_once_with_no_agents_and_writes_gate_fast_in_the_pr(repo, config, stubs, capsys):
+def test_fast_runs_the_fast_check_once_with_no_agents_and_writes_gate_fast_in_the_pr(repo, config, stubs, capsys):
     args = batch_args(repo, "11=card/a", "12=card/b")
     args.fast = True
     assert batch.run_batch(config, args) == 0
@@ -625,7 +690,7 @@ def test_fast_stops_when_the_checks_fail_and_runs_no_fixer_or_pr(repo, config, s
     args = batch_args(repo, "11=card/a", "12=card/b")
     args.fast = True
     assert batch.run_batch(config, args) == 1
-    assert "the full checks failed, and --fast runs no fixers: checks failed: FAIL web lint" in capsys.readouterr().out
+    assert "the fast check failed, and --fast runs no fixers: checks failed: FAIL web lint" in capsys.readouterr().out
     assert not stubs["claude"].exists() and not stubs["gh"].exists()
     assert git(repo.parent / "origin.git", "branch", "--list", "demo/*") == ""
     args.dry_run, args.name = True, "b2"
@@ -670,6 +735,26 @@ def test_a_change_touches_the_areas_its_paths_are_in_and_an_unknown_path_touches
     assert batch.check_command(config, cmd, ["api", "web"]) == "python3 tools/agent_checks.py all --keep-going"
     assert batch.check_command(config, "true", ["api"]) == "true"
     assert batch.matches("apps/web/src/a.tsx", ["apps/*/src/*.tsx"]) and not batch.matches("web2/a", ["web/"])
+
+
+def test_a_round_runs_the_fast_check_for_the_areas_its_paths_touch_and_check_full_brings_the_suites_back(repo, config):
+    with_areas(config)
+    config["project"].update(fast_check="fast {areas}", checks="suite {areas}")
+    assert config["gate"]["check"] == "fast"  # every mode's default
+    b = batch.Batch.from_args(config, batch_args(repo, "11=card/a"))
+    assert checks.round_plan(b, ["web/page.tsx"], batch.round_areas(b, None, ["web/page.tsx"])).cmd == "fast web"
+    assert checks.round_plan(b, ["gen/api.json"], batch.round_areas(b, None, ["gen/api.json"])).cmd == "fast api"
+    unnamed = checks.round_plan(b, ["tools/x.sh"], batch.round_areas(b, None, ["tools/x.sh"]))
+    assert (unnamed.cmd, unnamed.areas) == ("fast all", ["web", "api"])  # no area names it: every area runs
+    args = batch_args(repo, "11=card/a")
+    args.fast = True  # --fast: the fast check too, once
+    assert checks.round_plan(batch.Batch.from_args(config, args), ["web/page.tsx"], ["web"]).cmd == "fast web"
+    config["gate"]["check"] = "full"  # the project's setting turns the whole suites back on
+    b = batch.Batch.from_args(config, batch_args(repo, "11=card/a"))
+    assert checks.round_plan(b, ["web/page.tsx"], ["web"]).cmd == "suite web"
+    assert configs.batch_kind(b.config, False) == "checks"
+    args.fast = True
+    assert checks.round_plan(batch.Batch.from_args(config, args), ["web/page.tsx"], ["web"]).cmd == "fast web"
 
 
 def test_a_later_round_checks_the_areas_that_failed_and_the_areas_its_fixes_touched(repo, config):
@@ -799,22 +884,18 @@ def test_a_batch_checks_only_the_areas_its_change_touched_and_minutes_md_shows_w
     assert '"areas": [\n        "api"\n      ]' in state
 
 
-def test_a_batch_round_counts_its_checks_not_run_for_paths_no_area_names_never_skipped_or_passed(repo, config,
-                                                                                                  stubs):
+def test_a_batch_round_runs_every_areas_check_for_paths_no_area_names_never_skipped(repo, config, stubs):
+    """Regression (bench-9): a batch whose change was outside every check area ran no check at all."""
     with_areas(config)
     config["project"]["checks"] = "echo {areas} >> ../areas.txt"
     assert batch.areas_of(config, ["tools/build.sh"], checked=True) == []
     assert batch.outside_areas(config, ["tools/build.sh", "gen/api.json"]) == ["tools/build.sh"]
     assert batch.run_batch(config, batch_args(repo, "11=card/a", "12=card/b")) == 0
     wt = Path(config["project"]["worktrees"])
-    assert (wt / "areas.txt").read_text() == "api\n"  # never every area for a.txt and b.txt
-    reports = wt / "demo-batch-b1" / ".colony" / "reports" / "b1"
-    body = (reports / "pr.md").read_text()
-    assert ("- Round 1: `echo api >> ../areas.txt` not run: its output only says NOT RUN: no check covers a.txt, "
-            "b.txt, since no check area names them; the rest passed: ") in body
-    assert "- Round 2: not run, no check covers b.txt, since no check area names it" in body
-    assert "checks: not run" in (reports / "checks-2.md").read_text()
-    assert "- no check covers `a.txt`" in (reports / "checks-1.md").read_text()
+    assert (wt / "areas.txt").read_text() == "all\nall\n"  # a.txt and b.txt, then the fix to b.txt: every area
+    body = (wt / "demo-batch-b1" / ".colony" / "reports" / "b1" / "pr.md").read_text()
+    assert "- Round 1: `echo all >> ../areas.txt` pass" in body
+    assert "- Round 2: `echo all >> ../areas.txt` pass" in body
 
 
 # The output a fast check prints for a backend card when it runs the web checks alone: nothing was checked
@@ -1177,17 +1258,17 @@ def test_the_next_account_with_room_skips_the_limited_ones(config, tmp_path, mon
 
 def test_a_dry_run_names_the_areas_the_rerun_the_browser_and_the_three_rounds(repo, config, stubs, capsys):
     with_areas(config, rerun="uv run pytest {test}")
-    config["project"]["checks"] = "python3 tools/agent_checks.py {areas} --keep-going"
+    config["project"]["fast_check"] = "python3 tools/agent_checks.py {areas} --fast"
     config["walk"] = {"browser": "agent-browser"}
     config["gate"]["max_rounds"], config["gate"]["walk_paths"] = 5, ["gen/"]
     assert batch.run_batch(config, batch_args(repo, "11=card/a", dry_run=True)) == 0
     out = capsys.readouterr().out
-    for expected in ("checks, in the background, for the areas a round touches: $ python3 tools/agent_checks.py "
-                     "<areas> --keep-going", "areas: web = web/; api = api/, gen/; every area: all",
+    for expected in ("the fast check, in the background, for the areas a round touches: $ python3 "
+                     "tools/agent_checks.py <areas> --fast", "areas: web = web/; api = api/, gen/; every area: all",
                      "runs once more by itself: $ uv run pytest {test}", "on agent-browser:",
-                     "rounds: at most 3; done at checks pass, open: 0", "each finding still open becomes a card",
+                     "rounds: at most 3; done at the fast check passes, open: 0", "each finding still open becomes a card",
                      "Walk only the screens that use these changed files: `gen/api.json`.",
-                     "python3 tools/agent_checks.py all --keep-going"):
+                     "python3 tools/agent_checks.py all --fast"):
         assert expected in out, expected
     assert re.search(r"\{\w+\}", out.replace("{test}", "")) is None
 

@@ -742,7 +742,10 @@ def open_wave(config: dict, args, count: int, taken: set[str]) -> tuple[int, str
         counts.setdefault(account, set()).add(name)
         if lead and not args.dry_run:
             wait.expect_status(config["project"]["name"], lead, name)
-        opening = argparse.Namespace(**{**vars(args), "name": name, "here": False, "account": account, "hosts": True,
+        # only a live `colony helpers --open` asks a host; a queued wave (open_later) opens here, so it never replays
+        # as open requests
+        opening = argparse.Namespace(**{**vars(args), "name": name, "here": False, "account": account,
+                                        "hosts": not getattr(args, "queued", False),
                                         "account_why": why})
         code = cli.launch(config, opening, name, "builder", cli.builder_prompt(name, config, orders))
         if code:
@@ -767,6 +770,9 @@ def open_helpers(config: dict, args, lead: str) -> int:
     account out of room, open right after the soonest reset. A dry run prints the plan."""
     pool = policy(config)
     taken: set[str] = set()
+    if not args.dry_run and (dropped := cancel_waves(config, lead)):  # this call's count replaces an older one's
+        print(f"Dropped {dropped} queued helper{'s' if dropped != 1 else ''} of an earlier `{cli.NAME} helpers "
+              "--open`: this call's count replaces them.")
     first = min(args.count, pool.wave)
     opened, why = open_wave(config, args, first, taken)
     rest = args.count - opened
@@ -782,7 +788,7 @@ def open_helpers(config: dict, args, lead: str) -> int:
         else:
             log = state(config["project"]["name"], "helpers-waves").with_suffix(".log")
             spawn([sys.executable, "-m", cli.NAME, "open-later", str(rest), "--taken", ",".join(sorted(taken)),
-                   "--lead", lead,
+                   "--lead", lead, "--asked", str(args.count),
                    *(["--person", args.person] if getattr(args, "person", None) else []),
                    *(["--account", args.account] if getattr(args, "account", None) else [])], log)
             print(f"{plan.capitalize()}. The waves log to {log}.")
@@ -806,7 +812,8 @@ def open_later(config: dict, args) -> int:
     reset (forecast.next_reset). After WAVE_PATIENCE with no room, counted from that reset when it waits for one, it
     gives up, and the lead hears how many did not open. Before each wave it quits, opening nothing, when its lead's
     waves were cancelled (cancel_waves: the lead was stopped, or its plan group is done) or the lead is gone
-    (wave_ended), so no helper opens for a lead that no longer needs it."""
+    (wave_ended), so no helper opens for a lead that no longer needs it. Its helpers open on this computer, never
+    through a host's open request: only a live `colony open` or `colony helpers --open` asks a host."""
     from colony import forecast
 
     pool, left = policy(config), args.count
@@ -815,7 +822,8 @@ def open_later(config: dict, args) -> int:
     lead = (getattr(args, "lead", None) or os.environ.get(wait.LEAD_ENV, "") or cli.LEAD).lower()
     args.lead_name = lead  # each helper it opens belongs to this lead
     args.wave_key = str(os.getpid())  # its place in the queue (share)
-    note_wave(config, lead, left)
+    args.queued = True  # its waves open here (open_wave)
+    note_wave(config, lead, left, asked=getattr(args, "asked", 0) or 0)
     try:
         while left > 0:
             SLEEP(pause)
@@ -858,14 +866,16 @@ def waves(config: dict) -> dict[str, dict]:
 
 
 def note_wave(config: dict, lead: str, left: int, pid: int | None = None, served: bool = False,
-              stuck: bool = False) -> None:
+              stuck: bool = False, asked: int = 0) -> None:
     """Note this open-later run: the lead it serves, the helpers it has left to open, when it joined the queue, when
-    it last opened one (`served`, which sends it to the back), and whether its own accounts took none last time
-    (`stuck`), keeping a cancel already noted."""
+    it last opened one (`served`, which sends it to the back), whether its own accounts took none last time
+    (`stuck`), and how many helpers the lead asked for in all (`asked`, 0 when unknown), keeping a cancel already
+    noted."""
     held, key, now = waves(config), str(os.getpid() if pid is None else pid), time.time()
     entry = held.get(key, {})
     held[key] = {**entry, "lead": lead, "left": left, "at": now, "queued": entry.get("queued", now),
-                 "served": now if served else entry.get("served"), "stuck": stuck}
+                 "served": now if served else entry.get("served"), "stuck": stuck,
+                 "asked": asked or entry.get("asked", 0)}
     wait.write_json(state(config["project"]["name"], "waves"), held)
 
 
@@ -921,20 +931,31 @@ def cancel_waves(config: dict, lead: str) -> int:
     return count
 
 
-def wave_ended(config: dict, lead: str, pid: int | None = None, now: float | None = None) -> str:
+def wave_ended(config: dict, lead: str, pid: int | None = None, now: float | None = None,
+               alive: list | None = None) -> str:
     """Why an open-later run for `lead` quits before its next wave, or "" to go on: its waves were cancelled
-    (cancel_waves), or the lead's wait last polled longer ago than a status counts as alive (presence.STATUS_STALE).
-    A lead whose wait never polled on this computer is not judged gone, since it may run elsewhere."""
+    (cancel_waves, which a newer `colony helpers --open` of the lead also does), the lead's wait last polled longer
+    ago than a status counts as alive (presence.STATUS_STALE), or the lead already has as many live helpers as it
+    asked for. A lead whose wait never polled on this computer is not judged gone, since it may run elsewhere."""
     from colony import presence
 
     now = time.time() if now is None else now
     entry = waves(config).get(str(os.getpid() if pid is None else pid), {})
     if entry.get("cancelled"):
-        return f"{lead}'s waves were cancelled: it was stopped, or its task group is done"
+        return f"{lead}'s waves were cancelled: it was stopped, its task group is done, or a newer call replaced them"
     held = wait.read_json(wait.state_path(config["project"]["name"], lead), {})
     polled = held.get("polled_at") if isinstance(held, dict) else None
     if isinstance(polled, (int, float)) and now - polled >= presence.STATUS_STALE:
         return f"{lead} is gone: its wait last polled {int((now - polled) // 60)} minutes ago"
+    if asked := int(entry.get("asked") or 0):
+        if alive is None:
+            try:
+                alive = presence.everyone(config, now)[0]
+            except (cli.ColonyError, OSError, ValueError, KeyError):
+                alive = []
+        helpers = sum(1 for status in alive if status.kind == "helper" and status.lead.lower() == lead)
+        if helpers >= asked:
+            return f"{lead} already has the {asked} helper{'s' if asked != 1 else ''} it asked for"
     return ""
 
 
@@ -1986,6 +2007,8 @@ def lock_command(config: dict, args) -> int:
         raise cli.ColonyError("name the lock in lowercase letters, digits, dots and dashes, such as test-db: "
                               f"`{cli.NAME} lock test-db -- <command>`")
     command = list(args.argv or [])
+    if command[:1] and command[0] != "--" and command[0].startswith("-"):  # flags after the name, which argv kept
+        command = late_flags(args, command)
     if command[:1] == ["--"]:
         command = command[1:]
     if not command:
@@ -2001,7 +2024,38 @@ def lock_command(config: dict, args) -> int:
             run_args, use_shell, env = portable.shell(command[0], env)
             return subprocess.run(run_args, shell=use_shell, env=env).returncode
         env = portable.with_python(env)  # Windows: `python3 tools/check.py` runs, with no python3 on PATH
-        return subprocess.run([portable.program(command[0], env.get("PATH")), *command[1:]], env=env).returncode
+        try:
+            return subprocess.run([portable.program(command[0], env.get("PATH")), *command[1:]], env=env).returncode
+        except FileNotFoundError:
+            raise cli.ColonyError(f"{command[0]} is not a program on PATH, so the lock ran nothing") from None
+
+
+def lock_flags(p: argparse.ArgumentParser) -> None:
+    """The flags `colony lock` takes before or after the lock's name: its parser's, and again for late_flags."""
+    p.add_argument("--slots", type=int, help="how many runs may hold it at once; default [locks.<name>] slots, or 1")
+    p.add_argument("--wait", type=float, metavar="MINUTES", help=f"how long to wait for a slot (default "
+                                                                 f"{LOCK_WAIT_MINUTES})")
+
+
+def late_flags(args, command: list[str]) -> list[str]:
+    """Read the flags written after the lock's name, as in `colony lock tests --wait 60 -- pytest`, into `args`, and
+    return the rest from its --. The command's argv keeps every word after the name, so without this the first flag
+    ran as the command; a word that is not one of lock_flags, or no --, is a ColonyError, so nothing runs."""
+    if "--" not in command:
+        raise cli.ColonyError(f"give the command after --: `{cli.NAME} lock {args.name} {' '.join(command[:2])} -- "
+                              "<command>`")
+    cut = command.index("--")
+    parser = argparse.ArgumentParser(prog=f"{cli.NAME} lock", add_help=False, exit_on_error=False)
+    lock_flags(parser)
+    try:
+        found, unknown = parser.parse_known_args(command[:cut])
+    except argparse.ArgumentError as e:
+        raise cli.ColonyError(f"{cli.NAME} lock: {e}") from None
+    if unknown:
+        raise cli.ColonyError(f"`{cli.NAME} lock` takes --slots and --wait before --, not {shlex.join(unknown)}")
+    args.slots = args.slots if found.slots is None else found.slots
+    args.wait = args.wait if found.wait is None else found.wait
+    return command[cut:]
 
 
 # The waits' parts: one callable each, which a wait runs at every poll
@@ -2234,9 +2288,7 @@ def register(sub) -> None:
                                     "database or one port")
     p.add_argument("name", nargs="?", help="the lock's name, such as test-db; tests and builds take this computer's "
                                            "runs at once as their slots")
-    p.add_argument("--slots", type=int, help="how many runs may hold it at once; default [locks.<name>] slots, or 1")
-    p.add_argument("--wait", type=float, metavar="MINUTES", help=f"how long to wait for a slot (default "
-                                                                 f"{LOCK_WAIT_MINUTES})")
+    lock_flags(p)
     p.add_argument("--list", action="store_true", help="name every held lock and who holds it")
     p.add_argument("argv", nargs=argparse.REMAINDER, metavar="command", help="the command, after --")
     p.set_defaults(run=lock_command)
@@ -2252,6 +2304,8 @@ def register(sub) -> None:
     p.add_argument("count", type=int)
     p.add_argument("--taken", default="")
     p.add_argument("--lead", help="the lead these helpers belong to, whose stop or finished group cancels the waves")
+    p.add_argument("--asked", type=int, default=0, help="how many helpers the lead asked for in all: once it has "
+                                                        "that many live, the waves end")
     p.add_argument("--person")
     p.add_argument("--account")
     p.set_defaults(run=open_later, dry_run=False, here=False)

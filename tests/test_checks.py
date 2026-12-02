@@ -150,28 +150,24 @@ def test_a_change_no_test_names_says_so_and_a_docs_only_change_runs_nothing(card
     assert capsys.readouterr().out.splitlines() == ["fast check: not run, the change touches no check area"]
 
 
-def test_a_path_no_area_names_runs_its_own_tests_or_ends_not_run_naming_it(card, config, capsys, tmp_path):
+def test_a_path_no_area_names_runs_its_own_tests_or_else_every_areas_check(card, config, capsys, tmp_path):
+    """Regression (bench-9): a change outside every check area ran no check at all, though `[checks] areas` says such
+    a path runs every area. It runs its own tests when a test names it, and every area's check when none does."""
     commit(card, {"tools/build.py": "x\n", "tools/test_build.py": "t\n"}, "a tool and its test")
     assert checks.run_fast_check(config, fast_args()) == 0
     assert capsys.readouterr().out.splitlines()[-1].startswith("fast check: passed")
     assert lines(tmp_path / "ran.txt") == ["ran tools/test_build.py"] and lines(tmp_path / "quick.txt") == []
     commit(card, {"setup.cfg": "x\n"}, "a file no test names")
-    assert checks.run_fast_check(config, fast_args()) == checks.NOT_RUN_EXIT
-    assert capsys.readouterr().out.splitlines()[-1].startswith(
-        "fast check: not run, no check covers setup.cfg, since no check area names it; the rest passed: ")
-    commit(card, {"src/board.py": "b2\n"}, "a change in an area")
-    assert checks.run_fast_check(config, fast_args()) == checks.NOT_RUN_EXIT
-    assert capsys.readouterr().out.splitlines()[-1].startswith(
-        "fast check: not run for py, no check covers setup.cfg, since no check area names it; the rest passed: ")
-    assert lines(tmp_path / "quick.txt") == ["quick py"]
-    # With no [checks] related, nothing runs a path no area names: never every area, and never a pass.
+    assert checks.run_fast_check(config, fast_args()) == 0
+    assert capsys.readouterr().out.splitlines()[-1].startswith("fast check: passed for web py: ")
+    assert lines(tmp_path / "quick.txt") == ["quick web py"]  # once, though it is the fast check and the areas' check
+    # With no [checks] related, no test of its own runs it, so every area's check does.
     config["checks"] = {"areas": {"web": ["web/"], "py": ["src/", "tests/"]}, "skip": ["docs/"]}
     git(card, "checkout", "-q", "-b", "builder-1/9", "main")
     commit(card, {"tools/build.py": "x\n", "tools/test_build.py": "t\n"}, "a tool and its test")
-    assert checks.run_fast_check(config, fast_args()) == checks.NOT_RUN_EXIT
-    assert capsys.readouterr().out.splitlines() == [
-        "fast check: not run, no check covers tools/build.py, tools/test_build.py, since no check area names them"]
-    assert lines(tmp_path / "quick.txt") == ["quick py"]
+    assert checks.run_fast_check(config, fast_args()) == 0
+    assert capsys.readouterr().out.splitlines()[-1].startswith("fast check: passed for web py: ")
+    assert lines(tmp_path / "quick.txt") == ["quick web py", "quick web py"]
 
 
 def test_a_batch_in_the_related_scope_checks_the_tests_for_its_cards_and_then_the_tests_that_failed(repo, config,
@@ -240,7 +236,7 @@ def test_a_budget_of_zero_leaves_the_run_in_the_background_at_once_and_a_cap_sto
 
 
 def test_a_batch_round_past_its_cap_is_stopped_and_stops_the_batch(repo, config, stubs, capsys):
-    config["gate"].update(review=False, walk=False)
+    config["gate"].update(check="full", review=False, walk=False)  # the whole suites, under the `checks` cap
     config["project"]["checks"] = "sleep 20"
     config["checks"] = {"caps": {"checks": 1}}
     began = time.monotonic()
