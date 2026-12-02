@@ -144,6 +144,22 @@ These keys make checks proportional, fast and never repeated. [checks.md](checks
 | `failure` | no | `'^BROKEN: '` | A regular expression for the repo's own failure line, beside the ones Colony knows, so its first failure shows at once. |
 | `locks` | no | `["test-db"]` | Locks every check run holds a slot of while it runs, besides `tests`, for things only one run can use at a time, such as a shared test database. `[locks.<name>] slots` sets how many runs share each. See [checks.md](checks.md#every-check-fast-or-in-the-background). |
 
+## `[placement]`
+
+Optional. It keeps an area's cards on the systems that can build it, such as a backend whose lockfile leaves Windows out. Each key is a `[checks] areas` name, and its value lists the systems its cards run on, from `windows`, `darwin` (macOS) and `linux`:
+
+```toml
+[placement]
+backend = ["darwin", "linux"]
+```
+
+A card touches an area when a path on its `Folders:` or `Files:` line sits in the area, or holds it, as `apps/` holds `apps/backend/`. For a card that touches a placed area:
+
+- The lead's `start:` line to a live helper on another system is refused, and nothing is posted.
+- `colony take` on such a helper is refused, and the card stays as it was.
+
+Each refusal says why, then names the lead's next step as one command. That's a live helper of the same lead on a fitting system, to hand the card to. Failing that, it's `colony open <name>` on this computer when it fits, or `colony open <name> --on <host>` for a live host that fits. A helper's system is its computer's: this computer's own, or the one a host's status reports. A helper whose system Colony can't see isn't refused. Without `[placement]`, any helper takes any card, as before. `colony` refuses a `[placement]` that names an area `[checks] areas` doesn't hold, or any other system name.
+
 ## `[leads]`
 
 Optional. When a lead counts as silent, and when a gone lead drops from the registry. See [folders.md](folders.md).

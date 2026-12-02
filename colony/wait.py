@@ -1647,6 +1647,10 @@ def post(config: dict, args) -> int:
 
         found = gh("issue", "view", str(card), "--repo", config["project"]["repo"], "--json", "body")
         cards.refuse_unsized(config, int(card), json.loads(found or "{}").get("body") or "")
+    from colony import hosting  # a card [placement] keeps off the helper's system goes to another helper
+
+    if starts and card is not None and not on_board and hosting.placement(config):
+        hosting.check_start(config, int(card), to, lead_name(config, args))
     text = "\n".join(lines)
     if me != cli.LEAD and card is not None and not on_board and any(DONE.match(sentence) for sentence in said):
         from colony import cards  # a helper's done line carries its branch's changed files, read from its diff
