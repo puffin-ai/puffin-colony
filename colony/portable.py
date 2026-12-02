@@ -272,6 +272,26 @@ def same_path(a: str, b: str, windows: bool = WINDOWS) -> bool:
     return key(a) == key(b)
 
 
+MAX_PATH = 260  # Windows' path limit, in characters, unless the computer turned long paths on (LongPathsEnabled)
+LONG_PREFIX = "\\\\?\\"  # the prefix that takes a Windows path past MAX_PATH: \\?\C:\...
+
+
+def too_long(path: Path | str) -> bool:
+    """Whether Windows refuses this path at its plain length: on Windows, MAX_PATH characters or more once it is made
+    absolute, as Windows counts a relative path from the working folder."""
+    return WINDOWS and len(os.path.abspath(path)) >= MAX_PATH
+
+
+def long_path(path: Path) -> Path:
+    """The path to read or test a file by: unchanged under MAX_PATH and on macOS and Linux, and on Windows past it, the
+    absolute path behind the long-path prefix, which Windows reads at any length. A worktree under `.worktrees/` adds
+    its folder to a repo's longest names, so a vault file can pass the limit there. The prefix turns off Windows'
+    own clean-up of a path, so the path is made absolute, with each `..` resolved, first."""
+    if str(path).startswith(LONG_PREFIX) or not too_long(path):
+        return path
+    return Path(LONG_PREFIX + os.path.abspath(path))
+
+
 LINK_MODE = "120000"  # the index mode git gives a symbolic link
 FIX_LINKS = "colony fix-links"
 DEVELOPER_MODE = "turn on Developer Mode (Settings > System > For developers)"

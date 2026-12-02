@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from colony import cli, vault
+from colony import cli, portable, vault
 
 TYPES = ("readme-page", "living-spec", "decision-record", "rule", "research-report", "singleton")
 LONG = ("The planner reads every calendar the person connects and keeps each event it finds in one list, so a "
@@ -558,3 +558,73 @@ def test_staged_runs_a_plugin_on_a_staged_file_outside_the_vault(repo, capsys):
     subprocess.run(["git", "reset", "-q"], cwd=repo, check=True)
     code, out = run(capsys, {"plugins": ["tools/docs_checks.py"]}, staged=True)
     assert code == 0 and "no staged pages" in out
+
+
+LONG_NAME = "a-page-whose-name-alone-takes-the-path-past-the-limit-the-test-sets-for-windows.md"
+
+
+@pytest.fixture
+def windows_limit(repo, monkeypatch):
+    """Windows' path limit, set just past the base vault's paths: a plain path at it or longer is missing, as on a
+    Windows computer without LongPathsEnabled, and a long-path-prefixed one reads."""
+    monkeypatch.setattr(portable, "WINDOWS", True)
+    monkeypatch.setattr(portable, "MAX_PATH", len(str(repo)) + 60)
+
+    def limited(original, missing):
+        def call(path, *args, **kwargs):
+            text = str(path)
+            if text.startswith(portable.LONG_PREFIX):
+                return original(Path(text[len(portable.LONG_PREFIX):]), *args, **kwargs)
+            if len(text) >= portable.MAX_PATH:
+                return missing(path)
+            return original(path, *args, **kwargs)
+        return call
+
+    def unreadable(path):
+        raise FileNotFoundError(2, "The system cannot find the path specified", str(path))
+
+    monkeypatch.setattr(Path, "read_text", limited(Path.read_text, unreadable))
+    monkeypatch.setattr(Path, "is_file", limited(Path.is_file, lambda path: False))
+    monkeypatch.setattr(Path, "exists", limited(Path.exists, lambda path: False))
+    return repo
+
+
+def test_long_path_prefixes_only_a_windows_path_at_the_limit_made_absolute_first(repo, monkeypatch):
+    monkeypatch.setattr(portable, "MAX_PATH", len(str(repo)) + 20)
+    short, long = Path("knowledge/a.md"), Path("knowledge/wiki/../wiki") / LONG_NAME
+    monkeypatch.setattr(portable, "WINDOWS", False)
+    assert portable.long_path(long) == long
+    monkeypatch.setattr(portable, "WINDOWS", True)
+    assert portable.long_path(short) == short
+    prefixed = portable.long_path(long)
+    assert str(prefixed) == portable.LONG_PREFIX + str((repo / "knowledge" / "wiki" / LONG_NAME).absolute())
+    assert portable.long_path(prefixed) == prefixed
+
+
+def test_a_page_past_windows_path_limit_is_read_through_the_long_path_prefix(windows_limit, capsys):
+    long_page = Path("knowledge/wiki") / LONG_NAME
+    assert portable.too_long(windows_limit / long_page)
+    code, out = checked(windows_limit, capsys, {
+        "knowledge/wiki/README.md": readme("Wiki", "[[beta]]: the second page.", f"[[{LONG_NAME[:-3]}]]: a long one."),
+        long_page.as_posix(): page("living-spec", "# Long\n\n## Scope\n\nBack to [[beta]] and [the map](README.md)."),
+    })
+    assert code == 0, out
+    assert "5 page(s) clean" in out
+
+
+def test_a_page_check_docs_cannot_read_stops_it_with_one_line_naming_the_page(repo, capsys, monkeypatch):
+    write(repo, {})
+    target = repo / "knowledge" / "alpha.md"
+    original = Path.read_text
+
+    def refused(path, *args, **kwargs):
+        if Path(str(path).removeprefix(portable.LONG_PREFIX)) == target:
+            raise PermissionError(13, "Access is denied", str(path))
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", refused)
+    with pytest.raises(cli.ColonyError) as error:
+        run(capsys)
+    message = str(error.value)
+    assert "\n" not in message
+    assert str(target) in message and "Access is denied" in message
