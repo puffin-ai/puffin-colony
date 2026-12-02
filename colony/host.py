@@ -178,18 +178,25 @@ def report(config: dict, args) -> bool:
 
 
 def run(config: dict, args) -> int:
-    """`colony host --run`: report this computer's room every RUN_EVERY seconds, until stopped. A failed report says
-    why on stderr and tries again next time; it never prints a token."""
-    once = getattr(args, "once", False)
+    """`colony host --run`: report this computer's room every RUN_EVERY seconds, and act on the open and stop requests
+    for it every hosting.SERVE_EVERY seconds (hosting.serve), until stopped. A failed pass says why on stderr and
+    tries again next time; it never prints a token."""
+    from colony import hosting
+
+    once, reported = getattr(args, "once", False), 0.0
     while True:
         try:
-            if report(config, args):
-                print(f"{time.strftime('%Y-%m-%d %H:%M:%S')} reported {presence.computer()}'s room", flush=True)
+            if time.time() - reported >= RUN_EVERY:
+                reported = time.time()
+                if report(config, args):
+                    print(f"{time.strftime('%Y-%m-%d %H:%M:%S')} reported {presence.computer()}'s room", flush=True)
+            for line in hosting.serve(config, cli.person_of(config, args)):
+                print(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {line}", flush=True)
         except (cli.ColonyError, OSError, ValueError, KeyError) as e:
-            print(f"{time.strftime('%Y-%m-%d %H:%M:%S')} the host status was not kept: {e}", file=sys.stderr, flush=True)
+            print(f"{time.strftime('%Y-%m-%d %H:%M:%S')} the host pass failed: {e}", file=sys.stderr, flush=True)
         if once:
             return 0
-        SLEEP(RUN_EVERY)
+        SLEEP(hosting.SERVE_EVERY)
 
 
 def run_quietly(argv: list[str]) -> tuple[int, str]:

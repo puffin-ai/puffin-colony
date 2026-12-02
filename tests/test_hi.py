@@ -439,6 +439,32 @@ def test_join_with_no_lead_alive_says_to_say_hi_first(home, config, github):
         join(config, in_session=True)
 
 
+def test_a_second_computers_join_skips_a_name_whose_session_has_not_started_yet(home, config, github, capsys,
+                                                                               monkeypatch):
+    github.add(lead(folders=["apps/api/"]))
+    monkeypatch.setattr(cli, "launch", lambda *parts, **flags: 0)  # its session and wait haven't started yet
+    monkeypatch.setattr(cli, "join_missing", lambda config, args: [])
+    monkeypatch.setattr("colony.capacity.choose_helper_account", lambda config, args: None)
+    monkeypatch.setenv(presence.COMPUTER_ENV, "Macs-Laptop")
+    join(config, dry_run=False, account="admin")
+    claimed = presence.parse(github.comments[-1]["body"])
+    assert (claimed.name, claimed.computer, claimed.account) == ("builder-1", "Macs-Laptop", "admin")
+    monkeypatch.setenv(presence.COMPUTER_ENV, "Zerzar")
+    capsys.readouterr()
+    join(config, dry_run=False)
+    assert "Joining ana-engine-lead as builder-2." in capsys.readouterr().out
+
+
+def test_open_refuses_a_name_live_on_another_computer(home, config, github, monkeypatch):
+    github.add(lead(folders=["apps/api/"]))
+    github.add(presence.Status("builder-2", "helper", person="ana", lead="ana-web-lead", computer="Zerzar",
+                               at=time.time()))
+    monkeypatch.setenv(wait.LEAD_ENV, "ana-engine-lead")
+    args = argparse.Namespace(name="builder-2", person="ana", account=None, on=None, here=True, dry_run=True)
+    with pytest.raises(cli.ColonyError, match="builder-2 is live on Zerzar for ana-web-lead"):
+        cli.open_builder(config, args)
+
+
 def test_a_helper_refuses_a_card_outside_its_leads_folders(home, config, github, monkeypatch):
     from colony import board
 

@@ -3,6 +3,9 @@
 ## Unreleased
 
 - `colony host` makes a second computer a host, pasted once: it names what the computer lacks, installs itself to start at every login (a Task Scheduler task on Windows, a launchd agent on macOS, a systemd user unit on Linux), and keeps a status comment with the computer's room and each signed-in account's usage. `colony who`, `colony capacity` and `colony accounts` list each live host; an account's helpers on every computer count against its one cap. A session opened on another computer starts in the permission mode its lead published, so a helper on Windows no longer waits on a permission prompt. `--stop` removes the host and `--status` says whether it runs.
+- Leads open helpers on a host: `colony helpers --open`, `colony open` and an orchestrator's group lead send each session to the live computer with the most room, through an open request on the coordination issue that the host answers within 3 minutes, else the session waits in this computer's wave queue. On Windows the host opens a Windows Terminal tab, or a console window. `colony stop` reaches a session a host runs, and `--on <computer>` names the host for `colony open` and `colony stop`.
+- `colony join` posts its helper's status comment before the session starts, so a second computer's join no longer takes the same builder name, and `colony open` refuses a name live on another computer or for another lead.
+- On Windows with no real `python3` on PATH, a command Colony runs, such as `colony lock colony-tests -- python3 tools/agent_checks.py web --fast`, now runs `python3` and `python` as the Python that runs Colony, instead of the Store's alias.
 
 ## 0.7.2, 2026-12-01
 
