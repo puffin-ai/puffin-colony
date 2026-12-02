@@ -1,11 +1,13 @@
 # Changelog
 
-## Unreleased
+## 0.7.4, 2026-12-02
 
-- `colony lock` serves its waiters in arrival order, across sessions on one computer: a run with no free slot takes a ticket in the lock's queue, so a short fast check that starts later never takes the slot ahead of a waiting batch. A batch's checks wait in the queue with no time-out, so the 30-minute stop no longer ends a queued batch, and a host's free test slots count its queue. `colony lock --list` shows each lock's queue in order under its holder.
-- A batch round's checks run on a host when this computer has no free test slot: the host's status comment reports its free test slots, the batch pushes the round's commit to a branch of its own and posts a check request, and the host runs the check command in a worktree of its own under its own locks, then replies with pass or fail, the duration and the first failing lines, with no environment value. A host that can't run the command replies "can't run here", and the batch tries the next one; with no host, the round waits here as before.
-- `colony batch` installs before it regenerates: on a conflict only in generated files, the batch worktree's `install` runs first, then each package folder the `regen` command runs in, such as `tools/api-generator`, so regen no longer fails with ERR_MODULE_NOT_FOUND in a fresh worktree.
-- Smart checks (#60): every mode's `[gate] check` is now "fast", so a batch round runs `[project] fast_check` for the areas its cards touch, and the whole suites are left to CI and release time. `colony batch --fast` runs the fast check once too. A project sets `[gate] check = "full"` to turn the whole suites back on.
+A fair tests lock, the fast check in every batch round, a batch round's checks on a host with room, and a regen that installs first.
+
+- `colony lock` serves its waiters in arrival order, across sessions on one computer: a run with no free slot takes a ticket in the lock's queue, so a short fast check that starts later never takes the slot ahead of a waiting batch. A batch's checks wait in the queue with no time-out, so the 30-minute stop no longer ends a queued batch, and a host's free test slots count its queue. `colony lock --list` shows each lock's queue in order under its holder (#109).
+- A batch round's checks run on a host when this computer has no free test slot: the host's status comment reports its free test slots, the batch pushes the round's commit to a branch of its own and posts a check request, and the host runs the check command in a worktree of its own under its own locks, then replies with pass or fail, the duration and the first failing lines, with no environment value. A host that can't run the command replies "can't run here", and the batch tries the next one; with no host, the round waits here as before (#107).
+- `colony batch` installs before it regenerates: on a conflict only in generated files, the batch worktree's `install` runs first, then each package folder the `regen` command runs in, such as `tools/api-generator`, so regen no longer fails with ERR_MODULE_NOT_FOUND in a fresh worktree (#105).
+- Smart checks (#60): every mode's `[gate] check` is now "fast", so a batch round runs `[project] fast_check` for the areas its cards touch, and the whole suites are left to CI and release time. `colony batch --fast` runs the fast check once too. A project sets `[gate] check = "full"` to turn the whole suites back on (#93).
 
 ## 0.7.3, 2026-12-01
 
