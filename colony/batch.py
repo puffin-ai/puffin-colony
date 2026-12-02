@@ -91,6 +91,7 @@ SUBSCRIPTION_LIMIT = re.compile(r"^\W*(you['’]ve hit your (\w+ )?limit\b|(clau
                                 r"[\w -]{0,30}\blimit reached\b.{0,80}\bresets?\b)", re.I)
 RATE_LIMIT_GRACE = 300  # seconds an agent may wait on its account's rate limit before the step moves accounts
 STALL_SECONDS = 1200  # an agent that prints nothing this long has hung, and its run ends as failed
+FIXER_SILENT_SECONDS = 300  # a fixer with no output and no new commit this long is stopped, and its round goes on
 BROWSERS = ("playwright", "agent-browser")  # [walk] browser
 
 
@@ -106,6 +107,10 @@ class Finding(NamedTuple):
 
 class Stop(Exception):
     """A stop rule fired; the message says why."""
+
+
+class Silent(Exception):
+    """A fixer went silent, with no output and no new commit for FIXER_SILENT_SECONDS, and was stopped."""
 
 
 # Pure helpers
@@ -887,11 +892,14 @@ def fixer_prompt(b: Batch, r: int, items: list[Finding], checkout: Path, branch:
 # The run
 
 
-def watch_agent(proc: subprocess.Popen, log: Path) -> tuple[str, str]:
+def watch_agent(proc: subprocess.Popen, log: Path, stall: float | None = None, moved=None) -> tuple[str, str]:
     """Copy a headless claude run's stream to `log` as it comes, and say how the run ended: "done" when it exited,
     "limited" when its account hit the rate limit (rate_limit_sign): at once when the run gives up on it, or after
-    RATE_LIMIT_GRACE seconds of retrying with no progress, and "stalled" after STALL_SECONDS with no line at all. A
-    limited or stalled run is stopped with every process it started. Returns (the stream, how it ended)."""
+    RATE_LIMIT_GRACE seconds of retrying with no progress, and "stalled" after `stall` seconds, STALL_SECONDS by
+    default, with no line at all and, when `moved` is given, no other sign of work: moved() says whether the run made
+    progress some other way, such as a new commit. A limited or stalled run is stopped with every process it started.
+    Returns (the stream, how it ended)."""
+    stall = STALL_SECONDS if stall is None else stall
     lines: queue.Queue = queue.Queue()
 
     def read() -> None:
@@ -928,8 +936,11 @@ def watch_agent(proc: subprocess.Popen, log: Path) -> tuple[str, str]:
                     waiting = None
             if not how and waiting is not None and now - waiting >= RATE_LIMIT_GRACE:
                 how = "limited"
-            if not how and now - heard >= STALL_SECONDS:
-                how = "stalled"
+            if not how and now - heard >= stall:
+                if moved is not None and moved():
+                    heard = now
+                else:
+                    how = "stalled"
             if how:
                 portable.stop_group(proc)
                 return "".join(kept), how
@@ -955,10 +966,11 @@ def switch_account(b: Batch, name: str, step: str) -> None:
 
 
 def run_agent(b: Batch, role: str, prompt: str, cwd: Path, step: str, report: Path | None = None,
-              parse=None, add_dirs=()) -> dict:
+              parse=None, add_dirs=(), silent: float | None = None, moved=None) -> dict:
     """Run one headless claude session, watching its stream (watch_agent), and record its minutes and cost. It runs
     once more when it fails, stalls or leaves no valid report. When its account hits the rate limit, it runs again
-    on the next account with room (switch_account), and that run is not one of its two tries."""
+    on the next account with room (switch_account), and that run is not one of its two tries. With `silent`, a run
+    with no output, and no progress moved() sees, for that many seconds is stopped and raises Silent, with no retry."""
     cmd = claude_cmd(b.config, role, prompt, add_dirs)
     attempt, label = 1, step
     while True:
@@ -969,7 +981,7 @@ def run_agent(b: Batch, role: str, prompt: str, cwd: Path, step: str, report: Pa
                                 stderr=subprocess.STDOUT, text=True, errors="replace", **portable.own_group())
         b.track(proc)
         try:
-            stdout, how = watch_agent(proc, b.reports / f"{label}.jsonl")
+            stdout, how = watch_agent(proc, b.reports / f"{label}.jsonl", silent, moved)
         finally:
             b.track(proc, on=False)
         b.running(label, False)
@@ -980,6 +992,9 @@ def run_agent(b: Batch, role: str, prompt: str, cwd: Path, step: str, report: Pa
             switch_account(b, account, step)
             label = f"{step}{'-retry' if attempt == 2 else ''}-{b.account[0]}"
             continue
+        if how == "stalled" and silent is not None:
+            raise Silent(f"{step} was silent {silent / 60:g} minutes, with no output and no new commit; its log is "
+                         f"{b.reports / f'{label}.jsonl'}")
         ok = how == "done" and proc.returncode == 0 and not data.get("is_error")
         if ok and report is not None:
             ok = report.exists() and (parse is None or parse(report.read_text()) is not None)
@@ -1475,28 +1490,60 @@ def _resolve(b: Batch, path: str) -> str:
 
 
 def fix_card(b: Batch, r: int, card: str, items: list[Finding], head: str) -> tuple[str, Path]:
-    """Cut one card's fix branch from the batch head, run its fixer there, and return the branch once it holds a commit."""
+    """Cut one card's fix branch from the batch head, run its fixer there, and return the branch once it holds a commit.
+    A fixer with no output and no new commit for FIXER_SILENT_SECONDS is stopped, and raises Silent."""
     branch, path = b.fix_names(card, r)
     _git(b.root, *folders.worktree_arguments(b.root, path, "-b", branch, start=head))
     b.install(path)
-    run_agent(b, "fixer", fixer_prompt(b, r, items, path, branch), path, f"fix-r{r}-{card}", add_dirs=[b.reports])
+    seen = [head]
+
+    def moved() -> bool:
+        now = _git(path, "rev-parse", "HEAD", check=False)
+        changed, seen[0] = now != seen[0], now
+        return changed
+
+    run_agent(b, "fixer", fixer_prompt(b, r, items, path, branch), path, f"fix-r{r}-{card}", add_dirs=[b.reports],
+              silent=FIXER_SILENT_SECONDS, moved=moved)
     if _git(path, "rev-list", "--count", f"{head}..HEAD") == "0":
         raise Stop(f"the fixer for #{card} in round {r} committed nothing")
     return branch, path
 
 
 def fix_round(b: Batch, r: int, findings: list[Finding]) -> None:
-    """Route the findings to their cards, run one fixer per card in parallel, and merge every fix branch into the batch."""
+    """Route the findings to their cards, run one fixer per card in parallel, and merge every fix branch into the batch.
+    A fixer stopped as silent (fix_card) merges nothing: the round goes on with its findings still open, and the round's
+    record names it and them for the reports (stopped_lines)."""
     head = b.git("rev-parse", "HEAD")
     groups: dict[str, list[Finding]] = {}
     for f in findings:
         f = f._replace(path=_resolve(b, f.path))
         groups.setdefault(owner_of(f.path, b.cards, b.wt, b.start), []).append(f)
     with futures.ThreadPoolExecutor(max_workers=len(groups)) as pool:
-        jobs = [pool.submit(fix_card, b, r, card, items, head) for card, items in groups.items()]
-    for branch, path in [job.result() for job in jobs]:
+        jobs = {card: pool.submit(fix_card, b, r, card, items, head) for card, items in groups.items()}
+    fixed = []
+    for card, job in jobs.items():
+        try:
+            fixed.append(job.result())
+        except Silent as e:
+            stopped = {"card": card, "why": str(e), "findings": [f.text for f in groups[card]]}
+            b.state["rounds"][-1].setdefault("stopped_fixers", []).append(stopped)
+            b.save()
+            _git(b.root, "worktree", "remove", "--force", str(b.fix_names(card, r)[1]), check=False)
+            print(f"colony batch {b.name}: the fixer for #{card} in round {r} was stopped: {e}. The round goes on, and "
+                  f"its {len(groups[card])} findings stay open.", flush=True)
+    for branch, path in fixed:
         merge_into_batch(b, branch)
         _git(b.root, "worktree", "remove", "--force", str(path))
+
+
+def stopped_lines(b: Batch) -> list[str]:
+    """The reports' lines for each fixer stopped as silent: its round, card and why, then each finding it left open."""
+    lines = []
+    for x in b.state["rounds"]:
+        for s in x.get("stopped_fixers", []):
+            lines.append(f"- Round {x['round']}, the fixer for #{s['card']}: {s['why']}")
+            lines += [f"  - left open: {text}" for text in s["findings"]]
+    return lines
 
 
 def carry_over(b: Batch, r: int, findings: list[Finding]) -> list[str]:
@@ -1541,8 +1588,9 @@ def commit_reports(b: Batch, result: str) -> None:
     b.state["result"] = result
     b.save()
     rounds = [f"- Round {x['round']}: open {x['open']}, walk {x['walk']}, checks {x['checks']}" for x in b.state["rounds"]]
-    carried = b.state.get("carried", [])
+    carried, stopped = b.state.get("carried", []), stopped_lines(b)
     rounds += ["", "Left open, now cards:", *carried] if carried else []
+    rounds += ["", "Fixers stopped as silent:", *stopped] if stopped else []
     (b.reports / "result.md").write_text("\n".join([f"result: {result}", "", *rounds]) + "\n")
     b.git("add", "--", *sorted(str(p.relative_to(b.wt)) for p in b.reports.glob("*.md")))
     if _run(["git", "diff", "--cached", "--quiet"], b.wt, check=False).returncode:
@@ -1594,6 +1642,7 @@ def pr_body(b: Batch) -> str:
         "## Paid checks", *paid_lines(b), "",
         *(["## Account switches", *[f"- {s['at']} {s['step']} hit the rate limit on {s['from']}, and ran again on "
                                     f"{s['to']}" for s in switches], ""] if switches else []),
+        *(["## Fixers stopped as silent", *stopped_lines(b), ""] if stopped_lines(b) else []),
         "## Removed tests", *([f"- `{p}`" for p in removed_tests(b)] or ["None."]), "",
         "## Minutes", minutes_table(minutes), "",
         "## Card stats", card_stats(b), "",
