@@ -421,6 +421,10 @@ def launch_file(config: dict, title: str, argv: list[str], env: dict[str, str], 
 
 STARTUP = 20  # seconds a host-opened session runs before its launcher says it started
 OPEN_WAIT = STARTUP + 40  # seconds the host waits for that word before it replies that the session did not start
+# seconds a host waits for a helper it opened to register (its wait polls), counted from the open: a helper may need
+# well over OPEN_WAIT to start its wait, and taken within SERVE_EVERY of the request, the host still replies before
+# the requester's PATIENCE runs out and its fallback opens the helper elsewhere
+REGISTER_WAIT = PATIENCE - SERVE_EVERY - 10
 SLEEP = time.sleep  # the tests stub it
 
 
@@ -442,9 +446,9 @@ def registration(config: dict, env: dict[str, str]):
 def started(window, status, kind: str, registered=None) -> int:
     """Wait until the launcher's status says the session runs and, for a helper (`registered`, registration), until
     its wait has polled here (0), or raise why not: the launcher's error, the window's process or the session ending
-    first, with its exit code, or no word within OPEN_WAIT. A cmux workspace has no process of its own to watch
-    (window None)."""
-    deadline = time.monotonic() + OPEN_WAIT
+    first, with its exit code, no word within OPEN_WAIT, or no poll within REGISTER_WAIT. A cmux workspace has no
+    process of its own to watch (window None)."""
+    begun = time.monotonic()
     while True:
         found = wait.read_json(status, {})
         if found.get("state") == "running" and (registered is None or registered()):
@@ -457,10 +461,12 @@ def started(window, status, kind: str, registered=None) -> int:
         # `wt` ends 0 once the tab opens; a console window's process is the launcher
         if window is not None and (code := window.poll()):
             raise cli.ColonyError(f"the {kind} ended with {code} before the session started")
-        if time.monotonic() >= deadline:
-            if found.get("state") == "running":
+        waited = time.monotonic() - begun
+        if found.get("state") == "running":
+            if waited >= REGISTER_WAIT:
                 raise cli.ColonyError(f"the session runs (process {found.get('pid')}) but did not register with "
-                                      f"{cli.NAME} within {OPEN_WAIT} s: its `{cli.NAME} wait` never polled")
+                                      f"{cli.NAME} within {REGISTER_WAIT} s: its `{cli.NAME} wait` never polled")
+        elif waited >= OPEN_WAIT:
             raise cli.ColonyError(f"no session started within {OPEN_WAIT} s: the {kind} never ran "
                                   f"`{cli.NAME} host-session`")
         SLEEP(1)

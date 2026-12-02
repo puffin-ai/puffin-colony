@@ -286,7 +286,8 @@ def test_a_windows_host_says_opened_only_once_the_session_registers(monkeypatch)
     assert hosting.open_window(CONFIG, "demo-builder-11", argv, env, [], ".") == 0
     hosting.wait.state_path("demo", "builder-11").unlink()
     registers[0] = False
-    monkeypatch.setattr(hosting, "OPEN_WAIT", 0)
+    assert hosting.OPEN_WAIT < hosting.REGISTER_WAIT < hosting.PATIENCE - hosting.SERVE_EVERY  # the requester hears first
+    monkeypatch.setattr(hosting, "REGISTER_WAIT", 0)
     with pytest.raises(hosting.cli.ColonyError, match=r"runs \(process 77\) but did not register with colony"):
         hosting.open_window(CONFIG, "demo-builder-11", argv, env, [], ".")
     outcome.clear()
