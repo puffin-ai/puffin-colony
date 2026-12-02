@@ -275,13 +275,14 @@ def by_person(config: dict, comment: dict, person: str) -> bool:
     return bool(author) and author in boot.person_logins(config, person.lower())
 
 
-def where(config: dict) -> int:
-    """The issue the statuses live on: the board in hack mode, else the coordination issue."""
+def where(config: dict, within: float = 600) -> int:
+    """The issue the statuses live on: the board in hack mode, else the coordination issue, checked again when its
+    last check is over `within` seconds old (wait.coordination_issue)."""
     from colony import tidy, wait
 
     if wait.hack(config):
         return tidy.board_now(config)  # the board's fresh issue, once it moved
-    return wait.coordination_issue(config["project"]["repo"], config["project"]["name"])
+    return wait.coordination_issue(config["project"]["repo"], config["project"]["name"], within=within)
 
 
 def issue_comments(repo: str, number: int) -> list[dict]:
@@ -497,12 +498,15 @@ def moved(config: dict, state: dict) -> bool:
 def keep(config: dict, status: Status, state: dict, now: float | None = None) -> bool:
     """Edit this session's status comment in place, or post it the first time, at most every STATUS_EVERY seconds,
     and at once on the fresh issue when the statuses' issue moved (moved). `state` remembers the comment's id and the
-    last edit. Returns whether it wrote."""
+    last edit. Returns whether it wrote. Each write first checks that the coordination issue is still open, and a
+    closed one is left for the issue its moved note names (wait.coordination_issue), so a session whose issue a racing
+    rotation closed moves by itself at its next status."""
     from colony import wait
 
     now = time.time() if now is None else now
     if now - float(state.get("status_at", 0)) < STATUS_EVERY and not moved(config, state):
         return False
+    where(config, within=0)
     repo, text = config["project"]["repo"], body(status)
     comment = state.get("status_id")
     if moved(config, state):

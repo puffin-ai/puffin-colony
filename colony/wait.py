@@ -564,12 +564,13 @@ def remember_issue(path: Path, repo: str, number: int) -> None:
     write_json(path, {"repo": repo, "number": number})
 
 
-def coordination_issue(repo: str, project: str, moved: int | None = None) -> int:
+def coordination_issue(repo: str, project: str, moved: int | None = None, within: float = 600) -> int:
     """The number of the repo's open `Colony: coordination` issue: remembered, else found by title (the newest), else
-    created. The issue rotates at its comment limit (tidy.rotate), so a number remembered over 10 minutes ago is
-    checked again, and dropped once its issue is closed. `moved` remembers the issue a rotation just opened, and a
-    wait or a host that reads its moved note follows it at once (follow_move). The old number stays readable for
-    PREVIOUS_READ seconds (previous_coordination)."""
+    created. The issue rotates at its comment limit (tidy.rotate), so a number checked over `within` seconds ago (10
+    minutes, or 0 for a status about to be written) is checked again. A closed one is left for the issue its last
+    moved note points to (moved_to), else for the one found by title. `moved` remembers the issue a rotation just
+    opened, and a wait or a host that reads its moved note follows it at once (follow_move). The old number stays
+    readable for PREVIOUS_READ seconds (previous_coordination)."""
     path = state_path(project, f"{cli.LEAD}-coordination")
     checked = path.with_name(f"{cli.LEAD}-coordination-checked.json")
     known = remembered_issue(path, repo)
@@ -584,15 +585,21 @@ def coordination_issue(repo: str, project: str, moved: int | None = None) -> int
         if not isinstance(at, (int, float)):  # remembered before rotations: start its 10 minutes now
             write_json(checked, time.time())
             return known
-        if time.time() - at < 600:
+        if time.time() - at < within:
             return known
         try:
             state = gh("api", f"repos/{repo}/issues/{known}", "--jq", ".state").strip()
         except GhError:
             return known  # GitHub can't say now: keep the number, and ask again next time
-        if state == "open":
+        if state != "closed":
             write_json(checked, time.time())
             return known
+        try:
+            target = moved_to(repo, known)
+        except (GhError, ValueError):
+            target = None  # its notes can't be read now: the title search below finds the open one
+        if target is not None:
+            return coordination_issue(repo, project, moved=target)
     listed = json.loads(gh("issue", "list", "--repo", repo, "--state", "open", "--search", f'"{COORDINATION}" in:title',
                            "--json", "number,title", "--limit", "50") or "[]")
     numbers = sorted(issue["number"] for issue in listed if issue.get("title") == COORDINATION)
@@ -605,6 +612,17 @@ def coordination_issue(repo: str, project: str, moved: int | None = None) -> int
     remember_issue(path, repo, numbers[-1])
     write_json(checked, time.time())
     return numbers[-1]
+
+
+def moved_to(repo: str, number: int) -> int | None:
+    """The issue the closed coordination issue `number` went on in, from its moved notes, else None. A full issue can
+    carry two notes when two computers rotated it at once, and the lowest is the one tidy.settle kept; a twin that
+    settle closed points to it, lower than itself."""
+    from colony import tidy
+
+    count = int(gh("api", f"repos/{repo}/issues/{number}", "--jq", ".comments").strip() or 0)
+    pointed = tidy.notes(repo, number, count, later=False)
+    return pointed[0] if pointed else None
 
 
 PREVIOUS_READ = 10 * 60  # seconds a moved coordination issue's old one is still read (previous_coordination)
@@ -631,7 +649,8 @@ def follow_move(repo: str, project: str, comments: list[dict]) -> int | None:
     the team's own, is the moved note on the issue this computer remembers ("Closed at N comments; this thread goes
     on in #M", tidy.rotate), remember #M (coordination_issue). Returns the new number, or None. Without it, a computer
     that didn't rotate the issue kept posting on the closed one until its 10-minute check, so its status and its
-    replies reached no other computer."""
+    replies reached no other computer. A note may point lower: a twin that two racing rotations opened is closed
+    toward the one kept (tidy.settle)."""
     from colony import tidy
 
     known = remembered_issue(state_path(project, f"{cli.LEAD}-coordination"), repo)
@@ -639,7 +658,7 @@ def follow_move(repo: str, project: str, comments: list[dict]) -> int | None:
         return None
     for comment in comments:
         note = tidy.MOVED.match(comment.get("body") or "")
-        if note and int(note[1]) > known and str(comment.get("issue_url", "")).rsplit("/", 1)[-1] == str(known):
+        if note and int(note[1]) != known and str(comment.get("issue_url", "")).rsplit("/", 1)[-1] == str(known):
             return coordination_issue(repo, project, moved=int(note[1]))
     return None
 
