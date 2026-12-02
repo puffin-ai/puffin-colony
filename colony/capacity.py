@@ -46,6 +46,8 @@ from colony import cli, portable, wait
 SLEEP = time.sleep  # what the waves and the follower sleep on; tests pass a fake
 ACCOUNT_ENV = f"{cli.NAME.upper()}_ACCOUNT"  # the account Colony opened a session on, which its checks compare with
 CHECK_EVERY = 60  # seconds between a wait's capacity checks
+ROOM_MARGIN = 0.1  # share of the load limit the load must drop under it before a busy computer has room again
+ROOM_AFTER = 5 * 60  # seconds the load must stay that far under the limit before the lead hears it has room again
 FOLLOW_EVERY = 60  # seconds between `colony wake --follow` passes
 SEEN_EVERY = 5 * 60  # seconds between the lead's notes of which helpers run here, which a restart compares with
 LIMIT_GRACE = 60  # seconds after a reset before a limited session is woken, so the provider has reset too
@@ -1776,18 +1778,55 @@ def limits(config: dict, found: Machine | None = None, running: int = 0) -> dict
             "busy": bool(why), "why": why}
 
 
-def machine_line(config: dict, held: dict) -> list[str]:
+def calm(config: dict, room: dict) -> bool:
+    """Whether a reading from limits shows room with a margin: not busy, and the load per core under busy_load by
+    ROOM_MARGIN of it, so a load that hovers at the limit doesn't count as room each time it dips under."""
+    if room["busy"]:
+        return False
+    load, count = room.get("load"), room.get("cores")
+    return load is None or not count or load / count < machine_policy(config).busy_load * (1 - ROOM_MARGIN)
+
+
+def listens(config: dict, lead: str) -> bool:
+    """Whether the lead `lead` has work on this computer that the busy and room lines concern: a helper it opened
+    whose wait runs here (remember_opened, wait_running), or a start of its own, or for a helper of its, waiting in
+    the load queue (wait_for_room)."""
+    project, lead = config["project"]["name"], lead.lower()
+    for name, entry in read(project, "opened").items():
+        if isinstance(entry, dict) and str(entry.get("lead", "")).lower() == lead and name.lower() != lead \
+                and wait_running(project, name):
+            return True
+    return any(lead in (str(ticket.get("lead", "")).lower(), str(ticket.get("session", "")).lower())
+               for ticket in load_queue())
+
+
+def machine_line(config: dict, held: dict, lead: str = "", now: float | None = None) -> list[str]:
     """The lead's wait's part: one line when this computer turns busy, so the lead opens no more helpers and runs
-    fewer tests, and one when it is free again."""
-    room = limits(config)
-    was = held.get("busy", False)
-    held["busy"] = room["busy"]
-    if room["busy"] and not was:
+    fewer tests, and one when it has room again. A load that hovers at the limit gives one of each, not a flip on
+    every reading: busy holds until the readings stay calm (calm) for ROOM_AFTER. The lines go only to a lead with
+    work here (listens), or to every lead when `lead` is empty."""
+    room, now = limits(config), time.time() if now is None else now
+    if room["busy"]:
+        held.pop("calm_since", None)
+        if held.get("busy"):
+            return []
+        held["busy"] = True
+        if lead and not listens(config, lead):
+            return []
         return [f"urgent: this computer is busy ({'; '.join(room['why'])}): open no more helpers here, and run one "
                 "test or build at a time until it calms down"]
-    if was and not room["busy"]:
-        return [f"this computer has room again: {room['open_now']} more helpers, {room['tests']} test runs at once"]
-    return []
+    if not held.get("busy"):
+        return []
+    if not calm(config, room):
+        held.pop("calm_since", None)
+        return []
+    if now - float(held.setdefault("calm_since", now)) < ROOM_AFTER:
+        return []
+    held["busy"] = False
+    held.pop("calm_since")
+    if lead and not listens(config, lead):
+        return []
+    return [f"this computer has room again: {room['open_now']} more helpers, {room['tests']} test runs at once"]
 
 
 # The load queue: no new helper or batch check starts past the load limit
@@ -2148,9 +2187,9 @@ def lead_check(config: dict, name: str):
     helpers and waits that stopped (restart), and names them on the coordination issue (post_restart). Every
     CHECK_EVERY, after the first: a line when the lead itself runs on the wrong account, wakes for the sessions whose
     usage limit reset (wake_due), the service checks that are due (service_lines), a line when this computer turns
-    busy (machine_line), every few minutes a live reading of each account with a warning ahead of a reset its helpers
-    would reach first (forecast.lead_part), and, for the digest, an account gone from this computer or a new one
-    found (accounts.wait_lines). Every SEEN_EVERY it notes what runs here (remember_seen), or, once Claude Code
+    busy and one when it has room again, for a lead with work here (machine_line), every few minutes a live reading
+    of each account with a warning ahead of a reset its helpers would reach first (forecast.lead_part), and, for the
+    digest, an account gone from this computer or a new one found (accounts.wait_lines). Every SEEN_EVERY it notes what runs here (remember_seen), or, once Claude Code
     restarted (claude_restarted), starts it again the same way. It never raises."""
     def restarted(what: str) -> str:
         done = restart(config, SLEPT_PROMPT, reopen=True)
@@ -2181,7 +2220,7 @@ def lead_check(config: dict, name: str):
 
             lines += hosting.check_pending(config, now=now)
             lines += service_lines(config, held, now)
-            lines += machine_line(config, held)
+            lines += machine_line(config, held, name, now)
             from colony import accounts, forecast  # warnings ahead of a reset; accounts gone, signed out or new
 
             lines += forecast.lead_part(config, held.setdefault("forecast", {}), now)

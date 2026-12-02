@@ -124,7 +124,7 @@ From that it sets what runs at once:
 - **Helpers:** the total memory past `keep_free_gb`, divided by `helper_gb`, at most the cores and `max_helpers` (`[project] max_builders` by default, 4).
 - **Test runs and builds:** the cores not busy now divided by `test_cores` or `build_cores`, and the free memory divided by `test_gb` or `build_gb`, at least 1 each.
 
-The computer is **busy** while its load per core is at or past `busy_load`, its free memory leaves less than one helper's share, or its free disk is under `keep_free_disk_gb`. While it is busy, no new helper opens here, test runs and builds drop toward 1, and the lead hears one line when it turns busy and one when it calms down.
+The computer is **busy** while its load per core is at or past `busy_load`, its free memory leaves less than one helper's share, or its free disk is under `keep_free_disk_gb`. While it is busy, no new helper opens here, test runs and builds drop toward 1, and the lead hears one line when it turns busy and one when it has room again. A load that hovers at the limit gives one of each, not a flip on every reading: the room line comes only once the load has stayed 10% under the limit, and the computer otherwise free, for 5 minutes. Both lines go only to a lead with work on this computer: a helper it opened whose wait runs here, or a start of its own, or for a helper of its, waiting in the load queue. A lead with nothing here hears neither.
 
 ### The load limit
 

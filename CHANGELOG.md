@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The lead's busy and room lines hold steady near the load limit. Busy still comes at the limit, but the room line waits until the load has stayed 10% under the limit for 5 minutes, so a load that hovers at the limit gives one line of each, not a flip every few minutes. Both lines go only to a lead with a helper whose wait runs on that computer, or a start waiting in its load queue; `colony open` notes its lead on its queue ticket.
 - A new helper's first wait delivers every start line for it in the comment that holds its lead's newest one, in order, such as `start: take #41` and `start: then take #42` posted while the helper was still opening. Before, it caught up only the comment's last line, so the helper got its first card only with the lead's resend 10 minutes later.
 
 ## 0.7.6, 2026-12-02
