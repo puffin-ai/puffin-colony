@@ -79,7 +79,7 @@ You say what you want in one sentence. The lead turns it into a plan, with `colo
 What starting means depends on `team.shape`:
 
 - **A lead** gets one card per group, which it hands to its helpers.
-- **An orchestrator** opens one lead per group, as its own session named `<project>-<group>-lead`. Each claims its group's folders, studies its area before it writes a card, from the code in those folders and the pages that decide it, runs its own helpers, builds nothing itself, and reports to the orchestrator with `colony say`. At most `team.max_leads` run at once, and the next starts as a group finishes, with `colony plan done <group>` and `colony plan start` again.
+- **An orchestrator** opens one lead per group, as its own session named `<project>-<group>-lead`. Each claims its group's folders, studies its area before it writes a card, from the code in those folders and the pages that decide it, runs its own helpers, builds nothing itself, and reports to the orchestrator with `colony say`. Every group starts with the plan: at most `team.max_leads` leads run at once, and the rest are queued for room in plan order, shown with their place in `colony plan` and `colony progress`. `colony plan done <group>` opens the next queued group in the lead slot it frees, with no second `colony plan start`.
 
 A group made with `--draft` is drafted first, and built only after your yes on the draft, which `colony plan approve <group> "<your words>"` records. `colony plan show` shows where each group stands, and `--of <lead>` shows another lead's plan on this computer, such as a group lead reading its orchestrator's.
 

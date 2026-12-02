@@ -142,6 +142,8 @@ A second computer becomes a host with one command, pasted once: `colony host`. I
 
 `colony who`, `colony capacity` and `colony accounts` list each live host with its room, beside this computer's. A host whose comment is older than 15 minutes counts as gone. Only a comment one of the host person's own logins wrote counts, `[people.<person>] login` or `[people] logins`: a teammate's or an outsider's is ignored, so no one else can make a host look free. `colony host --status` says whether it runs, and `colony host --stop` removes it. A host only reads and reports.
 
+On Windows the task names the person's own Windows user, so no administrator is needed: a logon task that names no user fires at any user's logon, and Windows refuses it to anyone else with "Access is denied". When the install fails, `colony host` leaves nothing behind, so `--status` says it is not installed.
+
 **One cap per account, across computers.** An account signed in on two computers has one `[pool] max_busy` cap. Each helper's own status comment names its account, so its helpers on every computer count against that one cap, each once; a host's list of its helpers adds none twice.
 
 **No permission prompt on another computer.** A session opened on a computer whose config sets no `permission_mode` for its role, such as a host or one that ran `colony join`, starts in the mode its lead published for that role, with the same allow list ([configuration.md](configuration.md)). A helper on Windows once waited 8 minutes on a Bash permission prompt because its computer lacked the lead's local mode.
@@ -174,10 +176,14 @@ Every check run that `colony fast-check`, `colony check run` or a batch starts h
 
 A computer that sleeps stops every process on it. Colony notices a sleep by comparing two clocks: the wall clock, which runs through sleep, and an awake clock, which doesn't. A restart of the computer shows as the awake clock going back.
 
-The lead's wait and `colony wake --follow` both watch for it. After a sleep or a restart, they start again what stopped:
+The lead's wait, the [watchdog](watch.md#the-watchdog), while no lead's wait runs on this computer, and `colony wake --follow` all watch for it. The watchdog keeps its clocks in `~/.colony/<project>/watchdog-clock.json`, so the one the computer starts after a restart sees that restart. A restart of Claude Code alone shows in no clock: the lead's wait and the watchdog read it from every background session Colony saw running being gone, on two checks in a row, so one listing that failed opens nothing.
 
-- each background helper Colony saw running before (it notes them every 5 minutes) that no longer runs opens again under its own id, as `colony resume` opens one;
-- each idle helper whose wait stopped is woken, as for a reset limit;
+After a sleep, a restart of the computer or a restart of Claude Code, they start again what stopped:
+
+- each lead, and each background helper, Colony saw running before (it notes them every 5 minutes) that no longer runs opens again under its own id, as `colony resume` opens one;
+- each idle helper whose wait stopped is woken, as for a reset limit, and after a sleep or a restart each idle lead too;
 - a helper in a window that closed is named, with `colony open <name>` to open it again.
 
-`colony stop` removes the sessions it stops from that note, so a sleep never opens them again. After waking a computer whose lead wasn't running, run `colony wake --after-sleep` to do the same by hand.
+The lead's wait and the watchdog then post one line on the coordination issue, for the leads, naming what they started again, such as `this computer slept for 31 minutes; builder-1: no longer ran; started again under its own id`.
+
+A session a person stopped on purpose stays stopped: `colony stop` removes the sessions it stops from that note, and a session that said `colony intent done` is skipped. The session that runs the check is never touched. After waking a computer with neither a lead's wait nor a watchdog running, run `colony wake --after-sleep` to do the same by hand.

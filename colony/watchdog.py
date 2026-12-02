@@ -14,7 +14,10 @@ Each pass, every `[watch] every_minutes`, it:
 2. names each background task something stopped from outside (recover.stopped_tasks, the task files recover.tracked
    keeps) to its idle session, with the line its own Stop hook would give it (recover.restart_line);
 3. when no lead's wait runs on this computer, does that wait's part: wakes the sessions whose usage limit reset
-   (capacity.wake_due), and after a sleep starts again what stopped (capacity.restart);
+   (capacity.wake_due), and after a sleep, a restart of the computer (its clock outlives it, kept_clock) or a restart
+   of Claude Code (capacity.claude_restarted) starts again every lead and helper that stopped, as `colony resume`
+   does, but one a person stopped on purpose (capacity.restart), and names them in one line on the coordination
+   issue (capacity.post_restart);
 4. mentions a lead's person on GitHub, whose phone hears it, when the lead has sat idle, with no helper busy and no
    reason given or its reason past due, for `[watch] escalate_minutes` past `idle_minutes`. Its transcript says when
    it last moved, and its own wait's last look says which of its helpers, on any computer, are busy;
@@ -54,6 +57,15 @@ def lock_path(project: str) -> Path:
 
 def log_path(project: str) -> Path:
     return path(project).with_suffix(".log")
+
+
+def kept_clock(project: str, hours: float) -> dict:
+    """The sleep clock (capacity.slept) the last watchdog here kept in ~/.colony/<project>/watchdog-clock.json, which
+    outlives it, so one the computer starts after a restart sees that restart; {} when it is older than `hours`, as
+    what ran then has long ended."""
+    clock = wait.read_json(path(project, "watchdog-clock"), {})
+    wall = clock.get("wall") if isinstance(clock, dict) else None
+    return clock if isinstance(wall, (int, float)) and time.time() - wall < hours * 3600 else {}
 
 
 def running(config: dict) -> dict | None:
@@ -224,13 +236,19 @@ def tick(config: dict, s, held: dict, now: float | None = None) -> list[str]:
             lines.append(f"{name}: its background {task.get('label') or task.get('command')} had stopped; {how}")
     if told:
         forget_tasks(told)
+    gap = capacity.slept(held.setdefault("clock", {}))  # each pass, so a sleep a lead's wait took care of counts once
     if not lead_here(config, now):  # 3. the lead's wait's part, while none runs here
         if capacity.limited(config):
             lines += capacity.wake_due(config, now)
-        gap = capacity.slept(held.setdefault("clock", {}))
-        if gap:
-            what = "restarted" if gap < 0 else f"slept for {round(gap / 60)} minutes"
-            lines += [f"this computer {what}; {line}" for line in capacity.restart(config, capacity.SLEPT_PROMPT, True)]
+        found = cli.running_sessions(config)
+        what = capacity.restart_what(gap) if gap else \
+            "saw Claude Code restart" if capacity.claude_restarted(config, held, found) else ""
+        if what:
+            done = capacity.restart(config, capacity.SLEPT_PROMPT, True)
+            capacity.post_restart(config, what, done)
+            lines += [f"this computer {what}; {line}" for line in done]
+        elif not held.get("gone"):  # a listing that lost every session keeps the note until it is sure
+            capacity.remember_seen(config, found)
     for name, member in team.items():  # 4. a lead idle too long
         if member.kind != "lead" or member.intent == "done" or member.limited:
             continue
@@ -281,7 +299,7 @@ def run(config: dict, args) -> int:
         if not got:
             print(f"A {cli.NAME} watchdog already runs for {project} on this computer.")
             return 0
-        held: dict = {}
+        held: dict = {"clock": kept_clock(project, watch.settings(config).quit_hours)}
         started = last_alive = time.time()
         try:
             with wait.stop_on_terminate():
@@ -297,6 +315,7 @@ def run(config: dict, args) -> int:
                         last_alive = now
                     wait.write_json(path(project), {"pid": os.getpid(), "started": started, "at": now,
                                                     "stay": bool(args.stay), "every_minutes": s.every_minutes})
+                    wait.write_json(path(project, "watchdog-clock"), held.get("clock") or {})
                     if args.once:
                         return 0
                     if not args.stay and now - last_alive >= s.quit_hours * 3600:
