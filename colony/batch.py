@@ -65,6 +65,12 @@ REPORTS = f"{cli.DIR}/reports"  # each batch's reports folder, inside its worktr
 RISKS_PLACE = "- the batch's risk list, from `colony tier` at each round's head"  # a dry run's stand-in
 PROVIDER_KEYS = ("ANTHROPIC_API_KEY", "OPENAI_API_KEY")
 OPEN = re.compile(r"open:\s*(\d+)\b", re.I)
+# A review report's line for one checklist item, `2. security and privacy: 0`, in the block right after `open: N`.
+ITEM_COUNT = re.compile(r"^\s*(?:\d+[.)]|[-*])?\s*[A-Za-z][^:]{0,60}:\s*\**(\d+)\**\s*$")
+# The checklist item every review carries, whatever [gate] rubric lists: a docstring, comment or living-spec line the
+# batch made untrue is an open problem. Batch 2026-12-02-gradescope's reviews carried such lines as uncounted notes,
+# since no item of its rubric held them, and the batch ended with them still untrue.
+DOCS_ITEM = "docs"
 WALK = re.compile(r"walk:\s*(pass|fail)\b", re.I)
 FINDING = re.compile(r"^\s*(?:[-*]|\d+[.)])?\s*`?(?P<path>[^\s`:]+):(?P<line>\d+)(?:[-–:]\d+)*`?\s*(?:—|–|--?)\s*(?P<text>\S.*)$")
 FIXED = re.compile(r"^\W*fixed\b|\bfixed\W*$", re.I)
@@ -147,9 +153,29 @@ def _first_line(text: str) -> str:
 
 
 def parse_open(text: str) -> int | None:
-    """Read `open: N`, the confirmed problems still open, from a review report's first line, or None when it is not there."""
+    """Read `open: N`, the confirmed problems still open, from a review report's first line, or None when it is not there.
+
+    The checklist's item lines right after it count too: when they add up to more than N, their sum is the count, so
+    an item the reviewer counted, such as one untrue docstring under docs, still keeps the batch from ending."""
     match = OPEN.match(_first_line(text))
-    return int(match[1]) if match else None
+    if not match:
+        return None
+    lines = [line for line in text.splitlines() if line.strip()][1:]
+    items = 0
+    for line in lines:
+        item = ITEM_COUNT.match(line)
+        if not item:
+            break
+        items += int(item[1])
+    return max(int(match[1]), items)
+
+
+def review_rubric(gate: dict) -> list[str]:
+    """Answer the reviewer's checklist: `[gate] rubric`, with DOCS_ITEM last when the rubric has no docs item."""
+    rubric = list(gate["rubric"])
+    if not any(item.strip().lower().startswith(DOCS_ITEM) for item in rubric):
+        rubric.append(DOCS_ITEM)
+    return rubric
 
 
 def parse_walk(text: str) -> str | None:
@@ -1009,7 +1035,7 @@ def reviewer_prompt(b: Batch, r: int, head: str, prev: dict | None, risks: str) 
                 diff_range=diff_range,
                 generated=", ".join(f"`{g}`" for g in b.project.get("generated", [])), cards=cards,
                 previous=previous, risks=risks,
-                rubric="\n".join(f"{i}. {item}" for i, item in enumerate(gate["rubric"], 1)),
+                rubric="\n".join(f"{i}. {item}" for i, item in enumerate(review_rubric(gate), 1)),
                 rules=", ".join(f"`{rule}`" for rule in gate.get("rules", [])), report=b.reports / f"review-{r}.md")
 
 

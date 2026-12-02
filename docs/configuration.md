@@ -109,7 +109,7 @@ researcher = { model = "claude-opus-5-5", effort = "high" }
 
 | Key | Required | Example | What it does |
 | --- | --- | --- | --- |
-| `rubric` | yes | `["bugs", "security and privacy", "tests", "performance", "accessibility"]` | The reviewer's checklist. Its report gives each item's open count. It is a checklist, not a score. |
+| `rubric` | yes | `["bugs", "security and privacy", "tests", "performance", "accessibility"]` | The reviewer's checklist. Its report gives each item's open count. It is a checklist, not a score. A `docs` item, for docstrings, comments and living-spec lines the batch made untrue, joins it when no item names docs. |
 | `rules` | no | `[".colony/core.md", ".colony/rules/*.md", "CLAUDE.md"]` | The files the reviewer and the retro check against. Setup lists the core, the preset's rules, and your own `CLAUDE.md` and `AGENTS.md`. |
 | `max_rounds` | yes | `3` | The most rounds a batch runs, at most 3. When the last round passes its checks with review or walk findings open, each becomes a card and the PR opens listing them. Failing checks in the last round stop the batch. |
 | `check` | no | `"full"` | What a batch round runs: `"fast"`, `[project] fast_check` for the check areas the round touches, or `"full"`, the whole `[project] checks`. Default `"fast"` in every mode: the whole suites are left to CI and to release time, and `"full"` turns them back on for this project's batches. `colony batch --full` runs the full suite for one batch. |

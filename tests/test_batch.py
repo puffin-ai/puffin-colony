@@ -660,6 +660,29 @@ def test_the_reviewer_reads_the_batch_risk_list_first(repo, config):
     assert batch.risk_list(b, "main") == "- none found"
 
 
+# Card 2768: batch 2026-12-02-gradescope's reviews carried untrue docstrings and a stale living-spec line as notes no
+# item counted, and the batch ended with them still untrue.
+def test_a_docstring_the_batch_made_untrue_counts_as_open_under_docs(repo, config):
+    b = batch.Batch.from_args(config, batch_args(repo, "11=card/a"))
+    b.wt = repo
+    prompt = batch.reviewer_prompt(b, 1, "card/a", None, "- none found")
+    checklist = prompt.split("Check the batch against each item of this checklist:", 1)[1].split("The rules are", 1)[0]
+    assert checklist.strip().splitlines()[-1] == f"{len(config['gate']['rubric']) + 1}. docs"
+    assert "made untrue" in prompt and "only style, with nothing untrue, stays out of N" in prompt
+    report = ("open: 1\n1. bugs: 0\n2. tests: 0\n3. docs: 1\n\n## New findings\n\n"
+              "colony/models.py:135 — the `version` docstring still says Canvas's update stamp — docs — "
+              "say it holds a stamp of the facts\n\n## Notes, not counted\n\n- a sentence reads long.\n")
+    assert batch.parse_open(report) == 1
+    assert [f.path for f in batch.parse_findings(report)] == ["colony/models.py"]
+    # A count the first line left out still keeps the batch from ending.
+    assert batch.parse_open(report.replace("open: 1", "open: 0", 1)) == 1
+    assert batch.parse_open("open: 0\n1. bugs: 0\n2. docs: 0\n\n## Notes, not counted\n\n- style: 2\n") == 0
+
+
+def test_a_rubric_with_its_own_docs_item_keeps_one():
+    assert batch.review_rubric({"rubric": ["bugs", "docs and comments"]}) == ["bugs", "docs and comments"]
+
+
 def test_a_risk_list_git_cant_read_never_stops_the_review(repo, config):
     config["project"]["base"] = "gone"
     b = batch.Batch.from_args(config, batch_args(repo, "11=card/a"))
