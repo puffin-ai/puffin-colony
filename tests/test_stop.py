@@ -144,6 +144,46 @@ def test_close_with_missing_ok_skips_a_session_that_already_ended(sessions):
     assert stop.close(CONFIG, ["staff", "gone-builder"], missing_ok=True) == (["demo-staff"], [])
 
 
+def test_a_stopped_helper_stops_counting_as_its_leads_at_once_so_the_queued_wave_opens(sessions, board, monkeypatch,
+                                                                                      tmp_path, capsys):
+    """Regression: on 2026-12-02 `colony stop builder-6` and `builder-8` ended both helpers, but their status comments
+    still counted them as their lead's live helpers until they went stale, so `colony helpers --open`'s queued wave
+    quit with "already has the 1 helper it asked for". The stop clears the stopped helper's status comment here, and
+    leaves a helper running on another computer counted."""
+    from colony import capacity, cards
+
+    def status(name: str, computer: str) -> presence.Status:
+        return presence.Status(name, "helper", person="ana", lead="ana-web-lead", account="ana", computer=computer,
+                               at=time.time())
+
+    comments = [{"id": 501, "user": {"login": "ana"}, "body": presence.body(status("builder-1", presence.computer()))},
+                {"id": 502, "user": {"login": "ana"}, "body": presence.body(status("builder-2", "other-mac"))}]
+    edits = []
+
+    def gh(*args):
+        if args[:3] == ("api", "-X", "PATCH"):
+            number = int(args[3].rsplit("/", 1)[1])
+            edits.append(number)
+            next(comment for comment in comments if comment["id"] == number)["body"] = args[5].removeprefix("body=")
+            return "{}"
+        raise cli.ColonyError(f"no gh here: {args}")
+
+    monkeypatch.setattr(wait, "gh", gh)
+    monkeypatch.setattr(presence, "read_comments", lambda config: [dict(comment) for comment in comments])
+    cli.running_sessions(CONFIG).append({"kind": "background", "name": "demo-builder-1", "id": "b1", "sessionId": "b1",
+                                         "cwd": str(tmp_path / "clean"), "config_dir": "~/.claude"})
+    capacity.note_wave(CONFIG, "ana-web-lead", 1, pid=101, asked=2)  # the lead asked for 2 helpers, one still queued
+    assert capacity.wave_ended(CONFIG, "ana-web-lead", pid=101) == "ana-web-lead already has the 2 helpers it asked for"
+
+    assert stop.stop(CONFIG, Namespace(names=["builder-1"], force=False)) == 0
+    assert sessions == ["demo-builder-1"] and edits == [501]  # builder-2's status, on another computer, stays
+    assert "stopped demo-builder-1, and cleared its status" in capsys.readouterr().out
+    assert capacity.wave_ended(CONFIG, "ana-web-lead", pid=101) == ""  # the queued wave goes on and opens a helper
+    assert cards.live_helpers(CONFIG, "ana-web-lead") == ["builder-2"]
+    alive = presence.everyone(CONFIG)[0]
+    assert capacity.busy(CONFIG, alive, here=[])["ana"] == {"builder-2"}
+
+
 # A stopped session's wait, with real processes, on Windows as on macOS and Linux
 
 SESSION = "import time\ntime.sleep(120)\n"

@@ -9,6 +9,8 @@ uncommitted work unless --force: a helper's are its worktrees, never the main ch
 A stopped session's `colony wait`s on this computer's list stop with it, each by its exact process id once it is checked
 to be a colony wait, on Windows too: a wait ends by itself once its session is gone, but one started under an older
 Colony, or without $CLAUDE_PID, never checks, and its heartbeat would hold a helper slot.
+A stopped session's status comment that shows this computer is cleared at once, so it no longer counts as its lead's
+live helper or its account's busy one: a status counts as live until STATUS_STALE, 15 minutes, without it.
 The board hears who stopped, or outside hack mode the coordination issue, except in solo mode, which has one person.
 
 `colony handoff @<login>` hands this person's open work to another person's lead: the branches not yet in the base,
@@ -119,6 +121,18 @@ def stop_waits(project: str, name: str) -> list[int]:
             if entry.get("session") == name and waits.ours(entry["pid"]) and waits.stop(entry["pid"])]
 
 
+def clear_stopped_status(config: dict, name: str, statuses: list) -> str:
+    """Clear the status comment of `name`, a session this computer's stop just ended, when its newest status shows
+    this computer, so no lead, account or wave counts it as live while it goes stale. Returns words for the stop
+    line, or "" when there was none to clear."""
+    here = presence.computer()
+    for status in statuses:
+        if status.name.lower() == name and status.kind != "host" and status.computer == here and status.comment:
+            text = clear_status(config, status, "this computer's `colony stop` stopped it")
+            return ", and cleared its status" if text.startswith("Cleared") else f". {text}"
+    return ""
+
+
 class Missing(cli.ColonyError):
     """The named sessions close found running nowhere on this computer."""
 
@@ -133,7 +147,8 @@ def close(config: dict, names: list[str], force: bool = False, missing_ok: bool 
     terminal: background and interactive sessions `claude agents` lists on each settings folder, and, for a name it
     lists nowhere, the cmux workspace Colony opened it in. It never stops the session that runs it, and keeps one
     whose own folders (own_folders) hold uncommitted work unless `force`. A stopped lead's queued waves are cancelled,
-    and a stopped session's start lines go again no more. Returns the names stopped and the names kept; a name found
+    a stopped session's start lines go again no more, and its status comment here is cleared (clear_stopped_status),
+    so it stops counting as a live helper at once. Returns the names stopped and the names kept; a name found
     nowhere raises, unless `missing_ok`."""
     from colony import capacity, messages, recover
 
@@ -153,7 +168,7 @@ def close(config: dict, names: list[str], force: bool = False, missing_ok: bool 
             raise Missing(missing)
     else:
         chosen = here
-    stopped, kept = [], []
+    stopped, kept, statuses = [], [], None
     for agent in chosen:
         name = str(agent.get("name") or agent.get("id") or agent.get("pid"))
         if not force and (folder := uncommitted(config, agent)):
@@ -173,6 +188,14 @@ def close(config: dict, names: list[str], force: bool = False, missing_ok: bool 
                 how += f", and its wait{'s' if len(ended) > 1 else ''}, process {', '.join(map(str, ended))}"
         except (OSError, subprocess.SubprocessError) as e:
             print(f"{cli.NAME} stop: {name}'s wait didn't stop, `{cli.NAME} waits` lists it: {e}", file=sys.stderr)
+        if statuses is None:  # read once, after the first stop, so its wait can't edit its status back
+            try:
+                statuses = presence.read(config)
+            except (cli.ColonyError, OSError, ValueError, KeyError) as e:
+                statuses = []
+                print(f"{cli.NAME} stop: the statuses were not read, so a stopped helper may count as live for up to "
+                      f"{presence.STATUS_STALE // 60} minutes: {e}", file=sys.stderr)
+        how += clear_stopped_status(config, short(project, agent), statuses)
         print(f"stopped {name}{how}")
         if capacity.is_lead(short(project, agent)) and (left := capacity.cancel_waves(config, short(project, agent))):
             print(f"cancelled {left} helper{'s' if left != 1 else ''} still queued for {short(project, agent)}")
@@ -260,12 +283,13 @@ def status_text(status, live: bool, now: float) -> str:
     return f"{status.computer or 'no computer'}, {'live' if live else 'gone'}, {presence.ago(status.at, now)}"
 
 
-def clear_status(config: dict, status) -> str:
-    """Clear a leftover status comment: its text says the session was stopped, without the hidden copy, so no reader
-    counts it. A session that does run still edits its own comment back at its next status. Says what it did."""
+def clear_status(config: dict, status, why: str = f"`{cli.NAME} stop` found it running nowhere") -> str:
+    """Clear a leftover status comment: its text says the session was stopped and `why`, without the hidden copy, so
+    no reader counts it. A session that does run still edits its own comment back at its next status. Says what it
+    did."""
     if not status.comment:
         return "Its status is no comment of the issue, so nothing was cleared"
-    text = (f"**{status.name}** stopped: `{cli.NAME} stop` found it running nowhere, so this status was cleared "
+    text = (f"**{status.name}** stopped: {why}, so this status was cleared "
             f"on {presence.computer()} at {time.strftime('%Y-%m-%d %H:%M UTC', time.gmtime())}")
     try:
         wait.gh("api", "-X", "PATCH", f"repos/{config['project']['repo']}/issues/comments/{status.comment}", "-f",
