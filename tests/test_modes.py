@@ -398,7 +398,8 @@ def test_in_hack_mode_the_leads_are_peers_and_a_builder_takes_its_own_leads_line
 def test_say_and_post_take_at_login_and_at_all(gh, monkeypatch, capsys):
     config = startup_people()
     (Path(os.environ["HOME"]) / ".colony" / "demo").mkdir(parents=True)
-    (Path(os.environ["HOME"]) / ".colony" / "demo" / "lead-coordination.json").write_text("5")
+    (Path(os.environ["HOME"]) / ".colony" / "demo" / "lead-coordination.json").write_text(
+        '{"repo": "acme/demo", "number": 5}')
     monkeypatch.setenv(cli.SESSION_ENV, "lead")
     monkeypatch.setenv(cli.PERSON_ENV, "bo")
     assert wait.say(config, Namespace(person=None, to="@Ana-GH", sentence="can you  review #12?")) == 0

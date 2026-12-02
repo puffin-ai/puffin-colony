@@ -95,6 +95,39 @@ def test_a_helper_on_another_computer_reads_its_leads_folders_from_the_leads_sta
     assert take(config, 12) == 0 and board == [12]
 
 
+def no_board_made(monkeypatch):
+    """A repo whose board was never made: finding it finds none, and each look is counted."""
+    from colony import board as cards
+
+    looked = []
+    monkeypatch.setattr(cards, "find_board", lambda config: looked.append(1))
+    return looked
+
+
+def test_take_in_solo_mode_takes_the_card_with_no_board(home, host, github, monkeypatch, capsys):
+    (host / ".colony").mkdir()
+    (host / ".colony" / "colony.toml").write_text(CONFIG.replace('base = "dev"', 'base = "dev"\nmode = "solo"'))
+    config = cli.load_config()
+    assert config["features"]["board"] is False
+    looked = no_board_made(monkeypatch)
+    github.add(lead(name="ana-main-lead", folders=["apps/"]))
+    as_helper(monkeypatch, "builder-1", "ana-main-lead")
+    card_says(monkeypatch, github, "Folders: apps/web/")
+    assert take(config, 3) == 0  # before, it refused: "this repo has no board yet: run colony board init"
+    out = capsys.readouterr().out
+    assert "#3 is yours, builder-1." in out and "git worktree add" in out and "-b builder-1/3" in out
+    assert looked == [] and "board init" not in out
+
+
+def test_take_with_the_board_on_and_none_made_still_says_to_make_it(home, config, github, monkeypatch):
+    no_board_made(monkeypatch)
+    github.add(lead(name="ana-main-lead", folders=["apps/"]))
+    as_helper(monkeypatch, "builder-1", "ana-main-lead")
+    card_says(monkeypatch, github, "Folders: apps/web/")
+    with pytest.raises(cli.ColonyError, match=r"this repo has no board yet: run `colony board init`"):
+        take(config, 3)
+
+
 # Loans and borrows
 
 
