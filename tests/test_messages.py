@@ -319,6 +319,19 @@ def test_a_start_line_the_prompt_hook_showed_waits_for_the_session_to_act(gh, ca
     assert reactions(gh) == [EYES_11] and wait.read_shown(path)["starts"] == []
 
 
+def test_a_helpers_post_on_a_card_counts_as_acting_on_it(home, monkeypatch):
+    """A helper that posts on its card, a question as much as its done, acted on that card's start line, so its
+    acknowledgement goes at once (wait.session_acted). A lead's post acknowledges nothing."""
+    acted = []
+    monkeypatch.setattr(wait, "session_acted", lambda config, card=None: acted.append(card))
+    monkeypatch.setenv(cli.SESSION_ENV, "builder-2")
+    args = cli.build_parser().parse_args(["post", "41", "lead", "question: keep the old route? I'm going with no"])
+    assert wait.post(CONFIG, args) == 0 and acted == [41]
+    monkeypatch.setenv(cli.SESSION_ENV, "lead")
+    args = cli.build_parser().parse_args(["post", "41", "builder-2", "answer: yes, drop it"])
+    assert wait.post(CONFIG, args) == 0 and acted == [41]
+
+
 def test_a_board_set_on_a_card_counts_as_acting_on_it(monkeypatch):
     from colony import board
 
@@ -345,8 +358,9 @@ def test_the_leads_wait_sends_an_unacted_start_again_with_a_warning_then_keeps_r
         "warning: builder-2 has not acted on the start line on #41 in 11 minutes, so it went again: its wait may "
         "have printed it to a session that never read it"]
     reads = [call for call in home if call[0] == "api"]
-    assert reads == [("api", "repos/acme/demo/issues/41"),  # an open card
-                     ("api", "repos/acme/demo/issues/comments/11/reactions?per_page=100")]
+    assert reads[:2] == [("api", "repos/acme/demo/issues/41"),  # an open card
+                         ("api", "repos/acme/demo/issues/comments/11/reactions?per_page=100")]
+    assert len(reads) == 3 and reads[2][1].startswith("repos/acme/demo/issues/41/comments?since=")  # no own line
     [again] = bodies(home)
     assert again.startswith("for builder-2: start: the form (from lead)\n\n")
     assert wait.note_of(again) == {"from": "lead", "ack": True, "resent": 1}
@@ -423,6 +437,48 @@ def reacted(home, monkeypatch, *logins, collaborators=()):
             return ""
         return answer(*args)
     monkeypatch.setattr(wait, "gh", gh)
+
+
+def posted_on_card(home, monkeypatch, *comments):
+    """A stand-in gh whose card 41 holds `comments`, each (login, body, minutes after now); every other call answers
+    as the home fixture's does."""
+    from datetime import datetime, timedelta, timezone
+
+    answer, now = wait.gh, datetime.now(timezone.utc)
+
+    def gh(*args):
+        if args[0] == "api" and args[1].startswith("repos/acme/demo/issues/41/comments?since="):
+            home.append(args)
+            return json.dumps([{"user": {"login": login}, "body": body,
+                                "created_at": (now + timedelta(minutes=at)).strftime("%Y-%m-%dT%H:%M:%SZ")}
+                               for login, body, at in comments])
+        return answer(*args)
+    monkeypatch.setattr(wait, "gh", gh)
+
+
+def test_a_helper_that_posted_done_on_its_card_gets_no_start_line_again(home, monkeypatch):
+    """Regression: the lead's wait sent a start again 10 minutes on though its helper had posted done on the card,
+    as in bench run 2026-12-02-1 (#2638 done 08:15:42, sent again 08:25:11), since only an `eyes` reaction counted
+    and a finished helper could redo its card. A line the helper itself signs on the card since the start went now
+    ends the resends, whatever its kind."""
+    posted_on_card(home, monkeypatch, ("Ana-GH", "for ana-lead: done: the form, 212 passed (from builder-2)", 5))
+    messages.record_start(CONFIG, transport.Sent(41, "u", 11), "builder-2", "for builder-2: start: x (from lead)")
+    assert messages.start_check(CONFIG, "demo", "lead")(time.time() + 11 * 60) == []
+    assert messages.read_starts("demo", "lead") == [] and bodies(home) == []
+
+
+@pytest.mark.parametrize("login, body, at", [
+    ("Ana-GH", "for builder-2: answer: yes (from lead)", 5),  # the lead's own line
+    ("Ana-GH", "for lead: done: card 41 (from builder-3)", 5),  # another helper's
+    ("stranger", "for lead: done: card 41 (from builder-2)", 5),  # a name anyone could type
+    ("Ana-GH", "withdrawn: for lead: done: card 41 (from builder-2)", 5),  # taken back
+    ("Ana-GH", "for lead: done: card 41 (from builder-2)", -60),  # before this start went
+])
+def test_only_the_helpers_own_line_since_the_start_ends_its_resends(home, monkeypatch, login, body, at):
+    posted_on_card(home, monkeypatch, (login, body, at))
+    messages.record_start(CONFIG, transport.Sent(41, "u", 11), "builder-2", "for builder-2: start: x (from lead)")
+    [warned] = messages.start_check(CONFIG, "demo", "lead")(time.time() + 11 * 60)
+    assert warned.startswith("warning: builder-2 has not acted on the start line on #41") and len(bodies(home)) == 1
 
 
 def test_an_acknowledged_start_is_dropped_and_sent_no_more(home, monkeypatch):
