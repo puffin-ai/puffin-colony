@@ -19,6 +19,9 @@ the cards a merged pull request finished.
 - A card whose title names a builder reserves that name for its lead (reserved), until the card closes or the helper
   that took it stops. Another lead's card with that name is refused, with the next free name, and so is `colony open`
   with it, while a new helper's name skips it (cli.free_helper).
+- A TINY card skips the batch: its predicted size is S and its branch's diff is TINY (cycle.classify), and nothing
+  else makes it one (tiny_reasons). The lead's wait starts a ready S card that names no helper for the first free
+  helper, and `colony batch --tiny` takes it through the fast check and one cheap reviewer to its own pull request.
 
 Optional settings live in `[cards]`: `auto_start` ("waits", "all" or "off") and `remind_minutes`.
 """
@@ -269,6 +272,26 @@ class Landing:
         return f"#{number} (#{pull['number']} into {pull.get('baseRefName', '?')})" if pull else f"#{number}"
 
 
+def is_small(body: str) -> bool:
+    """Whether a card's body predicts size S, `predicted: S, 20 min`, the only size a TINY card has."""
+    from colony import cycle
+
+    guess = cycle.prediction_of(body or "")
+    return guess is not None and guess.size == "S"
+
+
+def tiny_reasons(config: dict, body: str, ref: str, cwd=None) -> list[str]:
+    """Why a card's branch `ref` is no TINY card, or [] when it is one: a TINY card counts only by its predicted
+    size, S, and the lines its branch changes, a TINY diff against origin/<base> (cycle.tier_of)."""
+    from colony import cycle
+
+    reasons = [] if is_small(body) else ["its predicted size is not S"]
+    verdict = cycle.tier_of(config, f"origin/{config['project']['base']}", ref, cwd)
+    if verdict.tier != cycle.TINY:
+        reasons.append(f"its diff is {verdict.tier}: {'; '.join(verdict.reasons) or 'over the TINY lines'}")
+    return reasons
+
+
 def refs(numbers: list[int]) -> str:
     """Card numbers in words, such as `#12 and #13`."""
     texts = [f"#{n}" for n in numbers]
@@ -428,7 +451,8 @@ def queue_path(config: dict, lead: str) -> Path:
 def lead_lines(config: dict, items: list[dict], now: datetime) -> list[str]:
     """The lead's wait's queue check, every STALE_CHECK_MINUTES with the stale-card check: for this lead's To do
     cards, start each card whose wait just ended for the helper its title names, when that helper is live and free
-    (with [cards] auto_start "all", any ready card so); say once when a card waits for one that closed without
+    (with [cards] auto_start "all", any ready card so), and a ready size-S card that names no helper for the first
+    free one, unless auto_start is "off"; say once when a card waits for one that closed without
     landing; and when ready cards sit queued while a helper of this lead is free, or none of its cards is in
     progress, give one `queued:` line naming the next, again only when that changes or after remind_minutes."""
     if wait.hack(config):
@@ -460,6 +484,8 @@ def lead_lines(config: dict, items: list[dict], now: datetime) -> list[str]:
     for item, deps in queue.ready:
         number, named = item["number"], title_helper(item.get("title", ""))
         wanted = options["auto_start"] == "all" or (options["auto_start"] == "waits" and deps)
+        if not named and free and options["auto_start"] != "off" and is_small(item.get("body") or ""):
+            named, wanted = free[0], True  # a TINY card names no helper: the first free one takes it
         if wanted and named in free and str(number) not in started:
             try:
                 start_card(config, number, named, item.get("title", ""))

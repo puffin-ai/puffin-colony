@@ -40,8 +40,10 @@ def stub_path(*folders) -> str:
 @pytest.fixture(autouse=True)
 def idle_load(monkeypatch):
     """The machine running the suite may be busy, and a busy computer opens no helper and runs one test at a time, so
-    every test reads an idle load. A test of the reader itself puts back REAL_READ_LOAD."""
+    every test reads an idle load and the same roomy memory, which a test's own runs would otherwise move between two
+    readings. A test of the reader itself puts back REAL_READ_LOAD."""
     monkeypatch.setattr(capacity, "read_load", lambda count: 0.0)
+    monkeypatch.setattr(capacity, "read_memory", lambda: (64.0, 48.0))
 
 
 @pytest.fixture(autouse=True)
