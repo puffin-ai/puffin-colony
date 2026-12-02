@@ -92,14 +92,16 @@ def test_card_new_refuses_a_lead_at_its_open_card_limit(gh, capsys):  # noqa: F8
                                               "10: close or finish one first"):
         args.run(CONFIG, args)
     assert changes(gh) == []
-    # Another lead's cards, and Done ones, never count: sam-lead has room, and so has a higher limit.
+    # Another lead's cards, and Done ones, never count: sam-lead has room, and so has a higher limit. Its card names
+    # builder-2, and ana-lead's next names builder-3, since ana-lead's cards and sam-lead's #12 each reserve builder-1
+    # (cards.reserved).
     gh.answer("issue create", "https://github.com/acme/demo/issues/40\n")
     gh.answer("fields(first", fields_answer(*FULL))
     gh.answer("project item-add", {"id": "PVTI_40"})
-    args = parse("card", "new", "builder-1: the export button", "--body", "Folders: src/", "--size", "S", "--lead",
+    args = parse("card", "new", "builder-2: the export button", "--body", "Folders: src/", "--size", "S", "--lead",
                  "sam-lead")
     assert args.run(CONFIG, args) == 0
-    args = parse("card", "new", "builder-1: the import button", "--body", "Folders: src/", "--size", "M")
+    args = parse("card", "new", "builder-3: the import button", "--body", "Folders: src/", "--size", "M")
     assert args.run({**CONFIG, "limits": {"open_cards_per_lead": 11}}, args) == 0
     assert len(gh.called("issue", "create")) == 2
 

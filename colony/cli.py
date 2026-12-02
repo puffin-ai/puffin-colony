@@ -1447,7 +1447,10 @@ def open_builder(config: dict, args) -> int:
 
     from colony import capacity
 
+    from colony import cards
+
     lead = os.environ.get(wait.LEAD_ENV, "").lower()
+    cards.refuse_reserved(args.name, cards.reserved_now(config, lead), f"{args.name} did not open")
     if (held := holder(config, args.name, lead)) is not None:
         raise ColonyError(f"{args.name} is live on {held.computer or 'another computer'} for "
                           f"{held.lead or 'another lead'}: name a free one, or let `{NAME} helpers <n> --open` pick it")
@@ -1825,7 +1828,7 @@ def pick_lead(config: dict, args, alive: list) -> str:
 HELPER_NAME_HELD = 24 * 3600  # a helper's status comment keeps its name from any new helper this long after its edit
 
 
-def free_helper(config: dict, alive: list, here: list[dict] | None = None, gone: list = ()) -> str:
+def free_helper(config: dict, alive: list, here: list[dict] | None = None, gone: list = (), held=()) -> str:
     """The next builder name no session uses, whichever lead, person or computer it serves: builder-1 up. A name is
     taken by a helper's status comment anywhere edited within HELPER_NAME_HELD, live or gone (`gone`, the statuses
     presence.everyone counts as gone), since a helper whose wait stopped, or whose computer slept, still runs under
@@ -1834,11 +1837,12 @@ def free_helper(config: dict, alive: list, here: list[dict] | None = None, gone:
     `here` when the caller has it), a session Colony opened here within the time a status takes to count as alive
     (capacity.remember_opened), whose wait and status may not have started yet, and a wait on this computer that
     polled within that time. Two leads on one computer once each opened a builder-2, and since one wait per name runs
-    on a computer, one of them lost every line its lead sent."""
+    on a computer, one of them lost every line its lead sent. `held` names the builders other leads' open cards
+    reserve (cards.reserved_now), which are taken too: two leads' cards each once named a builder-8."""
     from colony import capacity, presence, wait
 
     project, now = config["project"]["name"], time.time()
-    used = {s.name.lower() for s in alive if s.kind == "helper"}
+    used = {s.name.lower() for s in alive if s.kind == "helper"} | {name.lower() for name in held}
     used |= {s.name.lower() for s in gone if s.kind == "helper" and now - float(s.at or 0) < HELPER_NAME_HELD}
     try:
         listed = running_sessions(config) if here is None else here
@@ -1909,7 +1913,9 @@ def join(config: dict, args) -> int:
     if note:
         print(note, file=sys.stderr)
     args.lead_name = pick_lead(config, args, alive)
-    name = free_helper(config, alive, gone=gone)
+    from colony import cards
+
+    name = free_helper(config, alive, gone=gone, held=cards.reserved_now(config, args.lead_name, alive))
     if getattr(args, "in_session", False) or in_claude_code():
         claim_name(config, args, name)
         how = identity_note((SESSION_ENV, name), (wait.LEAD_ENV, args.lead_name), (PERSON_ENV, person_of(config, args)))
