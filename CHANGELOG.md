@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A batch round's checks that wait for a slot, under the `batch-checks` or `tests` lock, or for a host, write `checks-queue-r<n> <minutes>` to `minutes.md` once the slot frees, and `checks-r<n>` counts from then, so it holds check time alone. A host's reply carries its own slot wait as `queued`. A round that finds a slot free writes no queue line. The minutes table sums each kind of step by its name before the round, so `checks-queue`, `start-checks` and `paid-checks` each get their own row.
 - A new helper's first wait delivers every start line for it in the comment that holds its lead's newest one, in order, such as `start: take #41` and `start: then take #42` posted while the helper was still opening. Before, it caught up only the comment's last line, so the helper got its first card only with the lead's resend 10 minutes later.
 
 ## 0.7.6, 2026-12-02

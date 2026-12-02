@@ -235,6 +235,7 @@ def run_here(config: dict, data: dict, root: Path | None = None) -> dict:
         note = {"pid": os.getpid(), "session": "", "command": f"{cli.NAME} host: batch {data.get('batch')}'s checks"}
         started = time.time()
         with capacity.hold_all(checks.batch_locks(config), None, note) as held:  # a batch's checks wait in line for good
+            waited, started = time.time() - started, time.time()
             command, shell, run_env = portable.shell(cmd, {**env, **capacity.slot_env(held)})
             done = subprocess.run(command, shell=shell, cwd=wt, env=run_env, stdout=subprocess.PIPE,
                                   stderr=subprocess.STDOUT, text=True, errors="replace")
@@ -243,12 +244,13 @@ def run_here(config: dict, data: dict, root: Path | None = None) -> dict:
     finally:
         git("worktree", "remove", "--force", str(wt))
         shutil.rmtree(wt, ignore_errors=True)
-    return reply_fields(done.returncode, output, seconds)
+    return reply_fields(done.returncode, output, seconds, waited)
 
 
-def reply_fields(code: int, output: str, seconds: float) -> dict:
-    """A finished run's reply: pass or fail, the code, the duration, its last line and its first failing lines; a
-    command this computer has not got is "can't run here"."""
+def reply_fields(code: int, output: str, seconds: float, waited: float = 0.0) -> dict:
+    """A finished run's reply: pass or fail, the code, the duration, the seconds it waited for a slot before it
+    (`queued`), its last line and its first failing lines; a command this computer has not got is "can't run
+    here"."""
     from colony import batch
 
     lines = [line.rstrip() for line in output.splitlines() if line.strip()]
@@ -259,7 +261,7 @@ def reply_fields(code: int, output: str, seconds: float) -> dict:
     if passed and batch.ran_nothing(output):
         last = f"{batch.ONLY_NOT_RUN}{last}"
     failing = [] if passed else [f.text for f in batch.parse_check_failures(output)][:LINES] or lines[-LINES:]
-    return {"passed": passed, "code": code, "seconds": round(seconds, 1), "last": last[:300],
+    return {"passed": passed, "code": code, "seconds": round(seconds, 1), "queued": round(waited, 1), "last": last[:300],
             "lines": [line[:300] for line in failing],
             "text": f"checks {'pass' if passed else 'fail'} on {presence_computer()} in {seconds / 60:.1f} minutes: "
                     f"{last[:200]}"}
