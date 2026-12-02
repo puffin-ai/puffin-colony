@@ -104,6 +104,8 @@ def test_stop_reaches_a_session_a_host_runs(monkeypatch, setting):
     assert stop.stop(CONFIG, argparse.Namespace(names=["builder-3"], force=False)) == 0
     kind, data = hosting.parse(setting[0])
     assert (kind, data["to"], data["name"]) == ("stop", "win", "builder-3")
+    assert stop.stop(CONFIG, argparse.Namespace(names=["builder-8"], force=False, on="box")) == 0  # named outright
+    assert hosting.parse(setting[1])[1]["to"] == "box"
     closed = []
     monkeypatch.setattr(stop, "close", lambda config, names, force=False: (closed.extend(names) or names, []))
     monkeypatch.setattr(stop, "tell_stopped", lambda config, stopped, kept: None)

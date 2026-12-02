@@ -164,7 +164,10 @@ def stop(config: dict, args) -> int:
     names = getattr(args, "names", []) or []
     from colony import hosting  # a session a host opened is stopped by that host
 
-    far = hosting.remote(config, names) if names else {}
+    if on := getattr(args, "on", None):  # `--on <computer>` names the host outright
+        far = {name.strip().lower().removeprefix(f"{project}-"): on for name in names}
+    else:
+        far = hosting.remote(config, names) if names else {}
     for name, computer in far.items():
         hosting.request_stop(config, name, computer)
     names = [name for name in names if name.strip().lower().removeprefix(f"{project}-") not in far]

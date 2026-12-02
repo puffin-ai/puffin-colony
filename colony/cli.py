@@ -2284,6 +2284,7 @@ def build_parser() -> argparse.ArgumentParser:
                                     "the board")
     p.add_argument("names", nargs="*", metavar="name", help="the sessions to stop, such as staff; none for all of them")
     p.add_argument("--force", action="store_true", help="stop one whose folder holds uncommitted work too")
+    p.add_argument("--on", metavar="COMPUTER", help="ask this host to stop the named sessions")
     p.set_defaults(run=stop_sessions)
     p = sub.add_parser("handoff", help="hack mode: hand this person's open work and claimed paths to another person's "
                                        "lead")
