@@ -1,11 +1,14 @@
 """Tests for colony/stop.py: `colony stop` ends this project's sessions on this computer, never the one running it nor
 one with uncommitted work unless forced, and `colony handoff @<login>` hands a person's open work to another lead."""
 import subprocess
+import sys
+import time
 from argparse import Namespace
+from pathlib import Path
 
 import pytest
 
-from colony import cli, hosting, presence, stop, transport
+from colony import cli, hosting, presence, stop, transport, wait, waits
 
 CONFIG = {"project": {"name": "demo", "repo": "acme/demo", "base": "main", "mode": "hack"},
           "accounts": {"ana": {"config_dir": "~/.claude", "person": "ana"}}, "messages": {"board": 7},
@@ -139,6 +142,93 @@ def test_a_helpers_stop_checks_its_own_worktrees_and_never_the_shared_main_check
 
 def test_close_with_missing_ok_skips_a_session_that_already_ended(sessions):
     assert stop.close(CONFIG, ["staff", "gone-builder"], missing_ok=True) == (["demo-staff"], [])
+
+
+# A stopped session's wait, with real processes, on Windows as on macOS and Linux
+
+SESSION = "import time\ntime.sleep(120)\n"
+OLD_WAIT = ("import sys, time\nwhile True:\n    open(sys.argv[2], 'w').write(repr(time.time()))\n    time.sleep(0.1)\n")
+
+
+def heartbeat_moves(path: Path, seconds: float = 1.0) -> bool:
+    """Whether a wait's heartbeat file, which it rewrites every 0.1 seconds while it runs, changes in `seconds`."""
+    before = path.read_text() if path.exists() else ""
+    time.sleep(seconds)
+    return (path.read_text() if path.exists() else "") != before
+
+
+def finish(*processes: subprocess.Popen) -> None:
+    for process in processes:
+        if process.poll() is None:
+            process.kill()
+            process.wait(10)
+
+
+def test_stop_ends_a_helpers_wait_that_never_checks_its_session_and_its_heartbeat_stops(tmp_path, monkeypatch,
+                                                                                      capsys):
+    """#2805: on Zerzar `colony stop` ended builder-4's session and left its wait, started under Colony 0.7.7, which
+    never checks its session, heartbeating and holding a helper slot. The stop ends the session's listed waits."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    git(tmp_path, "init", "-q", str(tmp_path / "clean"))
+    program, beat = tmp_path / "colony", tmp_path / "builder-4-beat"
+    program.write_text(OLD_WAIT)  # a command line that reads as a colony wait, which no session ending stops
+    session = subprocess.Popen([sys.executable, "-c", SESSION])
+    old = subprocess.Popen([sys.executable, str(program), "wait", str(beat)])
+    other = subprocess.Popen([sys.executable, str(program), "wait", str(tmp_path / "builder-5-beat")])
+    try:
+        for process, name in ((old, "builder-4"), (other, "builder-5")):
+            wait.write_json(waits.folder("demo") / f"{process.pid}.json",
+                            {"pid": process.pid, "session": name, "token": name, "started": time.time()})
+        monkeypatch.setattr(cli, "running_sessions", lambda config: [
+            {"kind": "interactive", "name": "demo-builder-4", "pid": session.pid, "sessionId": "s4",
+             "cwd": str(tmp_path / "clean")}])
+        assert heartbeat_moves(beat)  # the wait runs and heartbeats
+
+        assert stop.close(CONFIG, ["builder-4"]) == (["demo-builder-4"], [])
+        assert session.wait(10) is not None
+        assert old.wait(10) is not None  # no wait process remains
+        assert not heartbeat_moves(beat)  # and no new heartbeat
+        assert other.poll() is None  # another helper's wait runs on
+        assert f"stopped demo-builder-4, and its wait, process {old.pid}" in capsys.readouterr().out
+    finally:
+        finish(session, old, other)
+
+
+ORPHAN = """
+import sys, time
+sys.path.insert(0, sys.argv[1])
+from colony import wait
+wait.INTERVAL = 0.2
+wait.poll = lambda repo, state, me, project: False
+wait.catch_up = wait.send_acks = lambda *args: None
+sys.exit(wait.wait("acme/demo", "demo", wait.Session("builder-4", frozenset({"builder-4"})), follow=True))
+"""
+
+
+def test_a_real_wait_ends_by_itself_once_its_session_process_ends_without_a_stop(tmp_path, monkeypatch):
+    """#2805: a wait whose session is gone, with no `colony stop`, ends at its next poll, as a real process on Windows
+    too, where its session's end is read from Windows (recover.alive), so a missed stop holds no slot."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    session = subprocess.Popen([sys.executable, "-c", SESSION])
+    monkeypatch.setenv(wait.CLAUDE_PID_ENV, str(session.pid))
+    root = Path(stop.__file__).resolve().parent.parent
+    orphan = subprocess.Popen([sys.executable, "-c", ORPHAN, str(root)], stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, text=True)
+    state = wait.state_path("demo", "builder-4")
+    try:
+        deadline = time.monotonic() + 30
+        while not state.exists() and time.monotonic() < deadline:
+            time.sleep(0.1)
+        assert orphan.poll() is None and heartbeat_moves(state)  # the wait runs and heartbeats
+
+        session.kill()  # the session ends without a stop, as a crash or a closed window ends it
+        session.wait(10)
+        out, _ = orphan.communicate(timeout=30)
+        assert orphan.returncode == 0
+        assert f"its Claude Code session, process {session.pid}, no longer runs" in out
+        assert not heartbeat_moves(state)
+    finally:
+        finish(session, orphan)
 
 
 # Finding sessions on every account, interactive ones in cmux included
