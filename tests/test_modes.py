@@ -156,7 +156,7 @@ def test_a_config_with_no_mode_runs_startup_with_its_own_keys_unchanged(tmp_path
     own = tomllib.loads(EXAMPLE.read_text())
     config = cli.load_config(EXAMPLE)
     assert "mode" not in own["project"] and config["project"]["mode"] == "startup"
-    assert config["gate"] == {**own["gate"], "check": "full", "review": True, "paid_checks": ""}
+    assert config["gate"] == {**own["gate"], "check": "fast", "review": True, "paid_checks": ""}
     assert config["messages"] == own["messages"]  # its lead_digest_minutes is startup's 10
     assert config["features"] == dict.fromkeys(("knowledge", "specs", "research", "board", "retro"), True)
     for table in ("budget", "people", "knowledge", "board"):
@@ -197,9 +197,9 @@ def test_the_repos_colony_toml_overrides_any_mode_key(tmp_path):
     assert config["people"]["names"] == {"ana": "Ana", "bo": "Bo"}
 
 
-def test_solo_runs_the_checks_and_a_reviewer_and_walks_only_when_asked(tmp_path):
+def test_solo_runs_the_fast_check_and_a_reviewer_and_walks_only_when_asked(tmp_path):
     config = load(tmp_path, SOLO)
-    assert (config["gate"]["check"], config["gate"]["review"], config["gate"]["walk"]) == ("full", True, False)
+    assert (config["gate"]["check"], config["gate"]["review"], config["gate"]["walk"]) == ("fast", True, False)
     assert config["project"]["preset"] == "lean" and not any(config["features"].values())
     assert load(tmp_path, SOLO + "[gate]\nwalk = true\n")["gate"]["walk"] is True
 
@@ -276,10 +276,10 @@ def test_review_adds_one_reviewer_to_the_hack_gate(tmp_path):
     assert cli.build_parser().parse_args(["batch", "--name", "b", "--card", "1=x", "--review"]).review
 
 
-def test_solo_gates_on_the_checks_and_a_reviewer_and_walks_when_asked(tmp_path):
+def test_solo_gates_on_the_fast_check_and_a_reviewer_and_walks_when_asked(tmp_path):
     out = plan(load(tmp_path, SOLO), tmp_path)
-    assert "  checks, in the background: $ make check" in out and "  reviewer: $ " in out
-    assert "walker" not in out and "done at checks pass, open: 0, walk pass or skipped" in out
+    assert "  the fast check, in the background: $ make fast" in out and "  reviewer: $ " in out
+    assert "walker" not in out and "done at the fast check passes, open: 0, walk pass or skipped" in out
     assert "--- walker" in plan(load(tmp_path, SOLO + "[gate]\nwalk = true\n"), tmp_path)
 
 
