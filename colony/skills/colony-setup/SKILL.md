@@ -1,6 +1,6 @@
 ---
 name: colony-setup
-description: What a session a person opened does first in a repo that runs Puffin Colony, or should. Use when the person says hi or opens a session without a task in a repo whose CLAUDE.md or AGENTS.md names Puffin Colony, when the first message is join [<lead>] or orchestrator [<area>], when a repo has no .colony/colony.toml and the person wants Colony, or when they ask to set Colony up.
+description: What a session a person opened does first in a repo that runs Puffin Colony, or should. Use when the person says hi or opens a session without a task in a repo whose CLAUDE.md or AGENTS.md names Puffin Colony, when the first message is join [<lead>] or orchestrator [<area>], when a repo has no .colony/colony.toml and the person wants Colony, or when they ask to set Colony up, such as "set up Puffin Colony". A greeting alone in a repo that doesn't name Puffin Colony is not a request for it.
 ---
 
 # Colony setup

@@ -38,12 +38,14 @@ You need [Claude Code](https://code.claude.com) (signed in), `git`, and the GitH
    claude plugin install puffin-colony@puffin-colony
    ```
 2. Open your repo in Claude Code.
-3. Say **hi**.
+3. Say **set up Puffin Colony**.
 4. Merge the setup pull request before your first request.
+
+A plain "hi" doesn't start setup in a repo that doesn't run Colony yet. The plugin loads in every repo you open, so only your words decide where Colony goes.
 
 Colony asks which of 3 setups you want, then a few questions, each with a default. It opens one pull request with everything it wrote. Merge it first: helpers start their branches from your main branch, which has no Colony until that pull request is in. After that, "hi" opens your lead, and every teammate who clones the repo gets Colony with it.
 
-Prefer to install by hand? `uv tool install git+https://github.com/puffin-ai/puffin-colony` puts `colony` on your PATH. Setup still runs inside Claude Code: open your repo there and say hi. `colony` in a plain terminal prints the setup prompt, which is written for the agent. Add `--dry-run` to any command to see its plan first. [Install](docs/install.md) covers every route, Windows, and repos that already run Colony.
+Prefer to install by hand? `uv tool install git+https://github.com/puffin-ai/puffin-colony` puts `colony` on your PATH. Setup still runs inside Claude Code: open your repo there and say "set up Puffin Colony". `colony` in a plain terminal prints the setup prompt, which is written for the agent. Add `--dry-run` to any command to see its plan first. [Install](docs/install.md) covers every route, Windows, and repos that already run Colony.
 
 ## What happens
 
