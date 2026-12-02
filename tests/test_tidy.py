@@ -324,12 +324,12 @@ def test_tidy_rotates_the_coordination_issue_at_200_comments_and_the_watcher_fol
 def test_another_computers_watcher_drops_the_closed_coordination_issue_and_finds_the_new_one(gh, tmp_path):  # noqa: F811
     state = tmp_path / "home" / ".colony" / "demo"
     state.mkdir(parents=True)
-    (state / "lead-coordination.json").write_text("5")
+    (state / "lead-coordination.json").write_text('{"repo": "acme/demo", "number": 5}')
     (state / "lead-coordination-checked.json").write_text(str(time.time() - 3600))
     gh.answer("issues/5 --jq .state", "closed\n")
     gh.answer("issue list", [{"number": 31, "title": wait.COORDINATION}])
     assert wait.coordination_issue("acme/demo", "demo") == 31
-    assert json.loads((state / "lead-coordination.json").read_text()) == 31
+    assert json.loads((state / "lead-coordination.json").read_text()) == {"repo": "acme/demo", "number": 31}
     assert wait.coordination_issue("acme/demo", "demo") == 31  # checked just now: no call for the next 10 minutes
     assert len(gh.called("issue", "list")) == 1 and len(gh.called("api")) == 1
 
@@ -646,7 +646,7 @@ def test_limits_come_from_the_config_and_must_be_whole_numbers():
 def test_an_old_coordination_number_starts_its_check_clock_without_a_call(gh, tmp_path):  # noqa: F811
     state = tmp_path / "home" / ".colony" / "demo"
     state.mkdir(parents=True)
-    (state / "lead-coordination.json").write_text("5")
+    (state / "lead-coordination.json").write_text('{"repo": "acme/demo", "number": 5}')
     assert wait.coordination_issue("acme/demo", "demo") == 5
     assert gh.calls() == [] and (state / "lead-coordination-checked.json").exists()
 

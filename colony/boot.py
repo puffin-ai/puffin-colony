@@ -1150,8 +1150,8 @@ def publish_quietly(config: dict) -> None:
 def known_coordination(config: dict) -> int | None:
     """The coordination issue's number, remembered on this computer or found by its title, without making one."""
     repo = config["project"]["repo"]
-    known = wait.read_json(wait.state_path(config["project"]["name"], f"{cli.LEAD}-coordination"), None)
-    if isinstance(known, int):
+    known = wait.remembered_issue(wait.state_path(config["project"]["name"], f"{cli.LEAD}-coordination"), repo)
+    if known is not None:
         return known
     listed = json.loads(wait.gh("issue", "list", "--repo", repo, "--state", "open", "--search",
                                 f'"{wait.COORDINATION}" in:title', "--json", "number,title", "--limit", "50") or "[]")
