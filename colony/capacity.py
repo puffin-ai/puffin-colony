@@ -35,7 +35,7 @@ import sys
 import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -1734,16 +1734,19 @@ def queue_dir(folder: Path | None = None) -> Path:
 
 def load_queue(folder: Path | None = None) -> list[dict]:
     """The starts waiting for room, first in line first, each with its ticket's path. A ticket whose start died, its
-    file lock free, is stale, and goes."""
+    file lock free, is stale, and goes. Its lock file goes only once closed, since Windows deletes no open file, and
+    stays for a later look while another reader still has it open."""
     found, where = [], queue_dir(folder)
     for note in sorted(where.glob("*.json")) if where.is_dir() else []:
         path = note.with_suffix(".lock")
         if path.exists():
             with open(path, "a") as handle, portable.lock(handle, block=False) as free:
-                if free:
-                    note.unlink(missing_ok=True)
+                stale = bool(free)
+            if stale:
+                note.unlink(missing_ok=True)
+                with suppress(OSError):
                     path.unlink(missing_ok=True)
-                    continue
+                continue
         held = wait.read_json(note, {})
         if isinstance(held, dict):
             found.append({**held, "ticket": note.stem})
