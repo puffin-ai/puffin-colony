@@ -198,6 +198,31 @@ def test_a_card_starts_only_for_a_free_helper_and_auto_start_all_starts_queued_c
     assert lead_env == [(14, "builder-2"), (15, "builder-3")]
 
 
+def test_a_ready_size_s_card_that_names_no_helper_starts_for_the_first_free_one(lead_env):
+    tiny = {17: item(17, "To do", "fix the typo in the footer", body="Folders: web/\npredicted: S, 10 min")}
+    busy = {16: item(16, "In progress", "builder-2: the api", helper="builder-2")}
+    lines = cards.lead_lines(CONFIG, queue_items({**tiny, **busy}), NOW)
+    assert lead_env == [(17, "builder-3")]  # builder-2 has #16, and #15 waits for the lead's "all"
+    assert lines[0] == "#17 started: builder-3 has it now, since it was next in your queue"
+    # A size M card, or auto_start "off", leaves a card that names no helper to the lead.
+    medium = {17: item(17, "To do", "the footer", body="Folders: web/\npredicted: M, 2 h")}
+    cards.lead_lines(CONFIG, queue_items({**medium, **busy}), NOW + timedelta(hours=2))
+    cards.lead_lines({**CONFIG, "cards": {"auto_start": "off"}}, queue_items({**tiny, **busy}), NOW + timedelta(hours=4))
+    assert lead_env == [(17, "builder-3")]
+
+
+def test_tiny_reasons_name_what_keeps_a_card_off_the_tiny_path(monkeypatch):
+    config = {"project": {"base": "main"}}
+    verdicts = {"card/tiny": cycle.Verdict(cycle.TINY, [], []),
+                "card/big": cycle.Verdict(cycle.SMALL, ["12 non-test code lines, over 10"], [])}
+    monkeypatch.setattr(cycle, "tier_of", lambda config, base, head, cwd=None: verdicts[head])
+    assert cards.is_small("Folders: web/\npredicted: S, 20 min") and not cards.is_small("predicted: M, 2 h")
+    assert not cards.is_small("")
+    assert cards.tiny_reasons(config, "predicted: S, 20 min", "card/tiny") == []
+    assert cards.tiny_reasons(config, "predicted: M, 2 h", "card/big") == [
+        "its predicted size is not S", "its diff is SMALL: 12 non-test code lines, over 10"]
+
+
 def test_auto_start_off_leaves_every_card_to_the_lead(lead_env):
     lines = cards.lead_lines({**CONFIG, "cards": {"auto_start": "off"}}, queue_items(), NOW)
     assert lead_env == []
