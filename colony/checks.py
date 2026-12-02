@@ -722,6 +722,9 @@ def start(config: dict, root: Path, *, kind: str, label: str, command: str, key:
              "cleanup": cleanup, "status": "starting", "created": time.time(), "cap": caps.get(kind, 0),
              "failure_pattern": settings(config)["failure"], "ledger": str(colony_home(config)), "failures": [],
              "locks": run_locks(config), "locks_dir": str(capacity.locks_dir())}
+    limit = capacity.load_limit(config)
+    if capacity.must_wait(limit):  # past the load limit, or others wait: the runner waits its turn (wait_for_room)
+        state["load_limit"] = limit
     write_json(path, state)
     log.write_text("")
     package = str(Path(__file__).resolve().parent.parent)
@@ -735,7 +738,8 @@ def runner(state_path: str) -> int:
     """The background runner: run the run's install, when it has one, then its command, in their own process group,
     copying the output to the run's log as it comes and marking the first failure at once. It stops the check past
     the run's cap, or when its cancel mark appears, and keeps a conclusive result in the ledger. First it takes a slot
-    of each of the run's locks (run_locks), waiting in the background while none is free; its cap counts from then."""
+    of each of the run's locks (run_locks), waiting in the background while none is free; its cap counts from then.
+    Before that, a run started past this computer's load limit waits its turn for room (capacity.wait_for_room)."""
     from colony import capacity
 
     path = Path(state_path)
@@ -750,7 +754,23 @@ def runner(state_path: str) -> int:
     steps.append(("check", state["command"]))
     try:
         with log.open("a", errors="replace") as out, contextlib.ExitStack() as held:
-            if state.get("locks"):
+            if state.get("load_limit"):
+                state["waiting"] = f"the load to drop under {state['load_limit']:.1f}"
+                write_json(path, state)
+                note = {"pid": os.getpid(), "session": os.environ.get(cli.SESSION_ENV, ""), "command": state["command"]}
+                try:
+                    waited = capacity.wait_for_room(float(state["load_limit"]), note,
+                                                    folder=Path(state.get("locks_dir") or capacity.locks_dir()),
+                                                    stop=mark.exists)
+                except cli.ColonyError as e:
+                    no_slot, why, waited = True, f"did not start: {e}", 0.0
+                state.pop("waiting", None)
+                write_json(path, state)
+                if waited >= 1:
+                    out.write(f"colony: waited {span(waited)} for this computer's load to drop under "
+                              f"{state['load_limit']:.1f}\n")
+                    out.flush()
+            if state.get("locks") and not no_slot:
                 state["waiting"] = ", ".join(name for name, _ in state["locks"])
                 write_json(path, state)
                 asked = time.time()

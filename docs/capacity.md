@@ -126,6 +126,10 @@ From that it sets what runs at once:
 
 The computer is **busy** while its load per core is at or past `busy_load`, its free memory leaves less than one helper's share, or its free disk is under `keep_free_disk_gb`. While it is busy, no new helper opens here, test runs and builds drop toward 1, and the lead hears one line when it turns busy and one when it calms down.
 
+### The load limit
+
+The **load limit** is `busy_load` times the cores, 8.0 on an 8-core computer by default. Past it, no new helper or batch check starts: `colony open`, a batch round's checks and every background check run, such as `colony fast-check`'s, wait in the **load queue** instead. Each waits its turn, first come first served, and goes when it is first in line and the load is under the limit, at most one every 20 seconds, so the 1-minute load catches up with each start before the next. While others wait, a new start joins the back of the line even at a low load. A start that waited 30 minutes goes anyway, so no work waits forever. The queue is one for the computer, under `~/.colony/locks/load-queue/`, and a start that dies frees its place. `colony capacity` shows the load limit and what waits on it.
+
 ## Hosts
 
 A second computer becomes a host with one command, pasted once: `colony host`. It says what the computer still lacks (a clone, the `claude` login, `gh auth`), then installs itself to start at every login: a Task Scheduler task on Windows, a launchd agent on macOS, a systemd user unit on Linux. From then on it keeps one status comment on the coordination issue, of kind `host`, edited every 5 minutes, with:

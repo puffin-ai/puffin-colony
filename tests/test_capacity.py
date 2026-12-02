@@ -2,8 +2,11 @@
 its usage limit resets, service checks, the account a session really runs on, this computer's limits, named locks,
 and starting again what stopped while the computer slept."""
 import argparse
+import contextlib
 import io
 import json
+import os
+import shutil
 import subprocess
 import sys
 import time
@@ -13,7 +16,7 @@ from pathlib import Path
 import pytest
 
 from conftest import REAL_READ_LOAD, stub_path
-from colony import capacity, cli, guards, presence, wait
+from colony import capacity, cli, guards, portable, presence, wait
 
 CONFIG = """
 [project]
@@ -865,12 +868,115 @@ def test_colony_capacity_shows_the_computer_the_accounts_and_their_helpers(host,
     out = capsys.readouterr().out
     assert "This computer: 8 cores, load 1.0; memory 16.0 GB, 12.0 GB free; disk 100.0 GB free." in out
     assert "At once: 4 helpers (0 running, 4 more now), 3 test runs, 3 builds." in out
+    assert "Load limit: 8.0, [machine] busy_load 1 a core on 8 cores: past it, no new helper or batch check starts." \
+        in out and "Waiting for room: nothing." in out
     assert "- main: 5h 40% (resets " in out and "billing: subscription; helpers 1 of 3 (builder-1)" in out
     assert "- spare: reserved, used only with --account." in out
     assert cli.main(["capacity", "--json", "--person", "ana"]) == 0
     data = json.loads(capsys.readouterr().out)
     assert data["machine"]["tests"] == 3 and data["policy"]["reserve"] == ["spare"]
     assert [account["billing"] for account in data["accounts"]] == ["subscription", "unknown", "unknown"]
+
+
+# 11b. The load queue
+
+
+@contextlib.contextmanager
+def queued(session: str, since: float):
+    """A start waiting in the load queue, holding its ticket the way wait_for_room does, until the block ends."""
+    folder = capacity.queue_dir()
+    folder.mkdir(parents=True, exist_ok=True)
+    ticket = f"{since:017.6f}-1"
+    with open(folder / f"{ticket}.lock", "a") as handle, portable.lock(handle, block=False):
+        wait.write_json(folder / f"{ticket}.json", {"session": session, "command": "pytest", "since": since})
+        yield
+
+
+def test_a_start_past_the_load_limit_waits_and_goes_once_the_load_drops(host, monkeypatch, capsys):
+    config = load("[machine]\nbusy_load = 1.5\n")
+    monkeypatch.setattr(capacity, "cores", lambda: 4)
+    assert capacity.load_limit(config) == 6.0
+    loads = iter([9.0, 9.0, 9.0, 2.0])
+    monkeypatch.setattr(capacity, "read_load", lambda count: next(loads))
+    monkeypatch.setattr(capacity, "LOAD_GAP", 0)
+    seen = []
+    monkeypatch.setattr(capacity, "SLEEP", lambda seconds: seen.append([e["session"] for e in capacity.load_queue()]))
+    capacity.wait_for_room(6.0, {"session": "builder-2", "command": "pytest"})
+    assert seen == [["builder-2"], ["builder-2"]]  # held twice at load 9, let through at 2
+    assert capacity.load_queue() == []
+    assert "load is 9.0, its limit 6.0: waiting for room, 0 ahead" in capsys.readouterr().err
+    monkeypatch.setattr(capacity, "read_load", lambda count: 2.0)
+    monkeypatch.setattr(capacity, "SLEEP", lambda seconds: pytest.fail("the load is under the limit"))
+    assert capacity.wait_for_room(6.0, {"session": "builder-3"}) == 0.0
+
+
+def test_a_start_waits_behind_the_one_ahead_even_at_a_low_load_and_capacity_names_the_line(host, monkeypatch, capsys):
+    load()
+    monkeypatch.setattr(capacity, "LOAD_GAP", 0)
+    ahead = contextlib.ExitStack()
+    ahead.enter_context(queued("builder-1", time.time() - 60))
+    assert capacity.must_wait(6.0, load=0.0)  # the load is low, but one waits already
+    seen = []
+
+    def sleep(seconds):
+        seen.append([e["session"] for e in capacity.load_queue()])
+        ahead.close()  # the one ahead goes, and its ticket's lock is free
+
+    monkeypatch.setattr(capacity, "SLEEP", sleep)
+    capacity.wait_for_room(6.0, {"session": "builder-2", "command": "pytest"})
+    assert seen == [["builder-1", "builder-2"]]
+    assert "waiting for room, 1 ahead" in capsys.readouterr().err
+    with queued("builder-4", time.time()):
+        assert capacity.describe_holders(capacity.load_queue()).startswith("builder-4 (pytest) for ")
+
+
+def test_a_start_that_died_frees_its_place_in_the_load_queue(host):
+    folder = capacity.queue_dir()
+    folder.mkdir(parents=True)
+    wait.write_json(folder / "0000000001.000000-9.json", {"session": "gone", "since": 1})
+    (folder / "0000000001.000000-9.lock").write_text("")
+    assert capacity.load_queue() == [] and not capacity.must_wait(6.0, load=0.0)
+
+
+def test_a_dead_starts_ticket_goes_on_windows_where_an_open_file_cannot_be_deleted(host, monkeypatch):
+    """Windows deletes no open file, and load_queue once deleted a stale ticket's lock file while it still held it
+    open, so the delete failed there and the ticket stayed. Here a delete fails as on Windows while the file is open:
+    the stale ticket goes once its lock file is closed, and while another reader still holds it open the ticket
+    leaves the queue all the same and its lock file waits for a later look."""
+    folder = capacity.queue_dir()
+    folder.mkdir(parents=True)
+    held, others, real_open, real_unlink = set(), set(), open, Path.unlink
+
+    class Tracked:
+        def __init__(self, path, *args, **kwargs):
+            self.name, self.file = str(path), real_open(path, *args, **kwargs)
+            held.add(self.name)
+
+        def __getattr__(self, attr):
+            return getattr(self.file, attr)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            held.discard(self.name)
+            self.file.close()
+
+    def unlink(path, missing_ok=False):
+        if str(path) in held | others:
+            raise PermissionError(f"the file is open: {path}")
+        real_unlink(path, missing_ok=missing_ok)
+
+    monkeypatch.setattr(capacity, "open", Tracked, raising=False)
+    monkeypatch.setattr(Path, "unlink", unlink)
+    gone, kept = folder / "0000000001.000000-9", folder / "0000000002.000000-9"
+    for ticket in (gone, kept):
+        wait.write_json(ticket.with_suffix(".json"), {"session": "gone", "since": 1})
+        ticket.with_suffix(".lock").write_text("")
+    others.add(str(kept.with_suffix(".lock")))  # another reader has this one open
+    assert capacity.load_queue() == []
+    assert not gone.with_suffix(".json").exists() and not gone.with_suffix(".lock").exists()
+    assert not kept.with_suffix(".json").exists() and kept.with_suffix(".lock").exists()
 
 
 # 12. Locks
@@ -881,6 +987,27 @@ def test_a_lock_runs_its_command_with_its_slot_and_returns_its_exit_code(host, c
     code = cli.main(["lock", "test-db", "--", sys.executable, "-c",
                      "import os, sys; print('slot', os.environ['COLONY_LOCK_SLOT']); sys.exit(3)"])
     assert code == 3 and capfd.readouterr().out == "slot 0\n"
+
+
+def test_on_windows_a_lock_runs_python3_with_only_the_stores_alias_on_path(host, monkeypatch, capfd, tmp_path):
+    load()
+    store = tmp_path / "WindowsApps"  # the App execution alias, which only opens the Store, exits 9009
+    store.mkdir()
+    for name in ("python3", "python"):
+        (store / name).write_text("#!/bin/sh\nexit 9009\n")
+        (store / name).chmod(0o755)
+    monkeypatch.setattr(portable, "WINDOWS", True)
+    monkeypatch.setattr(portable, "git_bash", lambda: None)
+    monkeypatch.setattr(portable, "needs_utf8", lambda: False)  # run here, not in a UTF-8 child that isn't stubbed
+    monkeypatch.setattr(portable, "lock", lambda handle, block=True: contextlib.nullcontext(True))  # no msvcrt here
+    tools = tmp_path / "git-only"  # git alone, since the system's folders may hold a real python3
+    tools.mkdir()
+    (tools / "git").symlink_to(shutil.which("git"))
+    monkeypatch.setenv("PATH", os.pathsep.join([str(store), str(tools)]))
+    assert cli.main(["lock", "colony-tests", "--", "python3", "-c", "print('checks ran')"]) == 0
+    assert cli.main(["lock", "colony-tests", "--", "python3 -c \"print('line ran')\" && python -c \"print(2)\""]) == 0
+    assert capfd.readouterr().out == "checks ran\nline ran\n2\n"
+    assert sys.executable in (tmp_path / ".colony" / "python" / "python3.cmd").read_text()
 
 
 def test_a_held_lock_makes_the_next_run_wait_then_names_its_holder(host, monkeypatch):

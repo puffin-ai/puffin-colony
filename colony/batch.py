@@ -1235,11 +1235,16 @@ def run_checks(b: Batch, r: int, cmd: str, proc: subprocess.Popen, log: Path, st
 def hold_slots(b: Batch, what: str, stack: contextlib.ExitStack) -> dict:
     """Take a slot of each lock a check run holds (checks.run_locks), `tests` and each `[checks] locks` lock, into
     `stack`, which frees them when it closes; return the environment that names the slots (capacity.slot_env). A slot
-    that stays held past capacity.LOCK_WAIT_MINUTES stops the batch."""
+    that stays held past capacity.LOCK_WAIT_MINUTES stops the batch. First the check waits its turn while this
+    computer is past its load limit (capacity.wait_for_room)."""
     from colony import capacity, checks
 
     note = {"pid": os.getpid(), "session": os.environ.get(cli.SESSION_ENV, ""),
             "command": f"{cli.NAME} batch {b.name}: {what}"}
+    try:
+        capacity.wait_for_room(capacity.load_limit(b.config), note, stop=lambda: b.stopping)
+    except cli.ColonyError as e:
+        raise Stop(f"{what} did not start: {e}") from None
     try:
         held = stack.enter_context(capacity.hold_all(checks.run_locks(b.config), capacity.LOCK_WAIT_MINUTES, note))
     except cli.ColonyError as e:
