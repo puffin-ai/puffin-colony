@@ -1,0 +1,37 @@
+# Three people, one weekend. Setup writes this file from its questions: this is what it looks like after.
+
+[project]
+mode = "hack"
+name = "pantry"
+repo = "ana/pantry"
+base = "main"
+fast_check = "npm run lint && npm test"
+checks = "npm run lint && npm test && npm run build"
+install = "npm ci"
+
+# One account per person, each on that person's own computer.
+[accounts.ana]
+config_dir = "~/.claude"
+person = "ana"
+
+[accounts.ben]
+config_dir = "~/.claude"
+person = "ben"
+
+[accounts.pat]
+config_dir = "~/.claude"
+person = "pat"
+
+[gate]
+merge_after_fast_check = true      # `colony merge <branch>` lands work on main after a passing fast check
+
+[messages]
+board = 1                          # setup opens and pins the `Board: pantry` issue and writes its number here
+
+[people]
+logins = ["ana", "ben", "pat"]
+names = { ana = "Ana", ben = "Ben", pat = "Pat" }
+
+[hack]
+demo = "2026-11-08 17:00 -08:00"   # the countdown, and the freeze an hour before it
+team_lead = "ana"

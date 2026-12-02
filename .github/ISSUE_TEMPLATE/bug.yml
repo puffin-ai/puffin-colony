@@ -2,24 +2,53 @@ name: Bug report
 description: Something in Colony doesn't work as its docs say.
 labels: ["bug"]
 body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. A question goes to the [FAQ](https://github.com/puffin-ai/puffin-colony/blob/main/docs/faq.md) first, and a security problem goes to a [private advisory](https://github.com/puffin-ai/puffin-colony/security/advisories/new), never here.
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before you send it
+      options:
+        - label: I searched the open and closed issues, and this isn't one of them.
+          required: true
+        - label: I removed tokens, keys, passwords and private paths from everything below.
+          required: true
+  - type: input
+    id: command
+    attributes:
+      label: The command you ran
+      description: The `colony` command, or what you said to the lead.
+      placeholder: colony batch --name login-form
+    validations:
+      required: true
   - type: textarea
     id: what
     attributes:
       label: What happened
-      description: The command you ran, or what you said to the lead, and what happened.
     validations:
       required: true
   - type: textarea
     id: expected
     attributes:
       label: What you expected
+      description: Link the doc that says so, when one does.
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: Output
+      description: The command's output, the error and any log lines. Add `--dry-run` output when it helps.
+      render: text
     validations:
       required: true
   - type: textarea
     id: steps
     attributes:
       label: How to reproduce it
-      description: The smallest steps that show the bug. Add `--dry-run` output when it helps.
+      description: The smallest steps that show the bug.
       placeholder: |
         1. colony ...
         2. ...
@@ -30,21 +59,31 @@ body:
     attributes:
       label: Colony version
       description: The output of `colony --version`.
+      placeholder: Puffin Colony 0.7.1
     validations:
       required: true
+  - type: input
+    id: claude
+    attributes:
+      label: Claude Code version
+      description: The output of `claude --version`.
   - type: dropdown
     id: mode
     attributes:
       label: Mode
-      options: ["hack", "solo", "startup", "not set up yet"]
+      description: The `[project] mode` in `.colony/colony.toml`.
+      options: ["hack", "solo", "startup", "not set up yet", "not sure"]
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: How you run Colony
+      options: ["the repo's launcher, .colony/bin/colony", "the Claude Code plugin", "uvx", "pipx", "npx", "other"]
   - type: input
     id: system
     attributes:
       label: Operating system and Python version
       placeholder: macOS 15, Python 3.12
-  - type: textarea
-    id: output
-    attributes:
-      label: Output
-      description: Any error or log lines. Remove tokens and other secrets first.
-      render: text
+    validations:
+      required: true

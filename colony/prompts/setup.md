@@ -39,7 +39,7 @@ Find out, and keep each answer for the later steps:
 This message is the only time you ask. Number the 5 questions, and give your default after each, so "defaults" is a full answer:
 1. Who is on the team, and which Claude accounts (settings folders) does each one use? Default: you alone, with the folders found on this computer.
 2. Which branch do PRs go to? Default: the default branch.
-3. Which rules: `lean` (short generic rules, the default), `puffin` (Puffin's full engineering rule set, written for Next.js and FastAPI), or `own` (only what the repo already has)?
+3. Which rules: `lean` (short generic rules, the default), `puffin` (a long rule set for a Next.js app and a Python service: performance, accessibility, security, database, testing and git rules, each with its reason), or `own` (only what the repo already has)?
 4. Any spend limit on model calls inside the app's own evals? Default: $0.
 5. Anything agents must never do here? Default: nothing beyond the rules.
 
@@ -143,7 +143,7 @@ One person on a small project: one lead and builders, with the checks and a revi
 
 - **Step 1:** skip the docs folders, the project scope and the tools list.
 - **Step 2:** ask only these 2 questions, numbered, in one message, each with its default, and show no yes-or-no list: which branch PRs go to (default: the default branch), and which rules, `lean` (the default), `puffin` or `own`.
-- **Step 3:** write only these keys. In `[project]`: `mode = "solo"`, the name, repo, base branch, `preset`, worktrees, fast and full checks, install command, and the generated paths and regen command when step 1 found them. Then the `[accounts.<name>]` tables, `[gate] rules`, and `[cycle]` when step 1 found something its defaults miss. Write no `[knowledge]` or `[board]` table.
+- **Step 3:** write only these keys. In `[project]`: `mode = "solo"`, the name, repo, base branch, `preset`, worktrees, fast and full checks, install command, and the generated paths and regen command when step 1 found them. Then one `[accounts.<login>]` table with `config_dir = "~/.claude"`, and a table for another settings folder only when the person names it, `[gate] rules`, and `[cycle]` when step 1 found something its defaults miss. Write no `[knowledge]` or `[board]` table.
 - **Step 4:** as written, with the rules from question 2.
 - **Step 5:** copy the playbook, and skip the spec and researcher briefs.
 - **Step 6:** skip it.
@@ -229,4 +229,5 @@ In every mode, before you open the pull request, run `{name} profile init`. It w
 - Spend money, or call a paid service.
 - Change any file outside `{dir}/`, the knowledge vault at `<vault>/`, the app folders' `AGENTS.md` and `CLAUDE.md`, `.mcp.json`, `.claude/skills/`, `.claude/rules/`, the hooks in `.claude/settings.json`, `.ignore`, and the two lines in the top `CLAUDE.md` or `AGENTS.md`; in hack mode also the board and owner sections at the end of the top `AGENTS.md`, the `@AGENTS.md` line, and `tools/board`.
 - Post or comment on the board issue: setup only opens and pins it.
+- Run plain `{name}` to check your work, since it makes this session a lead: run it as `{name}` with `--dry-run`, which claims nothing.
 - Move, rename, overwrite or delete a page already in an adopted docs folder.

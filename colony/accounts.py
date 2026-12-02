@@ -174,7 +174,7 @@ def not_here(name: str) -> str:
 def map_default_folder(config: dict) -> None:
     """Give this computer's default folder, ~/.claude, to its own person, as load_config reads the layers. Every
     computer has that folder, holding the login of whoever uses it, so a team file that names it for one person, such
-    as `[accounts.serdar] config_dir = "~/.claude"`, would make everyone else's own account count as that person's.
+    as `[accounts.ana] config_dir = "~/.claude"`, would make everyone else's own account count as that person's.
     When the sign-in here shows one other team person (default_owner), each such account points at a folder that is
     never here (not_here), and, unless an account of the owner already names the default folder, a new account named
     for the owner does, appended to their [people.<owner>] accounts when that lists them. No file changes; a computer
@@ -216,7 +216,7 @@ def mapped_lines(config: dict) -> list[str]:
 def other_person_folders(config: dict, person: str) -> list[str]:
     """The accounts of another person whose folder here is Claude Code's default one, signed in, by a login that shows
     no sign of being theirs. Every computer has that folder, and it holds the login of whoever uses the computer, so a
-    team file that gives it to one person, such as `[accounts.serdar] config_dir = "~/.claude"`, makes everyone
+    team file that gives it to one person, such as `[accounts.ana] config_dir = "~/.claude"`, makes everyone
     else's own account count as theirs."""
     person = person.lower()
     if not person:
@@ -276,6 +276,7 @@ def standing(config: dict, name: str, counts: dict, pool: capacity.Policy, signe
             "room": cli.room_text(name, account["config_dir"]).split(": ", 1)[1],
             "read_seconds_ago": capacity.reading_age(config, name), "helpers": sorted(counts.get(name, ())),
             "max_busy": capacity.cap(config, name, pool), "reserved": name in pool.reserve,
+            "billing": capacity.billing(config, name), "billing_text": capacity.billing_text(config, name),
             "forecast": forecast.summary(config, name)}
 
 
@@ -319,7 +320,8 @@ def list_accounts(config: dict, args) -> int:
         state = {True: "signed in", False: f"signed out: {capacity.account_fix(row['name'], account)}",
                  None: "sign-in unknown"}[row["signed_in"]]
         kept = " Reserved: used only with --account." if row["reserved"] else ""
-        print(f"- {row['name']} ({row['person']}): {state}. {row['room']}. Helpers {len(row['helpers'])} of "
+        print(f"- {row['name']} ({row['person']}): {state}. {row['room']}; {row['billing_text']}. "
+              f"Helpers {len(row['helpers'])} of "
               f"{row['max_busy']}.{kept} Forecast: {row['forecast']}.")
     if elsewhere:
         print("On other computers, as their sessions' status comments last showed them:")

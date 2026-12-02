@@ -317,13 +317,13 @@ def test_the_briefing_names_the_mode_and_reads_every_part(repo, quiet_parts):
 def test_the_briefing_warns_when_this_persons_login_is_missing_from_people_logins(repo, quiet_parts, monkeypatch):
     """On 2026-11-28 `[people] logins` named only one person's login, so Colony dropped every status comment and start
     acknowledgement another person's sessions posted, with no word why."""
-    monkeypatch.setattr(cli, "gh_login", lambda: "burak")
-    team = {**CONFIG, "people": {"logins": ["Serdar"]}}
+    monkeypatch.setattr(cli, "gh_login", lambda: "ben")
+    team = {**CONFIG, "people": {"logins": ["Ana"]}}
     warning = [line for line in boot.briefing(team) if line.startswith("Warning: ")]
-    assert warning == ["Warning: your code-host login burak is missing from [people] logins in .colony/colony.toml, "
+    assert warning == ["Warning: your code-host login ben is missing from [people] logins in .colony/colony.toml, "
                        "so Colony drops this computer's status comments and start acknowledgements, and your helpers "
                        "look dead to their leads, until a pull request adds it."]
-    for config in ({**CONFIG, "people": {"logins": ["serdar", "Burak"]}}, CONFIG):
+    for config in ({**CONFIG, "people": {"logins": ["ana", "Ben"]}}, CONFIG):
         assert not [line for line in boot.briefing(config) if line.startswith("Warning: ")]
     monkeypatch.setattr(cli, "gh_login", lambda: "")
     assert boot.login_part(team) == []  # gh can't say who is signed in: no guess
@@ -436,13 +436,13 @@ def test_closing_a_finished_group_cancels_its_waves_and_stops_its_lead_and_every
     capacity.note_wave(CONFIG, "ana-web-lead", 2, pid=4242)
     # A status comment anyone can write names a session here as this lead's helper: it is never closed by it.
     monkeypatch.setattr(presence, "everyone", lambda config: (
-        [presence.Status("burak-site-lead", "helper", lead="ana-web-lead")], [], ""))
+        [presence.Status("ben-site-lead", "helper", lead="ana-web-lead")], [], ""))
     lead, session = wait.LEAD_ENV, cli.SESSION_ENV
     monkeypatch.setattr(cli, "running_sessions", lambda config: [
         {"name": "demo-builder-3", "env": {lead: "ana-web-lead", session: "builder-3"}},  # a helper it took on
         {"name": "demo-ana-web-lead", "env": {lead: "ana-web-lead", session: "lead"}},  # the lead itself
         {"name": "demo-builder-4", "env": {lead: "ana-api-lead", session: "builder-4"}},  # another lead's
-        {"name": "demo-burak-site-lead"}])
+        {"name": "demo-ben-site-lead"}])
     calls, told = [], []
     monkeypatch.setattr(stop, "close", lambda config, names, force=False, missing_ok=False: calls.append(
         (names, force, missing_ok)) or (["demo-ana-web-lead", "demo-builder-1"], ["demo-builder-3"]))

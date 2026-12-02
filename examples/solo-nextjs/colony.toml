@@ -1,0 +1,30 @@
+# One person, one Next.js app. Copy this file to .colony/colony.toml and change the names.
+
+[project]
+mode = "solo"
+name = "shop"
+repo = "ana/shop"
+base = "main"
+max_builders = 3
+fast_check = "npm run lint && npm test"
+checks = "npm run lint && npm run typecheck && npm test && npm run build"
+generated = ["src/generated/*"]
+regen = "npm run codegen"
+install = "npm ci"
+
+[accounts.ana]
+config_dir = "~/.claude"
+person = "ana"
+
+[gate]
+rubric = ["bugs", "security and privacy", "tests", "performance", "accessibility"]
+max_rounds = 3
+walk = true                        # Solo walks no screens by default: a web app turns it on
+walk_paths = ["app/", "components/"]
+
+[walk]
+browser = "playwright"
+screens = { "/" = ["app/page.tsx"], "/cart" = ["app/cart/", "components/cart/"] }
+
+[budget]
+provider_dollars = 0

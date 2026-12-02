@@ -26,6 +26,11 @@ RATE_LIMIT_GRACE seconds or a message that gives up on it, is stopped and its st
 account with room (run_agent). Ctrl-C or SIGTERM stops every agent, check and rerun the batch has running, each in its
 own process group, and ends the batch at once (stop_on_signal).
 
+`colony batch --tiny` takes one TINY card (cards.tiny_reasons: predicted size S and a TINY diff) straight through:
+the fast check once and one cheap reviewer, the reviewer's model at low effort, with no walk or fixers, and opens
+its own pull request, with `gate: tiny` in its body, whose CI gates the merge. A card that is no TINY card, or a
+larger diff, falls back to the ordinary batch, and says why (tiny_or_batch).
+
 In hack mode, `colony batch --review --name <n>` with no `--card` reviews the demo build: one fresh reviewer reads
 origin/<base> as it stands, beside the fast check, with no fixers, and one line on the board gives the open count and
 the report's link (review_demo). Every batch that runs ends with `colony tidy` (tidy_at_end).
@@ -331,16 +336,26 @@ def check_areas(config: dict) -> dict[str, list[str]]:
     return dict(config.get("checks", {}).get("areas") or {})
 
 
-def areas_of(config: dict, paths) -> list[str]:
+def areas_of(config: dict, paths, checked: bool = False) -> list[str]:
     """The check areas a change to `paths` touches, in `[checks] areas` order. A path under `[checks] skip` touches
-    none, such as a docs page; a path no area names touches every area, so an unknown file never goes unchecked."""
+    none, such as a docs page; a path no area names touches every area, so an unknown file never goes unchecked. With
+    `checked`, for planning a check, it touches none: its folder's own tests check it, or the check says it was not
+    run (outside_areas, checks.scoped)."""
     areas, skip, touched = check_areas(config), config.get("checks", {}).get("skip") or [], set()
     for path in paths:
         if matches(path, skip):
             continue
         mine = {name for name, patterns in areas.items() if matches(path, patterns)}
-        touched |= mine or set(areas)
+        touched |= mine or (set() if checked else set(areas))
     return [name for name in areas if name in touched]
+
+
+def outside_areas(config: dict, paths) -> list[str]:
+    """The paths no check area names and `[checks] skip` leaves in, when the repo names areas: no area's check covers
+    them."""
+    areas, skip = check_areas(config), config.get("checks", {}).get("skip") or []
+    return [path for path in paths if areas and not matches(path, skip)
+            and not any(matches(path, patterns) for patterns in areas.values())]
 
 
 def check_command(config: dict, cmd: str, areas: list[str] | None) -> str:
@@ -602,6 +617,7 @@ class Batch:
     review: bool = True
     checks_only: bool = False  # `colony batch --fast`: the full checks once, with no reviewer, walk or fixers
     full: bool = False  # `colony batch --full`: every round runs the full suite, whatever [checks] scope says
+    tiny: bool = False  # `colony batch --tiny` on a TINY card: the fast check and one cheap reviewer, no walk or fixers
     sender: str = ""  # the demo review's signature on its board line, the lead's `<login>-main-lead`
     person: str = ""  # whose accounts a rate-limited step moves to (switch_account)
     limited: set = field(default_factory=set)  # the accounts that hit their rate limit in this batch
@@ -637,11 +653,19 @@ class Batch:
         if checks_only:
             config = {**config, "gate": {**config["gate"], "check": "full", "walk": False, "max_rounds": 1}}
             review = False
+        tiny = bool(getattr(args, "tiny", False))
+        if tiny and (len(cards) != 1 or checks_only or getattr(args, "full", False)):
+            raise SystemExit("colony batch --tiny takes one --card, without --fast or --full")
+        if tiny:
+            reviewer = {**config["roles"]["reviewer"], "effort": "low"}  # one cheap reviewer
+            config = {**config, "gate": {**config["gate"], "check": "fast", "walk": False, "max_rounds": 1},
+                      "roles": {**config["roles"], "reviewer": reviewer}}
+            review = True
         check_settings(config)
         account = _account(config, args)
         b = cls(config, name, cards, start, _root(config, args), account,
                 bool(getattr(args, "dry_run", False)), review, checks_only, bool(getattr(args, "full", False)),
-                person=_person(config, args, account[0]))
+                person=_person(config, args, account[0]), tiny=tiny)
         if demo:
             from colony import wait
 
@@ -1025,7 +1049,7 @@ def round_areas(b: Batch, prev: dict | None, changed: list[str]) -> list[str] | 
     every = list(check_areas(b.config))
     if not every or b.demo:
         return every or None
-    areas = set(areas_of(b.config, changed)) | set((prev or {}).get("failed_areas") or [])
+    areas = set(areas_of(b.config, changed, checked=True)) | set((prev or {}).get("failed_areas") or [])
     return [name for name in every if name in areas]
 
 
@@ -1330,6 +1354,10 @@ def gate(b: Batch, r: int, last: bool = False) -> list[Finding]:
             passed, check_findings, check_minutes = True, [], 0.0
             (b.reports / f"checks-{r}.md").write_text(f"checks: pass\n\n`{cmd}` {line}\n")
             b.saved(f"checks-r{r}", float(reused.get("seconds") or 0) / 60)
+        elif proc is None and planned.unchecked:
+            line = ONLY_NOT_RUN + scoped.uncovered(planned.unchecked)
+            passed, check_findings, check_minutes = True, [], 0.0
+            (b.reports / f"checks-{r}.md").write_text(f"checks: not run\n\n{line}\n")
         elif proc is None:
             passed, line, check_findings, check_minutes = True, "skipped: the change touches no check area", [], 0.0
             (b.reports / f"checks-{r}.md").write_text(f"checks: skipped\n\n{line}\n")
@@ -1347,6 +1375,11 @@ def gate(b: Batch, r: int, last: bool = False) -> list[Finding]:
         if planned.untested:
             with (b.reports / f"checks-{r}.md").open("a") as out:
                 out.write("".join(f"- no test names `{path}`\n" for path in planned.untested[:30]))
+        if passed and planned.unchecked and not line.startswith(ONLY_NOT_RUN):
+            # The checks that ran passed, and no check covers the rest, so the round's checks count as not run.
+            line = f"{ONLY_NOT_RUN}{scoped.uncovered(planned.unchecked)}; the rest passed: {line}"
+            with (b.reports / f"checks-{r}.md").open("a") as out:
+                out.write("".join(f"- no check covers `{path}`\n" for path in planned.unchecked[:30]))
         if review:
             review.result()
         walked = walking.result() if walking else None
@@ -1358,7 +1391,7 @@ def gate(b: Batch, r: int, last: bool = False) -> list[Finding]:
     walk_text = walk_report.read_text() if walk else ""
     walk_result = parse_walk(walk_text) if walk else "skipped"
     signature = sorted(DURATION.sub("", f.text) for f in check_findings)
-    ran = proc is not None or bool(reused)
+    ran = proc is not None or bool(reused) or bool(planned.unchecked)
     checks = "skipped" if not ran else "fail" if not passed else "not run" if line.startswith(ONLY_NOT_RUN) \
         else "pass"
     b.state["rounds"].append({"round": r, "head": head, "open": open_count if b.review else "skipped", "walk": walk_result,
@@ -1537,6 +1570,8 @@ def checks_line(x: dict) -> str:
     """One round's line in the PR body's checks section: its command and result, or why it skipped them."""
     if x["checks"] == "skipped":
         return f"- Round {x['round']}: skipped, {x['checks_line'].removeprefix('skipped: ')}"
+    if not x["checks_cmd"]:
+        return f"- Round {x['round']}: {x['checks']}, {x['checks_line'].removeprefix(ONLY_NOT_RUN)}"
     return f"- Round {x['round']}: `{x['checks_cmd']}` {x['checks']}: {x['checks_line']}"
 
 
@@ -1548,6 +1583,7 @@ def pr_body(b: Batch) -> str:
     minutes = (b.reports / "minutes.md").read_text().splitlines() if (b.reports / "minutes.md").exists() else []
     return "\n".join([
         *(["gate: fast", ""] if b.checks_only else []),
+        *(["gate: tiny", ""] if b.tiny else []),
         "## Cards", *[f"- Closes #{n}, from `{ref}`" for n, ref in b.cards.items()], "",
         *(["## Left open, now cards", f"Round {len(rounds)}, the last, left these open; the merge leaves them open.",
            *carried, ""] if carried else []),
@@ -1770,6 +1806,9 @@ def run_rounds(b: Batch) -> int:
                 return 0
             if b.checks_only:
                 raise Stop(f"the full checks failed, and --fast runs no fixers: {findings[0].text}")
+            if b.tiny:
+                raise Stop(f"the TINY path runs no fixers, and round 1 left {len(findings)} open: {findings[0].text}; "
+                           "fix it on the card's branch, or run the ordinary `colony batch` for it")
             if r == rounds:
                 failing = [f for f in findings if f.source == "checks"]
                 if failing:
@@ -1809,10 +1848,36 @@ def stop_on_signal(b: Batch) -> dict:
     return {signum: signal.signal(signum, stop) for signum in (signal.SIGINT, signal.SIGTERM)}
 
 
+def tiny_or_batch(config: dict, args):
+    """`colony batch --tiny`'s args as they stand when its one card is a TINY card (cards.tiny_reasons), else the
+    args of the ordinary batch for it, after a line that says why it falls back."""
+    import argparse
+
+    from colony import cards, wait
+
+    if not getattr(args, "tiny", False) or not getattr(args, "card", None) or len(args.card) != 1:
+        return args
+    number, _, ref = args.card[0].partition("=")
+    root = _root(config, args)
+    _git(root, "fetch", "origin", check=False)
+    try:
+        found = json.loads(wait.gh("issue", "view", number.strip("# "), "--repo", config["project"]["repo"], "--json",
+                                   "body") or "{}")
+        reasons = cards.tiny_reasons(config, found.get("body") or "", ref.strip(), root)
+    except (cli.ColonyError, ValueError, OSError) as e:
+        reasons = [f"its card or branch could not be read: {e}"]
+    if not reasons:
+        return args
+    print(f"colony batch: #{number.strip('# ')} is no TINY card ({'; '.join(reasons)}), so it takes the ordinary batch",
+          flush=True)
+    return argparse.Namespace(**{**vars(args), "tiny": False})
+
+
 def run_batch(config: dict, args) -> int:
     """Run `colony batch`: the rounds for the cards (run_rounds), or in hack mode with no cards the demo review
-    (review_demo), then `colony tidy` (tidy_at_end). Ctrl-C stops every agent the batch has running (stop_on_signal)."""
-    b = Batch.from_args(config, args)
+    (review_demo), then `colony tidy` (tidy_at_end). Ctrl-C stops every agent the batch has running (stop_on_signal).
+    `--tiny` takes a TINY card's fast path, or falls back to the ordinary batch (tiny_or_batch)."""
+    b = Batch.from_args(config, tiny_or_batch(config, args))
     if b.dry:
         print(demo_plan(b) if b.demo else plan(b))
         return 0

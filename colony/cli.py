@@ -160,6 +160,8 @@ def load_config(path=None) -> dict:
         for key in ("config_dir", "person"):
             if key not in account:
                 raise ColonyError(f"{path}: [accounts.{name}] needs {key!r}")
+        if not isinstance(account.get("api_billing", False), bool):
+            raise ColonyError(f"{path}: [accounts.{name}] api_billing is true or false")
         account["config_dir"] = portable.native(os.path.expanduser(account["config_dir"]))
     project = config["project"]
     for person, table in config.get("people", {}).items():
@@ -254,6 +256,23 @@ def mcp_step(unanswered: list[str], root: str, account: str, config_dir: str) ->
     return (f"a background session would wait unseen on Claude Code's one-time question about this repo's .mcp.json "
             f"servers ({', '.join(unanswered)}). Answer it once: run `{claude}` in {root} for account {account}, "
             f"pick an answer, close it, then run this again. Colony changes no setting for you")
+
+
+def trusted(config_dir: str, root: str, windows: bool = portable.WINDOWS) -> bool:
+    """Whether the account has trusted `root`, or a folder above it, so a session there opens without Claude Code's
+    one-time trust question, which only the person answers: hasTrustDialogAccepted in the folder's project entry in
+    the account's state file. Nothing here changes a setting."""
+    projects = _state(config_dir).get("projects")
+    folders = [str(folder) for folder in [Path(root), *Path(root).parents]]
+    return isinstance(projects, dict) and any(
+        isinstance(entry, dict) and entry.get("hasTrustDialogAccepted") is True
+        and any(portable.same_path(key, folder, windows) for folder in folders) for key, entry in projects.items())
+
+
+def trust_step(title: str, where: str, account: str) -> str:
+    """The one line that tells the lead which session waits on Claude Code's trust question, and what to answer."""
+    return (f"{title} waits on Claude Code's trust question in {where}, as account {account} has not trusted this "
+            f"folder yet: the person answers \"Yes, I trust this folder\" there once. Colony never answers it")
 
 
 def signed_in(config_dir: str) -> bool:
@@ -654,6 +673,7 @@ def launch(config: dict, args, session: str, role: str, prompt: str, title: str 
     where = {"cmux": f"a new cmux workspace at {root}", "terminal": f"this terminal at {root}",
              "background": f"a background session at {root}; follow it in the Claude app or with `claude attach`"}[mode]
     unanswered = unanswered_mcp(config_dir, root) if mode == "background" else []
+    untrusted = mode != "terminal" and not trusted(config_dir, root)  # in this terminal the person sees the question
     if args.dry_run:
         print("command:", shlex.join(argv))
         print("env:", " ".join(env))
@@ -661,12 +681,16 @@ def launch(config: dict, args, session: str, role: str, prompt: str, title: str 
         print(f"why: {why}")
         if unanswered:
             print(f"would stop: {mcp_step(unanswered, root, account, config_dir)}")
+        if untrusted:
+            print(f"would wait: {trust_step(title, where, account)}")
         return 0
     if unanswered:
         raise ColonyError(f"{title} not opened: {mcp_step(unanswered, root, account, config_dir)}")
     if shutil.which("claude") is None:
         raise ColonyError("claude is not on PATH")
     print(f"Opening {title} on account {account}, in {where}. Why: {why}.", flush=True)
+    if untrusted:
+        print(f"Tell the lead: {trust_step(title, where, account)}.", flush=True)
     from colony import capacity
 
     capacity.remember_opened(config, session, role, account, person, lead)
@@ -1484,7 +1508,7 @@ def process_env(pid) -> dict[str, str]:
 
 def session_folders(config: dict) -> list[str]:
     """Every Claude Code settings folder on this computer a Colony session may run on: each account's in colony.toml,
-    then each other one `colony accounts scan` would find, such as ~/.claude-admin, so a session on an account this
+    then each other one `colony accounts scan` would find, such as ~/.claude-work, so a session on an account this
     computer's config leaves out is found too."""
     from colony import capacity
 
@@ -1755,7 +1779,7 @@ def free_helper(config: dict, alive: list, here: list[dict] | None = None, gone:
     """The next builder name no session uses, whichever lead, person or computer it serves: builder-1 up. A name is
     taken by a helper's status comment anywhere edited within HELPER_NAME_HELD, live or gone (`gone`, the statuses
     presence.everyone counts as gone), since a helper whose wait stopped, or whose computer slept, still runs under
-    its name though its status went stale, and Serdar's and Burak's leads each ran a builder-4 on two computers so. It
+    its name though its status went stale, and two people's leads each ran a builder-4 on two computers so. It
     is taken too by a Colony session running on this computer on any account (running_sessions, or
     `here` when the caller has it), a session Colony opened here within the time a status takes to count as alive
     (capacity.remember_opened), whose wait and status may not have started yet, and a wait on this computer that
@@ -2177,6 +2201,9 @@ def build_parser() -> argparse.ArgumentParser:
                    help="run the full checks once, with no reviewer, walk or fixers, and open the PR when they pass")
     p.add_argument("--full", action="store_true",
                    help="run the full suite every round, [project] checks for every area, whatever [checks] scope says")
+    p.add_argument("--tiny", action="store_true",
+                   help="one TINY card, size S with a TINY diff: the fast check and one cheap reviewer, no walk or "
+                        "fixers, to its own PR; any other card takes the ordinary batch")
     p.add_argument("--dry-run", action="store_true", help="print the plan and run nothing")
     p.set_defaults(run=batch)
 
@@ -2288,9 +2315,12 @@ def main(argv=None) -> int:
     from colony import repos  # the repo's pin decides the version, before parsing, and an old install says so
     if note := repos.update_notice():
         print(note, file=sys.stderr)
-    handed = repos.hand_off(sys.argv[1:] if argv is None else list(argv))
+    words = sys.argv[1:] if argv is None else list(argv)
+    handed = repos.hand_off(words)
     if handed is not None:
         return handed
+    if words[:1] == ["help"]:  # `colony help [command]` reads as `colony [command] --help`
+        argv = [*words[1:2], "--help"]
     args = build_parser().parse_args(argv)
     load_identity()
     if not getattr(args, "dry_run", False):

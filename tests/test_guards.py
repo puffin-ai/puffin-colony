@@ -485,7 +485,7 @@ def test_merge_into_counts_only_what_the_copy_on_the_code_hosts_default_branch_n
     assert merge_refused(push_guard("gh pr merge 5", hosted, path=github(tmp_path / "f", default=ALLOW_MAIN, pr=pr)))
 
 
-BUNDLE = [{"number": 2422, "title": "Release dev into main", "author": {"login": "serdar"},
+BUNDLE = [{"number": 2422, "title": "Release dev into main", "author": {"login": "ben"},
            "url": "https://github.com/acme/demo/pull/2422"}]
 
 
@@ -499,13 +499,13 @@ def test_a_merge_into_the_integration_branch_stops_once_while_a_bundle_is_open(h
     first = push_guard("gh pr merge 5 --squash", hosted, path=stub)
     stop = "merge guard: stopped once, the pull request from ana/login merges into dev while bundle #2422"
     assert first.returncode == 2 and first.stderr.startswith(stop), first.stderr
-    assert "opened by @serdar" in first.stderr and "run the same merge again within 60 minutes" in first.stderr
+    assert "opened by @ben" in first.stderr and "run the same merge again within 60 minutes" in first.stderr
     log = tmp_path / "gh" / "gh.log"
     assert "pr list --repo acme/demo --base main --head dev --state open" in log.read_text()
     assert "pr comment" not in log.read_text()
     second = push_guard("gh pr merge 5 --squash", hosted, path=stub)
     assert (second.returncode, second.stderr) == (0, "")
-    assert "pr comment 2422 --repo acme/demo --body @serdar: The pull request from `ana/login` is merging into `dev`" \
+    assert "pr comment 2422 --repo acme/demo --body @ben: The pull request from `ana/login` is merging into `dev`" \
         in log.read_text()
     # The yes is spent: the next merge stops again.
     assert push_guard("gh pr merge 5 --squash", hosted, path=stub).returncode == 2
@@ -1976,7 +1976,7 @@ def test_upgrade_moves_the_pin_on_a_branch_and_commits_the_refreshed_files(tmp_p
 
 
 def test_upgrade_carries_an_uncommitted_edit_of_the_tracked_config_into_the_local_file(tmp_path, monkeypatch, capsys):
-    """Lessons round 2, fix 4: Burak's uncommitted `[gate] check = "fast"` with its fast_check command was lost in
+    """A person's uncommitted `[gate] check = "fast"` with its fast_check command was lost in
     0.7.0's move to colony.local.toml, and a docs-only batch then ran the full suite. The upgrade now moves such an
     edit into the local file, says so, and goes on with a clean tree; the upgrade's commit never holds it."""
     root = git_repo(tmp_path / "repo")

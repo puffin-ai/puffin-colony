@@ -422,7 +422,10 @@ def test_join_opens_the_builder_once_nothing_is_missing(home, host, config, caps
     make_stub(home / "bin", "claude")
     cmux_log = make_stub(home / "bin", "cmux")
     (home / "first").mkdir()
-    (home / "first" / ".claude.json").write_text(json.dumps({"oauthAccount": {"emailAddress": "ana@example.test"}}))
+    week = {"utilization": 10, "resets_at": (datetime.now(timezone.utc) + timedelta(days=3)).isoformat()}
+    (home / "first" / ".claude.json").write_text(json.dumps({  # signed in, with a fresh usage reading
+        "oauthAccount": {"emailAddress": "ana@example.test"},
+        "cachedUsageUtilization": {"utilization": {"seven_day": week}, "fetchedAtMs": time.time() * 1000}}))
     live_lead()
     assert cli.join(config, builder_args(lead=None, dry_run=False)) == 0
     out = capsys.readouterr().out
@@ -571,6 +574,22 @@ def test_the_command_line_holds_every_tracks_commands(capsys):
     assert tuple(sub.choices) == COMMANDS
     for command in COMMANDS:
         assert f"\n    {command} " in out, command
+
+
+def test_help_as_a_word_prints_the_same_help_as_the_flag(capsys):
+    with pytest.raises(SystemExit) as flag:
+        cli.main(["--help"])
+    wanted = capsys.readouterr().out
+    with pytest.raises(SystemExit) as word:
+        cli.main(["help"])
+    assert word.value.code == flag.value.code == 0
+    assert capsys.readouterr().out == wanted
+    with pytest.raises(SystemExit):
+        cli.main(["wait", "--help"])
+    wanted = capsys.readouterr().out
+    with pytest.raises(SystemExit):
+        cli.main(["help", "wait"])
+    assert capsys.readouterr().out == wanted
 
 
 def test_research_opens_a_researcher_whose_brief_holds_the_question(config, capsys):

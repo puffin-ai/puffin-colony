@@ -1,0 +1,38 @@
+# A Python API with no web UI and a local Postgres for its tests. Copy this file to .colony/colony.toml.
+
+[project]
+mode = "solo"
+name = "ledger"
+repo = "acme/ledger"
+base = "main"
+max_builders = 4
+fast_check = "uv run ruff check . && uv run pytest -q -x tests/unit"
+checks = "uv run ruff check . && uv run mypy src && uv run pytest -q"
+install = "uv sync"
+check_env_file = ".env.test"       # KEY=VALUE lines for the tests, such as DATABASE_URL; keep it out of git
+
+[accounts.ana]
+config_dir = "~/.claude"
+person = "ana"
+
+[gate]
+rubric = ["bugs", "security and privacy", "tests", "performance"]
+max_rounds = 3
+walk = false                       # no screens to walk
+
+[checks]
+related = "uv run pytest -q {tests}"
+guards = ["tests/test_architecture.py"]
+tests = { "pyproject.toml" = ["tests/"] }
+budgets = { fast = 120, checks = 300, full = 0 }
+locks = ["test-db"]                # every check run takes the one test database in turn
+
+[locks.test-db]
+slots = 1
+
+[services.db]
+check = "pg_isready -h localhost -p 5432"
+restart = "docker compose up -d db"
+
+[budget]
+provider_dollars = 0
