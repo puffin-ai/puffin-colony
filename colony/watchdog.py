@@ -443,7 +443,7 @@ def status(config: dict) -> int:
           f"The computer does not start it by itself; `{cli.NAME} watchdog install` makes it.")
     print(f"Its log: {log_path(project)}")
     page = wait.read_json(statuspage.state_path(config), {})
-    if isinstance(page, dict) and isinstance(page.get("number"), int):
+    if isinstance(page, dict) and page.get("repo") == config["project"]["repo"] and isinstance(page.get("number"), int):
         print(f"The status page: https://github.com/{config['project']['repo']}/issues/{page['number']}")
     return 0
 

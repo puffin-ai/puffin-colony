@@ -111,7 +111,7 @@ def moved_from(old, new, issues, monkeypatch):
     """A computer that just followed the coordination issue from #old to #new, whose issues hold `issues`."""
     monkeypatch.setattr(presence, "read_comments", READ_COMMENTS)
     monkeypatch.setattr(presence, "issue_comments", lambda repo, number: list(issues.get(number, [])))
-    wait.write_json(wait.state_path("demo", "lead-coordination"), old)
+    wait.remember_issue(wait.state_path("demo", "lead-coordination"), "ana/demo", old)
     wait.write_json(wait.state_path("demo", "lead-coordination-checked"), 9e9)
     wait.coordination_issue("ana/demo", "demo", moved=new)
 
