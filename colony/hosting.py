@@ -1,8 +1,9 @@
 """Leads open helpers on a `colony host` computer when it has more room than this one.
 
 When a lead opens a session (`colony helpers --open`, `colony open`, an orchestrator's group lead), `choose` picks
-the live computer with the most room: this one, or a host whose status comment (presence.hosts) shows more free
-helper slots, the lower load per core breaking a tie, and the session's account signed in there. The account is
+the live computer with the most room: a host whose status comment (presence.hosts) shows a free slot, at once while
+this computer is past its load limit or its helper cap, else this one or the host with the most free helper slots as
+a share of its cap, the lower load per core breaking a tie, and the session's account signed in there. The account is
 already picked across computers under its one cap (capacity.place). For a host, `request_open` posts an open request
 on the coordination issue: the session's name, its lead, the role, the card and the account, as a hidden JSON copy.
 
@@ -16,8 +17,9 @@ console window on Windows, cmux on macOS. The window (open_window) or the cmux w
 exactly why not, the launcher's error included, and opens nothing on an account not signed in here. A stop request
 stops a session it runs the same way. A check request runs a batch round's checks here (remote_checks).
 
-Only a live `colony open`, `colony helpers --open` or group lead's open posts an open request: a queued wave
-(capacity.open_later) opens on this computer. `colony stop <name>` posts a stop request for a session a host runs,
+`colony open`, every wave of `colony helpers --open`, queued ones (capacity.open_later) included, and a group lead's
+open post an open request when a host has more room; the fallback for a request no host answered opens on this
+computer alone. `colony stop <name>` posts a stop request for a session a host runs,
 which it finds by the session's newest record, its status, live or gone, or a host's "opened" reply (remote). For a session a host hasn't
 opened yet, it cancels the open request instead (cancel_open), so the host skips it and the fallback never opens it.
 
@@ -50,7 +52,7 @@ MARK = {"open": f"{cli.NAME}-host-open", "stop": f"{cli.NAME}-host-stop", "check
         "reply": f"{cli.NAME}-host-reply"}
 HIDDEN = re.compile(rf"<!--\s*({'|'.join(MARK.values())})\s+(\{{.*?\}})\s*-->", re.S)
 PENDING = "host-requests"  # the lead's requests no reply answered yet, under ~/.colony/<project>/
-planned: dict[str, int] = {}  # sessions this process sent to each computer, which its later picks count
+planned: dict[str, list[float]] = {}  # when this process sent each computer a session, which its picks count (room)
 
 
 # The pick
@@ -71,11 +73,27 @@ def presence_computer() -> str:
 
 
 def room(status) -> tuple[int, float]:
-    """A host's free helper slots and its load per core, from its status comment's host part."""
+    """A host's free helper slots and its load per core, from its status comment's host part, less the sessions this
+    process sent it since that status, which a long queued wave run (capacity.open_later) would otherwise count twice
+    once the host's next status shows them."""
     host = getattr(status, "host", None) or {}
-    free = int(host.get("open_now") or 0) - planned.get(status.computer, 0)
+    sent = sum(1 for at in planned.get(status.computer, ()) if at >= float(getattr(status, "at", 0.0) or 0.0))
+    free = int(host.get("open_now") or 0) - sent
     cores = max(1, int(host.get("cores") or 1))
     return free, float(host.get("load") or 0.0) / cores
+
+
+def share(free: int, cap: int) -> float:
+    """Free helper slots as a share of a computer's helper cap, so a small computer and a big one fill evenly."""
+    return free / max(1, cap)
+
+
+def host_share(status) -> float:
+    """A host's free slots as a share of its cap: its max_helpers, else, from a host that never said it, the slots it
+    has free and the helpers it runs."""
+    host = getattr(status, "host", None) or {}
+    free = room(status)[0]
+    return share(free, int(host.get("max_helpers") or 0) or free + len(host.get("helpers") or []))
 
 
 def signed_in(status, account: str) -> bool:
@@ -84,21 +102,25 @@ def signed_in(status, account: str) -> bool:
     return account in {str(item.get("name")) for item in host.get("accounts") or [] if isinstance(item, dict)}
 
 
-def local_room(config: dict) -> tuple[int, float]:
-    """This computer's free helper slots and load per core (capacity.limits)."""
+def local_room(config: dict) -> tuple[int, int, float]:
+    """This computer's free helper slots, its helper cap and its load per core (capacity.limits)."""
     from colony import capacity, presence
 
     here = presence.computer()
     machine = capacity.machine(config)
     found = capacity.limits(config, machine, running=len(capacity.local_helpers(config, cli.running_sessions(config))))
-    return found["open_now"] - planned.get(here, 0), (machine.load or 0.0) / max(1, capacity.cores())
+    load = (machine.load or 0.0) / max(1, capacity.cores())
+    return found["open_now"] - len(planned.get(here, ())), found["helpers"], load
 
 
 def choose(config: dict, args, account: str, alive: list | None = None):
-    """The host a new session opens on, or None for this computer: the live host with the most free slots, the lower
-    load per core first on a tie, where the account is signed in, and only when it has more room than this computer.
-    With no host, None, so everything opens here as before. Only the lead's opens ask (args.hosts): `colony open`,
-    `colony helpers --open` and an orchestrator's group lead, never a person's `colony join` here."""
+    """The computer a new session opens on: a live host, or None for this computer. Among the live hosts where the
+    account is signed in and a slot is free, the one with the most free slots as a share of its cap, the lower load
+    per core first on a tie. While this computer has no free slot, past its load limit or its helper cap, that host
+    takes the session at once; otherwise only when its share is larger than this computer's, the lower load breaking a
+    tie, so the work spreads over the computers by their size. With no host, None, so everything opens here as
+    before. Only the lead's opens ask (args.hosts): `colony open`, every wave of `colony helpers --open` and an
+    orchestrator's group lead, never a person's `colony join` here."""
     if not getattr(args, "hosts", False) or getattr(args, "here", False) or getattr(args, "on_host", False) \
             or getattr(args, "resume", ""):
         return None
@@ -118,10 +140,13 @@ def choose(config: dict, args, account: str, alive: list | None = None):
     found = [status for status in hosts(alive) if signed_in(status, account) and room(status)[0] > 0]
     if not found:
         return None
-    best = max(found, key=lambda status: (room(status)[0], -room(status)[1]))
-    free, load = room(best)
-    here_free, here_load = local_room(config)
-    return best if (free, -load) > (here_free, -here_load) else None
+    best = max(found, key=lambda status: (host_share(status), -room(status)[1]))
+    here_free, here_cap, here_load = local_room(config)
+    if (left := getattr(args, "here_left", None)) is not None:  # a wave's helpers opened here count before they show
+        here_free = min(here_free, left)
+    if here_free <= 0:  # this computer is busy or runs its most helpers: the host with room takes it
+        return best
+    return best if (host_share(best), -room(best)[1]) > (share(here_free, here_cap), -here_load) else None
 
 
 # The requests
@@ -174,11 +199,11 @@ def request_open(config: dict, args, host, session: str, role: str, title: str, 
             "person": cli.person_of(config, args), "at": time.time()}
     if role == "lead":  # a group lead's brief comes from the plan this computer holds
         data["prompt"] = prompt
+    planned.setdefault(host.computer, []).append(time.time())  # a dry run's plan counts it too
     if args.dry_run:
         print(f"dry run: {title} would open on {host.computer}, account {args.account}, through an open request")
         return 0
     post(config, body("open", data))
-    planned[host.computer] = planned.get(host.computer, 0) + 1
     held = wait.read_json(pending_path(config), {})
     held[data["id"]] = data
     wait.write_json(pending_path(config), held)
@@ -680,8 +705,8 @@ def check_pending(config: dict, comments: list[dict] | None = None, now: float |
                 continue
             log = capacity.state(config["project"]["name"], "helpers-waves").with_suffix(".log")
             capacity.spawn([sys.executable, "-m", cli.NAME, "open-later", "1", "--lead", data.get("lead") or "",
-                            "--taken", data["name"], *(["--person", data["person"]] if data.get("person") else [])],
-                           log)
+                            "--taken", data["name"], "--here-only",  # opens here, never as another request
+                            *(["--person", data["person"]] if data.get("person") else [])], log)
             lines.append(f"{data['to']} did not reply on {data['name']} within {REPLY_WAIT // 60} minutes, so one "
                          "helper waits in this computer's wave queue instead")
     wait.write_json(pending_path(config), held)

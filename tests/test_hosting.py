@@ -10,11 +10,12 @@ CONFIG = {"project": {"name": "demo", "repo": "ana/demo"}, "accounts": {"a": {},
           "people": {"ana": {"login": "ana-gh"}}}
 HERE = "this-mac"
 READ_COMMENTS = presence.read_comments  # the fixture stubs it; the coordination move's tests read through it
+LOCAL_ROOM = hosting.local_room  # the fixture stubs it; the #144 check reads this computer through it
 
 
-def host(computer, open_now, load=0.0, cores=8, accounts=("a", "b")):
+def host(computer, open_now, load=0.0, cores=8, accounts=("a", "b"), max_helpers=4):
     return presence.Status(f"host-{computer}", "host", computer=computer,
-                           host={"open_now": open_now, "load": load, "cores": cores,
+                           host={"open_now": open_now, "load": load, "cores": cores, "max_helpers": max_helpers,
                                  "accounts": [{"name": name} for name in accounts]})
 
 
@@ -26,7 +27,7 @@ def args(**given):
 def setting(monkeypatch, tmp_path):
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setattr(presence, "computer", lambda: HERE)
-    monkeypatch.setattr(hosting, "local_room", lambda config: (1, 0.5))
+    monkeypatch.setattr(hosting, "local_room", lambda config: (1, 4, 0.5))
     monkeypatch.setattr(hosting.cli, "gh_login", lambda: "ana-gh")
     hosting.planned.clear()
     posted = []
@@ -43,6 +44,96 @@ def test_the_pick_takes_the_computer_with_the_most_room_where_the_account_is_sig
     assert hosting.choose(CONFIG, args(here=True), "a", alive) is None
 
 
+def zerzar(open_now=4, max_helpers=8):
+    """Zerzar's host status as the Mac read it on the coordination issue in bench run 2026-12-02-6: live, Windows,
+    32 cores at load 6.2, helpers 4 of 8, 4 more now, its accounts signed in."""
+    now = hosting.time.time()
+    status = presence.Status("host-zerzar", "host", person="ana", computer="Zerzar", at=now, host={
+        "os": "windows", "cores": 32, "load": 6.2389937106918225, "free_memory_gb": 28.5, "max_helpers": max_helpers,
+        "open_now": open_now, "tests_free": 1, "busy": False, "why": [],
+        "helpers": ["builder-2", "builder-40", "builder-5", "builder-7"],
+        "accounts": [{"name": name, "room": f"{name}: 5h 10%", "at": now} for name in ("a", "b")]})
+    return presence.parse(presence.host_body(status))  # through its comment, as every computer reads it
+
+
+def busy_mac(monkeypatch, alive):
+    """This computer as the Mac stood in run 6: 18 cores at load 73, running its 4 helpers of 4."""
+    monkeypatch.setattr(hosting, "local_room", LOCAL_ROOM)
+    monkeypatch.setattr(capacity, "machine", lambda config: capacity.Machine(18, 64.0, 20.0, 200.0, 73.0))
+    monkeypatch.setattr(capacity, "cores", lambda: 18)
+    running = [{"name": f"builder-{n}"} for n in range(1, 5)]
+    monkeypatch.setattr(hosting.cli, "running_sessions", lambda config: running)
+    monkeypatch.setattr(capacity, "local_helpers", lambda config, here: [agent["name"] for agent in here])
+    monkeypatch.setattr(presence, "everyone", lambda config, now=None: (alive, [], ""))
+
+
+def test_144_sends_an_open_from_a_mac_past_its_load_and_helper_caps_to_the_host_that_shows_room(monkeypatch):
+    """Bench run 2026-12-02-6: `colony open` on the Mac, at load 73 on 18 cores and 4 of its 4 helpers, waited 7.7
+    minutes in the Mac's queue, and `colony open --account admin` said no live host had room, while Zerzar showed 4
+    of 8. Its status was on a second coordination issue the Mac never read; with that status in view, #144 sends both
+    opens to Zerzar at once."""
+    host_status = zerzar()
+    assert host_status.kind == "host" and host_status.host["open_now"] == 4
+    busy_mac(monkeypatch, [host_status])
+    assert hosting.local_room(CONFIG)[0] == 0  # busy and at its cap: no slot here
+    for account in ("a", "b"):
+        found = capacity.refuse_past_room(CONFIG, args(account=account, name="bench-copy"), "bench-copy")
+        assert found is not None and found.computer == "Zerzar"
+    busy_mac(monkeypatch, [])  # with no host in view, it refuses, as it did on the Mac
+    with pytest.raises(capacity.cli.ColonyError, match="no live host has room"):
+        capacity.refuse_past_room(CONFIG, args(name="bench-copy"), "bench-copy")
+
+
+def test_the_pick_spreads_sessions_by_each_computers_share_of_free_slots(monkeypatch):
+    """Serdar wants the work about even across the computers: a session goes to the computer with the larger share
+    of its cap free, not the most free slots, so a small computer and a big one fill in step."""
+    here = [(2, 4, 0.5)]  # 2 of 4 free, half, at 0.5 load per core
+    monkeypatch.setattr(hosting, "local_room", lambda config: here[0])
+    assert hosting.choose(CONFIG, args(), "a", [host("big", 3, max_helpers=8)]) is None  # 3 of 8 is less than half
+    assert hosting.choose(CONFIG, args(), "a", [host("big", 6, max_helpers=8)]).computer == "big"
+    assert hosting.choose(CONFIG, args(), "a", [host("big", 4, load=1.0, max_helpers=8)]).computer == "big"  # a tie:
+    assert hosting.choose(CONFIG, args(), "a", [host("big", 4, load=8.0, max_helpers=8)]) is None  # lower load wins
+    here[0] = (0, 4, 0.1)  # this computer at its cap or past its load limit: any host with a slot takes it
+    assert hosting.choose(CONFIG, args(), "a", [host("big", 1, load=7.0, max_helpers=8)]).computer == "big"
+    assert hosting.choose(CONFIG, args(), "a", [host("big", 0, max_helpers=8)]) is None  # with none, it waits here
+    here[0] = (2, 4, 0.5)
+    old = presence.Status("host-old", "host", computer="old", host={"open_now": 3, "helpers": ["builder-9"],
+                                                                     "accounts": [{"name": "a"}]})
+    assert hosting.choose(CONFIG, args(), "a", [old]).computer == "old"  # no max_helpers: 3 free of 3 + 1 running
+
+
+def test_a_host_counts_the_sessions_sent_it_only_until_its_next_status_shows_them(monkeypatch):
+    """A queued wave runs for up to an hour in one process: a session it sent a host counts against that host's room
+    only until the host's next status, which counts it itself, so it never counts twice."""
+    monkeypatch.setattr(hosting.time, "time", lambda: 1000.0)
+    before = presence.Status("host-win", "host", computer="win", at=900.0,
+                             host={"open_now": 3, "max_helpers": 4, "accounts": [{"name": "a"}]})
+    hosting.request_open(CONFIG, args(lead_name="ana-main-lead"), before, "builder-3", "builder", "t", "p")
+    assert hosting.room(before)[0] == 2  # that status predates the request
+    after = presence.Status("host-win", "host", computer="win", at=1030.0,
+                            host={"open_now": 2, "max_helpers": 4, "accounts": [{"name": "a"}]})
+    assert hosting.room(after)[0] == 2  # the host's own count already holds builder-3
+
+
+def test_colony_open_with_no_on_goes_to_the_computer_with_the_most_room(monkeypatch):
+    """`colony open <name>` with no --on, through open_builder's own path: refuse_past_room, then the launch's pick,
+    from the Mac past its caps in run 6, to Zerzar at once rather than the Mac's load queue."""
+    from colony import boot, cards, cli
+
+    busy_mac(monkeypatch, [zerzar()])
+    monkeypatch.setattr(cards, "reserved_now", lambda config, lead, alive=None: set())
+    monkeypatch.setattr(cli, "holder", lambda config, name, lead: None)
+    monkeypatch.setattr(capacity, "choose_helper_account", lambda config, given: setattr(given, "account", "a"))
+    monkeypatch.setattr(capacity, "wait_for_room", lambda *given: pytest.fail("a host with room takes it at once"))
+    monkeypatch.setattr(boot, "helper_brief", lambda config, lead="": "")
+    monkeypatch.setattr(hosting, "await_reply", lambda config, data: 0)
+    monkeypatch.setattr(cli, "launch", lambda config, given, name, role, prompt: hosting.request_open(
+        config, given, hosting.choose(config, given, given.account), name, role, name, prompt))
+    opening = argparse.Namespace(name="wbench-14", dry_run=False, account=None, person="ana", here=False)
+    assert cli.open_builder(CONFIG, opening) == 0
+    assert opening.hosts and len(hosting.planned["Zerzar"]) == 1  # its open request went to Zerzar
+
+
 def test_with_no_host_everything_opens_here_as_today():
     alive = [presence.Status("ana-main-lead", "lead", computer=HERE), presence.Status("builder-1", "helper")]
     assert hosting.choose(CONFIG, args(), "a", alive) is None
@@ -54,7 +145,7 @@ def test_an_open_request_names_the_session_lead_role_card_and_account(setting):
     kind, data = hosting.parse(setting[0])
     assert kind == "open" and (data["to"], data["name"], data["lead"], data["role"], data["card"], data["account"]) \
         == ("win", "builder-3", "ana-main-lead", "builder", "12", "a")
-    assert hosting.planned == {"win": 1}  # the next pick counts it
+    assert list(hosting.planned) == ["win"] and len(hosting.planned["win"]) == 1  # the next pick counts it
 
 
 def comment(login, kind, **data):
@@ -88,6 +179,7 @@ def test_an_untaken_request_falls_back_to_the_wave_queue(monkeypatch, setting):
     assert lines == [f"win did not reply on builder-3 within {hosting.REPLY_WAIT // 60} minutes, so one helper "
                      "waits in this computer's wave queue instead"]
     assert spawned and spawned[0][3:6] == ["open-later", "1", "--lead"] and "ana-main-lead" in spawned[0]
+    assert "--here-only" in spawned[0]  # the fallback opens here alone: a queued wave would ask a host again
     assert hosting.check_pending(CONFIG, comments=[], now=5000.0) == []  # heard once
 
 

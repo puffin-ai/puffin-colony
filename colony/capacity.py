@@ -6,7 +6,8 @@ Seven parts, each with its own section below:
   one, which accounts stay free, and how many helpers one account runs at once. Any provider: an account whose
   `usage_command` prints its usage is judged the same way as a Claude Code settings folder (policy, judge, busy).
 - Waves: `colony helpers <n> --open` opens a wave of helpers now and the rest in later waves, each helper on an
-  account under its cap, within the room this computer has (open_helpers, open_later).
+  account under its cap, within the room this computer and the live hosts have, each on the computer with the most
+  room (open_helpers, open_later, hosting.choose).
 - Usage limits: a session whose turn ended on its account's usage limit is noted (note_limited), and woken once that
   limit resets, by its own wait, its lead's wait, or `colony wake --follow` (wake_due).
 - Services: each service the team relies on, such as an AI provider, a cloud CLI, the code host or a registry, has a
@@ -709,7 +710,9 @@ def open_wave(config: dict, args, count: int, taken: set[str]) -> tuple[int, str
     room = limits(config, running=len(local_helpers(config, here)))
     from colony import hosting  # a live host's free slots count too: launch sends a session there when it has more
 
-    if not getattr(args, "queued", False):  # a queued wave opens here alone, so only this computer's room counts
+    asks = not getattr(args, "here_only", False)  # a host's no-reply fallback opens here alone (check_pending)
+    here_left = room["open_now"]  # this computer's own slots, which each helper the wave opens here takes one of
+    if asks:
         room["open_now"] += sum(max(0, hosting.room(host)[0]) for host in hosting.hosts(alive))
     if room["open_now"] <= 0:
         return 0, room_reason(room)
@@ -745,14 +748,17 @@ def open_wave(config: dict, args, count: int, taken: set[str]) -> tuple[int, str
         counts.setdefault(account, set()).add(name)
         if lead and not args.dry_run:
             wait.expect_status(config["project"]["name"], lead, name)
-        # only a live `colony helpers --open` asks a host; a queued wave (open_later) opens here, so it never replays
-        # as open requests
+        # every wave asks the computer with the most room (hosting.choose), but the fallback for a request no host
+        # answered opens here, so it never replays as another open request
         opening = argparse.Namespace(**{**vars(args), "name": name, "here": False, "account": account,
-                                        "hosts": not getattr(args, "queued", False),
+                                        "hosts": asks, "here_left": here_left,
                                         "account_why": why})
+        sent = sum(map(len, hosting.planned.values()))
         code = cli.launch(config, opening, name, "builder", cli.builder_prompt(name, config, orders))
         if code:
             raise cli.ColonyError(f"{name} did not open: claude ended with {code}")
+        if sum(map(len, hosting.planned.values())) == sent:  # it opened here, before this computer's reading shows it
+            here_left -= 1
         opened += 1
     return opened, "" if opened >= count else room_reason(room)
 
@@ -833,8 +839,10 @@ def open_later(config: dict, args) -> int:
     reset (forecast.next_reset). After WAVE_PATIENCE with no room, counted from that reset when it waits for one, it
     gives up, and the lead hears how many did not open. Before each wave it quits, opening nothing, when its lead's
     waves were cancelled (cancel_waves: the lead was stopped, or its plan group is done) or the lead is gone
-    (wave_ended), so no helper opens for a lead that no longer needs it. Its helpers open on this computer, never
-    through a host's open request: only a live `colony open` or `colony helpers --open` asks a host."""
+    (wave_ended), so no helper opens for a lead that no longer needs it. Each helper goes to the live computer with
+    the most room (hosting.choose), a host through an open request, so a busy computer's queue drains to a host with
+    room. Run with --here-only, as the fallback for a request no host answered (hosting.check_pending), it opens on
+    this computer alone and posts no request, so a fallback never loops."""
     from colony import forecast
 
     pool, left = policy(config), args.count
@@ -843,7 +851,6 @@ def open_later(config: dict, args) -> int:
     lead = (getattr(args, "lead", None) or os.environ.get(wait.LEAD_ENV, "") or cli.LEAD).lower()
     args.lead_name = lead  # each helper it opens belongs to this lead
     args.wave_key = str(os.getpid())  # its place in the queue (share)
-    args.queued = True  # its waves open here (open_wave)
     note_wave(config, lead, left, asked=getattr(args, "asked", 0) or 0)
     try:
         while left > 0:
@@ -2408,6 +2415,8 @@ def register(sub) -> None:
                                                         "that many live, the waves end")
     p.add_argument("--person")
     p.add_argument("--account")
+    p.add_argument("--here-only", action="store_true", help="open on this computer alone, never through a host's "
+                                                            "open request: the fallback for a request no host answered")
     p.set_defaults(run=open_later, dry_run=False, here=False)
     p = sub.add_parser("waves", help="list this lead's queued `colony helpers --open` waves on this computer, and "
                                      "cancel them with --cancel")
