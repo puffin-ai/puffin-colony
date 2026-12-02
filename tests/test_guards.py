@@ -327,6 +327,61 @@ def test_merge_into_lets_no_push_into_a_protected_branch(on_feature, tmp_path):
     assert push_refused(push_guard("git push origin HEAD:refs/heads/main", on_feature, path=stub), "main is protected")
 
 
+TAGS_TOML = '[project]\nbase = "main"\n\n[safety]\npush_tags = ["v*"]\n'
+
+
+@pytest.fixture
+def tags_allowed(on_feature, tmp_path):
+    """The hosted clone whose working copy and GitHub's default branch both allow tags v*, and the stub gh's folder."""
+    (on_feature / ".colony" / "colony.toml").write_text(TAGS_TOML)
+    return on_feature, github(tmp_path / "gh", default=TAGS_TOML)
+
+
+@pytest.mark.parametrize("command", ["git push origin refs/tags/v0.7.6", "git push -q origin refs/tags/v1.0-rc.1"])
+def test_push_tags_lets_a_new_tag_it_names_be_pushed(command, tags_allowed):
+    """Regression: the push guard refused every tag push, so an agent the person allowed to release couldn't push the
+    release's tag. [safety] push_tags in both copies lets a plain push of a matching tag run."""
+    clone, stub = tags_allowed
+    run = push_guard(command, clone, path=stub)
+    assert (run.returncode, run.stderr) == (0, ""), command
+
+
+@pytest.mark.parametrize("command, reason", [
+    ("git push --force-with-lease origin refs/tags/v0.7.6", "`--force-with-lease` can move a tag the remote has"),
+    ("git push --force origin refs/tags/v0.7.6", "`--force` is not part of an allowed push"),
+    ("git push -f origin refs/tags/v0.7.6", "`-f` is not part of an allowed push"),
+    ("git push origin +refs/tags/v0.7.6", "`+refs/tags/v0.7.6` names no full destination"),
+    ("git push origin :refs/tags/v0.7.6", "`:refs/tags/v0.7.6` names no full destination"),
+    ("git push --delete origin refs/tags/v0.7.6", "`--delete` is not part of an allowed push"),
+    ("git push --tags origin", "`--tags` is not part of an allowed push"),
+    ("git push --mirror origin", "`--mirror` is not part of an allowed push"),
+    ("git push origin refs/tags/nightly", "`nightly` matches no [safety] push_tags pattern"),
+    ("git push origin refs/tags/v1:refs/tags/v2", "`refs/tags/v1:refs/tags/v2` is not a plain tag name"),
+    ("git push origin 'refs/tags/v*'", "`refs/tags/v*` is not a plain tag name"),
+    ("git push origin HEAD:refs/tags/v0.7.6", "`HEAD:refs/tags/v0.7.6` names no full destination"),
+])
+def test_push_tags_refuses_a_forced_deleted_unmatched_or_bulk_tag_push(command, reason, tags_allowed):
+    clone, stub = tags_allowed
+    run = push_guard(command, clone, path=stub)
+    assert push_refused(run, reason), (command, run.stderr)
+
+
+def test_push_tags_counts_only_when_githubs_default_branch_names_it_too(on_feature, tmp_path):
+    """An agent's edit of the working copy alone allows no tag: GitHub's copy must name the pattern, and when GitHub
+    can't be read, nothing is allowed."""
+    (on_feature / ".colony" / "colony.toml").write_text(TAGS_TOML)
+    for stub in (github(tmp_path / "plain", default='[project]\nbase = "main"\n'), github(tmp_path / "down")):
+        assert push_refused(push_guard("git push origin refs/tags/v0.7.6", on_feature, path=stub),
+                            "`v0.7.6` matches no [safety] push_tags pattern"), stub
+
+
+def test_with_no_push_tags_a_tag_push_is_refused_as_before_without_asking_github(on_feature, tmp_path):
+    stub = github(tmp_path / "gh", default=TAGS_TOML)
+    run = push_guard("git push origin refs/tags/v0.7.6", on_feature, path=stub)
+    assert push_refused(run, "`refs/tags/v0.7.6` names no full destination"), run.stderr
+    assert not (tmp_path / "gh" / "gh.log").exists()
+
+
 @pytest.fixture
 def sibling(on_feature, tmp_path_factory):
     """A sibling repository on this computer, acme/tools on GitHub, on a branch of the agent's own, ana/tools, with a

@@ -55,6 +55,14 @@ A builder pushes its branch as `git push -u origin HEAD:refs/heads/<branch>`. A 
 - **The branch** is a plain branch name, never a protected one: the base, the repo's default branch (origin's `HEAD`), or a branch or pattern in `[safety] protect`. For `HEAD`, the branch checked out must not be protected either, and nothing earlier on the line may change it.
 - **Nothing else** joins them but `-q` and `-v`, which change only what git prints. A push is refused whatever its words when its line sets a `GIT_`, `HOME` or `XDG_CONFIG_HOME` variable, moves to another folder (`cd`, `git -C`, `env -C`, `sudo -D`, in any form the wrapper reads, such as `env -iC`, a prefix of `--chdir` such as `--c`, or a `-C` inside env's `-S` string), points git elsewhere (`git -c`, `--config-env`, `--git-dir`, `--work-tree`), or runs a `git config`, `git branch` or `git remote` before it.
 
+**A release tag.** With `[safety] push_tags` empty, the default, every tag push is refused. To let agents push a release's tag, name its pattern, such as `push_tags = ["v*"]`, in `.colony/colony.toml`, and merge that change into the repo's default branch: as with `merge_into`, a pattern counts only when the working copy and the copy on GitHub's default branch both name it, read with `gh api`. Then one more form runs:
+
+```
+git push [-q] <remote> refs/tags/<tag>
+```
+
+The tag is named in full, with no colon, so git sends the local tag under its own name, and the remote is checked as for a branch. It only creates a tag: git refuses to move a tag the remote already has unless the push is forced, so `--force-with-lease` is refused here too, and `--force`, a `+`, a delete, `--tags`, `--mirror` and a pattern stay refused.
+
 **A push from a sibling repository.** A session sometimes builds in a second repository on the same computer, such as a clone of Colony beside your project. The guard refuses a push that moves to another folder, so a `cd <path> && git push` stays refused. One form runs from another repository:
 
 ```

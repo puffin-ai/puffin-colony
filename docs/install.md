@@ -128,7 +128,7 @@ A pushed tag `v*` publishes nothing by itself: the plugin and `uv tool install g
    git push origin refs/tags/v0.3.0
    ```
 
-   Run these in your own terminal: Colony's push guard lets an agent push only its own branch, never a tag. That releases it on GitHub. To publish it to PyPI and npm too, run the workflow: Actions → release → Run workflow, with tag `v0.3.0`, or `gh workflow run release.yml -f tag=v0.3.0`. Watch the run under the repo's Actions tab. Then check `uvx puffin-colony --help` and `npx puffin-colony --help`.
+   That releases it on GitHub. Colony's push guard lets an agent push the tag only when `[safety] push_tags` names it, as this repo's `.colony/colony.toml` does with `["v*"]`, in both the working copy and the copy on the default branch ([safety.md](safety.md#the-push-guard)). Otherwise run them in your own terminal. To publish it to PyPI and npm too, run the workflow: Actions → release → Run workflow, with tag `v0.3.0`, or `gh workflow run release.yml -f tag=v0.3.0`. Watch the run under the repo's Actions tab. Then check `uvx puffin-colony --help` and `npx puffin-colony --help`.
 
 For each later release, raise the version in `colony/__init__.py`, `npm/package.json`, `.claude-plugin/plugin.json` and `.claude-plugin/marketplace.json`, regenerate `colony/hooks/hooks.json` from `guards.plugin_hooks()`, add a CHANGELOG.md entry, commit, and tag `v<version>`.
 
