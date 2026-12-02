@@ -750,7 +750,10 @@ def start(config: dict, root: Path, *, kind: str, label: str, command: str, key:
     write_json(path, state)
     log.write_text("")
     package = str(Path(__file__).resolve().parent.parent)
-    subprocess.Popen([sys.executable, "-c", RUNNER, package, str(path)], cwd=root, env=env,
+    # A worktree that goes away after runs its runner from the checkout it came from: Windows can't remove a folder
+    # that is a running process's own folder, so the worktree stayed behind there.
+    subprocess.Popen([sys.executable, "-c", RUNNER, package, str(path)], cwd=cleanup["root"] if cleanup else root,
+                     env=env,
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                      **portable.own_group())
     return state

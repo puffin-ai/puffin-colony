@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 
 from colony import __version__, cli, guards
+from conftest import stub_path
 
 ROOT = Path(__file__).resolve().parent.parent
 PLUGIN = json.loads((ROOT / ".claude-plugin" / "plugin.json").read_text())
@@ -142,7 +143,7 @@ def run_plugin_hook(tmp_path, event: str, repo_hooks: bool, launcher: bool):
     programs = [(plugin / "bin" / "colony", "plugin")] + ([(project / guards.LAUNCHER, "repo")] if launcher else [])
     for program, name in programs:
         program.parent.mkdir(parents=True, exist_ok=True)
-        program.write_text(f"#!/bin/sh\necho {name} >> {ran}\n")
+        program.write_text(f"#!/bin/sh\necho {name} >> {ran.as_posix()}\n", newline="\n")
         program.chmod(0o755)
     for guard in (plugin / "colony" / "hooks" / guards.GUARD, project / cli.DIR / "hooks" / guards.GUARD):
         guard.write_text(f"open({str(ran)!r}, 'a').write({guard.parts[-4]!r} + '\\n')\n")
@@ -153,8 +154,10 @@ def run_plugin_hook(tmp_path, event: str, repo_hooks: bool, launcher: bool):
         (project / ".claude" / "settings.json").write_text(json.dumps(settings))
     hooks = json.loads((ROOT / "colony" / guards.PLUGIN_HOOKS).read_text())["hooks"][event]
     command = hooks[0]["hooks"][0]["command"]
+    # The system's tools: on Windows Git's /usr/bin holds no Python, which the guard's hook runs, so this one is added
+    path = stub_path(Path(sys.executable).parent) if os.name == "nt" else "/usr/bin:/bin"
     subprocess.run(["sh", "-c", command], input="{}", capture_output=True, text=True, timeout=60,
-                   env={"PATH": "/usr/bin:/bin", "CLAUDE_PROJECT_DIR": str(project), "CLAUDE_PLUGIN_ROOT": str(plugin),
+                   env={"PATH": path, "CLAUDE_PROJECT_DIR": str(project), "CLAUDE_PLUGIN_ROOT": str(plugin),
                         cli.SESSION_ENV: "builder-1"})
     return ran.read_text().split() if ran.exists() else []
 

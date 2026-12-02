@@ -165,7 +165,7 @@ def test_an_account_whose_usage_command_prints_its_windows_is_judged_like_any_ot
     script = home / "usage.py"
     script.write_text(f"import json\nprint(json.dumps({reading!r}))\n")
     config = {"accounts": {"other": {"config_dir": str(home / "team"), "person": "ana", "provider": "other",
-                                     "usage_command": f"{sys.executable} {script}"},
+                                     "usage_command": f"{Path(sys.executable).as_posix()} {script.as_posix()}"},
                            "main": {"config_dir": str(home / "main"), "person": "ana"}},
               "people": {"ana": {"accounts": ["other", "main"]}}}
     capacity._readings.clear()
@@ -694,7 +694,7 @@ def test_a_wrong_service_table_is_named_in_one_line(table, message):
 
 
 def test_a_service_passes_by_its_exit_code_its_output_and_its_number_and_never_shows_the_output(home):
-    py = sys.executable
+    py = Path(sys.executable).as_posix()  # shell text: bash drops a Windows path's backslashes
     check = capacity.run_command
     assert check(capacity.Service("a", f"{py} -c 'print(\"Logged in\")'", expect="Logged in")) == (True, "")
     assert check(capacity.Service("a", f"{py} -c 'print(\"token sk-secret\")'", expect="Logged in")) == \
@@ -1050,7 +1050,7 @@ def test_a_lock_runs_its_command_with_its_slot_and_returns_its_exit_code(host, c
     load()
     code = cli.main(["lock", "test-db", "--", sys.executable, "-c",
                      "import os, sys; print('slot', os.environ['COLONY_LOCK_SLOT']); sys.exit(3)"])
-    assert code == 3 and capfd.readouterr().out == "slot 0\n"
+    assert code == 3 and capfd.readouterr().out.splitlines() == ["slot 0"]  # a child's \n is \r\n on Windows
 
 
 def test_on_windows_a_lock_runs_python3_with_only_the_stores_alias_on_path(host, monkeypatch, capfd, tmp_path):
@@ -1064,13 +1064,17 @@ def test_on_windows_a_lock_runs_python3_with_only_the_stores_alias_on_path(host,
     monkeypatch.setattr(portable, "git_bash", lambda: None)
     monkeypatch.setattr(portable, "needs_utf8", lambda: False)  # run here, not in a UTF-8 child that isn't stubbed
     monkeypatch.setattr(portable, "lock", lambda handle, block=True: contextlib.nullcontext(True))  # no msvcrt here
-    tools = tmp_path / "git-only"  # git alone, since the system's folders may hold a real python3
-    tools.mkdir()
-    (tools / "git").symlink_to(shutil.which("git"))
+    git = Path(shutil.which("git"))
+    if os.name == "nt":  # git.exe loads the DLLs beside it, so a link to it in another folder can't start (0xC0000135)
+        tools = git.parent
+    else:
+        tools = tmp_path / "git-only"  # git alone, since the system's folders may hold a real python3
+        tools.mkdir()
+        (tools / "git").symlink_to(git)
     monkeypatch.setenv("PATH", os.pathsep.join([str(store), str(tools)]))
     assert cli.main(["lock", "colony-tests", "--", "python3", "-c", "print('checks ran')"]) == 0
     assert cli.main(["lock", "colony-tests", "--", "python3 -c \"print('line ran')\" && python -c \"print(2)\""]) == 0
-    assert capfd.readouterr().out == "checks ran\nline ran\n2\n"
+    assert capfd.readouterr().out.splitlines() == ["checks ran", "line ran", "2"]
     assert sys.executable in (tmp_path / ".colony" / "python" / "python3.cmd").read_text()
 
 
@@ -1107,7 +1111,7 @@ def test_a_lock_takes_its_flags_after_its_name_and_refuses_one_it_does_not_know(
         out, err = capfd.readouterr()
         assert out == "" and len(err.splitlines()) == 1 and err.startswith("colony: ")
     assert cli.main(["lock", "test-db", "--slots", "2", "--wait", "1", *run]) == 0
-    assert capfd.readouterr().out == "ran\n"
+    assert capfd.readouterr().out.splitlines() == ["ran"]
     with capacity.hold("test-db", 1, 1, {"pid": 1, "session": "builder-1", "command": "pytest"}):
         assert cli.main(["lock", "test-db", "--wait", "0", *run]) == 2
     out, err = capfd.readouterr()

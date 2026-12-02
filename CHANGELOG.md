@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- The whole test suite passes on Windows, and CI runs it there, on `windows-latest`, beside Linux's 3.11 and 3.13. 30 tests failed on Windows: five found faults in Colony itself, fixed in the lines below, and the rest assumed POSIX paths, file modes or line ends.
+- On Windows, `colony batch`'s paid checks run through Git's bash, as every other repo command does. Before, they ran through cmd.exe, so a check written for sh failed there.
+- On Windows, Colony knows a clone whose origin is a local Windows path, such as `C:\src\acme\demo`, as the repo `colony.toml` names. Before, the backslashes kept the origin from matching.
+- On Windows, a check worktree that goes away after its run is removed: its background runner starts from the checkout it came from, not inside that worktree, which Windows can't remove while a process works in it.
+- On Windows, Colony knows an npm install by the `colony.cmd` npm writes beside `node_modules`, so its update notice names the npm command that updates it. Before, an npm install on Windows got no notice.
+- On Windows, the plugin's `bin/colony` gives Python its own folder in the `C:\...` form, on a `;`-joined PYTHONPATH. Before, it gave the `/c/...` form, which Windows' Python can't read.
 - On Windows, the SessionStart hook puts the repo's launcher first on the Bash tool's PATH as `/c/...`. Before, it wrote the `C:/...` folder Claude Code gives, which bash's PATH splits at the colon, so a plain `colony` ran whichever Colony came first on PATH, not the version the repo pins. Run `colony hooks install` to update the hook.
 - On Windows, the script guard reads a script with CRLF line ends, as `core.autocrlf` checks one out, the way Git's bash runs it, without the CR. Before, the CR left a variable such as `DIR=$(dirname "$0")` unresolved, so the guard refused the script. On macOS and Linux, where bash keeps the CR as part of the word, the guard still refuses it.
 - The guard tests pass on Windows: 48 failed there. Their scripts are now written with LF line ends, the paths they put in shell text and TOML in `/` form, their PATH through `stub_path`, and the test shim gives Git's bash the PATH a test sets.

@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from colony import boot, cli, decisions, guards, profile, transport, wait
+from colony import boot, cli, decisions, guards, portable, profile, transport, wait
 
 CONFIG = {"project": {"name": "demo", "repo": "acme/demo", "base": "main", "checks": "make check",
                       "worktrees": "~/trees"},
@@ -120,7 +120,7 @@ def test_an_unknown_mode_is_refused_and_one_in_a_profile_adds_only_a_warning(rep
 def test_a_person_defines_a_mode_of_their_own_that_beats_a_built_in_one(repo, capsys):
     code, out = run(capsys, "mode", "define", "speed", "--set", "tests.time_cap_minutes=2", "--rule",
                     "Ship before lunch.", "--about", "My own speed.")
-    assert code == 0 and "modes/speed.toml" in out
+    assert code == 0 and str(Path("modes", "speed.toml")) in out
     found = boot.find_mode("speed", repo, "main")
     assert found.where.startswith("yours") and found.about == "My own speed."
     layer = boot.mode_layer("speed", repo, "main")
@@ -230,7 +230,8 @@ def test_a_compaction_saves_the_handover_posts_a_leads_and_the_next_start_reads_
     assert boot.session_hook(CONFIG, argparse.Namespace(event="compact")) == 0
     snap = json.loads(boot.handover_path(CONFIG, "ana-main-lead").read_text())
     assert snap["said"] == ["ship it today"] and snap["next"].startswith("task group web of the plan (started")
-    assert oct(boot.handover_path(CONFIG, "ana-main-lead").stat().st_mode & 0o777) == "0o600"
+    if not portable.WINDOWS:  # Windows has no POSIX file modes: chmod only sets or clears read-only there
+        assert oct(boot.handover_path(CONFIG, "ana-main-lead").stat().st_mode & 0o777) == "0o600"
     assert len(sent) == 1 and sent[0].startswith("handover from ana-main-lead, ")
     assert "open questions: D1 drop the old page?" in sent[0] and "ship it today" not in sent[0]  # stays here
     boot.session_hook(CONFIG, argparse.Namespace(event="end"))

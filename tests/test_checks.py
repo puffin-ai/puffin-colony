@@ -359,7 +359,7 @@ def test_a_run_cancelled_while_it_waits_for_a_slot_ends_cancelled_and_never_runs
 def test_a_batch_rounds_checks_hold_a_tests_slot_and_a_round_with_none_free_waits_in_line_past_the_time_out(
         repo, config, stubs, tmp_path, monkeypatch):
     config["gate"].update(review=False, walk=False)
-    config["project"]["checks"] = f'echo "slot $COLONY_LOCK_SLOT_TESTS" >> {tmp_path / "slot.txt"}'
+    config["project"]["checks"] = f'echo "slot $COLONY_LOCK_SLOT_TESTS" >> {(tmp_path / "slot.txt").as_posix()}'
     assert batch.run_batch(config, batch_args(repo, "11=card/a")) == 0
     assert lines(tmp_path / "slot.txt") == ["slot 0"]
     assert capacity.holders("tests") == []
@@ -380,7 +380,7 @@ def test_one_batchs_checks_run_at_a_time_however_many_test_slots_are_free(repo, 
     """The 2026-12-01 trace: closing checks of several batches shared an overloaded computer with free test slots, and
     pytest failed after 26 minutes. A batch's checks now hold the one `batch-checks` slot too."""
     config["gate"].update(review=False, walk=False)
-    config["project"]["checks"] = f"echo check >> {tmp_path / 'order.txt'}"
+    config["project"]["checks"] = f"echo check >> {(tmp_path / 'order.txt').as_posix()}"
     config["locks"] = {"tests": {"slots": 4}}
     monkeypatch.setattr(capacity, "SLEEP", lambda seconds: time.sleep(0.01))
     other = contextlib.ExitStack()  # another batch's checks run now
