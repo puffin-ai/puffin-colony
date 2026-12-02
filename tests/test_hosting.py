@@ -17,7 +17,7 @@ def host(computer, open_now, load=0.0, cores=8, accounts=("a", "b")):
 
 
 def args(**given):
-    return argparse.Namespace(**{"here": False, "dry_run": False, "account": "a", "person": "ana", **given})
+    return argparse.Namespace(**{"hosts": True, "here": False, "dry_run": False, "account": "a", "person": "ana", **given})
 
 
 @pytest.fixture(autouse=True)

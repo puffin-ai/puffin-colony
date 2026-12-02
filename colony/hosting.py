@@ -73,8 +73,10 @@ def local_room(config: dict) -> tuple[int, float]:
 def choose(config: dict, args, account: str, alive: list | None = None):
     """The host a new session opens on, or None for this computer: the live host with the most free slots, the lower
     load per core first on a tie, where the account is signed in, and only when it has more room than this computer.
-    With no host, None, so everything opens here as before."""
-    if getattr(args, "here", False) or getattr(args, "on_host", False) or getattr(args, "resume", ""):
+    With no host, None, so everything opens here as before. Only the lead's opens ask (args.hosts): `colony open`,
+    `colony helpers --open` and an orchestrator's group lead, never a person's `colony join` here."""
+    if not getattr(args, "hosts", False) or getattr(args, "here", False) or getattr(args, "on_host", False) \
+            or getattr(args, "resume", ""):
         return None
     if alive is None:
         from colony import presence

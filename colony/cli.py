@@ -1418,6 +1418,7 @@ def open_builder(config: dict, args) -> int:
         wait.expect_status(config["project"]["name"], lead, args.name)
     from colony import boot
 
+    args.hosts = True  # a host with more room may open it (hosting.choose)
     return launch(config, args, args.name, "builder", builder_prompt(args.name, config, boot.helper_brief(config)))
 
 

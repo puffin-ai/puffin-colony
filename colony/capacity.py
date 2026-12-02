@@ -736,7 +736,7 @@ def open_wave(config: dict, args, count: int, taken: set[str]) -> tuple[int, str
         counts.setdefault(account, set()).add(name)
         if lead and not args.dry_run:
             wait.expect_status(config["project"]["name"], lead, name)
-        opening = argparse.Namespace(**{**vars(args), "name": name, "here": False, "account": account,
+        opening = argparse.Namespace(**{**vars(args), "name": name, "here": False, "account": account, "hosts": True,
                                         "account_why": why})
         code = cli.launch(config, opening, name, "builder", cli.builder_prompt(name, config, orders))
         if code:
