@@ -397,6 +397,17 @@ def live_helpers(config: dict, lead: str) -> list[str]:
     return sorted({status.name.lower() for status in alive if status.kind == "helper" and status.lead.lower() == lead})
 
 
+def helper_room(config: dict) -> int:
+    """How many more helpers this computer opens now (capacity.limits), 0 when it can't be read."""
+    from colony import capacity
+
+    try:
+        return capacity.limits(config, running=len(capacity.local_helpers(config, cli.running_sessions(config))))[
+            "open_now"]
+    except (cli.ColonyError, OSError, ValueError, KeyError, subprocess.SubprocessError):
+        return 0
+
+
 @dataclass
 class Queue:
     """A lead's To do cards: the ready ones, oldest first, each with the cards it waited for, and the ones that still
@@ -453,8 +464,9 @@ def lead_lines(config: dict, items: list[dict], now: datetime) -> list[str]:
     cards, start each card whose wait just ended for the helper its title names, when that helper is live and free
     (with [cards] auto_start "all", any ready card so), and a ready size-S card that names no helper for the first
     free one, unless auto_start is "off"; say once when a card waits for one that closed without
-    landing; and when ready cards sit queued while a helper of this lead is free, or none of its cards is in
-    progress, give one `queued:` line naming the next, again only when that changes or after remind_minutes."""
+    landing; and when ready cards sit queued while a helper of this lead is free, none of its cards is in progress,
+    or every helper is busy and this computer has room for more (helper_room), give one `queued:` line naming the
+    next, again only when that changes or after remind_minutes."""
     if wait.hack(config):
         return []
     lead = this_lead(config)
@@ -499,8 +511,9 @@ def lead_lines(config: dict, items: list[dict], now: datetime) -> list[str]:
             lines.append(f"#{number} started: {named} has it now, since {since}")
             continue
         queued.append(item)
-    if queued and (free or not mine_running):
-        key = ",".join(str(item["number"]) for item in queued) + "|" + ",".join(free)
+    room = helper_room(config) if queued and not free and mine_running else 0  # spread the queue over new helpers
+    if queued and (free or not mine_running or room):
+        key = ",".join(str(item["number"]) for item in queued) + "|" + ",".join(free) + f"|{bool(room)}"
         last = told.get("queue") if isinstance(told.get("queue"), dict) else {}
         due = last.get("key") != key or now - datetime.fromisoformat(last.get("at", now.isoformat())) >= timedelta(
             minutes=options["remind_minutes"])
@@ -508,10 +521,16 @@ def lead_lines(config: dict, items: list[dict], now: datetime) -> list[str]:
             told["queue"] = {"key": key, "at": now.isoformat()}
             first = queued[0]
             more = f", and {len(queued) - 1} more of your cards," if len(queued) > 1 else ""
-            who = (f"{', '.join(free)} {'is' if len(free) == 1 else 'are'} free" if free
-                   else "none of your cards is in progress")
-            lines.append(f"queued: #{first['number']} {first.get('title', '')}{more} is ready while {who}: hand it "
-                         f"out now with `{cli.NAME} card next --start`")
+            hand = f"hand it out now with `{cli.NAME} card next --start`"
+            if free:
+                who = f"{', '.join(free)} {'is' if len(free) == 1 else 'are'} free"
+            elif room:
+                count = min(room, len(queued))
+                who = f"every helper of yours is busy and this computer has room for {room} more"
+                hand = f"open {count} with `{cli.NAME} helpers {count} --open`, then {hand}"
+            else:
+                who = "none of your cards is in progress"
+            lines.append(f"queued: #{first['number']} {first.get('title', '')}{more} is ready while {who}: {hand}")
     keep = now - timedelta(days=7)
     state["started"] = {n: at for n, at in started.items() if datetime.fromisoformat(at) >= keep}
     state["told"] = {k: v for k, v in told.items() if k == "queue" or datetime.fromisoformat(v) >= keep}

@@ -159,6 +159,7 @@ def lead_env(gh, monkeypatch):  # noqa: F811
     """The lead's wait as ana-lead, with builder-2 and builder-3 live, and starts recorded instead of posted."""
     monkeypatch.setenv(wait.LEAD_ENV, "ana-lead")
     monkeypatch.setattr(cards, "live_helpers", lambda config, lead: ["builder-2", "builder-3"])
+    monkeypatch.setattr(cards, "helper_room", lambda config: 0)  # this computer's room, never the test machine's
     started = []
     monkeypatch.setattr(cards, "start_card", lambda config, number, helper, title="": started.append((number, helper)))
     return started
@@ -270,6 +271,17 @@ def test_no_queued_line_while_the_lead_has_work_running_and_no_helper_is_free(le
     idle = queue_items({16: item(16, "Done", "builder-4: the api", state="CLOSED", reason="COMPLETED")})
     assert cards.lead_lines(CONFIG, idle, NOW)[0].endswith(
         "is ready while none of your cards is in progress: hand it out now with `colony card next --start`")
+
+
+def test_a_queue_behind_busy_helpers_asks_for_more_helpers_while_this_computer_has_room(lead_env, monkeypatch):
+    """The 2026-12-01 trace: one helper ran operator's 8 cards one after another, since the lead heard nothing while
+    its only helper was busy, though the computer had room for more."""
+    monkeypatch.setattr(cards, "live_helpers", lambda config, lead: ["builder-4"])
+    monkeypatch.setattr(cards, "helper_room", lambda config: 3)
+    assert cards.lead_lines(CONFIG, queue_items(), NOW) == [
+        "queued: #14 builder-2: the login form, and 1 more of your cards, is ready while every helper of yours is busy "
+        "and this computer has room for 3 more: open 2 with `colony helpers 2 --open`, then hand it out now with "
+        "`colony card next --start`"]
 
 
 def test_the_leads_wait_names_a_live_helper_whose_card_is_done_with_no_next_card_once(lead_env):
