@@ -239,6 +239,39 @@ def test_a_start_line_the_prompt_hook_already_showed_is_not_caught_up_again(gh, 
     assert code == 0 and out == "#9 for builder-1: take #9 next (from lead)\n"
 
 
+def test_a_new_sessions_first_wait_reads_from_when_it_opened_not_from_an_earlier_sessions_read(gh, capsys, monkeypatch,
+                                                                                                 tmp_path):
+    # An earlier session under the same name left a read time from hours ago; this session opened ten minutes ago,
+    # and its start line came in before its first wait began.
+    state_file = tmp_path / ".colony" / "demo" / "builder-1.json"
+    state_file.parent.mkdir(parents=True, exist_ok=True)
+    state_file.write_text(json.dumps({"since": "2026-11-05T02:00:00Z", "pending": [], "caught_up": "old-session"}))
+    opened = time.time() - 600
+    ledger = tmp_path / ".colony" / "demo" / "sessions" / "builder-1.json"
+    ledger.parent.mkdir(parents=True, exist_ok=True)
+    ledger.write_text(json.dumps({"id": "new-session", "started": opened, "name": "builder-1"}))
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "new-session")
+    gh.answer(ok(comment(3, "for builder-1: start: this card (from lead)", issue=12)))
+    code, out, clock = run_as("builder-1", capsys, monkeypatch)
+    assert code == 0 and clock.naps == []
+    assert out == "#12 for builder-1: start: this card (from lead)\n"
+    since = parse_qs(urlsplit(gh.polls()[0][-1]).query)["since"][0]
+    assert since == time.strftime(wait.STAMP, time.gmtime(opened - 60))  # a minute before it opened
+
+
+def test_a_leads_new_session_reads_on_from_its_last_read(gh, capsys, monkeypatch, tmp_path):
+    state_file = tmp_path / ".colony" / "demo" / "lead.json"
+    state_file.parent.mkdir(parents=True, exist_ok=True)
+    state_file.write_text(json.dumps({"since": "2026-11-05T02:00:00Z", "pending": []}))
+    ledger = tmp_path / ".colony" / "demo" / "sessions" / "lead.json"
+    ledger.parent.mkdir(parents=True, exist_ok=True)
+    ledger.write_text(json.dumps({"id": "new-session", "started": time.time() - 600, "name": "lead"}))
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "new-session")
+    gh.answer(ok(comment(1, "for lead: question: which card? (from builder-1)")))
+    run_as("lead", capsys, monkeypatch)
+    assert "since=2026-11-05T02:00:00Z&" in gh.polls()[0][-1]  # the lines that came while it was away still reach it
+
+
 def test_the_leads_first_wait_never_looks_back(gh, capsys, monkeypatch):
     gh.answer(ok(comment(1, "for lead: question: which card? (from builder-1)")))
     run_as("lead", capsys, monkeypatch)
@@ -804,6 +837,33 @@ def test_sessions_on_one_computer_share_one_read_of_the_board(tmp_path, monkeypa
     wait.poll("acme/demo", two, wait.Session("builder-2", frozenset({"builder-2"})))
     assert len(reads) == 1  # the second session read what the first one fetched
     assert [line for line, _ in one["pending"]] == ["#7 for builder-1: start: the form (from lead)"]
+    assert [line for line, _ in two["pending"]] == ["#7 for builder-2: start: the export (from lead)"]
+
+
+def test_a_wait_behind_the_shared_copy_reads_its_own_gap_and_leaves_the_copy_to_the_others(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(wait, "SHARED_POLL", True)
+    monkeypatch.setattr(wait, "PAGE", 2)
+    board = [comment(1, "unrelated", "2026-11-05T02:00:00Z"), comment(2, "unrelated", "2026-11-05T03:00:00Z"),
+             comment(3, "for builder-1: start: the form (from lead)", "2026-11-05T10:00:01Z"),
+             comment(4, "for builder-2: start: the export (from lead)", "2026-11-05T10:00:02Z")]
+    reads = []
+
+    def gh_get(path, etag):
+        since = parse_qs(urlsplit(path).query)["since"][0]
+        reads.append(since)
+        return 200, 'W/"e1"', [item for item in board if item["updated_at"] >= since][:wait.PAGE]
+    monkeypatch.setattr(wait, "gh_get", gh_get)
+    two = {"since": "2026-11-05T10:00:00Z", "pending": []}
+    wait.poll("acme/demo", two, wait.Session("builder-2", frozenset({"builder-2"})))  # starts the copy at 10:00
+    one = {"since": "2026-11-05T01:00:00Z", "pending": []}  # far behind the copy
+    one_me = wait.Session("builder-1", frozenset({"builder-1"}))
+    while wait.poll("acme/demo", one, one_me):
+        pass
+    copy = json.loads((tmp_path / ".colony" / "polls" / "acme_demo.json").read_text())
+    assert copy["from"] == "2026-11-05T10:00:00Z"  # never started afresh from 01:00, which held every wait back
+    assert reads == ["2026-11-05T10:00:00Z", "2026-11-05T01:00:00Z", "2026-11-05T03:00:00Z", "2026-11-05T10:00:02Z"]
+    assert [line for line, _ in one["pending"]] == ["#7 for builder-1: start: the form (from lead)"]  # once
     assert [line for line, _ in two["pending"]] == ["#7 for builder-2: start: the export (from lead)"]
 
 
