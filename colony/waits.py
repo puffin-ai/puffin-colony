@@ -18,7 +18,7 @@ import shlex
 import signal
 import subprocess
 import time
-from pathlib import Path, PurePath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from colony import cli, portable
 
@@ -102,14 +102,15 @@ def windows_command(pid: int) -> str | None:
 
 def is_wait(command: str) -> bool:
     """Whether a command line is a `colony wait`: a `colony` program, or `-m colony`, whose command is `wait`. A
-    Windows command line is split the Windows way, so its backslashes stay in its paths."""
+    Windows command line is split, and its paths read, the Windows way, so its backslashes stay in its paths."""
     try:
         words = ([word.strip('"') for word in shlex.split(command, posix=False)] if portable.WINDOWS
                  else shlex.split(command))
     except ValueError:
         words = command.split()
+    path = PureWindowsPath if portable.WINDOWS else PurePosixPath
     for at, word in enumerate(words):
-        name = PurePath(word).name.lower().removesuffix(".exe")
+        name = path(word).name.lower().removesuffix(".exe")
         if name not in (cli.NAME, f"puffin-{cli.NAME}") and not (word == cli.NAME and at and words[at - 1] == "-m"):
             continue
         rest = words[at + 1:]
