@@ -12,6 +12,8 @@ from conftest import stub_path
 from colony import cli, profile, repos
 from test_cli import CONFIG
 
+# A launcher stub's folder as Python reads it: Git's bash on Windows prints C:/... with -W, and /tmp/... without it
+PWD = "pwd -W" if os.name == "nt" else "pwd"
 
 @pytest.fixture
 def home(tmp_path, monkeypatch):
@@ -151,7 +153,7 @@ def test_the_repos_pinned_launcher_runs_with_the_same_arguments_and_its_exit_cod
     log = home / "launcher.log"
     launcher = repo / ".colony" / "bin" / "colony"
     launcher.parent.mkdir()
-    launcher.write_text(f'#!/bin/sh\npwd > "{log}"\nprintf "%s\\n" "$@" >> "{log}"\nexit 7\n')
+    launcher.write_text(f'#!/bin/sh\n{PWD} > "{log}"\nprintf "%s\\n" "$@" >> "{log}"\nexit 7\n')
     launcher.chmod(0o755)
     repos.remember(repo)
     assert cli.main(["whoami", "--json"]) == 7
@@ -236,7 +238,7 @@ def add_launcher(repo: Path, pin: str, log: Path) -> None:
     """A stand-in for the repo's launcher, pinned to `pin`, that logs its folder and arguments and exits 7."""
     launcher = repo / ".colony" / "bin" / "colony"
     launcher.parent.mkdir(exist_ok=True)
-    launcher.write_text(f'#!/bin/sh\npin={pin}\npwd > "{log}"\nprintf "%s\\n" "$@" >> "{log}"\nexit 7\n')
+    launcher.write_text(f'#!/bin/sh\npin={pin}\n{PWD} > "{log}"\nprintf "%s\\n" "$@" >> "{log}"\nexit 7\n')
     launcher.chmod(0o755)
 
 
@@ -302,9 +304,17 @@ def test_how_colony_was_installed_names_its_update_command(home, monkeypatch):
     wrapper.parent.mkdir(parents=True)
     wrapper.write_text("")
     wrapper.chmod(0o755)
-    (home / "bin").mkdir(exist_ok=True)
-    (home / "bin" / "colony").symlink_to(wrapper)
+    if os.name != "nt":  # npm links bin/colony to its wrapper on macOS and Linux
+        (home / "bin").mkdir(exist_ok=True)
+        (home / "bin" / "colony").symlink_to(wrapper)
+        assert repos.installed() == ("npm", "npm install -g puffin-colony@latest")
+    # On Windows npm writes colony.cmd beside node_modules, where Windows finds it by its extension.
+    shim = home / "lib" / "colony.cmd"
+    shim.write_text('@"%~dp0\\node_modules\\puffin-colony\\bin\\colony.js" %*\r\n')
+    monkeypatch.setattr(repos.shutil, "which", lambda name: str(shim) if name == "colony" else None)
     assert repos.installed() == ("npm", "npm install -g puffin-colony@latest")
+    monkeypatch.setattr(repos.shutil, "which", lambda name: str(home / "elsewhere" / "colony.cmd"))
+    assert repos.installed() == ("", "")
 
 
 @pytest.fixture

@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from colony import batch, checks, cli, configs
+from colony import batch, checks, cli, configs, portable
 from colony.batch import Finding
 
 RUBRIC = ["bugs", "security and privacy", "data loading", "contract and write path",
@@ -1023,8 +1023,9 @@ def test_the_check_output_names_its_failing_and_erroring_tests_and_the_failures_
 def check_run(b, r, cmd):
     """Run `cmd` as round r's background checks, the way gate starts them, and wait for them (run_checks)."""
     log = b.reports / f"checks-{r}.log"
+    command, shell, env = portable.shell(cmd, None)
     with log.open("wb") as out:
-        proc = subprocess.Popen(cmd, shell=True, cwd=b.wt, stdout=out, stderr=subprocess.STDOUT)
+        proc = subprocess.Popen(command, shell=shell, cwd=b.wt, env=env, stdout=out, stderr=subprocess.STDOUT)
     return batch.run_checks(b, r, cmd, proc, log, 0.0, "10:00")
 
 
@@ -1035,7 +1036,7 @@ def test_a_test_that_failed_on_a_timeout_runs_once_more_alone_and_counts_only_wh
     b = batch.Batch.from_args(with_areas(config, rerun=rerun), batch_args(repo, "11=card/a"))
     b.wt, b.reports = repo, tmp_path / "reports"
     b.reports.mkdir()
-    passed, _, failures, _ = check_run(b, 1, f"cat {tmp_path / 'log.txt'}; exit 1")
+    passed, _, failures, _ = check_run(b, 1, f"cat {(tmp_path / 'log.txt').as_posix()}; exit 1")
     assert not passed
     assert [batch.test_id(f) for f in failures] == ["tests/unit/test_migration_line.py::test_history_reaches_its_head"]
     assert (tmp_path / "reruns.txt").read_text().count("\n") == 2
@@ -1044,10 +1045,10 @@ def test_a_test_that_failed_on_a_timeout_runs_once_more_alone_and_counts_only_wh
     assert "passed alone" in (b.reports / "checks-1.log").read_text()
 
     b.config["checks"]["rerun"] = "true"
-    passed, _, failures, _ = check_run(b, 2, f"cat {tmp_path / 'log.txt'}; exit 1")
+    passed, _, failures, _ = check_run(b, 2, f"cat {(tmp_path / 'log.txt').as_posix()}; exit 1")
     assert passed and failures == [] and (b.reports / "checks-2.md").read_text().startswith("checks: pass")
     (tmp_path / "log.txt").write_text(PUFFIN_LOG + "FAIL web bundle (0s), exit 1. Full log: /tmp/web.log\n")
-    passed, _, failures, _ = check_run(b, 3, f"cat {tmp_path / 'log.txt'}; exit 1")
+    passed, _, failures, _ = check_run(b, 3, f"cat {(tmp_path / 'log.txt').as_posix()}; exit 1")
     assert not passed and failures == [Finding("", 0, "checks failed: FAIL web bundle (0s), exit 1. Full log: /tmp/web.log")]
     assert "| rerun | 3 |" in batch.minutes_table((b.reports / "minutes.md").read_text())
 
@@ -1082,7 +1083,7 @@ def test_a_failing_test_with_no_reason_is_never_rerun_as_a_timeout_beside_one_th
     b = batch.Batch.from_args(with_areas(config, rerun="echo {test} >> ../reruns.txt"), batch_args(repo, "11=card/a"))
     b.wt, b.reports = repo, tmp_path / "reports"
     b.reports.mkdir()
-    passed, _, failures, _ = check_run(b, 1, f"cat {tmp_path / 'log.txt'}; exit 1")
+    passed, _, failures, _ = check_run(b, 1, f"cat {(tmp_path / 'log.txt').as_posix()}; exit 1")
     assert (tmp_path / "reruns.txt").read_text() == "src/cal/day.test.tsx\n"
     assert not passed and [batch.test_id(f) for f in failures] == ["src/cal/week.test.tsx"]
 
@@ -1092,7 +1093,7 @@ def test_a_timeout_that_passes_alone_never_clears_a_round_whose_other_steps_fail
     b = batch.Batch.from_args(with_areas(config, rerun="true"), batch_args(repo, "11=card/a"))
     b.wt, b.reports = repo, tmp_path / "reports"
     b.reports.mkdir()
-    passed, _, failures, _ = check_run(b, 1, f"cat {tmp_path / 'log.txt'}; exit 2")
+    passed, _, failures, _ = check_run(b, 1, f"cat {(tmp_path / 'log.txt').as_posix()}; exit 2")
     assert "passed alone on a rerun, so not counted: src/cal/day.test.tsx" in (b.reports / "checks-1.md").read_text()
     assert not passed
     assert failures == [Finding("", 0, "checks failed: make: *** [lint] Error 1; make: *** [test] Error 1")]

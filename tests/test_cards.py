@@ -414,6 +414,14 @@ def clone(tmp_path, monkeypatch):
 MAIN = {**CONFIG, "project": {**CONFIG["project"], "base": "main"}}
 
 
+@pytest.mark.parametrize("url, same", [
+    ("C:\\src\\acme\\demo", True), ("C:\\src\\Acme\\Demo.git", True), ("git@github.com:acme/demo.git", True),
+    ("https://github.com/acme/demo", True), ("C:\\src\\acme\\other", False), ("https://github.com/acme/demos", False)])
+def test_same_repo_reads_an_origin_by_its_address_a_windows_paths_backslashes_as_slashes(clone, url, same):
+    git(clone, "remote", "set-url", "origin", url)
+    assert cards.same_repo(MAIN, clone) is same
+
+
 def test_a_branchs_changed_files_come_from_its_diff_with_what_is_left_out_named(clone):
     count, label, text = cards.files_report(MAIN, clone, body="Folders: src/")
     assert count == 3

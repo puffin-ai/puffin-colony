@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- The whole test suite passes on Windows, and CI runs it there, on `windows-latest`, beside Linux's 3.11 and 3.13. 30 tests failed on Windows: five found faults in Colony itself, fixed in the lines below, and the rest assumed POSIX paths, file modes or line ends.
+- On Windows, `colony batch`'s paid checks run through Git's bash, as every other repo command does. Before, they ran through cmd.exe, so a check written for sh failed there.
+- On Windows, Colony knows a clone whose origin is a local Windows path, such as `C:\src\acme\demo`, as the repo `colony.toml` names. Before, the backslashes kept the origin from matching.
+- On Windows, a check worktree that goes away after its run is removed: its background runner starts from the checkout it came from, not inside that worktree, which Windows can't remove while a process works in it. On every platform the runner removes the worktree before it writes the result, so `colony check watch` returns with the worktree already gone; before, it could return while the worktree was still there.
+- On Windows, Colony knows an npm install by the `colony.cmd` npm writes beside `node_modules`, so its update notice names the npm command that updates it. Before, an npm install on Windows got no notice.
+- On Windows, the plugin's `bin/colony` gives Python its own folder in the `C:\...` form, on a `;`-joined PYTHONPATH. Before, it gave the `/c/...` form, which Windows' Python can't read.
+
 ## 0.7.8, 2026-12-02
 
 On Windows, a host opens sessions in a window of its own, and the guards, `colony upgrade` and `colony waits` now work. An open waits for the host's reply and goes to a host with room when this computer is busy, `colony stop` asks where the helper runs, a wait ends with its session, and every computer follows a moved coordination issue at once.

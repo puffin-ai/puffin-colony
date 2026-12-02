@@ -618,9 +618,10 @@ def unpushed(cwd, branch: str) -> str:
 
 
 def same_repo(config: dict, cwd) -> bool:
-    """Whether cwd is a clone of the repo colony.toml names, by its origin's address."""
+    """Whether cwd is a clone of the repo colony.toml names, by its origin's address. A Windows path's backslashes
+    count as slashes, as in an origin cloned from C:\\...\\acme\\demo."""
     run = subprocess.run(["git", "remote", "get-url", "origin"], cwd=cwd, capture_output=True, text=True)
-    url = run.stdout.strip().lower().removesuffix(".git") if not run.returncode else ""
+    url = run.stdout.strip().lower().replace("\\", "/").removesuffix(".git") if not run.returncode else ""
     repo = config["project"]["repo"].lower()
     return bool(url) and (url.endswith(f"/{repo}") or url.endswith(f":{repo}"))
 

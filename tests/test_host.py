@@ -94,7 +94,7 @@ def test_the_windows_task_starts_at_logon_with_no_window_and_restarts(repo):
     assert task.getElementsByTagName("LogonTrigger")
     assert task.getElementsByTagName("Command")[0].firstChild.data == "C:/py/pythonw.exe"
     assert task.getElementsByTagName("Arguments")[0].firstChild.data == "-X utf8 -m colony host --run"
-    assert task.getElementsByTagName("WorkingDirectory")[0].firstChild.data == "C:/src/demo"
+    assert task.getElementsByTagName("WorkingDirectory")[0].firstChild.data == str(Path("C:/src/demo"))  # C:\ there
     assert task.getElementsByTagName("ExecutionTimeLimit")[0].firstChild.data == "PT0S"  # runs for good
     assert task.getElementsByTagName("RestartOnFailure")
     assert found["encoding"] == "utf-16"  # schtasks /XML reads UTF-16

@@ -1704,12 +1704,12 @@ def paid_checks(b: Batch, r: int) -> list[Finding]:
     left = budget - b.state["paid_spent"]
     if left <= 0:
         raise Stop(f"the paid checks have spent the whole ${budget:.2f} budget")
-    env = {**b.check_env(), "COLONY_SPEND_CEILING": f"{left:.2f}"}
+    command, shell, env = portable.shell(cmd, {**b.check_env(), "COLONY_SPEND_CEILING": f"{left:.2f}"})
     log, step = b.reports / f"paid-checks-{r}.log", f"paid-checks-r{r}"
     started, clock = time.time(), time.strftime("%H:%M")
     b.running(step, True)
     with log.open("wb") as out:
-        code = subprocess.run(cmd, shell=True, cwd=b.wt, env=env, stdout=out, stderr=subprocess.STDOUT).returncode
+        code = subprocess.run(command, shell=shell, cwd=b.wt, env=env, stdout=out, stderr=subprocess.STDOUT).returncode
     b.running(step, False)
     b.minute(step, (time.time() - started) / 60, clock=clock)
     output = log.read_text(errors="replace")

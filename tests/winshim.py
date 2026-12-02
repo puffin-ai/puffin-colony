@@ -75,18 +75,19 @@ def shebang(path: Path) -> str | None:
 
 
 def find(name: str, search: str | None) -> Path | None:
-    """The first `#!` stub named `name` on `search`, unless a real program of that name comes first."""
+    """The first `#!` stub named `name` on `search`, unless a real program of that name comes first. In one folder a
+    real program wins, as Windows runs it: such as Colony's own python3.cmd beside its python3 script for Git's bash."""
     if os.sep in name or "/" in name:
         return Path(name) if shebang(Path(name)) else None
     exts = os.environ.get("PATHEXT", ".EXE;.CMD;.BAT").split(os.pathsep)
     for folder in (search if search is not None else os.environ.get("PATH", "")).split(os.pathsep):
         if not folder:
             continue
+        if any((Path(folder) / (name + ext)).is_file() for ext in exts):
+            return None
         candidate = Path(folder) / name
         if shebang(candidate):
             return candidate
-        if any((Path(folder) / (name + ext)).is_file() for ext in exts):
-            return None
     return None
 
 

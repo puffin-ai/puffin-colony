@@ -200,7 +200,11 @@ def installed() -> tuple[str, str]:
     if {"uv", "tools"} <= set(prefix.parts):
         return "uv", f"uv tool upgrade {guards.PACKAGE}"
     found = shutil.which(cli.NAME)
-    if found and "node_modules" in Path(found).resolve().parts:  # npm's wrapper runs this through uvx
+    # npm's wrapper runs this through uvx. npm links it from node_modules, or on Windows writes colony.cmd beside the
+    # node_modules folder that holds it.
+    found = Path(found).resolve() if found else None
+    if found and ("node_modules" in found.parts or (found.suffix.lower() == ".cmd" and (
+            found.parent / "node_modules" / guards.PACKAGE).is_dir())):
         return "npm", f"npm install -g {guards.PACKAGE}@latest"
     return "", ""
 

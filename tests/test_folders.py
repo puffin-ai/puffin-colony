@@ -339,7 +339,7 @@ def test_worktree_check_names_each_worktree_outside_the_folder_and_how_to_move_i
     subprocess.run(["git", "-C", str(host), "worktree", "add", "-q", "-b", "b/5", str(stray)], check=True)
     assert cli.main(["worktree", "check"]) == 1
     out = capsys.readouterr().out
-    assert "1 worktree sits outside" in out and f"git worktree move {stray.resolve()}" in out
+    assert "1 worktree sits outside" in out and f"git worktree move {stray.resolve().as_posix()}" in out
     config = cli.load_config()
     assert any("1 worktree sits outside" in line for line in folders.notes(config))
 

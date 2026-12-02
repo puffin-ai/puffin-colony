@@ -132,7 +132,7 @@ def test_a_helpers_stop_checks_its_own_worktrees_and_never_the_shared_main_check
     (tmp_path / "trees" / "demo-builder-1-12" / "draft.txt").write_text("builder-1's own unsaved work\n")
     assert stop.stop(CONFIG, Namespace(names=["builder-1"], force=False)) == 1
     assert sessions == ["demo-builder-1"]
-    assert f"kept demo-builder-1: its folder {tmp_path / 'trees' / 'demo-builder-1-12'} holds uncommitted work" in \
+    assert f"kept demo-builder-1: its folder {(tmp_path / 'trees' / 'demo-builder-1-12').as_posix()} holds uncommitted work" in \
         capsys.readouterr().out
     assert stop.stop(CONFIG, Namespace(names=["builder-2"], force=False)) == 0  # builder-2 has no worktree of its own
 

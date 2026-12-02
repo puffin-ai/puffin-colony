@@ -750,7 +750,10 @@ def start(config: dict, root: Path, *, kind: str, label: str, command: str, key:
     write_json(path, state)
     log.write_text("")
     package = str(Path(__file__).resolve().parent.parent)
-    subprocess.Popen([sys.executable, "-c", RUNNER, package, str(path)], cwd=root, env=env,
+    # A worktree that goes away after runs its runner from the checkout it came from: Windows can't remove a folder
+    # that is a running process's own folder, so the worktree stayed behind there.
+    subprocess.Popen([sys.executable, "-c", RUNNER, package, str(path)], cwd=cleanup["root"] if cleanup else root,
+                     env=env,
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                      **portable.own_group())
     return state
@@ -888,10 +891,10 @@ def runner(state_path: str) -> int:
             "result": status, "kind": state["kind"], "label": state["label"], "commit": state["commit"],
             "tree": state["tree"], "command": state["command"], "line": last[:300],
             "seconds": round(state["ended"] - state["started"], 1), "failures": keys})
-    write_json(path, state)
-    if state.get("cleanup"):
+    if state.get("cleanup"):  # before the result shows, so a watch that sees it finds the worktree gone
         subprocess.run(["git", "worktree", "remove", "--force", state["cleanup"]["path"]], cwd=state["cleanup"]["root"],
                        capture_output=True)
+    write_json(path, state)
     return 0
 
 

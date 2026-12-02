@@ -356,7 +356,7 @@ def test_lead_opens_cmux_with_the_env_and_prints_no_values(home, host, config, c
     assert code == 0
     assert args[:5] == ["new-workspace", "--name", "demo-lead", "--cwd", str(host)]
     script = home / ".colony" / "demo" / "launch" / "demo-lead.sh"
-    assert args[args.index("--command") + 1] == f"sh {script}"
+    assert args[args.index("--command") + 1] == shlex.join(["sh", str(script)])
     assert script.read_text().startswith("#!/bin/sh\nexec env -u ANTHROPIC_API_KEY claude --remote-control demo-lead ")
     for pair in ("COLONY_SESSION=lead", "COLONY_PERSON=ana", f"CLAUDE_CONFIG_DIR={home / 'first'}",
                  "CLAUDE_CODE_RETRY_WATCHDOG=1", "CLAUDE_CODE_RETRY_WATCHDOG_MAX_WAIT_MS=21600000",
@@ -377,7 +377,7 @@ def test_a_long_prompt_opens_cmux_with_a_short_typed_line_and_the_whole_command_
     typed = cmux_log.read_text().splitlines()
     typed = typed[typed.index("--command") + 1]
     script = home / ".colony" / "demo" / "launch" / "demo-landing-research-lead.sh"
-    assert typed == f"sh {script}" and len(typed.encode()) < 1024
+    assert typed == shlex.join(["sh", str(script)]) and len(typed.encode()) < 1024
     assert shlex.split(script.read_text().splitlines()[1])[-1] == prompt  # the whole prompt, one argument
     capsys.readouterr()
 
@@ -576,7 +576,7 @@ def test_lead_keeps_the_api_key_only_when_the_config_says_so(home, host, config,
     run_lead(config, capsys, dry_run=False)
     args = cmux_log.read_text().splitlines()
     script = home / ".colony" / "demo" / "launch" / "demo-lead.sh"
-    assert args[args.index("--command") + 1] == f"sh {script}"
+    assert args[args.index("--command") + 1] == shlex.join(["sh", str(script)])
     assert script.read_text().startswith("#!/bin/sh\nexec claude --remote-control demo-lead ")
 
 

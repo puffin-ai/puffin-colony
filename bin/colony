@@ -13,4 +13,8 @@ if [ ! -x "$uv" ]; then
     exit 127
 fi
 unset VIRTUAL_ENV
-PYTHONPATH="$root${PYTHONPATH:+:$PYTHONPATH}" exec "$uv" run -q --no-project --python ">=3.11" python -P -m colony "$@"
+sep=:
+case $(uname -s) in  # Git's bash on Windows: Windows' Python reads C:\ folders, joined with ;
+    MINGW*|MSYS*|CYGWIN*) root=$(cygpath -w "$root") && sep=';' ;;
+esac
+PYTHONPATH="$root${PYTHONPATH:+$sep$PYTHONPATH}" exec "$uv" run -q --no-project --python ">=3.11" python -P -m colony "$@"
