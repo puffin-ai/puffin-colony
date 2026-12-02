@@ -1639,7 +1639,9 @@ def gate(b: Batch, r: int, last: bool = False) -> list[Finding]:
     `colony batch --full` runs the full suite. A pass the ledger keeps for the same code and command is reused, and
     the first failing line is marked in state.json the moment it streams (checks.watch_log). The review runs when
     b.review is set, and the walk when should_walk says so. The paid checks run when the checks pass and nothing else
-    is open, or in the `last` round when the checks pass. The round is done, and the findings empty, when the checks
+    is open, or in the `last` round when the checks pass. Once the checks and the review are both done, in either
+    order, the review report gets the checks' line (checks_line) under its own `## Checks` heading, read after the
+    report's open count and findings. The round is done, and the findings empty, when the checks
     pass, the review reports `open: 0` or was skipped, and the walk passed or was skipped.
     """
     from colony import checks as scoped
@@ -1756,6 +1758,9 @@ def gate(b: Batch, r: int, last: bool = False) -> list[Finding]:
                               "failed_tests": [test_id(f) for f in check_findings if test_id(f)],
                               "on_start": [f.text for f in on_start]})
     b.save()
+    if b.review:  # the reviewer ran beside the checks, so its report gets their result once both are done
+        with review_report.open("a") as out:
+            out.write(f"\n## Checks\n\n{checks_line(b.state['rounds'][-1])}\n")
     if not passed and on_start and not check_findings:
         names = ", ".join(test_id(f) or f.text for f in on_start[:3])
         raise Stop(f"every failing check also fails on {b.start} alone at {start_sha[:9]}, without the cards ({names}): "

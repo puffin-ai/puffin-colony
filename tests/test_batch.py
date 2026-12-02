@@ -27,6 +27,11 @@ report = re.search(r"Write your report to (\S+):", prompt)
 if "fresh batch reviewer" in prompt:
     later = re.search(r"review-(\d+)\.md", report[1])[1] != "1" and os.environ.get("COLONY_STUB_MODE") != "stubborn"
     later = later or os.environ.get("COLONY_STUB_MODE") == "clean"
+    if os.environ.get("COLONY_STUB_ORDER"):  # how long the review takes, and when it ended
+        import time
+        time.sleep(float(os.environ.get("COLONY_STUB_REVIEW_SECONDS", "0")))
+        with open(os.environ["COLONY_STUB_ORDER"], "a") as order:
+            order.write("review\n")
     Path(report[1]).write_text("open: 0\n- tests: 0\nb.txt:1 — the line is wrong — tests — fixed\n" if later else
         "open: 3\n- tests: 3\n" + "".join(f"b.txt:{n} — line {n} is wrong — tests — change it\n" for n in (1, 2, 3)))
 elif "fast builder" in prompt and os.environ.get("COLONY_STUB_MODE") == "hush":
@@ -995,6 +1000,27 @@ def test_a_tiny_card_gets_the_fast_check_and_one_cheap_reviewer_and_opens_its_ow
     args.dry_run, args.name = True, "b2"
     assert batch.run_batch(config, args) == 0
     assert "--model m-reviewer --effort low" in capsys.readouterr().out  # the cheap reviewer
+
+
+@pytest.mark.parametrize("review_seconds,checks_seconds,order", [(0, 2, "review\nchecks\n"),
+                                                                 (2, 0, "checks\nreview\n")])
+def test_the_review_report_ends_on_the_rounds_checks_line_whichever_finished_first(
+        repo, config, stubs, tmp_path, monkeypatch, review_seconds, checks_seconds, order):
+    """Regression (retro of batch 2026-12-02-gradescope): the reviewer runs beside the checks, so its report could
+    not show the round's test run; the batch appends their line once both are done."""
+    monkeypatch.setenv("COLONY_STUB_MODE", "clean")
+    order_file = tmp_path / "order.txt"
+    monkeypatch.setenv("COLONY_STUB_ORDER", str(order_file))
+    monkeypatch.setenv("COLONY_STUB_REVIEW_SECONDS", str(review_seconds))
+    config["project"]["fast_check"] = f"sleep {checks_seconds}; echo checks >> {order_file.as_posix()}; echo quick"
+    args = batch_args(repo, "13=card/c")
+    args.tiny = True
+    assert batch.run_batch(config, args) == 0
+    assert order_file.read_text() == order
+    report = (Path(config["project"]["worktrees"]) / "demo-batch-b1" / ".colony" / "reports" / "b1" /
+              "review-1.md").read_text()
+    assert report.startswith("open: 0\n")
+    assert report.endswith(f"\n## Checks\n\n- Round 1: `{config['project']['fast_check']}` pass: quick\n")
 
 
 def test_a_tiny_card_with_findings_stops_without_a_fixer(repo, config, stubs, capsys):
