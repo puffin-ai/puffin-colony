@@ -10,8 +10,8 @@ The host's loop runs `serve` each pass. It acts on a request only when it names 
 the person's own logins, it is younger than PATIENCE, no reply answers it yet, and the lead it names is live. It opens
 the session with `colony open`'s own rules (cli.launch: the account's cap, the trust-prompt check, the lead's
 published standing orders, the launchers' permission mode and allow list), in a new window: Windows Terminal or a
-console window on Windows, cmux on macOS. On Windows the window runs `colony host-session` (open_window), which
-says when the session has run STARTUP seconds. It answers no Claude Code prompt. It replies "opened <name> on
+console window on Windows, cmux on macOS. The window (open_window) or the cmux workspace (open_cmux) runs
+`colony host-session`, which says when the session has run STARTUP seconds. It answers no Claude Code prompt. It replies "opened <name> on
 <computer>, account <a>" only once the session runs, or exactly why not, the launcher's error included. A stop request
 stops a session it runs the same way. A check request runs a batch round's checks here (remote_checks).
 
@@ -28,6 +28,7 @@ import argparse
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import time
@@ -324,10 +325,7 @@ def open_window(config: dict, title: str, argv: list[str], env: dict[str, str], 
     the tab without the session's environment. It runs `colony host-session <file>` (host_session), which reads
     the session's command, the environment it adds and the names it drops from a launch file, and writes how the
     start went beside it. The file holds the session's own variables and settings, never an inherited token."""
-    path = cli.launch_path(config, title, ".json")
-    status = path.with_suffix(".status.json")
-    status.unlink(missing_ok=True)
-    path.write_text(json.dumps({"argv": argv, "env": env, "drop": drop, "status": str(status)}))
+    path, status = launch_file(config, title, argv, env, drop)
     launcher = [portable.console_python(), "-X", "utf8", "-m", cli.NAME, "host-session", str(path)]
     kind = portable.window_kind()
     try:
@@ -337,6 +335,40 @@ def open_window(config: dict, title: str, argv: list[str], env: dict[str, str], 
     return started(window, status, kind)
 
 
+# What a host's cmux workspace runs: host_session from this Colony's own package, which the workspace's shell, started
+# by the cmux app with none of the host's environment, would not find by `-m colony` when Colony runs from a folder.
+HOST_SESSION = ("import argparse, sys; sys.path.insert(0, sys.argv[1]); from colony import hosting; "
+                "sys.exit(hosting.host_session({}, argparse.Namespace(file=sys.argv[2])))")
+
+
+def open_cmux(config: dict, title: str, argv: list[str], env: dict[str, str], drop: list[str], root: str) -> int:
+    """Open a session in a cmux workspace of its own on a macOS host, and return once it runs, else raise why not.
+    `cmux new-workspace` ends 0 as soon as the workspace opens, before the session in it starts, so the workspace runs
+    the same launcher as a Windows window (open_window, host_session), and the host waits for its word (started)."""
+    path, status = launch_file(config, title, argv, env, drop)
+    package = str(Path(__file__).resolve().parent.parent)
+    launcher = [portable.console_python(), "-X", "utf8", "-c", HOST_SESSION, package, str(path)]
+    cmd = [cli.cmux_command() or "cmux", "new-workspace", "--name", title, "--cwd", root,
+           "--command", shlex.join(launcher)]
+    cmd += [part for key, value in env.items() for part in ("--env", f"{key}={value}")]
+    try:
+        code = subprocess.run(cmd).returncode
+    except OSError as e:
+        raise cli.ColonyError(f"the cmux workspace did not open: {e}")
+    if code:
+        raise cli.ColonyError(f"cmux ended with {code} before the session started")
+    return started(None, status, "cmux workspace")
+
+
+def launch_file(config: dict, title: str, argv: list[str], env: dict[str, str], drop: list[str]) -> tuple[Path, Path]:
+    """Write a host-opened session's launch file for host_session, and clear its status file; return both paths."""
+    path = cli.launch_path(config, title, ".json")
+    status = path.with_suffix(".status.json")
+    status.unlink(missing_ok=True)
+    path.write_text(json.dumps({"argv": argv, "env": env, "drop": drop, "status": str(status)}))
+    return path, status
+
+
 STARTUP = 20  # seconds a host-opened session runs before its launcher says it started
 OPEN_WAIT = STARTUP + 40  # seconds the host waits for that word before it replies that the session did not start
 SLEEP = time.sleep  # the tests stub it
@@ -344,7 +376,8 @@ SLEEP = time.sleep  # the tests stub it
 
 def started(window, status, kind: str) -> int:
     """Wait until the launcher's status says the session runs (0), or raise why it did not start: the launcher's
-    error, the window's process ending with an error, or no word within OPEN_WAIT."""
+    error, the window's process ending with an error, or no word within OPEN_WAIT. A cmux workspace has no process of
+    its own to watch (window None)."""
     deadline = time.monotonic() + OPEN_WAIT
     while True:
         found = wait.read_json(status, {})
@@ -352,7 +385,8 @@ def started(window, status, kind: str) -> int:
             return 0
         if found.get("state") == "failed":
             raise cli.ColonyError(str(found.get("error") or "its launcher failed"))
-        if code := window.poll():  # `wt` ends 0 once the tab opens; a console window's process is the launcher
+        # `wt` ends 0 once the tab opens; a console window's process is the launcher
+        if window is not None and (code := window.poll()):
             raise cli.ColonyError(f"the {kind} ended with {code} before the session started")
         if time.monotonic() >= deadline:
             raise cli.ColonyError(f"no session started within {OPEN_WAIT} s: the {kind} never ran "
