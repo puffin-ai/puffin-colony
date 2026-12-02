@@ -481,6 +481,60 @@ def test_a_redirect_that_failed_to_send_waits_for_the_next_poll(monkeypatch):
     assert state["redirects"] == [["ben-engine-lead", "31", 2]]
 
 
+def test_a_start_sent_again_is_redirected_once_and_its_lead_sends_it_again_no_more(gh, capsys, monkeypatch):
+    from colony import messages, transport
+
+    config = {**CONFIG, "people": {"logins": ["Ana-GH", "ben-gh"]}}
+    start = "for builder-4: start: card #31 (from ben-engine-lead)"
+    monkeypatch.setenv(wait.LEAD_ENV, "ana-web-lead")
+    sent = []
+    monkeypatch.setattr(transport, "send", lambda config, to, line, card=None: sent.append((to, line, card)))
+    gh.answer(ok(*(comment(i, start, issue=31, login="ben-gh") for i in (2, 3, 4)),  # ben's wait sent it again
+                 comment(5, "for builder-4: start: this card (from ana-web-lead)")))
+    me = wait.builder_session(config, "builder-4", "ana")
+    redirect = functools.partial(wait.send_redirects, config, "builder-4", "ana-web-lead")
+    assert wait.wait("acme/demo", "demo", me, clock=Clock(), redirect=redirect) == 0
+    assert [line for _, line, _ in sent] == [
+        "for ben-engine-lead: urgent: redirected: builder-4 is ana-web-lead's helper, not yours, so it skipped your "
+        "line in comment 2 on #31; give yours another name and send it again (from builder-4)"]
+    # Ben's lead hears the redirect, and its wait drops the start, so it never sends it again.
+    monkeypatch.setenv(wait.LEAD_ENV, "ben-engine-lead")
+    messages.record_start(config, transport.Sent(31, "u", 4), "builder-4", start)
+    messages.record_start(config, transport.Sent(32, "u", 5), "builder-5", "for builder-5: start: x (from ben-engine-lead)")
+    gh.answer(ok(comment(6, sent[0][1], issue=31)))
+    assert wait.wait("acme/demo", "demo", wait.lead_session(config, "ben-engine-lead"), clock=Clock()) == 0
+    assert capsys.readouterr().out.splitlines()[-1] == f"#31 {sent[0][1]}"
+    assert [item["to"] for item in messages.read_starts("demo", "ben-engine-lead")] == ["builder-5"]
+
+
+def test_a_withdrawn_line_and_its_resent_copy_reach_no_wait_and_its_start_goes_again_no_more(gh, monkeypatch):
+    from colony import messages, transport
+
+    start = "for builder-2: start: card #41 (from lead)"
+    messages.record_start(CONFIG, transport.Sent(41, "u", 11), "builder-2", start)
+    messages.record_start(CONFIG, transport.Sent(41, "u", 15), "builder-2", start)  # start_check sent it again
+    bodies = {11: f"{start}\nfor builder-3: answer: yes (from lead)", 15: start}
+    patched = {}
+
+    def fake_gh(*args):
+        number = int(args[-1].rsplit("/", 1)[-1]) if args[1] != "-X" else int(args[3].rsplit("/", 1)[-1])
+        if args[1] == "-X":
+            patched[number] = args[-1].removeprefix("body=")
+            return "{}"
+        return json.dumps({"body": bodies[number], "issue_url": "https://api.github.com/repos/acme/demo/issues/41"})
+
+    monkeypatch.setattr(wait, "gh", fake_gh)
+    assert wait.withdraw(CONFIG, Namespace(withdraw=11, to=None), "lead") == 0
+    assert patched == {11: f"withdrawn: {start}\nwithdrawn: for builder-3: answer: yes (from lead)",
+                       15: f"withdrawn: {start}"}
+    builder = wait.builder_session(CONFIG, "builder-2", "ana")
+    assert all(wait.taken(body, builder, "41") == [] for body in patched.values())
+    assert messages.read_starts("demo", "lead") == []
+    with pytest.raises(cli.ColonyError, match="holds no line lead signed"):
+        bodies[11] = patched[11]
+        wait.withdraw(CONFIG, Namespace(withdraw=11, to=None), "lead")
+
+
 def test_a_builders_wait_posts_the_outbox_at_each_poll(gh, capsys, monkeypatch):
     from colony import guards
 

@@ -415,17 +415,8 @@ def forget_starts(config: dict, helper: str) -> None:
     """End the resends of every start line to `helper`: its lead posted it `stop:`, or `colony stop` stopped it."""
     from colony import wait
 
-    project, name = config["project"]["name"], wait.state_name(cli.LEAD)
-    if not starts_path(project, name).exists():
-        return
-    try:
-        with starts_lock(project, name):
-            items = read_starts(project, name)
-            kept = [item for item in items if not same_helper(project, item.get("to"), helper)]
-            if len(kept) < len(items):
-                wait.write_json(starts_path(project, name), kept)
-    except OSError as e:
-        print(f"{cli.NAME}: {helper}'s start lines may still go again: {e}", file=sys.stderr)
+    project = config["project"]["name"]
+    drop_starts(project, wait.state_name(cli.LEAD), lambda item: same_helper(project, item.get("to"), helper))
 
 
 def card_closed(repo: str, card: int) -> bool:
@@ -453,6 +444,30 @@ def read_starts(project: str, name: str) -> list[dict]:
     items = wait.read_json(starts_path(project, name), [])
     return [item for item in items if isinstance(item, dict) and isinstance(item.get("comment"), int)] \
         if isinstance(items, list) else []
+
+
+def drop_starts(project: str, name: str, gone) -> None:
+    """Drop the start lines `gone(item)` names from the ones the lead's wait checks, so none goes again. It never
+    raises: a failure goes to stderr."""
+    from colony import wait
+
+    if not starts_path(project, name).exists():
+        return
+    try:
+        with starts_lock(project, name):
+            items = read_starts(project, name)
+            kept = [item for item in items if not gone(item)]
+            if len(kept) != len(items):
+                wait.write_json(starts_path(project, name), kept)
+    except OSError as e:
+        print(f"{cli.NAME}: the start lines may still go again: {e}", file=sys.stderr)
+
+
+def unsend(project: str, name: str, redirected: list) -> None:
+    """Stop sending each start that a helper redirected, given as [helper, card]: the helper belongs to another lead,
+    so sending it again only brings another redirect."""
+    drop_starts(project, name, lambda item: any(same_helper(project, item.get("to"), helper)
+                                                and str(item.get("card")) == str(card) for helper, card in redirected))
 
 
 def team_check(config: dict):
