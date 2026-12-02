@@ -1463,14 +1463,15 @@ def open_builder(config: dict, args) -> int:
         raise ColonyError(f"{args.name} is live on {held.computer or 'another computer'} for "
                           f"{held.lead or 'another lead'}: name a free one, or let `{NAME} helpers <n> --open` pick it")
     capacity.choose_helper_account(config, args)  # an account under its cap of busy helpers, unless --account
-    if not args.dry_run:  # past this computer's load limit, the helper waits its turn for room
+    args.hosts = True  # a host with more room may open it (hosting.choose)
+    if not args.dry_run:  # never past this computer's slots unless a host takes it; past its load limit, it waits
+        capacity.refuse_past_room(config, args, args.name)
         capacity.wait_for_room(capacity.load_limit(config), {"pid": os.getpid(), "session": args.name,
                                                              "command": f"{NAME} open {args.name}"})
     if lead and not args.dry_run:
         wait.expect_status(config["project"]["name"], lead, args.name)
     from colony import boot
 
-    args.hosts = True  # a host with more room may open it (hosting.choose)
     return launch(config, args, args.name, "builder", builder_prompt(args.name, config, boot.helper_brief(config)))
 
 
@@ -2296,6 +2297,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--tiny", action="store_true",
                    help="one TINY card, size S with a TINY diff: the fast check and one cheap reviewer, no walk or "
                         "fixers, to its own PR; any other card takes the ordinary batch")
+    p.add_argument("--resume", action="store_true",
+                   help="go on with the stopped batch of this name in its own worktree: keep its rounds, merge what "
+                        "the cards' branches gained since, and run the next round on that and on what failed")
     p.add_argument("--dry-run", action="store_true", help="print the plan and run nothing")
     p.set_defaults(run=batch)
 

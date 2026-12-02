@@ -175,6 +175,10 @@ def stop(config: dict, args) -> int:
     if far and not names:
         return 0
     stopped, kept = close(config, names, args.force)
+    from colony import batch  # a batch that ended with a stopped session keeps no step marked running
+
+    if cleared := batch.clear_stale_running(config):
+        print(f"{cli.NAME} stop: cleared the running steps of the stopped batches {', '.join(cleared)}")
     if not stopped and not kept:
         print(f"No other {cli.DISPLAY} session of {project} runs on this computer.")
         return 0
