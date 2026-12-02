@@ -1071,22 +1071,32 @@ def correction_hint(prompt: str) -> str:
             f'yes run `{cli.NAME} prefer add "<the rule, in one sentence>" --correction`.')
 
 
-def setup_nudge(config: dict, me: str) -> list[str]:
-    """Once per Claude Code session, a lead whose person has no personal profile yet hears to ask its setup
-    questions once."""
+def mark_nudged(project: str, me: str) -> bool:
+    """Record that this Claude Code session's lead heard to ask the setup questions: False when it already had, or
+    there is no session id to record."""
     from colony import wait
 
-    sid, project = session_id(), (config.get("project") or {}).get("name")
-    person = os.environ.get(cli.PERSON_ENV, "")
-    if me != cli.LEAD or not sid or not project or not needs_setup(person or None):
-        return []
+    sid = session_id()
+    if not sid:
+        return False
     path = record_path(project, me)
     record = wait.read_json(path, {})
     record = record if isinstance(record, dict) else {}
     if record.get("nudged") == sid:
-        return []
+        return False
     record["nudged"] = sid
     wait.write_json(path, record)
+    return True
+
+
+def setup_nudge(config: dict, me: str) -> list[str]:
+    """Once per Claude Code session, a lead whose person has no personal profile yet hears to ask its setup
+    questions once. The briefing's Next line asks them first (boot.next_line) and marks the session, so the reply to
+    the person's first request holds no questions."""
+    project = (config.get("project") or {}).get("name")
+    person = os.environ.get(cli.PERSON_ENV, "")
+    if me != cli.LEAD or not project or not needs_setup(person or None) or not mark_nudged(project, me):
+        return []
     who = person or "The person"
     return [f"{who} has no personal profile yet: ask its short setup questions once, in one message, as "
             f"`{cli.NAME} profile setup` prints them, and it is never asked again."]

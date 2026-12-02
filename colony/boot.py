@@ -1435,18 +1435,29 @@ def briefing(config: dict, args=None, offline: bool = False, deadline: float = D
     taken = decisions.recent_lines(config, lead)
     if taken:
         lines.append(f"Decided alone since the last handover: {len(taken)} (`{cli.NAME} decisions --log`).")
-    lines.append(next_line(held, snap, pending))
+    line = next_line(held, snap, pending, setup=profile.needs_setup(person or None))
+    if line.startswith(SETUP_NEXT):
+        profile.mark_nudged(config["project"]["name"], cli.LEAD)  # the prompt hook won't ask them again
+    lines.append(line)
     return lines
 
 
-def next_line(held: dict | None, snap: dict | None, pending: list[str]) -> str:
-    """The briefing's last line: resume the plan, or ask the person one question."""
+SETUP_NEXT = "Next: ask the person its short setup questions"
+
+
+def next_line(held: dict | None, snap: dict | None, pending: list[str], setup: bool = False) -> str:
+    """The briefing's last line: resume the plan, or ask the person its setup questions when it has no personal
+    profile yet, or one question."""
     if held and any(not g.get("done_at") for g in held["groups"]):
         step = next_step(held, [])
         return (f"Next: resume the plan at once, without asking: {step}. Check on each task group's lead and helpers, "
                 "and leave nothing idle.")
     if snap and snap.get("next") and time.time() - float(snap.get("at") or 0) < 3 * 24 * 3600:
         return f"Next: resume from the handover, without asking first: {snap['next']}."
+    if setup:
+        return (f"{SETUP_NEXT} first, in one message, as `{cli.NAME} profile setup` prints them, and no plan yet. "
+                "Once they're answered, ask \"What should we work on first?\" with your pick from the open pull "
+                "requests and cards above.")
     if pending:
         return f"Next: ask the person one question, the oldest waiting decision: {pending[0]}."
     return ("Next: ask the person one question, \"What should we work on first?\", with your pick from the open pull "
