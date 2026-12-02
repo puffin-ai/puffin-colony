@@ -70,8 +70,10 @@ def outside_claude_code(monkeypatch):
 @pytest.fixture(autouse=True)
 def outside_a_colony_session(monkeypatch):
     """The suite may run from a lead's or a builder's terminal, whose $COLONY_SESSION, $COLONY_LEAD and the rest would
-    make a command act as that agent. A test that wants one sets it."""
-    for name in [name for name in os.environ if name.startswith("COLONY_")]:
+    make a command act as that agent. A test that wants one sets it. On Windows the shim's own mark of the suite's
+    real home stays, so a child that follows a test's HOME, such as a race test's worker, keeps out of the real home."""
+    keep = {__import__("winshim").SESSION_HOME_ENV} if portable.WINDOWS else set()
+    for name in [name for name in os.environ if name.startswith("COLONY_") and name not in keep]:
         monkeypatch.delenv(name)
 
 
