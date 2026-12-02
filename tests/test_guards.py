@@ -2043,6 +2043,33 @@ def test_upgrade_moves_the_pin_on_a_branch_and_commits_the_refreshed_files(tmp_p
     assert "\npin=99.0.0\n" in (root / guards.LAUNCHER).read_text() and git("status", "--porcelain") == ""
 
 
+@pytest.mark.parametrize("bash", [r"C:\Program Files\Git\bin\bash.exe", None])
+def test_on_windows_upgrade_runs_the_sh_launcher_through_gits_bash(bash, tmp_path, monkeypatch):
+    """Regression (#2743): on Windows `colony upgrade` started the repo's #!/bin/sh launcher itself, which Windows
+    can't start ("[WinError 193] %1 is not a valid Win32 application"), so no upgrade got past its refresh. It now
+    runs the launcher as repos.launcher does, through Git's bash, and says so plainly when there is none."""
+    root = git_repo(tmp_path / "repo")
+    monkeypatch.chdir(root)
+    monkeypatch.setattr(portable, "WINDOWS", True)
+    monkeypatch.setattr(portable, "git_bash", lambda: bash)
+    started, real_run = [], subprocess.run
+
+    def run(argv, *args, **kwargs):
+        if "--refresh" in argv:  # the launcher's refresh: record what Windows would be asked to start
+            started.append([str(word) for word in argv])
+            return subprocess.CompletedProcess(argv, 0)
+        return real_run(argv, *args, **kwargs)
+    monkeypatch.setattr(guards.subprocess, "run", run)
+    upgrade = argparse.Namespace(refresh=False, to="v99.0.0", dry_run=False)
+    if bash is None:
+        with pytest.raises(cli.ColonyError, match="runs through Git for Windows' bash, which wasn't found"):
+            guards.upgrade({}, upgrade)
+        assert started == []
+        return
+    assert guards.upgrade({}, upgrade) == 0
+    assert started == [[bash, str(cli.repo_root() / guards.LAUNCHER), "upgrade", "--refresh"]]
+
+
 def test_upgrade_carries_an_uncommitted_edit_of_the_tracked_config_into_the_local_file(tmp_path, monkeypatch, capsys):
     """A person's uncommitted `[gate] check = "fast"` with its fast_check command was lost in
     0.7.0's move to colony.local.toml, and a docs-only batch then ran the full suite. The upgrade now moves such an
