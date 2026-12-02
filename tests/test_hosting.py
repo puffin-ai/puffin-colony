@@ -212,6 +212,65 @@ def test_stop_reaches_a_host_opened_session_that_never_posted_a_status(monkeypat
     assert hosting.remote(CONFIG, ["builder-12", "builder-13"], alive, comments, "ana") == {}
 
 
+def helper(name, computer, at, comment=None):
+    return presence.Status(name, "helper", person="ana", computer=computer, at=at, comment=comment)
+
+
+def test_stop_goes_by_the_newest_record_so_an_older_failed_host_open_never_wins(monkeypatch, setting):
+    """Regression: on 2026-12-02 the bench lead's `colony stop wbench-12` asked Zerzar, though the helper ran on the
+    lead's own Mac: it had opened there after Zerzar's host replied "opened" and it never registered. The helper's
+    live status on this computer is newer than that open, so the stop runs here and asks no host."""
+    alive = [host("win", 2), helper("wbench-12", HERE, at=2000.0)]
+    monkeypatch.setattr(presence, "everyone", lambda config, now=None: (alive, [], ""))
+    request = dict(to="win", name="wbench-12", role="builder", lead="ana-bench-lead", account="a", at=1000.0)
+    comments = [comment("ana-gh", "open", id="o1", **request),
+                comment("ana-gh", "reply", id="o1", text="opened wbench-12 on win, account a")]
+    monkeypatch.setattr(presence, "read_comments", lambda config: comments)
+    closed = []
+    monkeypatch.setattr(stop, "close", lambda config, names, force=False: closed.append(names) or (names, []))
+    monkeypatch.setattr(stop, "tell_stopped", lambda config, stopped, kept: None)
+    monkeypatch.setattr(__import__("colony.batch").batch, "clear_stale_running", lambda config: [])
+    assert stop.stop(CONFIG, argparse.Namespace(names=["wbench-12"], force=False, person="ana")) == 0
+    assert closed == [["wbench-12"]] and setting == []  # stopped here; no stop request to win
+    newer = [*comments, comment("ana-gh", "open", id="o2", **{**request, "to": "box", "at": 3000.0}),
+             comment("ana-gh", "reply", id="o2", text="opened wbench-12 on box, account a")]
+    assert hosting.remote(CONFIG, ["wbench-12"], [*alive, host("box", 1)], newer, "ana") == {"wbench-12": "box"}
+
+
+def test_stop_asks_the_host_a_quiet_helpers_last_status_names(monkeypatch, setting):
+    """Regression: on 2026-12-02 `colony stop builder-24` on the Mac answered "no session named builder-24 runs on this
+    computer" for a helper on Zerzar, whose host was live: the helper's status had gone quiet, and a host never opened
+    it, so the stop found no live record and never asked Zerzar. Its last status names the host, so the stop asks it."""
+    gone = [helper("builder-24", "win", at=500.0)]
+    monkeypatch.setattr(presence, "everyone", lambda config, now=None: ([host("win", 2)], gone, ""))
+    assert stop.stop(CONFIG, argparse.Namespace(names=["builder-24"], force=False, person="ana")) == 0
+    assert [(hosting.parse(text)[0], hosting.parse(text)[1]["to"]) for text in setting] == [("stop", "win")]
+
+
+def test_stop_that_finds_a_helper_nowhere_names_the_records_and_clears_a_leftover_status(monkeypatch, setting):
+    """When no computer runs the helper, the stop says which records it checked, and clears a status that shows this
+    computer or went quiet where no host serves, so `colony who` drops it; a live status on a computer without a host
+    stays, with where to stop it."""
+    gone = [helper("builder-24", HERE, at=500.0, comment=77), helper("builder-25", "old-pc", at=400.0, comment=78)]
+    alive = [host("win", 2), helper("builder-26", "pc-2", at=900.0, comment=79)]
+    monkeypatch.setattr(presence, "everyone", lambda config, now=None: (alive, gone, ""))
+    monkeypatch.setattr(stop.cli, "running_sessions", lambda config: [])
+    monkeypatch.setattr(stop.cli, "cmux_workspaces", lambda: [])
+    patched = []
+    monkeypatch.setattr(stop.wait, "gh", lambda *argv: patched.append(argv) or "{}")
+    names = ["builder-24", "builder-25", "builder-26"]
+    with pytest.raises(hosting.cli.ColonyError) as raised:
+        stop.stop(CONFIG, argparse.Namespace(names=names, force=False, person="ana"))
+    text = str(raised.value)
+    assert "no session named builder-24, builder-25, builder-26 runs on this computer" in text
+    assert f"builder-24: checked this computer's sessions on every account and its cmux workspaces; its status: "            f"{HERE}, gone" in text and "a host's opened reply: none; live hosts: win" in text
+    assert "Cleared its leftover status on old-pc" in text and "run `colony stop builder-26` there" in text
+    assert [argv[3] for argv in patched] == ["repos/ana/demo/issues/comments/77", "repos/ana/demo/issues/comments/78"]
+    assert all(presence.parse(argv[-1].removeprefix("body=")) is None for argv in patched)  # no reader counts them
+    assert setting == []  # no host was asked: none has them
+    assert "Cleared its leftover status on this-mac" in hosting.stop_here(CONFIG, {"name": "builder-24"}, "ana")
+
+
 def test_stop_cancels_an_open_request_the_host_has_not_served(monkeypatch, setting):
     """Regression: on 2026-12-02 a `colony stop` sent while a host's open request was still pending stopped nothing,
     so the host opened the helper anyway, and two copies ran. Now the stop answers the request: the host skips it, and

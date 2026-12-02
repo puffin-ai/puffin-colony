@@ -18,7 +18,7 @@ stops a session it runs the same way. A check request runs a batch round's check
 
 Only a live `colony open`, `colony helpers --open` or group lead's open posts an open request: a queued wave
 (capacity.open_later) opens on this computer. `colony stop <name>` posts a stop request for a session a host runs,
-which it finds by the session's status, else by the host's "opened" reply (remote). For a session a host hasn't
+which it finds by the session's newest record, its status, live or gone, or a host's "opened" reply (remote). For a session a host hasn't
 opened yet, it cancels the open request instead (cancel_open), so the host skips it and the fallback never opens it.
 
 The lead's wait reads the replies (`check_pending`): a request with no reply within REPLY_WAIT, the longest a host
@@ -328,36 +328,64 @@ def cancel_open(config: dict, names: list[str], alive: list | None = None, comme
     return cancelled
 
 
-def remote(config: dict, names: list[str], alive: list | None = None, comments: list[dict] | None = None,
-           person: str = "") -> dict[str, str]:
-    """The named sessions that run on a live host, each with that host's computer: by the session's status, else, for
-    one that never posted a status, by the host's last "opened" reply to an open request for it (opened_on)."""
+def sightings(config: dict, alive: list | None = None, gone: list | None = None,
+              comments: list[dict] | None = None) -> tuple[list, list, list[dict]]:
+    """The live statuses, the gone ones and the coordination issue's comments, reading GitHub only for what wasn't
+    given; the comments only while a host is live, since only a host writes an "opened" reply. What can't be read is
+    empty."""
     from colony import presence
 
     if alive is None:
         try:
-            alive = presence.everyone(config)[0]
+            alive, found_gone, _ = presence.everyone(config)
         except (cli.ColonyError, OSError, ValueError, KeyError):
-            return {}
-    computers = {status.computer for status in hosts(alive)}
+            alive, found_gone = [], []
+        gone = found_gone if gone is None else gone
+    if comments is None:
+        try:
+            comments = presence.read_comments(config) if hosts(alive) else []
+        except (cli.ColonyError, OSError, ValueError, KeyError):
+            comments = []
+    return alive, gone or [], comments
+
+
+def last_seen(config: dict, names: list[str], alive: list, gone: list, comments: list[dict],
+              person: str = "") -> dict[str, dict]:
+    """Where each named session showed last: its status comment, live or gone, or a host's "opened" reply to an open
+    request for it (opened_on), dated by the request. The newest record wins, so a failed open, which a "not opened"
+    reply drops, or an older open under the same name never beats the status the session posts where it runs now.
+    Each name found maps to {"computer", "at", "record", "status"}: the record is "status", "gone status" or "opened
+    reply", and "status" holds the session's newest Status, or None when it never posted one."""
     project = config["project"]["name"]
-    wanted = {name.strip().lower().removeprefix(f"{project}-") for name in names}
-    found = {status.name: status.computer for status in alive
-             if status.kind in ("helper", "lead") and status.name in wanted and status.computer in computers}
-    if wanted - set(found) and computers:
-        if comments is None:
-            try:
-                comments = presence.read_comments(config)
-            except (cli.ColonyError, OSError, ValueError, KeyError):
-                comments = []
-        opened = opened_on(comments, own_logins(config, person))
-        found |= {name: opened[name] for name in wanted - set(found) if opened.get(name) in computers}
+    wanted = {name.strip().lower().removeprefix(f"{project}-") for name in names if name.strip()}
+    found: dict[str, dict] = {}
+    for record, statuses in (("status", alive), ("gone status", gone)):
+        for status in statuses:
+            if status.kind in ("helper", "lead") and status.name in wanted and \
+                    (status.name not in found or status.at > found[status.name]["at"]):
+                found[status.name] = {"computer": status.computer, "at": status.at, "record": record, "status": status}
+    for name, (computer, at) in opened_on(comments, own_logins(config, person)).items():
+        if name in wanted and (name not in found or at > found[name]["at"]):
+            found[name] = {"computer": computer, "at": at, "record": "opened reply",
+                           "status": found.get(name, {}).get("status")}
     return found
 
 
-def opened_on(comments: list[dict], logins: frozenset[str]) -> dict[str, str]:
-    """Each session a host replied it opened, with that host's computer, the latest reply winning; only the person's
-    own logins' requests and replies count (requests)."""
+def remote(config: dict, names: list[str], alive: list | None = None, comments: list[dict] | None = None,
+           person: str = "", gone: list | None = None) -> dict[str, str]:
+    """The named sessions whose newest record (last_seen) puts them on a live host other than this computer, each with
+    that host's computer. One whose newest record is this computer, or a computer no live host serves, is left to
+    this computer's own stop."""
+    alive, gone, comments = sightings(config, alive, gone, comments)
+    computers = {status.computer for status in hosts(alive)}
+    return {name: seen["computer"] for name, seen in last_seen(config, names, alive, gone, comments, person).items()
+            if seen["computer"] in computers}
+
+
+def opened_on(comments: list[dict], logins: frozenset[str]) -> dict[str, tuple[str, float]]:
+    """Each session a host replied it opened, with that host's computer and the open request's time, the latest reply
+    winning, and a "not opened" or "cancelled" reply dropping it; only the person's own logins' requests and replies
+    count (requests)."""
     asked = {}
     opened = {}
     for comment in comments:
@@ -371,10 +399,15 @@ def opened_on(comments: list[dict], logins: frozenset[str]) -> dict[str, str]:
             asked[data["id"]] = data
         elif kind == "reply" and (request := asked.get(data["id"])) is not None:
             if str(data.get("text", "")).startswith("opened "):
-                opened[str(request.get("name", ""))] = str(request.get("to", ""))
+                opened[str(request.get("name", ""))] = (str(request.get("to", "")), _number(request.get("at")))
             else:
                 opened.pop(str(request.get("name", "")), None)
     return opened
+
+
+def _number(value) -> float:
+    """A request's time as a number, 0.0 when it holds none or a broken one: anyone with access can comment."""
+    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else 0.0
 
 
 # The host's side
@@ -603,6 +636,8 @@ def stop_here(config: dict, data: dict, person: str) -> str:
     here, name = presence.computer(), str(data.get("name", ""))
     try:
         stopped, kept = stop.close(config, [name])
+    except stop.Missing as e:
+        return f"not stopped {name} on {here}: {e}; " + "; ".join(stop.leftovers(config, e.names, person=person))
     except cli.ColonyError as e:
         return f"not stopped {name} on {here}: {e}"
     if kept:

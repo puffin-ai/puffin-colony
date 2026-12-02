@@ -18,6 +18,7 @@ import os
 import signal
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 from colony import cli, presence, wait
@@ -105,6 +106,15 @@ def end(agent: dict) -> str:
     return ""
 
 
+class Missing(cli.ColonyError):
+    """The named sessions close found running nowhere on this computer."""
+
+    def __init__(self, names) -> None:
+        self.names = sorted(names)
+        super().__init__(f"no session named {', '.join(self.names)} runs on this computer, on any account, nor in a "
+                         "cmux workspace here")
+
+
 def close(config: dict, names: list[str], force: bool = False, missing_ok: bool = False) -> tuple[list[str], list[str]]:
     """Stop this project's sessions by name, or every other one when `names` is empty, on any account and in any
     terminal: background and interactive sessions `claude agents` lists on each settings folder, and, for a name it
@@ -127,8 +137,7 @@ def close(config: dict, names: list[str], force: bool = False, missing_ok: bool 
             chosen += workspace_sessions(config, missing, own_space)
             missing = wanted - {short(project, agent) for agent in chosen}
         if missing and not missing_ok:
-            raise cli.ColonyError(f"no session named {', '.join(sorted(missing))} runs on this computer, on any "
-                                  "account, nor in a cmux workspace here")
+            raise Missing(missing)
     else:
         chosen = here
     stopped, kept = [], []
@@ -179,7 +188,11 @@ def stop(config: dict, args) -> int:
     names = [name for name in names if name.strip().lower().removeprefix(f"{project}-") not in far]
     if far and not names:
         return 0
-    stopped, kept = close(config, names, args.force)
+    try:
+        stopped, kept = close(config, names, args.force)
+    except Missing as e:
+        lines = leftovers(config, e.names, person=person)
+        raise cli.ColonyError("\n".join([str(e), *lines])) from None
     from colony import batch  # a batch that ended with a stopped session keeps no step marked running
 
     if cleared := batch.clear_stale_running(config):
@@ -189,6 +202,59 @@ def stop(config: dict, args) -> int:
         return 0
     tell_stopped(config, stopped, kept)
     return 1 if kept else 0
+
+
+def leftovers(config: dict, names: list[str], person: str = "", alive: list | None = None, gone: list | None = None,
+              comments: list[dict] | None = None) -> list[str]:
+    """For each named session this computer's stop found running nowhere: one line naming the records it checked, and
+    its leftover status comment cleared, so `colony who` drops it. A status is leftover when it shows this computer,
+    where the stop just looked, or when it went quiet on a computer no live host serves. A live status on such a
+    computer may be a session that runs there, so it stays, and the line says where to stop it."""
+    from colony import hosting
+
+    alive, gone, comments = hosting.sightings(config, alive, gone, comments)
+    here, now = presence.computer(), time.time()
+    computers = sorted(status.computer for status in hosting.hosts(alive))
+    seen = hosting.last_seen(config, names, alive, gone, comments, person)
+    opened = hosting.opened_on(comments, hosting.own_logins(config, person))
+    lines = []
+    for name in names:
+        status = (seen.get(name) or {}).get("status")
+        live = status is not None and any(status is item for item in alive)
+        checked = ["this computer's sessions on every account and its cmux workspaces",
+                   f"its status: {status_text(status, live, now)}",
+                   f"a host's opened reply: {opened[name][0] if name in opened else 'none'}",
+                   f"live hosts: {', '.join(computers) or 'none'}"]
+        line = f"{name}: checked {'; '.join(checked)}"
+        if status is not None and status.computer != here and status.computer not in computers and live:
+            line += (f". It shows on {status.computer}, which runs no {cli.NAME} host: run `{cli.NAME} stop {name}` "
+                     "there")
+        elif status is not None and (status.computer == here or status.computer not in computers):
+            line += f". {clear_status(config, status)}"
+        lines.append(line)
+    return lines
+
+
+def status_text(status, live: bool, now: float) -> str:
+    """A status in a few words: its computer, and whether it is live or how long ago it went quiet."""
+    if status is None:
+        return "none"
+    return f"{status.computer or 'no computer'}, {'live' if live else 'gone'}, {presence.ago(status.at, now)}"
+
+
+def clear_status(config: dict, status) -> str:
+    """Clear a leftover status comment: its text says the session was stopped, without the hidden copy, so no reader
+    counts it. A session that does run still edits its own comment back at its next status. Says what it did."""
+    if not status.comment:
+        return "Its status is no comment of the issue, so nothing was cleared"
+    text = (f"**{status.name}** stopped: `{cli.NAME} stop` found it running nowhere, so this status was cleared "
+            f"on {presence.computer()} at {time.strftime('%Y-%m-%d %H:%M UTC', time.gmtime())}")
+    try:
+        wait.gh("api", "-X", "PATCH", f"repos/{config['project']['repo']}/issues/comments/{status.comment}", "-f",
+                f"body={text}")
+    except (cli.ColonyError, OSError) as e:
+        return f"Its leftover status on {status.computer} was not cleared: {e}"
+    return f"Cleared its leftover status on {status.computer}, so `{cli.NAME} who` drops it"
 
 
 def tell_stopped(config: dict, stopped: list[str], kept: list[str]) -> None:

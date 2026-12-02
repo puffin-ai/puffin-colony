@@ -89,6 +89,23 @@ def test_a_following_wait_prints_each_line_as_it_comes_and_keeps_running(gh, cap
     assert "polled_at" in wait.read_json(wait.state_path("demo", "builder-1"), {})  # the prompt hook sees it running
 
 
+def test_a_wait_whose_session_ended_stops_before_it_keeps_the_status_again(gh, capsys, monkeypatch):
+    """Regression: on 2026-12-02 Zerzar's host stopped builder-32 and found no builder-27 or builder-28, yet `colony
+    who` showed all three seen a minute or two ago: each one's `colony wait` outlived its Claude Code session and kept
+    editing its status comment. A wait now ends once its session's process, $CLAUDE_PID, no longer runs, before it
+    keeps the status again."""
+    gh.answer(NOT_MODIFIED, NOT_MODIFIED, NOT_MODIFIED)
+    monkeypatch.setenv(wait.CLAUDE_PID_ENV, "4242")
+    checks, kept = [], []
+    monkeypatch.setattr(waits, "alive", lambda pid: checks.append(pid) or len(checks) < 3)
+    me = wait.Session("builder-1", frozenset({"builder-1"}))
+    assert wait.wait("acme/demo", "demo", me, clock=Clock(), status=lambda: kept.append(1), follow=True) == 0
+    assert checks == [4242, 4242, 4242] and kept == [1, 1]  # kept while the session ran, never once it ended
+    assert capsys.readouterr().out.splitlines() == [
+        "colony wait for builder-1 stopped: its Claude Code session, process 4242, no longer runs, so its status is "
+        "left to go stale"]
+
+
 def test_a_following_leads_wait_keeps_its_digest_and_its_heartbeat(gh, capsys):
     gh.answer(ok(comment(1, "for lead: done, builder-1/7 pushed (from builder-1)")))
     beats = []
