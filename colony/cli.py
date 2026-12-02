@@ -1451,6 +1451,9 @@ def open_builder(config: dict, args) -> int:
 
     lead = os.environ.get(wait.LEAD_ENV, "").lower()
     cards.refuse_reserved(args.name, cards.reserved_now(config, lead), f"{args.name} did not open")
+    if (held := holder(config, args.name, lead)) is not None:
+        raise ColonyError(f"{args.name} is live on {held.computer or 'another computer'} for "
+                          f"{held.lead or 'another lead'}: name a free one, or let `{NAME} helpers <n> --open` pick it")
     capacity.choose_helper_account(config, args)  # an account under its cap of busy helpers, unless --account
     if not args.dry_run:  # past this computer's load limit, the helper waits its turn for room
         capacity.wait_for_room(capacity.load_limit(config), {"pid": os.getpid(), "session": args.name,
@@ -1863,6 +1866,34 @@ def free_helper(config: dict, alive: list, here: list[dict] | None = None, gone:
         n += 1
 
 
+def claim_name(config: dict, args, name: str) -> None:
+    """Post the helper's status comment under `name` at once, before its session or its wait starts, so a join or an
+    open on any computer counts the name taken (free_helper), and its wait edits this same comment later. Without it,
+    a second computer's join in the minute before the first wait started took the same name, and lines meant for one
+    lead's helper reached another lead's."""
+    from colony import presence, wait
+
+    state: dict = {}
+    try:
+        status = presence.mine(config, args, name, "helper", args.lead_name)
+        status.account = getattr(args, "account", None) or status.account
+        presence.keep(config, status, state)
+        wait.write_json(wait.state_path(config["project"]["name"], f"{name}-status"), state)
+    except (ColonyError, OSError, ValueError, KeyError) as e:
+        print(f"{NAME}: the status comment waits for the first `{NAME} wait`: {e}", file=sys.stderr)
+
+
+def holder(config: dict, name: str, lead: str):
+    """The live helper status holding `name` on another computer or for another lead, else None: one name is one
+    session across every computer, since each wait reads the lines sent to its name."""
+    from colony import presence
+
+    alive, _, _ = presence.everyone(config)
+    here = presence.computer()
+    return next((s for s in alive if s.kind == "helper" and s.name.lower() == name.lower()
+                 and (s.computer not in (here, "") or (lead and s.lead and s.lead != lead))), None)
+
+
 def tell_lead_joined(config: dict, lead: str, name: str) -> None:
     """Post `for <lead>: joined: <name> (from <name>)` on the coordination issue, so the lead's wait wakes on it. The
     helper has joined either way, so a post that fails says so on stderr alone."""
@@ -1889,13 +1920,7 @@ def join(config: dict, args) -> int:
 
     name = free_helper(config, alive, gone=gone, held=cards.reserved_now(config, args.lead_name, alive))
     if getattr(args, "in_session", False) or in_claude_code():
-        state: dict = {}
-        try:
-            status = presence.mine(config, args, name, "helper", args.lead_name)
-            presence.keep(config, status, state)
-            wait.write_json(wait.state_path(config["project"]["name"], f"{name}-status"), state)
-        except (ColonyError, OSError, ValueError, KeyError) as e:
-            print(f"{NAME}: the status comment waits for the first `{NAME} wait`: {e}", file=sys.stderr)
+        claim_name(config, args, name)
         how = identity_note((SESSION_ENV, name), (wait.LEAD_ENV, args.lead_name), (PERSON_ENV, person_of(config, args)))
         tell_lead_joined(config, args.lead_name, name)
         account = current_account(config)
@@ -1926,6 +1951,7 @@ def join(config: dict, args) -> int:
         return 1
     print(f"Joining {args.lead_name} as {name}.")
     if not args.dry_run:
+        claim_name(config, args, name)
         wait.expect_status(config["project"]["name"], args.lead_name, name)
         tell_lead_joined(config, args.lead_name, name)
     from colony import boot

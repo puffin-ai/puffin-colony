@@ -1937,7 +1937,8 @@ def lock_command(config: dict, args) -> int:
         if len(command) == 1:  # one string: a shell line, such as "pytest -q && npm test"
             run_args, use_shell, env = portable.shell(command[0], env)
             return subprocess.run(run_args, shell=use_shell, env=env).returncode
-        return subprocess.run(command, env=env).returncode
+        env = portable.with_python(env)  # Windows: `python3 tools/check.py` runs, with no python3 on PATH
+        return subprocess.run([portable.program(command[0], env.get("PATH")), *command[1:]], env=env).returncode
 
 
 # The waits' parts: one callable each, which a wait runs at every poll

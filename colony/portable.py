@@ -106,10 +106,42 @@ def new_window(argv: list[str], title: str, cwd: str, env: dict[str, str]) -> in
     return 0
 
 
-def program(name: str) -> str:
-    """The path to run a program by: its name on macOS and Linux. On Windows, the full path from PATH, because a
-    program installed as a .cmd shim, as npm installs one, starts only by its full path without a shell."""
-    return (shutil.which(name) or name) if WINDOWS else name
+def program(name: str, path: str | None = None) -> str:
+    """The path to run a program by: its name on macOS and Linux. On Windows, the full path from PATH, or from `path`,
+    because a program installed as a .cmd shim, as npm installs one, starts only by its full path without a shell."""
+    return (shutil.which(name, path=path) or name) if WINDOWS else name
+
+
+PYTHON_NAMES = ("python3", "python")
+
+
+def real_python(name: str, path: str) -> bool:
+    """Whether `name` on `path` finds a Python: Windows' App execution alias in WindowsApps only opens the Store."""
+    found = shutil.which(name, path=path)
+    return bool(found) and "windowsapps" not in found.lower()
+
+
+def with_python(env: dict[str, str] | None) -> dict[str, str] | None:
+    """The env a repo's command runs with. On Windows, where `python3` is usually missing or the Store's alias, a
+    folder at the front of PATH holds `python3` and `python` for the Python that runs Colony, as a .cmd for cmd.exe
+    and a script for Git's bash, so a check line written on a Mac, such as `python3 tools/check.py`, and the checks
+    that script starts in turn, run the same. A real Python already on PATH stays; macOS and Linux keep `env`."""
+    if not WINDOWS:
+        return env
+    merged = dict(os.environ if env is None else env)
+    path = merged.get("PATH", "")
+    missing = [name for name in PYTHON_NAMES if not real_python(name, path)]
+    if not missing:
+        return env
+    folder = Path.home() / ".colony" / "python"
+    folder.mkdir(parents=True, exist_ok=True)
+    for name in missing:
+        (folder / f"{name}.cmd").write_text(f'@"{sys.executable}" %*\r\n')
+        script = folder / name
+        script.write_text(f'#!/bin/sh\nexec "{Path(sys.executable).as_posix()}" "$@"\n')
+        script.chmod(0o755)
+    merged["PATH"] = os.pathsep.join([str(folder), path])
+    return merged
 
 
 def process_env(inherited: dict[str, str], env: dict[str, str], default_dir: bool) -> dict[str, str]:
@@ -159,8 +191,10 @@ def shell(command: str, env: dict[str, str] | None) -> tuple[str | list[str], bo
 
     Windows runs it through Git's bash, so a colony.toml written on a Mac, with `&&`, `~`, `$VAR` and single quotes,
     runs the same. The command rides in $COLONY_SHELL_COMMAND and not on the command line, because Git's bash rewrites
-    a Windows command line: it globs `[`, `*` and `?`, and drops backslashes. Without Git's bash, cmd.exe runs it."""
+    a Windows command line: it globs `[`, `*` and `?`, and drops backslashes. Without Git's bash, cmd.exe runs it.
+    Either way `python3` runs this Python when PATH has none (with_python)."""
     if WINDOWS:
+        env = with_python(env)
         bash = git_bash()
         if bash:
             base = env if env is not None else os.environ
