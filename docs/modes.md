@@ -43,7 +43,7 @@ A config with no `mode` counts as `startup`, so a repo set up before modes works
 
 **On:** one lead, builders, cards, the checks and a reviewer, the prompt hook, and the `lean` rules. The browser walk is optional.
 
-**Off:** the knowledge vault, specs, research, the card board and the retro. Each can be turned on later: the keys are in `colony/modes/solo.toml`, and your `colony.toml` overrides any of them.
+**Off:** the knowledge vault, specs, research, the card board and the retro. Each can be turned on later: the keys are in `colony/modes/solo.toml`, and your `colony.toml` overrides any of them. With the card board off, `colony take <n>` still takes a card: it checks the card's folders and waits, acknowledges the start line and prints the worktree command, and marks no board.
 
 **Accounts:** solo setup writes one account, `~/.claude`, and adds another settings folder only when you name it.
 
