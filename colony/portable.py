@@ -83,6 +83,29 @@ def is_terminal(stream) -> bool:
     return bool(ctypes.windll.kernel32.GetConsoleMode(handle, ctypes.byref(ctypes.c_ulong())))
 
 
+CREATE_NEW_CONSOLE = 0x00000010  # Windows' process flag for a console window of its own
+
+
+def window_kind() -> str:
+    """What a host opens a session in on Windows: a Windows Terminal tab, else a console window."""
+    return "Windows Terminal tab" if shutil.which("wt") else "console window"
+
+
+def window_line(argv: list[str], title: str, cwd: str) -> tuple[list[str], int]:
+    """The command that opens `argv` in a window of its own on Windows, never cmux, and its process flags: a new tab in
+    Windows Terminal (`wt`), or a new console window when `wt` is missing."""
+    if wt := shutil.which("wt"):
+        return [wt, "-w", "0", "new-tab", "--title", title, "-d", cwd, program(argv[0]), *argv[1:]], 0
+    return [program(argv[0]), *argv[1:]], CREATE_NEW_CONSOLE
+
+
+def new_window(argv: list[str], title: str, cwd: str, env: dict[str, str]) -> int:
+    """Open `argv` in a window of its own (window_line) and return at once: the session runs on there."""
+    line, flags = window_line(argv, title, cwd)
+    subprocess.Popen(line, cwd=cwd, env=env, creationflags=flags)
+    return 0
+
+
 def program(name: str) -> str:
     """The path to run a program by: its name on macOS and Linux. On Windows, the full path from PATH, because a
     program installed as a .cmd shim, as npm installs one, starts only by its full path without a shell."""

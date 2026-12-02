@@ -913,7 +913,8 @@ def plan_start(config: dict, args, lead: str) -> int:
         opened = 0
         for group in waiting[:room]:
             title = f"{config['project']['name']}-{group['name']}-lead"
-            ns = argparse.Namespace(person=args.person, account=args.account, here=False, dry_run=args.dry_run)
+            ns = argparse.Namespace(person=args.person, account=args.account, here=False, dry_run=args.dry_run,
+                                    hosts=True)
             cli.launch(config, ns, cli.LEAD, "lead", lead_brief(config, held, group), title=title)
             if not args.dry_run:
                 group["started"] = time.time()

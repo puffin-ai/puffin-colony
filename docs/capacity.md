@@ -145,6 +145,14 @@ A second computer becomes a host with one command, pasted once: `colony host`. I
 
 **No permission prompt on another computer.** A session opened on a computer whose config sets no `permission_mode` for its role, such as a host or one that ran `colony join`, starts in the mode its lead published for that role, with the same allow list ([configuration.md](configuration.md)). A helper on Windows once waited 8 minutes on a Bash permission prompt because its computer lacked the lead's local mode.
 
+## Opening on a host
+
+When a `colony host` runs on another computer, the lead's opens, `colony helpers <n> --open`, `colony open <name>` and an orchestrator's group lead, pick the computer for each session. The account comes first, under its one cap across computers. Then the session goes to the live computer with the most free helper slots, this one or a host, where that account is signed in; the lower load per core breaks a tie, and this computer wins a full tie. Each line says where it opens. A person's `colony join` always opens here. With no live host, everything opens here as before.
+
+For a host, the lead posts an open request on the coordination issue: the session's name, its lead, the role, the card and the account. The host reads the requests every 30 seconds and acts on one only when it names this computer, one of the person's own logins wrote it, it is under 3 minutes old, no reply answers it yet, and the lead it names is live. It opens the session with `colony open`'s own rules: the account's cap, the trust-prompt check, the lead's published standing orders, and the launchers' permission mode and allow list. On Windows it opens a new Windows Terminal tab, or a new console window when `wt` is missing, never cmux; on macOS a cmux workspace, else a background session. It answers no Claude Code prompt. It replies "opened <name> on <computer>, account <a>", or exactly why not.
+
+The lead's wait reads the replies once a minute and passes each on. A request no host took within 3 minutes falls back to this computer's wave queue, one helper for each, and the lead hears it. `colony stop <name>` posts a stop request for a session a host runs, and that host stops it the same way. `colony who` names the computer each session runs on.
+
 ## Locks
 
 Some things only one run can use at a time, such as a shared local test database or a fixed port. Run such a command under a named lock:
