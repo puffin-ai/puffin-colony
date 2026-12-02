@@ -3,6 +3,7 @@
 ## Unreleased
 
 - A new helper's first wait delivers every start line for it in the comment that holds its lead's newest one, in order, such as `start: take #41` and `start: then take #42` posted while the helper was still opening. Before, it caught up only the comment's last line, so the helper got its first card only with the lead's resend 10 minutes later.
+- `colony check cancel`, Ctrl-C on a followed run, and a newer run in the same checkout wait up to 10 seconds for the cancelled run's runner to record the end, so the next reader sees it cancelled. Before, `colony check cancel` printed `cancelled <run>` while the run still read as running until its runner caught up, which made the fast-check cancel test fail now and then in CI.
 
 ## 0.7.6, 2026-12-02
 

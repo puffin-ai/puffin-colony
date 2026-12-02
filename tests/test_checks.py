@@ -6,6 +6,8 @@ import contextlib
 import json
 import os
 import re
+import subprocess
+import sys
 import threading
 import time
 from argparse import Namespace
@@ -274,6 +276,30 @@ def test_the_first_failure_shows_at_once_and_until_failure_returns_while_the_res
     assert state["first_failure"] == "FAILED tests/test_board.py::test_moves"
     assert checks.check_cancel(config, Namespace(run_id=None, all=True)) == 0
     assert checks.load(checks.run_files(checks.runs_dir(config), state["id"])[0])["status"] == "cancelled"
+
+
+SLOW_RUNNER = """
+import json, pathlib, sys, time
+path, mark = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+while not mark.exists():
+    time.sleep(0.05)
+time.sleep(1)  # a runner still draining its check's output and reading its log when the cancel lands
+path.write_text(json.dumps({**json.loads(path.read_text()), "status": "cancelled", "why": mark.read_text().strip()}))
+"""
+
+
+def test_check_cancel_returns_only_once_the_runner_has_recorded_the_cancel(card, config, capsys):
+    folder = checks.runs_dir(config)
+    folder.mkdir(parents=True, exist_ok=True)
+    path, _, mark = checks.run_files(folder, "fast-slow")
+    runner = subprocess.Popen([sys.executable, "-c", SLOW_RUNNER, str(path), str(mark)])
+    try:
+        path.write_text(json.dumps({"id": "fast-slow", "status": "running", "pid": runner.pid, "created": time.time()}))
+        assert checks.check_cancel(config, Namespace(run_id="fast-slow", all=False)) == 0
+        assert checks.load(path)["status"] == "cancelled"
+        assert capsys.readouterr().out.splitlines()[-1] == "cancelled fast-slow"
+    finally:
+        runner.wait(timeout=10)
 
 
 def test_colony_status_shows_a_batch_rounds_first_failure_and_the_running_checks(repo, config, stubs, capsys):

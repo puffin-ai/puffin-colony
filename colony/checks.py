@@ -67,6 +67,7 @@ RUNNING_EXIT = 3  # a command's exit code when its run goes on in the background
 NOT_RUN_EXIT = batch.NOT_RUN_EXIT
 POLL = 0.2  # seconds between two looks at a run's output and state
 START_GRACE = 30  # seconds a run may stay "starting" before a reader counts it as stopped
+CANCEL_WAIT = 10  # seconds a cancel waits for the runner to record the end: stop_pid_group's 5 s, and the drain's 2 s
 LEDGER_KEPT = 500  # the newest results the ledger keeps
 RUNS_KEPT = 50  # the newest ended runs whose files stay
 FAILURES_KEPT = 20  # the failure lines a run's state keeps
@@ -664,12 +665,20 @@ def find_run(config: dict, run_id: str) -> dict:
     return found[0]
 
 
-def cancel(config: dict, state: dict, why: str) -> None:
-    """Stop a run: leave its cancel mark, which its runner reads, and end the check it runs."""
+def cancel(config: dict, state: dict, why: str) -> dict:
+    """Stop a run: leave its cancel mark, which its runner reads, end the check it runs, and wait up to CANCEL_WAIT
+    seconds for the runner to record the end, so whoever reads the run next sees it cancelled, not still running.
+    Returns the run's state as it then stands."""
     folder = runs_dir(config)
-    _, _, mark = run_files(folder, state["id"])
+    path, _, mark = run_files(folder, state["id"])
     mark.write_text(why + "\n")
     stop_pid_group(state.get("child"))
+    deadline = time.monotonic() + CANCEL_WAIT
+    current = load(path) or state
+    while current.get("status") in RUNNING and time.monotonic() < deadline:
+        SLEEP(POLL)
+        current = load(path) or current
+    return current
 
 
 def tidy_runs(folder: Path) -> None:
@@ -1128,8 +1137,11 @@ def check_cancel(config: dict, args) -> int:
         if state.get("status") not in RUNNING:
             print(f"{state['id']} already ended: {state.get('status')}")
             continue
-        cancel(config, state, "cancelled by hand")
-        print(f"cancelled {state['id']}")
+        if cancel(config, state, "cancelled by hand").get("status") in RUNNING:
+            print(f"asked {state['id']} to stop, but its runner has not recorded the end yet: "
+                  f"`{cli.NAME} check status` shows it")
+        else:
+            print(f"cancelled {state['id']}")
     return 0
 
 
