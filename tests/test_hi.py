@@ -84,7 +84,7 @@ class GitHub:
         self.unreadable = ""  # set: reading the comments fails with this error
         self.down = ""  # set: every gh call fails with this error
         self.deployments: list[dict] = []  # GitHub's deployments, each with its newest status as "status"
-        monkeypatch.setattr(presence, "where", lambda config: 5)
+        monkeypatch.setattr(presence, "where", lambda config, within=600: 5)
         monkeypatch.setattr(wait, "gh", self.gh)
 
     def add(self, status: presence.Status) -> None:

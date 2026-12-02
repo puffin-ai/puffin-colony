@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 from test_board import CONFIG, FULL, LISTED, fields_answer, gh  # noqa: F401  (gh is the stand-in gh fixture)
 
-from colony import cli, tidy, transport, wait
+from colony import cli, presence, tidy, transport, wait
 
 REPO_INFO = {"delete_branch_on_merge": True}
 
@@ -334,7 +334,127 @@ def test_another_computers_watcher_drops_the_closed_coordination_issue_and_finds
     assert wait.coordination_issue("acme/demo", "demo") == 31
     assert json.loads((state / "lead-coordination.json").read_text()) == {"repo": "acme/demo", "number": 31}
     assert wait.coordination_issue("acme/demo", "demo") == 31  # checked just now: no call for the next 10 minutes
-    assert len(gh.called("issue", "list")) == 1 and len(gh.called("api")) == 1
+    # One state check, then the closed issue's moved notes (none here), before the title search finds the new one.
+    assert len(gh.called("issue", "list")) == 1 and len(gh.called("api")) == 3
+
+
+class Issues:
+    """A stand-in GitHub that keeps the repo's issues and comments, for rotations that race. `hidden` issues are
+    missing from the title search, as a brand-new issue can be; `on_create` runs once, inside the next issue create,
+    after the issue exists, as a second computer that moves at that moment."""
+
+    def __init__(self, full: int, count: int):
+        self.issues = {full: {"title": wait.COORDINATION, "state": "open", "body": "Leads post lines here.",
+                              "comments": [{"id": n, "body": f"for sam-lead: note {n} (from ana-lead)"}
+                                           for n in range(count)]}}
+        self.hidden: set[int] = set()
+        self.on_create = None
+
+    def info(self, number: int) -> dict:
+        issue = self.issues[number]
+        return {"number": number, "title": issue["title"], "state": issue["state"], "body": issue["body"],
+                "comments": len(issue["comments"])}
+
+    def add_comment(self, number: int, body: str) -> dict:
+        made = {"id": 1000 + sum(len(i["comments"]) for i in self.issues.values()), "body": body,
+                "user": {"login": "ana-gh"}, "issue_url": f"https://api.github.com/repos/acme/demo/issues/{number}"}
+        self.issues[number]["comments"].append(made)
+        return made
+
+    def open_ones(self) -> list[int]:
+        return sorted(n for n, issue in self.issues.items() if issue["state"] == "open")
+
+    def __call__(self, *args: str) -> str:
+        words = list(args)
+        if words[:2] == ["issue", "create"]:
+            number = max(self.issues) + 1
+            self.issues[number] = {"title": words[words.index("--title") + 1], "state": "open",
+                                   "body": words[words.index("--body") + 1], "comments": []}
+            hook, self.on_create = self.on_create, None
+            if hook:
+                hook()
+            return f"https://github.com/acme/demo/issues/{number}\n"
+        if words[:2] == ["issue", "view"]:
+            return json.dumps({"comments": self.issues[int(words[2])]["comments"]})
+        if words[:2] == ["issue", "comment"]:
+            self.add_comment(int(words[2]), words[words.index("--body") + 1])
+            return ""
+        if words[:2] == ["issue", "close"]:
+            self.issues[int(words[2])]["state"] = "closed"
+            return ""
+        if words[:2] == ["issue", "list"]:
+            return json.dumps([{"number": n, "title": self.issues[n]["title"]} for n in self.open_ones()
+                               if n not in self.hidden])
+        if words[0] == "api":
+            path = next(word for word in words[1:] if word.startswith("repos/"))
+            number = int(re.match(r"repos/acme/demo/issues/(\d+)", path)[1])
+            if path.endswith(f"/{number}"):
+                if "--jq" in words:
+                    return f"{self.info(number)[words[words.index('--jq') + 1].lstrip('.')]}\n"
+                return json.dumps(self.info(number))
+            if "-f" in words:
+                return json.dumps(self.add_comment(number, words[words.index("-f") + 1].removeprefix("body=")))
+            listed = self.issues[number]["comments"]
+            if "--paginate" in words:
+                return "\n".join(json.dumps(c) for c in listed)
+            page = int(re.search(r"page=(\d+)", path)[1])
+            return json.dumps(listed[(page - 1) * 100:page * 100])
+        raise AssertionError(f"unexpected gh call: {args}")
+
+
+def computer(tmp_path, monkeypatch, name):
+    """Make the computer `name` the one running: its own home, so its own remembered coordination issue."""
+    home = tmp_path / name
+    home.mkdir(exist_ok=True)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+
+
+CONFIG_DEMO = {"project": {"name": "demo", "repo": "acme/demo"}, "limits": {"issue_comments": 200}}
+
+
+def test_two_computers_that_roll_the_coordination_issue_over_at_once_end_on_one_issue(tmp_path, monkeypatch):
+    github = Issues(full=5, count=200)
+    monkeypatch.setattr(wait, "gh", github)
+    computer(tmp_path, monkeypatch, "mac")
+    full = tidy.issue_info("acme/demo", 5)
+    computer(tmp_path, monkeypatch, "win")
+    assert tidy.keep_short(CONFIG_DEMO, 5) == 6  # win rotates first, and finds no twin yet
+    computer(tmp_path, monkeypatch, "mac")
+    # mac read the full count before win closed it, so it rotates too, three seconds later, and opens #7.
+    assert tidy.rotate(CONFIG_DEMO, 5, full) == 6
+    assert github.open_ones() == [6]
+    assert github.issues[7]["comments"][-1]["body"].startswith("Closed at 0 comments; this thread goes on in #6.")
+    for name in ("mac", "win"):
+        computer(tmp_path, monkeypatch, name)
+        assert wait.coordination_issue("acme/demo", "demo") == 6, name
+
+
+def test_a_computer_whose_new_issue_a_racing_rotation_closed_moves_to_the_open_one_at_its_next_status(tmp_path,
+                                                                                                     monkeypatch):
+    github = Issues(full=5, count=200)
+    monkeypatch.setattr(wait, "gh", github)
+    computer(tmp_path, monkeypatch, "mac")
+    full = tidy.issue_info("acme/demo", 5)
+
+    def win_moves_now():  # win rotates inside mac's create, while the search can't see mac's #6 yet
+        computer(tmp_path, monkeypatch, "win")
+        github.hidden = {6}
+        assert tidy.rotate(CONFIG_DEMO, 5, full) == 7  # no note for #6 on #5 yet, and no #6 in the search
+        github.hidden = set()
+        computer(tmp_path, monkeypatch, "mac")
+
+    github.on_create = win_moves_now
+    assert tidy.rotate(CONFIG_DEMO, 5, full) == 6  # mac reads win's note after its own, and closes #7 toward #6
+    assert github.open_ones() == [6]
+    computer(tmp_path, monkeypatch, "win")
+    assert wait.coordination_issue("acme/demo", "demo") == 7  # remembered, and checked a moment ago
+    # win's host posts its status: it finds #7 closed, follows #7's note to #6, and posts there.
+    state = {"status_id": None, "status_at": 0.0, "status_issue": 7}
+    status = presence.Status("host-win", "host", person="ana", computer="win", at=time.time())
+    assert presence.keep(CONFIG_DEMO, status, state)
+    assert state["status_issue"] == 6 and wait.coordination_issue("acme/demo", "demo") == 6
+    assert [c["body"] for c in github.issues[6]["comments"]] == [presence.body(status)]
 
 
 def test_a_post_on_a_full_needs_issue_rotates_it_first_and_names_the_unanswered_decisions(gh):  # noqa: F811

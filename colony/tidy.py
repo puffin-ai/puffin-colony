@@ -336,8 +336,9 @@ def fresh_issue(repo: str, number: int, info: dict) -> int:
 def rotate(config: dict, number: int, info: dict, new: int | None = None) -> int:
     """Close a full issue and open its successor with the same title, or move it to `new` when that is open already;
     return the new number. The old issue first gets a closing comment with the open items from its last
-    SUMMARY_COMMENTS comments. A new coordination issue is remembered at once, so this computer's posts and wait follow
-    it."""
+    SUMMARY_COMMENTS comments. A new coordination issue is checked for a twin another computer opened in the same
+    moment (settle), and the one kept is remembered at once, so this computer's posts and wait follow it. The hack
+    board settles its own twins (move_board)."""
     repo, title, count = config["project"]["repo"], info.get("title", ""), int(info.get("comments", 0))
     comments = json.loads(wait.gh("issue", "view", str(number), "--repo", repo, "--json", "comments") or "{}")
     items = open_items((comments.get("comments") or [])[-SUMMARY_COMMENTS:], NEEDS.fullmatch(title) is not None)
@@ -349,6 +350,11 @@ def rotate(config: dict, number: int, info: dict, new: int | None = None) -> int
             f"{SUMMARY_COMMENTS} comments:\n{listed}")
     wait.gh("issue", "close", str(number), "--repo", repo)
     if title == wait.COORDINATION:
+        try:
+            new = settle(repo, info, number, new)
+        except (cli.ColonyError, ValueError, KeyError, TypeError) as e:
+            print(f"{cli.NAME}: the coordination issue moved to #{new}, which was not checked for a twin: {e}",
+                  file=sys.stderr)
         wait.coordination_issue(repo, config["project"]["name"], moved=new)
     return new
 
@@ -387,15 +393,16 @@ def made_path(config: dict) -> Path:
     return wait.state_path(config["project"]["name"], "board-made")
 
 
-def notes(repo: str, number: int, count: int) -> list[int]:
-    """The issues that the moved notes on issue `number` point to, after it, lowest first. A note is near the end, so
-    this reads the last two pages of `count` comments."""
+def notes(repo: str, number: int, count: int, later: bool = True) -> list[int]:
+    """The issues that the moved notes on issue `number` point to, after it, lowest first; with `later` False, before
+    it too, as on a twin settle closed. A note is near the end, so this reads the last two pages of `count`
+    comments."""
     last, found = max(1, -(-count // 100)), set()
     for page in range(max(1, last - 1), last + 1):
         listed = json.loads(wait.gh("api", f"repos/{repo}/issues/{number}/comments?per_page=100&page={page}") or "[]")
         for comment in listed if isinstance(listed, list) else []:
             note = MOVED.match((comment.get("body") or "") if isinstance(comment, dict) else "")
-            if note and int(note[1]) > number:
+            if note and (int(note[1]) > number or not later and int(note[1]) != number):
                 found.add(int(note[1]))
     return sorted(found)
 
@@ -421,8 +428,9 @@ def successor(repo: str, info: dict, number: int) -> int | None:
 
 
 def settle(repo: str, info: dict, number: int, new: int) -> int:
-    """After board `number` moved to `new`: when another post moved it at the same moment, keep the lowest fresh
-    board and close each other one with a note that points to it. Return the board kept."""
+    """After the board or the coordination issue `number` moved to `new`: when another post or computer moved it at the
+    same moment, keep the lowest fresh issue and close each other one with a note that points to it. Return the issue
+    kept. Each mover reads the old issue's notes after posting its own, so the later of two always sees both."""
     title, count = info.get("title", ""), int(info.get("comments", 0)) + 1  # rotate's own note is one more
     found = {new, *notes(repo, number, count), *open_after(repo, title, number)}
     keep = min(found)
@@ -430,8 +438,8 @@ def settle(repo: str, info: dict, number: int, new: int) -> int:
         twin = issue_info(repo, other)
         if twin.get("state") == "open":
             wait.gh("issue", "comment", str(other), "--repo", repo, "--body",
-                    f"Closed at {twin['comments']} comments; this thread goes on in #{keep}. Two posts moved the board "
-                    f"at once, and #{keep} is the one kept.")
+                    f"Closed at {twin['comments']} comments; this thread goes on in #{keep}. Two moves of this thread "
+                    f"came at once, and #{keep} is the one kept.")
             wait.gh("issue", "close", str(other), "--repo", repo)
     return keep
 
