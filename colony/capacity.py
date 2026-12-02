@@ -2007,6 +2007,8 @@ def lock_command(config: dict, args) -> int:
         raise cli.ColonyError("name the lock in lowercase letters, digits, dots and dashes, such as test-db: "
                               f"`{cli.NAME} lock test-db -- <command>`")
     command = list(args.argv or [])
+    if command[:1] and command[0] != "--" and command[0].startswith("-"):  # flags after the name, which argv kept
+        command = late_flags(args, command)
     if command[:1] == ["--"]:
         command = command[1:]
     if not command:
@@ -2022,7 +2024,38 @@ def lock_command(config: dict, args) -> int:
             run_args, use_shell, env = portable.shell(command[0], env)
             return subprocess.run(run_args, shell=use_shell, env=env).returncode
         env = portable.with_python(env)  # Windows: `python3 tools/check.py` runs, with no python3 on PATH
-        return subprocess.run([portable.program(command[0], env.get("PATH")), *command[1:]], env=env).returncode
+        try:
+            return subprocess.run([portable.program(command[0], env.get("PATH")), *command[1:]], env=env).returncode
+        except FileNotFoundError:
+            raise cli.ColonyError(f"{command[0]} is not a program on PATH, so the lock ran nothing") from None
+
+
+def lock_flags(p: argparse.ArgumentParser) -> None:
+    """The flags `colony lock` takes before or after the lock's name: its parser's, and again for late_flags."""
+    p.add_argument("--slots", type=int, help="how many runs may hold it at once; default [locks.<name>] slots, or 1")
+    p.add_argument("--wait", type=float, metavar="MINUTES", help=f"how long to wait for a slot (default "
+                                                                 f"{LOCK_WAIT_MINUTES})")
+
+
+def late_flags(args, command: list[str]) -> list[str]:
+    """Read the flags written after the lock's name, as in `colony lock tests --wait 60 -- pytest`, into `args`, and
+    return the rest from its --. The command's argv keeps every word after the name, so without this the first flag
+    ran as the command; a word that is not one of lock_flags, or no --, is a ColonyError, so nothing runs."""
+    if "--" not in command:
+        raise cli.ColonyError(f"give the command after --: `{cli.NAME} lock {args.name} {' '.join(command[:2])} -- "
+                              "<command>`")
+    cut = command.index("--")
+    parser = argparse.ArgumentParser(prog=f"{cli.NAME} lock", add_help=False, exit_on_error=False)
+    lock_flags(parser)
+    try:
+        found, unknown = parser.parse_known_args(command[:cut])
+    except argparse.ArgumentError as e:
+        raise cli.ColonyError(f"{cli.NAME} lock: {e}") from None
+    if unknown:
+        raise cli.ColonyError(f"`{cli.NAME} lock` takes --slots and --wait before --, not {shlex.join(unknown)}")
+    args.slots = args.slots if found.slots is None else found.slots
+    args.wait = args.wait if found.wait is None else found.wait
+    return command[cut:]
 
 
 # The waits' parts: one callable each, which a wait runs at every poll
@@ -2255,9 +2288,7 @@ def register(sub) -> None:
                                     "database or one port")
     p.add_argument("name", nargs="?", help="the lock's name, such as test-db; tests and builds take this computer's "
                                            "runs at once as their slots")
-    p.add_argument("--slots", type=int, help="how many runs may hold it at once; default [locks.<name>] slots, or 1")
-    p.add_argument("--wait", type=float, metavar="MINUTES", help=f"how long to wait for a slot (default "
-                                                                 f"{LOCK_WAIT_MINUTES})")
+    lock_flags(p)
     p.add_argument("--list", action="store_true", help="name every held lock and who holds it")
     p.add_argument("argv", nargs=argparse.REMAINDER, metavar="command", help="the command, after --")
     p.set_defaults(run=lock_command)

@@ -1024,6 +1024,41 @@ def test_a_held_lock_makes_the_next_run_wait_then_names_its_holder(host, monkeyp
                                                             argv=["--", "true"])) == 0
 
 
+def test_a_lock_that_times_out_exits_non_zero_with_one_line_and_never_runs_its_command(host, monkeypatch, capfd):
+    load()
+    monkeypatch.setattr(capacity, "SLEEP", lambda seconds: None)
+    with capacity.hold("test-db", 1, 1, {"pid": 1, "session": "builder-1", "command": "pytest"}):
+        code = cli.main(["lock", "--wait", "0", "test-db", "--", sys.executable, "-c", "print('ran')"])
+    out, err = capfd.readouterr()
+    assert code == 2 and out == ""
+    assert err.splitlines() == ["colony: the lock test-db stayed held for 0 minutes, by builder-1 (pytest) for "
+                                + err.split(" for ")[-1].strip()]
+
+
+def test_a_lock_takes_its_flags_after_its_name_and_refuses_one_it_does_not_know(host, monkeypatch, capfd):
+    load()
+    monkeypatch.setattr(capacity, "SLEEP", lambda seconds: None)
+    run = ["--", sys.executable, "-c", "print('ran')"]
+    for words in (["--wiat", "5", *run], ["--wait", "soon", *run], ["--wait", "5", sys.executable, "-c", "1"]):
+        assert cli.main(["lock", "test-db", *words]) == 2
+        out, err = capfd.readouterr()
+        assert out == "" and len(err.splitlines()) == 1 and err.startswith("colony: ")
+    assert cli.main(["lock", "test-db", "--slots", "2", "--wait", "1", *run]) == 0
+    assert capfd.readouterr().out == "ran\n"
+    with capacity.hold("test-db", 1, 1, {"pid": 1, "session": "builder-1", "command": "pytest"}):
+        assert cli.main(["lock", "test-db", "--wait", "0", *run]) == 2
+    out, err = capfd.readouterr()
+    assert out == "" and len(err.splitlines()) == 1 and "stayed held for 0 minutes" in err
+
+
+def test_a_lock_whose_program_is_missing_exits_non_zero_with_one_line(host, capfd):
+    load()
+    assert cli.main(["lock", "test-db", "--", "no-such-program-here", "-x"]) == 2
+    out, err = capfd.readouterr()
+    assert out == "" and err.splitlines() == ["colony: no-such-program-here is not a program on PATH, so the lock "
+                                              "ran nothing"]
+
+
 def test_a_lock_with_two_slots_lets_two_runs_hold_it_at_once(host, monkeypatch):
     config = load("[locks.port]\nslots = 2\n")
     monkeypatch.setattr(capacity, "SLEEP", lambda seconds: None)
