@@ -10,7 +10,9 @@
   a short hash of its session id, its computer, and its lead claim's mark (sender_note). A start line's note also
   asks for an acknowledgement, an `eyes` reaction, which the helper gives once its session acts on the line, not when
   its wait prints it (wait.session_acted). The lead's wait sends an unacknowledged start again, up to [messages]
-  start_resends times, each with a warning, and then raises it until it is acknowledged (start_check).
+  start_resends times, each with a warning, and then raises it until it is acknowledged (start_check). The lead's
+  `stop:` to the helper, a start on the card for another helper, the card closing, or `colony stop` ending the
+  helper's session ends a start's resends.
 - **No local paths.** A line reaches sessions on other computers, so a line that names a path on this computer, such
   as /tmp/notes.md or ~/x, is refused: attach the file with --attach, which puts its text on GitHub (check_paths).
 - **Redelivery.** Each wait records the lines it printed in ~/.colony/<project>/<session>-delivered.json. After a
@@ -371,6 +373,8 @@ def after_post(config: dict, args, sent: int, to: str, where: str, body: str = "
         print(f"{cli.NAME}: posted on {where}: {url}", file=sys.stderr)
     if body and comment is not None and wait.note_of(body).get("ack") is True:
         record_start(config, sent, to, body)
+    elif re.match(r"\s*(for \S+: )?stop:", wait.without_note(body), re.IGNORECASE):
+        forget_starts(config, to)
     nudge.after_post(config, args, to, int(sent))
 
 
@@ -384,7 +388,8 @@ def starts_path(project: str, name: str) -> Path:
 
 
 def record_start(config: dict, sent, to: str, body: str) -> None:
-    """Remember a start line that asks for an acknowledgement, for the lead's wait to check (start_check)."""
+    """Remember a start line that asks for an acknowledgement, for the lead's wait to check (start_check). A start on
+    a card for another helper moves the card, so it ends the earlier starts on that card."""
     from colony import wait
 
     project, name = config["project"]["name"], wait.state_name(cli.LEAD)
@@ -394,10 +399,34 @@ def record_start(config: dict, sent, to: str, body: str) -> None:
             "first": time.time(), "sends": 1}
     try:
         with starts_lock(project, name):
-            items = read_starts(project, name)
+            items = [old for old in read_starts(project, name)
+                     if old.get("card") != item["card"] or same_helper(project, old.get("to"), to)]
             wait.write_json(starts_path(project, name), [*items, item])
     except OSError as e:
         print(f"{cli.NAME}: the start line went out, and its acknowledgement won't be checked: {e}", file=sys.stderr)
+
+
+def same_helper(project: str, one, other) -> bool:
+    """Whether two names name one session, with or without the project's prefix."""
+    return str(one or "").lower().removeprefix(f"{project}-") == str(other or "").lower().removeprefix(f"{project}-")
+
+
+def forget_starts(config: dict, helper: str) -> None:
+    """End the resends of every start line to `helper`: its lead posted it `stop:`, or `colony stop` stopped it."""
+    from colony import wait
+
+    project = config["project"]["name"]
+    drop_starts(project, wait.state_name(cli.LEAD), lambda item: same_helper(project, item.get("to"), helper))
+
+
+def card_closed(repo: str, card: int) -> bool:
+    """Whether a start line's card is closed, which ends its resends."""
+    import json
+
+    from colony import wait
+
+    issue = json.loads(wait.gh("api", f"repos/{repo}/issues/{card}") or "{}")
+    return isinstance(issue, dict) and issue.get("state") == "closed"
 
 
 @contextmanager
@@ -415,6 +444,30 @@ def read_starts(project: str, name: str) -> list[dict]:
     items = wait.read_json(starts_path(project, name), [])
     return [item for item in items if isinstance(item, dict) and isinstance(item.get("comment"), int)] \
         if isinstance(items, list) else []
+
+
+def drop_starts(project: str, name: str, gone) -> None:
+    """Drop the start lines `gone(item)` names from the ones the lead's wait checks, so none goes again. It never
+    raises: a failure goes to stderr."""
+    from colony import wait
+
+    if not starts_path(project, name).exists():
+        return
+    try:
+        with starts_lock(project, name):
+            items = read_starts(project, name)
+            kept = [item for item in items if not gone(item)]
+            if len(kept) != len(items):
+                wait.write_json(starts_path(project, name), kept)
+    except OSError as e:
+        print(f"{cli.NAME}: the start lines may still go again: {e}", file=sys.stderr)
+
+
+def unsend(project: str, name: str, redirected: list) -> None:
+    """Stop sending each start that a helper redirected, given as [helper, card]: the helper belongs to another lead,
+    so sending it again only brings another redirect."""
+    drop_starts(project, name, lambda item: any(same_helper(project, item.get("to"), helper)
+                                                and str(item.get("card")) == str(card) for helper, card in redirected))
 
 
 def team_check(config: dict):
@@ -457,8 +510,9 @@ def start_check(config: dict, project: str, name: str):
     start once its session acts on it (wait.session_acted). Each start line not acknowledged within start_ack_minutes
     goes again, the same line in a new comment, up to start_resends times, and each time the check returns a plain
     warning for the lead's digest. After that it returns an `urgent:` line every start_ack_minutes until the start is
-    acknowledged, or START_DROP after it first went. It reads GitHub at most once a minute, and a failed read tries
-    again at the next check."""
+    acknowledged, or START_DROP after it first went. A start whose card is closed is dropped, as is one the lead's
+    `stop:` or a move of the card ended (forget_starts, record_start). It reads GitHub at most once a minute, and a
+    failed read tries again at the next check."""
     from colony import transport, wait
 
     minutes = ack_minutes(config)
@@ -480,7 +534,7 @@ def start_check(config: dict, project: str, name: str):
                 continue
             settled.add(item["comment"])
             try:
-                if acknowledged(repo, item["comment"], team):
+                if card_closed(repo, item["card"]) or acknowledged(repo, item["comment"], team):
                     continue
             except (cli.ColonyError, OSError, ValueError):
                 if now - float(item.get("first", item.get("at", 0))) < START_DROP:

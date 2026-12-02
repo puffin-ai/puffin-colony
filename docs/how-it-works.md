@@ -4,6 +4,31 @@ Puffin Colony runs one loop: you ask, a lead plans, builders build, a gate check
 
 This is Startup, the whole system. Hack and Solo turn parts of it off, and [Hack and Solo](#hack-and-solo) below says how they differ. [modes.md](modes.md) compares all three.
 
+## The loop at a glance
+
+```mermaid
+flowchart TD
+    ask["You ask the lead"] --> tier{"Which tier?"}
+    tier -- "unknown" --> research["Researcher: a cited report"]
+    research --> tier
+    tier -- "FEATURE" --> spec["Spec agent: requirements,<br/>design and tasks, you approve"]
+    spec --> cards
+    tier -- "TINY or SMALL" --> cards["Builders build the cards,<br/>one branch each"]
+    cards --> gate{{"Gate: checks, a fresh reviewer,<br/>a browser walk"}}
+    gate -- "open problems" --> fix["One fixer per card"]
+    fix --> gate
+    gate -- "0 open" --> pr["One PR for you to merge"]
+    pr --> retro["Retro: each lesson becomes<br/>a rule and a check"]
+```
+
+**What you do:** talk to the lead in plain words, answer what it can't decide, and merge. Setup also adds:
+
+- **A knowledge vault**, `knowledge/`, of typed pages with `[[links]]` that Obsidian reads, checked by `colony check-docs`. See [knowledge.md](knowledge.md).
+- **Rules in three levels**, from a short core in every session to full rules on demand, from the `lean` or `puffin` preset or your own. See [presets.md](presets.md).
+- **A board and a Needs issue.** Cards live on a GitHub Project, and the decisions only you make go to `Needs <you>`, each with a default. See [cycle.md](cycle.md).
+- **Guards.** A wait guard, hooks that tell the lead when a builder is stuck, and a ledger that fails when lint suppressions grow. Colony never pushes to your base branch, except `colony merge` in Hack, and its merge guard keeps every agent from merging into a branch you haven't allowed. Its kill guard refuses a kill by name or pattern, and after a crash `colony crash-report` says what stopped and why, and `colony resume` reopens it. See [safety.md](safety.md).
+- **Messages.** Agents talk in one-line issue comments: on the card, on the coordination issue between leads, or on your Needs issue. See [messages.md](messages.md).
+
 ## The pieces
 
 | Piece | What it is |
@@ -178,7 +203,7 @@ colony batch --name 2026-11-05 --card 41=builder-2/41 --card 42=builder-3/42 --c
 
 Three things run in parallel:
 
-- **The checks.** The full `checks` run in the background, with `colony suppressions` among them. With `[checks] areas`, a round runs only the areas its change touched: Colony maps each changed path to its areas and fills `{areas}` in the command with their names, or with `[checks] all` when every area runs. A path no area names runs every area, and a change only under `[checks] skip` runs none, so the round skips the checks. After a fix round, the next round runs the areas that failed plus the areas the fixes touched. A failing test whose every failure reason names a timeout or a time limit runs once more by itself with `[checks] rerun`, and counts only when it fails again; a failing test with no reason never reruns. The checks then pass only when nothing else in the output failed: no other failed step, no test runner `ERROR` line, and no sign such as make's `*** [lint] Error 1` or a compiler's `error:` outside the failing tests' own lines. When the checks still fail, the same command runs once on the batch's start commit alone, without the cards, in a worktree of its own that goes away after. A failure that shows there too isn't the cards' doing, so no fixer gets it, and `checks-<round>.md` says so. When it is the only failure left, the batch stops and says to fix the base, or the checks' setup, such as a database that is down. In the related scope, a round runs the tests for its change and the guard tests instead of the whole suite, and `colony batch --full` runs the full suite. A pass on the same code is reused from the ledger, the first failing line shows in `colony status` the moment it streams, and `[checks] caps` stops a round that runs too long. See [checks.md](checks.md).
+- **The checks.** The full `checks` run in the background, with `colony suppressions` among them. With `[checks] areas`, a round runs only the areas its change touched: Colony maps each changed path to its areas and fills `{areas}` in the command with their names, or with `[checks] all` when every area runs. A path no area names runs its own tests through `[checks] related` when a test names it, and otherwise the round's checks count as not run and `checks-<round>.md` names it, never as passed or skipped. A change only under `[checks] skip` runs none, so the round skips the checks. After a fix round, the next round runs the areas that failed plus the areas the fixes touched. A failing test whose every failure reason names a timeout or a time limit runs once more by itself with `[checks] rerun`, and counts only when it fails again; a failing test with no reason never reruns. The checks then pass only when nothing else in the output failed: no other failed step, no test runner `ERROR` line, and no sign such as make's `*** [lint] Error 1` or a compiler's `error:` outside the failing tests' own lines. When the checks still fail, the same command runs once on the batch's start commit alone, without the cards, in a worktree of its own that goes away after. A failure that shows there too isn't the cards' doing, so no fixer gets it, and `checks-<round>.md` says so. When it is the only failure left, the batch stops and says to fix the base, or the checks' setup, such as a database that is down. In the related scope, a round runs the tests for its change and the guard tests instead of the whole suite, and `colony batch --full` runs the full suite. A pass on the same code is reused from the ledger, the first failing line shows in `colony status` the moment it streams, and `[checks] caps` stops a round that runs too long. See [checks.md](checks.md).
 - **A fresh reviewer.** A new headless session reads the round's diff and checks it against the rubric and the rules, the core and the essentials among them. It reads the places on the risk list first, which `colony batch` takes from `colony tier` at the round's head. It must try to refute each finding before it reports it. Its report starts with `open: N`, the confirmed problems still open, and lists each one as `path:line — what is wrong — the rule it breaks — the smallest fix`. From round 2, it reviews only that round's diff and marks each earlier finding `fixed` or `open`.
 - **A browser walk.** A headless walker starts your stack from a second worktree and walks each card's flows at desktop 1280×800 and phone 390×844, with touch input on the phone, in light and dark. It walks only the screens the round's changed files feed, as `[walk] screens` maps them, and traces any other changed screen file to its screens itself. It drives the browser `[walk] browser` names: the Playwright MCP, or the `agent-browser` CLI, which runs with no MCP server loaded. Its report starts with `walk: pass` or `walk: fail`. A round skips the walk when it changes none of the `walk_paths`, the user-facing files, unless the last walk failed.
 

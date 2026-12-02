@@ -15,17 +15,21 @@ An account is one AI login a session can run on. For Claude Code it is a setting
 - **Accounts kept free.** An account in `reserve` is never picked. A session uses it only when you name it with `--account`.
 - **Helpers per account.** At most `max_busy` helpers (3 by default) run on one account at once, so they don't all hit its limit together. One account can set its own `max_busy`.
 
+**Billing.** Before `colony open`, `colony join` or a wave places a helper, Colony reads how the account is billed, from the `billingType` Claude Code saves with its sign-in. A plan's seat, such as a Pro, Max or Team subscription, takes helpers. An account billed at API prices, such as one signed in through the SDK's sign-in to a Console organization, or one with an API key and no sign-in, takes none, even when you name it with `--account`, until you say yes for that account with `[accounts.<name>] api_billing = true`. An account whose billing Colony can't read, such as another provider's, is placed as before. `colony capacity` and `colony accounts` show each account's billing kind.
+
 Any provider can be in the pool. A Claude Code account's usage comes from its settings folder. Any other account names a `usage_command`, which prints its usage in the same shape Claude Code saves, `{"five_hour": {"utilization": 40, "resets_at": "<ISO time>"}, "seven_day": {...}}`, and Colony judges it the same way.
 
 ## Helpers in waves
 
 `colony helpers <n> --open` opens `[pool] wave` helpers now (3 by default). It starts the rest in the background, as `colony open-later`, which opens one more wave every `wave_seconds` (60). Each helper opens on the person's best account that is under its `max_busy`, and only while this computer has room for another helper. When no account is under its cap, or the computer is busy, the next wave waits. After an hour with no room, the lead gets one line saying how many helpers didn't open. The waves log to `~/.colony/<project>/helpers-waves.log`.
 
-Each queued wave belongs to the lead that ran `colony helpers`, and `~/.colony/<project>/waves` notes it with the helpers it still has to open. A wave quits before it opens anything more when its lead's group is marked done with `colony plan done`, when its lead is stopped with `colony stop`, or when its lead's wait last polled 15 minutes ago or more, so a finished group never gets new helpers. `colony waves` lists a lead's queued waves, and `colony waves --cancel` cancels them by hand.
+Each queued wave belongs to the lead that ran `colony helpers`, and `~/.colony/<project>/waves` notes it with the helpers it still has to open. A wave quits before it opens anything more when its lead's group is marked done with `colony plan done`, when its lead is stopped with `colony stop`, or when its lead's wait last polled 15 minutes ago or more, so a finished group never gets new helpers. `colony waves` lists a lead's queued waves, each with its place in the queue, and `colony waves --cancel` cancels them by hand.
+
+**Freed slots go out in turn.** The queued waves on this computer form one queue, in the order they were queued. When a helper slot frees, the wave first in line gets it, and a wave that just opened a helper goes to the back, so the leads take turns. A new `colony helpers --open` stands at the back too, so it can't jump ahead of a wave that is already waiting. While several leads wait, no wave takes more than its fair share: the free slots divided by the waiting leads, at least one. A wave whose own accounts took no helper last time keeps no place ahead, so a wave held up by its own accounts never blocks the rest.
 
 Helper names are unique across the whole project, across leads, people and computers. A new helper takes the first `builder-<n>` that no helper's status comment edited in the last 24 hours names, live or gone, that no local session uses on any account, that no session opened in the last 15 minutes uses, and whose wait didn't poll in the last 15 minutes. A helper whose wait stopped, or whose computer slept, still runs under its name after its status goes stale, so the stale status keeps holding the name, and two leads never open two helpers of the same name.
 
-`colony open <name>` and `colony join` follow the same caps for one helper. When every account is at its cap, they refuse and say so. `--account` always opens on the account you name.
+`colony open <name>` and `colony join` follow the same caps for one helper. When every account is at its cap, they refuse and say so. `--account` opens on the account you name, whatever its room, but never past its cap, with a usage reading or without one.
 
 A wave never opens a helper on an account where it would run the account out before its reset ([Plan around resets](#plan-around-resets)), and on a live lead's own account only while the lead keeps its room ([The lead's own account](#the-leads-own-account)). When no account can take one more helper before its reset, or every account is out of room, the wave opens fewer, and the background run starts the rest right after the soonest reset, without counting that wait against its hour of patience.
 
@@ -56,7 +60,7 @@ The same rule holds for every session Colony starts beside a lead: a researcher,
 
 A usage reading is a copy saved when it was fetched, and an old copy looks just like a new one. So Colony fetches a live reading before it places a session, and every room line says how old its reading is, such as `main: 5h 40% (resets 23:50 UTC), week 63% (resets Sat 10:00 UTC), read 3 min ago`. That line shows in `colony who`, in every status comment, in the briefing, in `colony capacity`, in `colony watch` and on the status page.
 
-A reading older than `[pool] stale_minutes` (15) never places a session. When a live fetch fails, such as for an account signed out or a computer offline, the account's room counts as unknown, its old numbers are not used, and it comes after every account with a fresh reading. A reading is fetched again once it is 10 minutes old, so `stale_minutes` is 10 at the least.
+A reading older than `[pool] stale_minutes` (15) never places a session. When a live fetch fails, such as for an account signed out or a computer offline, the account's room counts as unknown, its old numbers are not used, and it comes after every account with a fresh reading. A helper never opens on an account with no reading, or one past `stale_minutes`: it counts as no room, and when no other account has room the helper waits, with each account's reason, which `colony capacity` shows too. A reading is fetched again once it is 10 minutes old, so `stale_minutes` is 10 at the least.
 
 The lead runs `colony capacity` before it opens helpers and at least every 30 minutes while they run, and quotes an account's usage only with how old its reading is. Its wait also takes a live reading of every account on its computer every 10 minutes.
 
@@ -78,7 +82,7 @@ When no account has room, it says to open no more helpers there and let the ones
 
 ## Finding accounts
 
-`colony accounts` lists every account in the pool. Each one on this computer shows whether it is signed in, its live usage and reset times, how old the reading is, its helpers against its cap, and its forecast. An account whose folder is missing here says so. The accounts on other computers show as their sessions' status comments last showed them, with how long ago. New signed-in settings folders here come last.
+`colony accounts` lists every account in the pool. Each one on this computer shows whether it is signed in, its live usage and reset times, how old the reading is, its billing kind, its helpers against its cap, and its forecast. An account whose folder is missing here says so. The accounts on other computers show as their sessions' status comments last showed them, with how long ago. New signed-in settings folders here come last.
 
 `colony accounts scan` looks where `[pool] scan_folders` says (`~/.claude`, `~/.claude-*` and `~/.claude_*` by default) for signed-in settings folders that no `[accounts.<name>]` table names, and offers to add each one, named after its folder, such as `work` for `~/.claude-work`. In a terminal it asks for each; elsewhere it prints the command; `--add` adds them all. It finds Claude Code folders: an account of another provider is added by hand, with its `usage_command` and `auth_command`.
 

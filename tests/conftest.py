@@ -10,9 +10,10 @@ from pathlib import Path
 
 import pytest
 
-from colony import cli, portable
+from colony import capacity, cli, portable
 
 REAL_FIRST_RUN = cli.first_run
+REAL_READ_LOAD = capacity.read_load
 
 
 def system_path() -> list[str]:
@@ -37,6 +38,15 @@ def stub_path(*folders) -> str:
 
 
 @pytest.fixture(autouse=True)
+def idle_load(monkeypatch):
+    """The machine running the suite may be busy, and a busy computer opens no helper and runs one test at a time, so
+    every test reads an idle load and the same roomy memory, which a test's own runs would otherwise move between two
+    readings. A test of the reader itself puts back REAL_READ_LOAD."""
+    monkeypatch.setattr(capacity, "read_load", lambda count: 0.0)
+    monkeypatch.setattr(capacity, "read_memory", lambda: (64.0, 48.0))
+
+
+@pytest.fixture(autouse=True)
 def no_first_run(monkeypatch):
     monkeypatch.setattr(cli, "first_run", lambda: None)
 
@@ -50,10 +60,11 @@ def no_cmux_app(monkeypatch, tmp_path):
 @pytest.fixture(autouse=True)
 def outside_claude_code(monkeypatch):
     """The suite may run inside a Claude Code session, whose $CLAUDECODE would make plain `colony` take the
-    in-session path, and whose $CLAUDE_CODE_SESSION_ID would save and load a session's identity. A test that wants that
-    path sets them."""
+    in-session path, whose $CLAUDE_CODE_SESSION_ID would save and load a session's identity, and whose $CLAUDE_PID
+    would tie each heartbeat to that session's process. A test that wants that path sets them."""
     monkeypatch.delenv("CLAUDECODE", raising=False)
     monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
+    monkeypatch.delenv("CLAUDE_PID", raising=False)
 
 
 @pytest.fixture(autouse=True)

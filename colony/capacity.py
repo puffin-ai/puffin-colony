@@ -161,6 +161,43 @@ def cap(config: dict, name: str, pool: Policy) -> int:
     return profile.stricter(config, "pool.max_busy", own)
 
 
+SUBSCRIPTION, API, UNKNOWN = "subscription", "API", "unknown"  # an account's billing kinds
+
+
+def billing(config: dict, name: str) -> str:
+    """How an account is billed, from its Claude Code state file: SUBSCRIPTION when its sign-in is a plan's seat, whose
+    oauthAccount billingType names a subscription; API when it pays API prices, by any other billingType, as an SDK
+    sign-in to a Console organization has, or by an API key with no sign-in; else UNKNOWN, as for another provider or
+    a folder with no state file."""
+    account = config["accounts"][name]
+    if account.get("provider", "claude") != "claude":
+        return UNKNOWN
+    state = cli._state(account["config_dir"])
+    login = state.get("oauthAccount")
+    kind = str(login.get("billingType") or "") if isinstance(login, dict) else ""
+    if kind:
+        return SUBSCRIPTION if "subscription" in kind.lower() else API
+    return API if not login and state.get("primaryApiKey") else UNKNOWN
+
+
+def billing_refusal(config: dict, name: str) -> str:
+    """Why no helper is placed on an account billed at API prices, or "" when it may take one: it is not API-billed,
+    or the person said yes for it with `[accounts.<name>] api_billing = true`."""
+    if config["accounts"][name].get("api_billing") is True or billing(config, name) != API:
+        return ""
+    return (f"account {name} is billed at API prices, not a subscription seat, so no helper opens on it until the "
+            f"person says yes with [accounts.{name}] api_billing = true")
+
+
+def billing_text(config: dict, name: str) -> str:
+    """An account's billing kind for `colony capacity` and `colony accounts`, such as `billing: subscription`."""
+    kind = billing(config, name)
+    if kind != API:
+        return f"billing: {kind}"
+    allowed = config["accounts"][name].get("api_billing") is True
+    return f"billing: API, {'allowed by api_billing' if allowed else 'refused for helpers'}"
+
+
 _readings: dict[str, tuple[float, dict]] = {}  # each usage_command's last output in this process, and when
 
 
@@ -244,10 +281,11 @@ def judge(config: dict, name: str, now: datetime, pool: Policy | None = None) ->
         return 3, (), f"{name}: its folder is not on this computer"
     found = windows(config, name, now)
     if not found:
-        return 1, (), f"{name}: no saved reading, so its room is unknown"
+        return 1, (), f"{name}: no saved reading, so its room is unknown and it takes no helper"
     if (old := stale(config, name, pool)) is not None:
         return 1, (), (f"{name}: its last reading is {cli.ago(old)} old, past [pool] stale_minutes "
-                       f"({pool.stale_minutes:g}), so its room is unknown and its old numbers are not used")
+                       f"({pool.stale_minutes:g}), so its room is unknown, its old numbers are not used, and it takes "
+                       "no helper")
     five_used, five_reset = found.get("five_hour", (0.0, None))
     week_used, week_reset = found.get("seven_day", (0.0, None))
     five = f"5h {five_used:g}% used, resets in {cli.in_hours(five_reset, now)}"
@@ -390,6 +428,7 @@ def full_accounts(config: dict, counts: dict[str, set[str]], pool: Policy) -> se
 
 AT_CAP = "every account is at its cap of busy helpers"
 NO_FIT = "no account has room for one more helper before its window resets"
+NO_READING = "no account under its cap has a fresh usage reading, so none has known room for a helper"
 SHARED = "it shares the own account of"  # a why's start when a helper or agent shares a live lead's account
 
 
@@ -486,6 +525,14 @@ def shared_warning(config: dict, name: str, leads: list[str], pool: Policy) -> s
             "off it.")
 
 
+def cap_refusal(config: dict, name: str, counts: dict[str, set[str]]) -> str:
+    """Why an account named with --account takes no more helpers, or "": it runs its cap of busy helpers, which holds
+    with a usage reading or without one."""
+    here, most = len(counts.get(name, ())), cap(config, name, policy(config))
+    return (f"{name} runs {here} helpers, its cap of {most} ([accounts.{name}] max_busy, else [pool] max_busy)"
+            if here >= most else "")
+
+
 def refusal(config: dict, names: list[str], full: set[str], leads: dict[str, list[str]], pool: Policy,
             counts: dict[str, set[str]]) -> str:
     """Why no account takes a new helper, when each is at its cap, a lead's own account at its lower cap included,
@@ -508,9 +555,23 @@ def place(config: dict, args, counts: dict[str, set[str]],
     in that same ranking, the most weekly room an hour first, under a lower cap (lead_cap) and a fit check that keeps the
     lead room (forecast.fits with lead), and the why starts with SHARED. [pool] share_lead_accounts = true treats it
     as any other. When every account with room would run out before its reset, or every one is out of room, none (NO_FIT):
-    the helper waits for the soonest reset, or opens on an account named with --account."""
+    the helper waits for the soonest reset, or opens on an account named with --account. An account with no usage
+    reading, or one older than [pool] stale_minutes, counts as no room (NO_READING). An account named with --account
+    still holds its cap (cap_refusal). An account billed at API prices takes no helper, named or not, until the person
+    says yes for it (billing_refusal), and a refusal says so."""
     if getattr(args, "account", None):
-        return cli.choose_account_why(config, args), ""
+        found = cli.choose_account_why(config, args)
+        refused = billing_refusal(config, found[0]) or cap_refusal(config, found[0], counts)
+        return (None, refused) if refused else (found, "")
+    order, last = cli.person_accounts(config, cli.person_of(config, args))
+    billed = {name: refused for name in dict.fromkeys(order + last) if (refused := billing_refusal(config, name))}
+    found, why = rank(config, args, counts, kept, set(billed))
+    return (found, why) if found or not billed else (None, "; ".join(filter(None, [why, *billed.values()])))
+
+
+def rank(config: dict, args, counts: dict[str, set[str]], kept: dict[str, list[str]] | None,
+         billed: set[str]) -> tuple[tuple[str, str, str] | None, str]:
+    """place's pick among the person's accounts, leaving out the API-billed ones in `billed`."""
     from colony import forecast
 
     pool = policy(config)
@@ -519,13 +580,19 @@ def place(config: dict, args, counts: dict[str, set[str]],
     person = cli.person_of(config, args)
     order, last = cli.person_accounts(config, person)
     alone = len(dict.fromkeys(order + last)) == 1  # the person's only account
-    names = [name for name in dict.fromkeys(order + last) if name not in pool.reserve]
+    names = [name for name in dict.fromkeys(order + last) if name not in pool.reserve and name not in billed]
+    if not names and billed:
+        return None, ""
     usable = [name for name in names if name not in full and name not in leads]
     shared = [name for name in names if name in leads and len(counts.get(name, ())) < lead_cap(config, name, pool)]
     tight: list[str] = []
     skip = set(config["accounts"]) - set(usable) - set(shared)  # one ranking: a lead's own account in its place
+    now = datetime.now(timezone.utc)
     while (found := cli.pick_with_room(config, person, skip=skip)) is not None:
         name, folder, why = found
+        if judge(config, name, now, pool)[0] == 1:  # no reading, or a stale one: no known room
+            skip.add(name)
+            continue
         here, lead = len(counts.get(name, ())), name in leads
         fit, outlook = forecast.fits(config, name, here + 1, pool, lead=lead)
         if fit:
@@ -536,17 +603,21 @@ def place(config: dict, args, counts: dict[str, set[str]],
         skip.add(name)
     if tight:
         return None, f"{NO_FIT}: {'; '.join(tight)}"
-    now = datetime.now(timezone.utc)
-    out = [name for name in usable if judge(config, name, now, pool)[0] == 2]  # known to be out, not just unread
+    judged = {name: judge(config, name, now, pool) for name in usable + shared}
+    unread = [why for tier, _, why in judged.values() if tier == 1]
+    usable = [name for name in usable if judged[name][0] != 1]  # an unread account has no known room
+    out = [name for name in usable if judged[name][0] == 2]  # known to be out
     if usable and not alone and len(out) == len(usable):  # several accounts, each out: wait for the soonest reset
         listed = f"{', '.join(usable[:-1])} and {usable[-1]} are" if len(usable) > 1 else f"{usable[0]} is"
         until = "their windows reset" if len(usable) > 1 else "its window resets"
-        return None, f"{NO_FIT}: {listed} out of room until {until}"
-    # No account was picked, but not every one is known to be out of room, such as one with no reading, or it is the
-    # only account: the first is still named, as cli.pick names it, but never a lead's own account that is out of
-    # room, where a helper would only take the lead's window once it resets.
-    fallback = usable or [name for name in shared if judge(config, name, now, pool)[0] != 2]
+        return None, "; ".join([f"{NO_FIT}: {listed} out of room until {until}", *unread])
+    # No account was picked, but not every one is known to be out of room, such as one not on this computer, or it is
+    # the only account: the first is still named, as cli.pick names it, but never one with no fresh reading, nor a
+    # lead's own account that is out of room, where a helper would only take the lead's window once it resets.
+    fallback = usable or [name for name in shared if judged[name][0] not in (1, 2)]
     if not fallback:
+        if unread:
+            return None, f"{NO_READING}: {'; '.join(unread)}"
         if shared:
             others = "every other account is at its cap of busy helpers, and " if len(shared) < len(names) else ""
             return None, (f"{others}{shared[0]} is {' and '.join(leads[shared[0]])}'s own account and out of room: "
@@ -569,15 +640,23 @@ def choose_helper_account(config: dict, args) -> None:
     """For `colony open` and `colony join`: put the account a new helper opens on in args.account, with why (place):
     under each account's cap of busy helpers, a live lead's own in its place in the ranking under a cap one lower,
     and where it lasts until the account's reset.
-    Refuses, saying why, when no account takes it. A named --account stays as it is."""
+    Refuses, saying why, when no account takes it. A named --account stays as it is, unless it is billed at API
+    prices with no yes from the person (billing_refusal) or runs its cap of busy helpers (cap_refusal)."""
     from colony import presence
 
-    if getattr(args, "account", None):
+    named = getattr(args, "account", None)
+    if named and named in config["accounts"] and (refused := billing_refusal(config, named)):
+        raise cli.ColonyError(refused)
+    if named and named not in config["accounts"]:
         return
     try:
         alive = presence.everyone(config)[0]
     except (cli.ColonyError, OSError, ValueError, KeyError):
         alive = []
+    if named:
+        if refused := cap_refusal(config, named, busy(config, alive)):
+            raise cli.ColonyError(f"{refused}: wait for a helper to finish, or name another account")
+        return
     kept = lead_accounts(config, alive)
     found, why = place(config, args, busy(config, alive), kept)
     if found is None:
@@ -595,9 +674,25 @@ def local_helpers(config: dict, here: list[dict]) -> list[str]:
     return [name for agent in here if (name := short(config, agent)) and not is_lead(name)]
 
 
+def account_room(config: dict, args, counts: dict[str, set[str]], kept: dict[str, list[str]]) -> int:
+    """How many more helpers the accounts a wave may use take now, by their caps alone: the account named with
+    --account, else the person's accounts [pool] reserve leaves free, a live lead's own under its lower cap."""
+    pool = policy(config)
+    if getattr(args, "account", None):
+        names = [args.account]
+    else:
+        order, last = cli.person_accounts(config, cli.person_of(config, args))
+        names = [name for name in dict.fromkeys(order + last) if name not in pool.reserve]
+    leads = {} if pool.share_lead_accounts else kept
+    return sum(max(0, (lead_cap(config, name, pool) if name in leads else cap(config, name, pool))
+                   - len(counts.get(name, ()))) for name in names if name in config["accounts"])
+
+
 def open_wave(config: dict, args, count: int, taken: set[str]) -> tuple[int, str]:
     """Open up to `count` helpers now, each on an account under its cap, within this computer's room, under names no
-    live session and nothing in `taken` holds. Returns how many opened, and why it stopped short, or ""."""
+    live session and nothing in `taken` holds, and no more than the wave's turn in the queue gives it (share): a
+    queued run names its place with args.wave_key, and a new request stands at the back. Returns how many opened, and
+    why it stopped short, or ""."""
     from colony import presence
 
     try:
@@ -615,6 +710,13 @@ def open_wave(config: dict, args, count: int, taken: set[str]) -> tuple[int, str
     kept = lead_accounts(config, alive)
     opened, warned = 0, set()
     lead = getattr(args, "lead_name", "") or os.environ.get(wait.LEAD_ENV, "").lower()
+    free = min(room["open_now"], account_room(config, args, counts, kept))
+    if free > 0:  # with none free, place says why
+        allowed, ahead = share(config, getattr(args, "wave_key", None), lead, free)
+        if allowed <= 0:
+            return 0, (f"{TURN}: {free} free slot{'s go' if free != 1 else ' goes'} to the {ahead} "
+                       f"wave{'s' if ahead != 1 else ''} ahead")
+        count = min(count, allowed)
     from colony import boot  # each helper starts with its lead's standing orders, read through profile.py
 
     orders = boot.helper_brief(config, lead)
@@ -703,6 +805,7 @@ def open_later(config: dict, args) -> int:
     args.dry_run, last, pause = False, time.time(), pool.wave_seconds
     lead = (getattr(args, "lead", None) or os.environ.get(wait.LEAD_ENV, "") or cli.LEAD).lower()
     args.lead_name = lead  # each helper it opens belongs to this lead
+    args.wave_key = str(os.getpid())  # its place in the queue (share)
     note_wave(config, lead, left)
     try:
         while left > 0:
@@ -714,7 +817,8 @@ def open_later(config: dict, args) -> int:
             pause = pool.wave_seconds
             opened, why = open_wave(config, args, min(left, pool.wave), taken)
             left -= opened
-            note_wave(config, lead, left)
+            note_wave(config, lead, left, served=opened > 0,  # its own accounts took none: it keeps no slots
+                      stuck=not opened and bool(why) and not why.startswith((TURN, "this computer")))
             print(f"{time.strftime('%H:%M:%S')} opened {opened}, {left} left" + (f": {why}" if why and left else ""),
                   flush=True)
             if opened:
@@ -744,12 +848,48 @@ def waves(config: dict) -> dict[str, dict]:
     return {pid: entry for pid, entry in held.items() if isinstance(entry, dict)}
 
 
-def note_wave(config: dict, lead: str, left: int, pid: int | None = None) -> None:
-    """Note this open-later run: the lead it serves and the helpers it has left to open, keeping a cancel already
-    noted."""
-    held, key = waves(config), str(os.getpid() if pid is None else pid)
-    held[key] = {**held.get(key, {}), "lead": lead, "left": left, "at": time.time()}
+def note_wave(config: dict, lead: str, left: int, pid: int | None = None, served: bool = False,
+              stuck: bool = False) -> None:
+    """Note this open-later run: the lead it serves, the helpers it has left to open, when it joined the queue, when
+    it last opened one (`served`, which sends it to the back), and whether its own accounts took none last time
+    (`stuck`), keeping a cancel already noted."""
+    held, key, now = waves(config), str(os.getpid() if pid is None else pid), time.time()
+    entry = held.get(key, {})
+    held[key] = {**entry, "lead": lead, "left": left, "at": now, "queued": entry.get("queued", now),
+                 "served": now if served else entry.get("served"), "stuck": stuck}
     wait.write_json(state(config["project"]["name"], "waves"), held)
+
+
+TURN = "waiting its turn in the queue"  # a why's start when queued waves ahead take the free slots
+
+
+def queue(config: dict) -> list[tuple[str, dict]]:
+    """The queued waves still running on this computer, by process id, in the order free slots go to them: the one
+    served longest ago first, else the one queued first. A wave that just opened a helper goes to the back, so the
+    leads take turns. A cancelled wave, or one whose process ended, holds no place."""
+    held = {key: entry for key, entry in waves(config).items() if not entry.get("cancelled")}
+    running = open_later_processes() if held else {}
+    rows = [(key, entry) for key, entry in held.items() if key.isdigit() and int(key) in running]
+
+    def since(entry: dict) -> float:
+        return float(entry.get("served") or entry.get("queued") or entry.get("at") or 0)
+
+    return sorted(rows, key=lambda row: (since(row[1]), float(row[1].get("queued") or 0), int(row[0])))
+
+
+def share(config: dict, key: str | None, lead: str, free: int) -> tuple[int, int]:
+    """How many of `free` helper slots the wave `key` may take now, and how many waves wait ahead of it; a new
+    request, with no key, stands at the back. Each wave ahead keeps its turn's slots, as many as its next wave opens,
+    and while several leads wait, no wave takes more than its fair share: the free slots over the waiting leads, at
+    least one. A wave whose own accounts took none last time (stuck) keeps no slots, so it never starves the rest."""
+    rows = queue(config)
+    place = next((i for i, (k, _) in enumerate(rows) if k == key), len(rows))
+    ahead = [entry for _, entry in rows[:place] if not entry.get("stuck")]
+    waiting = {str(entry.get("lead", "")).lower() for k, entry in rows if k != key and not entry.get("stuck")}
+    fair = max(1, free // len(waiting | {lead.lower()}))
+    size = policy(config).wave
+    kept = sum(min(int(entry.get("left") or 0), size, fair) for entry in ahead)
+    return max(0, min(fair, free - kept)), len(ahead)
 
 
 def drop_wave(config: dict, pid: int | None = None) -> None:
@@ -826,17 +966,20 @@ def queued_waves(config: dict) -> list[dict]:
 
 
 def waves_command(config: dict, args) -> int:
-    """`colony waves [--cancel] [--all]`: list this lead's queued open-later waves, or every lead's, and with --cancel
-    cancel them. A noted wave quits before its next wave, opening nothing more; an older one that never noted itself
+    """`colony waves [--cancel] [--all]`: list this lead's queued open-later waves, or every lead's, each with its place
+    in the queue for the next free slot (queue), and with --cancel cancel them. A noted wave quits before its next wave, opening nothing more; an older one that never noted itself
     ends at once, by its one process id, so no stale wave needs a kill by hand."""
     lead = (os.environ.get(wait.LEAD_ENV, "") or cli.LEAD).lower()
     rows = [row for row in queued_waves(config) if args.all or row["lead"].lower() == lead]
     if not rows:
         print(f"No queued waves {'on this computer' if args.all else f'for {lead} on this computer'}.")
         return 0
+    order = [int(key) for key, _ in queue(config)]
     for row in rows:
+        place = (f", place {order.index(row['pid']) + 1} of {len(order)} for the next free slot"
+                 if row["pid"] in order else "")
         state_word = "cancelled, quits before its next wave" if row["cancelled"] else (
-            "queued" if row["noted"] else "queued by an older Colony: --cancel ends its process")
+            f"queued{place}" if row["noted"] else "queued by an older Colony: --cancel ends its process")
         print(f"pid {row['pid']} for {row['lead'] or 'an unknown lead'}: {row['left']} "
               f"helper{'s' if row['left'] != 1 else ''} left, {state_word}")
     if not args.cancel:
@@ -1818,6 +1961,7 @@ def show(config: dict, args) -> int:
                  "standing": judge(config, name, now, pool)[2].split(": ", 1)[1], "helpers": sorted(counts[name]),
                  "max_busy": cap(config, name, pool), "reserved": name in pool.reserve,
                  "kept_for": kept.get(name, []), "read_seconds_ago": reading_age(config, name),
+                 "billing": billing(config, name), "billing_text": billing_text(config, name),
                  "forecast": forecast.summary(config, name)} for name in names]
     waiting = limited(config)
     locked = {path.name.split(".")[0] for path in locks_dir().glob("*.json")} if locks_dir().is_dir() else set()
@@ -1838,12 +1982,14 @@ def show(config: dict, args) -> int:
     print(f"Accounts, in the order {order.get(pool.order, 'listed')}:")
     for account in accounts:
         if account["reserved"]:
-            print(f"- {account['name']}: reserved, used only with --account. {account['room']}.")
+            print(f"- {account['name']}: reserved, used only with --account. {account['room']}; "
+                  f"{account['billing_text']}.")
             continue
         kept_for = (f" Shared with {' and '.join(account['kept_for'])}, its own account: helpers open here in its turn, "
                     f"at most {lead_cap(config, account['name'], pool)} at once, and only while the lead keeps its room."
                     if account["kept_for"] else "")
-        print(f"- {account['name']}: {account['room']}; helpers {len(account['helpers'])} of {account['max_busy']}"
+        print(f"- {account['name']}: {account['room']}; {account['billing_text']}; helpers "
+              f"{len(account['helpers'])} of {account['max_busy']}"
               + (f" ({', '.join(account['helpers'])})" if account["helpers"] else "") + f". {account['standing']}."
               + kept_for + f" Forecast: {account['forecast']}.")
     for name, record in waiting.items():

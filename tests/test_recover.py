@@ -383,7 +383,7 @@ def test_colony_stop_notes_a_stop_on_purpose_and_signals_one_process_alone(confi
     monkeypatch.setattr(cli, "running_sessions", lambda config: [
         {"kind": "background", "name": "demo-builder-3", "id": "bg3", "sessionId": "id-builder-3"}])
     monkeypatch.setattr(stop, "stop_background", lambda agent: None)
-    monkeypatch.setattr(stop, "uncommitted", lambda agent: False)
+    monkeypatch.setattr(stop, "uncommitted", lambda config, agent: "")
     as_session(monkeypatch, "lead", lead="ana-main-lead")
     config["project"]["mode"] = "solo"
     assert stop.stop(config, argparse.Namespace(names=["builder-3"], force=False)) == 0

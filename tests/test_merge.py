@@ -171,10 +171,10 @@ def test_a_landing_on_the_integration_branch_stops_once_while_a_bundle_is_open(w
     config = world.config()
     config["project"]["release"] = "prod"
     (world.bin / "open-prs.json").write_text(json.dumps([{"number": 2422, "title": "Release main into prod",
-                                                          "author": {"login": "serdar"}, "url": "u"}]))
+                                                          "author": {"login": "ben"}, "url": "u"}]))
     before = world.origin_main()
     with pytest.raises(cli.ColonyError, match=r"ana/login would merge into main while bundle #2422 \(Release main "
-                                              r"into prod\), from main into prod, opened by @serdar, is open"):
+                                              r"into prod\), from main into prod, opened by @ben, is open"):
         land(config, "ana/login")
     assert world.origin_main() == before
     assert ["pr", "list", "--repo", "acme/demo", "--base", "prod", "--head", "main", "--state", "open", "--limit",
@@ -183,7 +183,7 @@ def test_a_landing_on_the_integration_branch_stops_once_while_a_bundle_is_open(w
     assert world.on_origin_main("a.txt") == "good"
     [comment] = [call for call in world.gh_calls() if call[:2] == ["pr", "comment"]]
     assert comment[:5] == ["pr", "comment", "2422", "--repo", "acme/demo"]
-    assert comment[6].startswith("@serdar: ana/login merged into `main` while this bundle is open")
+    assert comment[6].startswith("@ben: ana/login merged into `main` while this bundle is open")
 
 
 def test_a_landing_with_no_release_branch_or_no_bundle_asks_nothing(world, capsys):

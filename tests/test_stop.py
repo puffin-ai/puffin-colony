@@ -111,6 +111,31 @@ def test_stop_falls_back_to_the_cmux_workspace_colony_opened_a_session_in(sessio
     assert sessions == ["workspace W-1"]
 
 
+def test_a_helpers_stop_checks_its_own_worktrees_and_never_the_shared_main_checkout(sessions, board, monkeypatch,
+                                                                                    tmp_path, capsys):
+    """Regression: a fresh helper runs in the main checkout every session shares, and `colony stop` refused it over
+    someone else's untracked file there, so freeing its slot needed --force."""
+    main = tmp_path / "repo"
+    git(tmp_path, "init", "-q", str(main))
+    git(main, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "start")
+    (main / "someone-elses.txt").write_text("not this helper's\n")
+    monkeypatch.chdir(main)  # the lead runs colony stop in the main checkout
+    listed = cli.running_sessions(CONFIG)
+    listed += [{"kind": "background", "name": f"demo-{name}", "id": name, "sessionId": name, "cwd": str(main),
+                "config_dir": "~/.claude"} for name in ("builder-1", "builder-2")]
+    for name, card in (("builder-1", 12), ("builder-10", 3)):
+        git(main, "worktree", "add", "-q", "-b", f"{name}/{card}", str(tmp_path / "trees" / f"demo-{name}-{card}"))
+    (tmp_path / "trees" / "demo-builder-10-3" / "draft.txt").write_text("builder-10's, not builder-1's\n")
+    assert stop.stop(CONFIG, Namespace(names=["builder-1"], force=False)) == 0
+    assert sessions == ["demo-builder-1"]
+    (tmp_path / "trees" / "demo-builder-1-12" / "draft.txt").write_text("builder-1's own unsaved work\n")
+    assert stop.stop(CONFIG, Namespace(names=["builder-1"], force=False)) == 1
+    assert sessions == ["demo-builder-1"]
+    assert f"kept demo-builder-1: its folder {tmp_path / 'trees' / 'demo-builder-1-12'} holds uncommitted work" in \
+        capsys.readouterr().out
+    assert stop.stop(CONFIG, Namespace(names=["builder-2"], force=False)) == 0  # builder-2 has no worktree of its own
+
+
 def test_close_with_missing_ok_skips_a_session_that_already_ended(sessions):
     assert stop.close(CONFIG, ["staff", "gone-builder"], missing_ok=True) == (["demo-staff"], [])
 
@@ -134,13 +159,13 @@ def agents_world(tmp_path, monkeypatch, listed_by_folder: dict, envs: dict):
 def test_running_sessions_finds_interactive_helpers_on_every_account_by_their_colony_name(tmp_path, monkeypatch):
     """The cause of "no session named builder-1 runs on this computer" all day: `claude agents --json` lists an
     interactive session, such as a helper in a cmux workspace, with no `id` and under a name Claude Code made up, such
-    as puffin-calendar-e2, and running_sessions kept only sessions with an id and a `<project>-` name. Its listing
+    as shop-e2, and running_sessions kept only sessions with an id and a `<project>-` name. Its listing
     went through only colony.toml's account folders too, so an account the config leaves out was never read."""
     (tmp_path / "repo" / ".worktrees" / "b1").mkdir(parents=True)
-    for folder in (".claude", ".claude-admin"):
+    for folder in (".claude", ".claude-work"):
         (tmp_path / folder).mkdir()
     config = {"project": {"name": "demo"}, "accounts": {"ana": {"config_dir": str(tmp_path / ".claude")}}}
-    admin = str(tmp_path / ".claude-admin")
+    admin = str(tmp_path / ".claude-work")
     listed = {admin: [
         {"kind": "interactive", "name": "demo-calendar-e2", "pid": 501, "sessionId": "s-b1",
          "cwd": str(tmp_path / "repo" / ".worktrees" / "b1")},

@@ -62,7 +62,7 @@ class Status:
 
 
 def computer() -> str:
-    """This computer's short name, such as Macs-Laptop."""
+    """This computer's short name, such as anas-laptop."""
     return platform.node().split(".")[0][:60] or "this computer"
 
 
@@ -262,7 +262,11 @@ def everyone(config: dict, now: float | None = None) -> tuple[list[Status], list
         statuses = read(config)
     except (cli.ColonyError, OSError, ValueError) as e:
         statuses, note = [], f"GitHub was not read, so only this computer's leads show: {e}"
-    alive = live(statuses, now)
+    from colony import wait
+
+    here, project = computer(), config["project"]["name"]
+    alive = [status for status in live(statuses, now)  # a lead here whose session ended is gone, however fresh its comment
+             if not (status.kind == "lead" and status.computer == here and wait.ended(wait.read_heartbeat(project, status.name)))]
     names = {status.name for status in alive}
     alive += [status for status in local(config, now) if status.name not in names]
     gone = [status for status in statuses if status.name not in {s.name for s in alive}]

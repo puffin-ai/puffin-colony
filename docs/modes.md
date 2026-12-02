@@ -45,6 +45,8 @@ A config with no `mode` counts as `startup`, so a repo set up before modes works
 
 **Off:** the knowledge vault, specs, research, the card board and the retro. Each can be turned on later: the keys are in `colony/modes/solo.toml`, and your `colony.toml` overrides any of them.
 
+**Accounts:** solo setup writes one account, `~/.claude`, and adds another settings folder only when you name it.
+
 ## Startup
 
 **On:** everything. The knowledge vault, tiers, specs, research, the card board, your Needs issue, the gate with its reviewer and browser walk for up to 3 rounds, the digest, lead to lead lines, and the retro. The owner table is optional. See [how-it-works.md](how-it-works.md) and [cycle.md](cycle.md).
