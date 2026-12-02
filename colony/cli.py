@@ -2273,6 +2273,8 @@ def build_parser() -> argparse.ArgumentParser:
     watch.register(sub)
     from colony import folders  # the lead registry's leads, lend and borrow, and worktree
     folders.register(sub)
+    from colony import host  # a second computer that keeps itself running and reports its room
+    host.add_commands(sub)
     from colony import configs  # config layers and migrations: `colony config`
     configs.register(sub)
 
