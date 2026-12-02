@@ -144,6 +144,8 @@ A second computer becomes a host with one command, pasted once: `colony host`. I
 
 On Windows the task names the person's own Windows user, so no administrator is needed: a logon task that names no user fires at any user's logon, and Windows refuses it to anyone else with "Access is denied". When the install fails, `colony host` leaves nothing behind, so `--status` says it is not installed.
 
+The host writes its own log, `~/.colony/<project>/host.log`, on every system: a line when it starts, each room it reports, each request it acts on, each failed pass, and the traceback of a crash. It doesn't depend on the service manager, since the Windows task runs with no console and nothing catches its output. The launchd agent points its output at the same file and the host writes each line there once; the systemd unit's journal gets a copy too. Past 1 MB the host cuts the log to its newest half.
+
 **One cap per account, across computers.** An account signed in on two computers has one `[pool] max_busy` cap. Each helper's own status comment names its account, so its helpers on every computer count against that one cap, each once; a host's list of its helpers adds none twice.
 
 **No permission prompt on another computer.** A session opened on a computer whose config sets no `permission_mode` for its role, such as a host or one that ran `colony join`, starts in the mode its lead published for that role, with the same allow list ([configuration.md](configuration.md)). A helper on Windows once waited 8 minutes on a Bash permission prompt because its computer lacked the lead's local mode.

@@ -18,6 +18,7 @@ import shlex
 import subprocess
 import sys
 import time
+import traceback
 from pathlib import Path
 from xml.sax.saxutils import escape
 
@@ -191,24 +192,75 @@ def report(config: dict, args) -> bool:
 
 def run(config: dict, args) -> int:
     """`colony host --run`: report this computer's room every RUN_EVERY seconds, and act on the open and stop requests
-    for it every hosting.SERVE_EVERY seconds (hosting.serve), until stopped. A failed pass says why on stderr and
-    tries again next time; it never prints a token."""
+    for it every hosting.SERVE_EVERY seconds (hosting.serve), until stopped. Each line goes to host.log (log): a
+    failed pass says why there and tries again next time, and a crash leaves its traceback there. It never prints a
+    token."""
     from colony import hosting
 
     once, reported = getattr(args, "once", False), 0.0
-    while True:
+    log(config, f"the host started on {presence.computer()}")
+    try:
+        while True:
+            try:
+                if time.time() - reported >= RUN_EVERY:
+                    reported = time.time()
+                    if report(config, args):
+                        log(config, f"reported {presence.computer()}'s room")
+                for line in hosting.serve(config, cli.person_of(config, args)):
+                    log(config, line)
+            except (cli.ColonyError, OSError, ValueError, KeyError) as e:
+                log(config, f"the host pass failed: {e}", error=True)
+            if once:
+                return 0
+            SLEEP(hosting.SERVE_EVERY)
+    except Exception:  # the service manager starts it again; the log keeps why it stopped
+        log(config, f"the host stopped:\n{traceback.format_exc().rstrip()}", error=True)
+        raise SystemExit(1) from None
+
+
+LOG_MAX = 1_000_000  # bytes: past this, host.log keeps only its newest half
+
+
+def log(config: dict, text: str, error: bool = False) -> None:
+    """Append one stamped line to host.log itself, so the log never depends on the service manager: the Windows task
+    runs pythonw, which has no console and no redirect. Echo it to stdout, or stderr for an error, unless that stream
+    is missing or is host.log already, as the launchd agent's are, so no line lands there twice. It never raises."""
+    line = f"{time.strftime('%Y-%m-%d %H:%M:%S')} {text}"
+    path = log_path(config)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        trim(path)
+        with path.open("a", encoding="utf-8") as out:
+            out.write(line + "\n")
+    except OSError:
+        pass
+    stream = sys.stderr if error else sys.stdout
+    if stream is not None and not writes_to(stream, path):
         try:
-            if time.time() - reported >= RUN_EVERY:
-                reported = time.time()
-                if report(config, args):
-                    print(f"{time.strftime('%Y-%m-%d %H:%M:%S')} reported {presence.computer()}'s room", flush=True)
-            for line in hosting.serve(config, cli.person_of(config, args)):
-                print(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {line}", flush=True)
-        except (cli.ColonyError, OSError, ValueError, KeyError) as e:
-            print(f"{time.strftime('%Y-%m-%d %H:%M:%S')} the host pass failed: {e}", file=sys.stderr, flush=True)
-        if once:
-            return 0
-        SLEEP(hosting.SERVE_EVERY)
+            print(line, file=stream, flush=True)
+        except (OSError, ValueError):
+            pass
+
+
+def trim(path: Path, most: int | None = None) -> None:
+    """Cut the log at `path` in place to its newest half, from a line's start, once it passes `most` bytes (LOG_MAX).
+    In place, so a stream the service manager holds open on it in append mode goes on writing to it."""
+    most = LOG_MAX if most is None else most
+    try:
+        if path.stat().st_size <= most:
+            return
+    except OSError:
+        return
+    kept = path.read_bytes()[-(most // 2):]
+    path.write_bytes(kept[kept.find(b"\n") + 1:])
+
+
+def writes_to(stream, path: Path) -> bool:
+    """Whether `stream` writes to the file at `path`."""
+    try:
+        return os.path.samestat(os.fstat(stream.fileno()), os.stat(path))
+    except (OSError, AttributeError, ValueError):
+        return False
 
 
 def run_quietly(argv: list[str]) -> tuple[int, str]:
