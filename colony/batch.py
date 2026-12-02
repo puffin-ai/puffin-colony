@@ -347,8 +347,8 @@ def check_areas(config: dict) -> dict[str, list[str]]:
 def areas_of(config: dict, paths, checked: bool = False) -> list[str]:
     """The check areas a change to `paths` touches, in `[checks] areas` order. A path under `[checks] skip` touches
     none, such as a docs page; a path no area names touches every area, so an unknown file never goes unchecked. With
-    `checked`, for planning a check, it touches none: its folder's own tests check it, or the check says it was not
-    run (outside_areas, checks.scoped)."""
+    `checked`, for planning a check, it touches none: its folder's own tests check it, else every area's check does
+    (outside_areas, checks.scoped)."""
     areas, skip, touched = check_areas(config), config.get("checks", {}).get("skip") or [], set()
     for path in paths:
         if matches(path, skip):
@@ -1083,16 +1083,43 @@ def merge_into_batch(b: Batch, ref: str) -> None:
         raise
 
 
+def card_ref(b: Batch, card: str, branch: str) -> str:
+    """The ref to merge for a card's branch: the local branch, or origin's when only origin has it, when the local one
+    is behind it, or when the card names origin/<branch>. A local branch and origin's that have diverged stop the
+    batch, naming both commits."""
+    def sha(ref: str) -> str:
+        return _run(["git", "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"], b.root, check=False).stdout.strip()
+
+    def behind(old: str, new: str) -> bool:
+        return _run(["git", "merge-base", "--is-ancestor", old, new], b.root, check=False).returncode == 0
+
+    name = branch.removeprefix("origin/")
+    remote = sha(f"refs/remotes/origin/{name}")
+    if branch.startswith("origin/"):
+        if not remote:
+            raise Stop(f"card #{card}'s branch {branch} is not on origin")
+        return branch
+    local = sha(f"refs/heads/{branch}")
+    if not local and not remote:
+        raise Stop(f"card #{card}'s branch {branch} is neither a local branch nor on origin")
+    if not local:
+        return f"origin/{branch}"
+    if not remote or behind(remote, local):
+        return branch
+    if behind(local, remote):
+        print(f"colony batch {b.name}: card #{card}'s local {branch} at {local[:10]} is behind origin; it merges "
+              f"origin/{branch} at {remote[:10]}", flush=True)
+        return f"origin/{branch}"
+    raise Stop(f"card #{card}'s local {branch} at {local[:10]} and origin/{branch} at {remote[:10]} have diverged; "
+               f"bring them together, or take origin's with --card {card}=origin/{branch}")
+
+
 def assemble(b: Batch) -> None:
     """Make the batch branch in its own worktree from the start point and merge each card branch into it."""
     started, clock = time.time(), time.strftime("%H:%M")
     _git(b.root, "fetch", "origin")
     for card, branch in b.cards.items():
-        local = _run(["git", "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}"], b.root, check=False)
-        remote = _run(["git", "rev-parse", "--verify", "--quiet", f"refs/remotes/origin/{branch}"], b.root, check=False)
-        if local.returncode and remote.returncode:
-            raise Stop(f"card #{card}'s branch {branch} is neither a local branch nor on origin")
-        b.cards[card] = branch if local.returncode == 0 else f"origin/{branch}"
+        b.cards[card] = card_ref(b, card, branch)
     _git(b.root, *folders.worktree_arguments(b.root, b.wt, "--no-track", "-b", b.branch, start=b.start))
     b.reports.mkdir(parents=True, exist_ok=True)
     b.state.update(batch=b.name, branch=b.branch, cards=b.cards)
@@ -1392,6 +1419,7 @@ def gate(b: Batch, r: int, last: bool = False) -> list[Finding]:
     changed = b.git("diff", "--name-only", f"{prev['head']}..HEAD" if prev else f"origin/{project['base']}...HEAD").splitlines()
     areas = round_areas(b, prev, changed)
     planned = scoped.round_plan(b, changed, areas, (prev or {}).get("failed_tests") or [])
+    areas = planned.areas  # a path no area names and no test covers runs every area (checks.scoped)
     cmd = planned.cmd or ""
     skip = walk_skip(settings, b.state["rounds"], changed)
     walk = not skip
@@ -1458,10 +1486,6 @@ def gate(b: Batch, r: int, last: bool = False) -> list[Finding]:
             passed, check_findings, check_minutes = True, [], 0.0
             (b.reports / f"checks-{r}.md").write_text(f"checks: pass\n\n`{cmd}` {line}\n")
             b.saved(f"checks-r{r}", float(reused.get("seconds") or 0) / 60)
-        elif proc is None and planned.unchecked:
-            line = ONLY_NOT_RUN + scoped.uncovered(planned.unchecked)
-            passed, check_findings, check_minutes = True, [], 0.0
-            (b.reports / f"checks-{r}.md").write_text(f"checks: not run\n\n{line}\n")
         elif proc is None:
             passed, line, check_findings, check_minutes = True, "skipped: the change touches no check area", [], 0.0
             (b.reports / f"checks-{r}.md").write_text(f"checks: skipped\n\n{line}\n")
@@ -1479,11 +1503,6 @@ def gate(b: Batch, r: int, last: bool = False) -> list[Finding]:
         if planned.untested:
             with (b.reports / f"checks-{r}.md").open("a") as out:
                 out.write("".join(f"- no test names `{path}`\n" for path in planned.untested[:30]))
-        if passed and planned.unchecked and not line.startswith(ONLY_NOT_RUN):
-            # The checks that ran passed, and no check covers the rest, so the round's checks count as not run.
-            line = f"{ONLY_NOT_RUN}{scoped.uncovered(planned.unchecked)}; the rest passed: {line}"
-            with (b.reports / f"checks-{r}.md").open("a") as out:
-                out.write("".join(f"- no check covers `{path}`\n" for path in planned.unchecked[:30]))
         if review:
             review.result()
         walked = walking.result() if walking else None
@@ -1495,7 +1514,7 @@ def gate(b: Batch, r: int, last: bool = False) -> list[Finding]:
     walk_text = walk_report.read_text() if walk else ""
     walk_result = parse_walk(walk_text) if walk else "skipped"
     signature = sorted(DURATION.sub("", f.text) for f in check_findings)
-    ran = proc is not None or reply is not None or bool(reused) or bool(planned.unchecked)
+    ran = proc is not None or reply is not None or bool(reused)
     checks = "skipped" if not ran else "fail" if not passed else "not run" if line.startswith(ONLY_NOT_RUN) \
         else "pass"
     b.state["rounds"].append({"round": r, "head": head, "open": open_count if b.review else "skipped", "walk": walk_result,
@@ -1600,8 +1619,9 @@ def fix_card(b: Batch, r: int, card: str, items: list[Finding], head: str) -> tu
 
 def fix_round(b: Batch, r: int, findings: list[Finding]) -> None:
     """Route the findings to their cards, run one fixer per card in parallel, and merge every fix branch into the batch.
-    A fixer stopped as silent (fix_card) merges nothing: the round goes on with its findings still open, and the round's
-    record names it and them for the reports (stopped_lines)."""
+    A fixer stopped as silent (fix_card) still merges the commits it made, such as one that committed and then waited
+    on a background check, and the next round reviews them. One with no commit merges nothing: the round goes on with
+    its findings still open. The round's record names each stopped fixer for the reports (stopped_lines)."""
     head = b.git("rev-parse", "HEAD")
     groups: dict[str, list[Finding]] = {}
     for f in findings:
@@ -1614,10 +1634,17 @@ def fix_round(b: Batch, r: int, findings: list[Finding]) -> None:
         try:
             fixed.append(job.result())
         except Silent as e:
-            stopped = {"card": card, "why": str(e), "findings": [f.text for f in groups[card]]}
+            branch, path = b.fix_names(card, r)
+            commits = int(_git(path, "rev-list", "--count", f"{head}..HEAD", check=False) or 0)
+            stopped = {"card": card, "why": str(e), "findings": [f.text for f in groups[card]], "merged": commits}
             b.state["rounds"][-1].setdefault("stopped_fixers", []).append(stopped)
             b.save()
-            _git(b.root, "worktree", "remove", "--force", str(b.fix_names(card, r)[1]), check=False)
+            if commits:  # it committed, then waited, such as on a background check: its commits still count
+                fixed.append((branch, path))
+                print(f"colony batch {b.name}: the fixer for #{card} in round {r} was stopped: {e}. Its {commits} "
+                      "commit(s) merge into the batch, and the next round reviews them.", flush=True)
+                continue
+            _git(b.root, "worktree", "remove", "--force", str(path), check=False)
             print(f"colony batch {b.name}: the fixer for #{card} in round {r} was stopped: {e}. The round goes on, and "
                   f"its {len(groups[card])} findings stay open.", flush=True)
     for branch, path in fixed:
@@ -1630,6 +1657,10 @@ def stopped_lines(b: Batch) -> list[str]:
     lines = []
     for x in b.state["rounds"]:
         for s in x.get("stopped_fixers", []):
+            if s.get("merged"):
+                lines.append(f"- Round {x['round']}, the fixer for #{s['card']}: {s['why']}; its {s['merged']} "
+                             "commit(s) were merged, and the next round reviewed them")
+                continue
             lines.append(f"- Round {x['round']}, the fixer for #{s['card']}: {s['why']}")
             lines += [f"  - left open: {text}" for text in s["findings"]]
     return lines
