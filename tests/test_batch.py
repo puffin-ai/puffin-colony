@@ -351,6 +351,25 @@ def test_a_fixer_that_commits_nothing_stops_the_batch(repo, config, stubs, capsy
     assert not stubs["gh"].exists()
 
 
+def test_a_rerun_of_a_removed_batch_drops_its_old_fix_branches_and_gets_past_round_1s_fixer(repo, config, stubs,
+                                                                                            capsys, monkeypatch):
+    """Regression (#2702): a rerun of a removed batch stopped at round 1's fixer, because the previous run's local
+    fix branch was still there and git refused to cut it again."""
+    monkeypatch.setenv("COLONY_STUB_MODE", "lazy")
+    assert batch.run_batch(config, batch_args(repo, "11=card/a", "12=card/b")) == 1
+    wt = Path(config["project"]["worktrees"])
+    assert git(repo, "branch", "--list", "demo/fix-b1-*")  # the stopped run left its fix branch
+    git(repo, "worktree", "remove", "--force", str(wt / "demo-batch-b1"))  # the batch is removed
+    git(repo, "branch", "-D", "demo/batch-b1")
+    capsys.readouterr()
+    monkeypatch.delenv("COLONY_STUB_MODE")
+    assert batch.run_batch(config, batch_args(repo, "11=card/a", "12=card/b")) == 0
+    out = capsys.readouterr().out
+    assert "colony batch b1: deleted the fix branches a removed run of this batch left, with their worktrees: " \
+           "demo/fix-b1-12-r1" in out
+    assert "done in round 2" in out
+
+
 def test_a_silent_fixer_is_stopped_and_its_round_goes_on_with_its_findings_open(repo, config, stubs, capsys,
                                                                                 monkeypatch):
     monkeypatch.setenv("COLONY_STUB_MODE", "hush")
