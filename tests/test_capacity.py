@@ -1393,6 +1393,32 @@ def test_open_refuses_a_helper_past_this_computers_slots_unless_a_host_takes_it(
     assert cli.open_builder(config, args) == 0 and launched == ["builder-5"]
 
 
+def test_open_past_the_load_limit_goes_at_once_to_a_live_host_with_a_free_slot(host, monkeypatch):
+    """Bench run 2026-12-02-4: `colony open` on a Mac at load 86 on 18 cores waited about 12 minutes in the load queue
+    while a host reported 2 free slots, and reached the host only once the load dropped: it waited for this
+    computer's load before it asked whether a host takes the session."""
+    from colony import hosting
+
+    for name in ("main", "team", "spare"):
+        usage(host.parent / name, five=10, week=10)
+    config = load()
+    zerzar = presence.Status("host-zerzar", "host", computer="zerzar",
+                             host={"open_now": 2, "load": 5.6, "cores": 32,
+                                   "accounts": [{"name": name} for name in ("main", "team", "spare")]})
+    monkeypatch.setattr(presence, "everyone", lambda config: ([zerzar], [], ""))
+    monkeypatch.setattr(cli, "running_sessions", lambda config: [])
+    monkeypatch.setattr(capacity, "machine", lambda config: capacity.Machine(4, 16, 12, 100, 8.0))  # past its limit
+    monkeypatch.setattr(capacity, "cores", lambda: 4)
+    monkeypatch.setattr(capacity, "wait_for_room",
+                        lambda limit, note: pytest.fail("waited for this computer's load though a host has room"))
+    sent = []
+    monkeypatch.setattr(hosting, "request_open",
+                        lambda config, args, chosen, session, role, title, prompt: sent.append(chosen.computer) or 0)
+    args = argparse.Namespace(name="builder-5", person="ana", account=None, dry_run=False, here=False)
+    assert cli.open_builder(config, args) == 0
+    assert sent == ["zerzar"]
+
+
 def test_a_limit_noted_before_its_reading_was_fresh_learns_its_reset_from_the_next_reading(home, monkeypatch):
     config = {"project": {"name": "demo"}, "accounts": {"main": {"config_dir": str(home / "main"), "person": "ana"}}}
     monkeypatch.setattr(cli, "running_sessions", lambda config: [])
