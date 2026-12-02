@@ -1083,16 +1083,43 @@ def merge_into_batch(b: Batch, ref: str) -> None:
         raise
 
 
+def card_ref(b: Batch, card: str, branch: str) -> str:
+    """The ref to merge for a card's branch: the local branch, or origin's when only origin has it, when the local one
+    is behind it, or when the card names origin/<branch>. A local branch and origin's that have diverged stop the
+    batch, naming both commits."""
+    def sha(ref: str) -> str:
+        return _run(["git", "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"], b.root, check=False).stdout.strip()
+
+    def behind(old: str, new: str) -> bool:
+        return _run(["git", "merge-base", "--is-ancestor", old, new], b.root, check=False).returncode == 0
+
+    name = branch.removeprefix("origin/")
+    remote = sha(f"refs/remotes/origin/{name}")
+    if branch.startswith("origin/"):
+        if not remote:
+            raise Stop(f"card #{card}'s branch {branch} is not on origin")
+        return branch
+    local = sha(f"refs/heads/{branch}")
+    if not local and not remote:
+        raise Stop(f"card #{card}'s branch {branch} is neither a local branch nor on origin")
+    if not local:
+        return f"origin/{branch}"
+    if not remote or behind(remote, local):
+        return branch
+    if behind(local, remote):
+        print(f"colony batch {b.name}: card #{card}'s local {branch} at {local[:10]} is behind origin; it merges "
+              f"origin/{branch} at {remote[:10]}", flush=True)
+        return f"origin/{branch}"
+    raise Stop(f"card #{card}'s local {branch} at {local[:10]} and origin/{branch} at {remote[:10]} have diverged; "
+               f"bring them together, or take origin's with --card {card}=origin/{branch}")
+
+
 def assemble(b: Batch) -> None:
     """Make the batch branch in its own worktree from the start point and merge each card branch into it."""
     started, clock = time.time(), time.strftime("%H:%M")
     _git(b.root, "fetch", "origin")
     for card, branch in b.cards.items():
-        local = _run(["git", "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}"], b.root, check=False)
-        remote = _run(["git", "rev-parse", "--verify", "--quiet", f"refs/remotes/origin/{branch}"], b.root, check=False)
-        if local.returncode and remote.returncode:
-            raise Stop(f"card #{card}'s branch {branch} is neither a local branch nor on origin")
-        b.cards[card] = branch if local.returncode == 0 else f"origin/{branch}"
+        b.cards[card] = card_ref(b, card, branch)
     _git(b.root, *folders.worktree_arguments(b.root, b.wt, "--no-track", "-b", b.branch, start=b.start))
     b.reports.mkdir(parents=True, exist_ok=True)
     b.state.update(batch=b.name, branch=b.branch, cards=b.cards)

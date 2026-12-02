@@ -371,6 +371,48 @@ def test_a_conflict_outside_generated_paths_stops_the_batch(repo, config, stubs,
 # Colony 0.2: the reviewer's risk list, the card stats in the PR body, and the agents' account
 
 
+def behind_origin(repo):
+    """Publish card/a with one more commit than the local card/a has; return the local and origin commits."""
+    git(repo, "checkout", "-q", "card/a")
+    old = git(repo, "rev-parse", "HEAD")
+    commit(repo, {"a.txt": "a2\n"}, "fixed on origin")
+    git(repo, "push", "-q", "origin", "card/a")
+    new = git(repo, "rev-parse", "HEAD")
+    git(repo, "checkout", "-q", "main")
+    git(repo, "update-ref", "refs/heads/card/a", old)
+    return old, new
+
+
+def test_a_card_whose_local_branch_is_behind_origin_merges_origins_tip_and_says_so(repo, config, capsys):
+    old, new = behind_origin(repo)
+    b = batch.Batch.from_args(config, batch_args(repo, "11=card/a"))
+    batch.assemble(b)
+    assert b.cards == {"11": "origin/card/a"}
+    assert git(b.wt, "merge-base", "--is-ancestor", new, "HEAD") == ""
+    out = capsys.readouterr().out
+    assert f"card #11's local card/a at {old[:10]} is behind origin; it merges origin/card/a at {new[:10]}" in out
+
+
+def test_a_card_whose_local_and_origin_branches_diverged_stops_naming_both_commits(repo, config):
+    _, new = behind_origin(repo)
+    git(repo, "checkout", "-q", "card/a")
+    commit(repo, {"b.txt": "local only\n"}, "local only")
+    local = git(repo, "rev-parse", "HEAD")
+    git(repo, "checkout", "-q", "main")
+    b = batch.Batch.from_args(config, batch_args(repo, "11=card/a"))
+    with pytest.raises(batch.Stop, match=f"local card/a at {local[:10]} and origin/card/a at {new[:10]} have "
+                                         "diverged"):
+        batch.assemble(b)
+
+
+def test_a_card_named_as_origin_branch_merges_origins_tip(repo, config):
+    _, new = behind_origin(repo)
+    b = batch.Batch.from_args(config, batch_args(repo, "11=origin/card/a"))
+    batch.assemble(b)
+    assert b.cards == {"11": "origin/card/a"}
+    assert git(b.wt, "merge-base", "--is-ancestor", new, "HEAD") == ""
+
+
 def test_the_reviewer_reads_the_batch_risk_list_first(repo, config):
     git(repo, "checkout", "-q", "-b", "card/d", "main")
     commit(repo, {"auth/session.py": "TOKEN_TTL = 30\n", "a.txt": "d\n"}, "sessions")
