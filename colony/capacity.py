@@ -720,6 +720,9 @@ def open_wave(config: dict, args, count: int, taken: set[str]) -> tuple[int, str
     from colony import boot  # each helper starts with its lead's standing orders, read through profile.py
 
     orders = boot.helper_brief(config, lead)
+    from colony import cards
+
+    held = cards.reserved_now(config, lead, alive)  # names other leads' open cards reserve
     for _ in range(min(count, room["open_now"])):
         found, refused = place(config, args, counts, kept)
         if found is None:
@@ -728,7 +731,7 @@ def open_wave(config: dict, args, count: int, taken: set[str]) -> tuple[int, str
         if why.startswith(SHARED) and account not in warned:
             warned.add(account)
             print(shared_warning(config, account, kept[account], policy(config)), flush=True)
-        name = cli.free_helper(config, [*alive, *(presence.Status(t, "helper") for t in taken)], here, gone)
+        name = cli.free_helper(config, [*alive, *(presence.Status(t, "helper") for t in taken)], here, gone, held)
         taken.add(name)
         counts.setdefault(account, set()).add(name)
         if lead and not args.dry_run:
