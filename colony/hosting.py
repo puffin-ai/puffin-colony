@@ -12,7 +12,8 @@ the session with `colony open`'s own rules (cli.launch: the account's cap, the t
 published standing orders, the launchers' permission mode and allow list), in a new window: Windows Terminal or a
 console window on Windows, cmux on macOS. The window (open_window) or the cmux workspace (open_cmux) runs
 `colony host-session`, which says when the session has run STARTUP seconds. It answers no Claude Code prompt. It replies "opened <name> on
-<computer>, account <a>" only once the session runs, or exactly why not, the launcher's error included. A stop request
+<computer>, account <a>" only once the session runs and, for a helper, its wait has polled here (registration), or
+exactly why not, the launcher's error included, and opens nothing on an account not signed in here. A stop request
 stops a session it runs the same way. A check request runs a batch round's checks here (remote_checks).
 
 Only a live `colony open`, `colony helpers --open` or group lead's open posts an open request: a queued wave
@@ -412,6 +413,11 @@ def open_here(config: dict, data: dict, person: str) -> str:
     here, name, role = presence.computer(), str(data.get("name", "")), str(data.get("role", "builder"))
     if not cli.SESSION_NAME.fullmatch(name):
         return f"not opened {name!r} on {here}: that is not a session's name"
+    account = str(data.get("account", ""))
+    have = [found for found, folder in presence.accounts_here(config, person) if cli.signed_in(folder)]
+    if account and account not in have:  # never open it on another account than the lead placed it on
+        return f"not opened {name} on {here}: account {account} is not signed in here; this host has " \
+               f"{', '.join(have) or 'no signed-in account'}"
     args = argparse.Namespace(name=name, person=person, account=str(data.get("account", "")), here=False,
                               dry_run=False, on_host=True, window=True, lead_name=str(data.get("lead", "")),
                               card=str(data.get("card", "")))
@@ -438,12 +444,12 @@ def open_window(config: dict, title: str, argv: list[str], env: dict[str, str], 
     start went beside it. The file holds the session's own variables and settings, never an inherited token."""
     path, status = launch_file(config, title, argv, env, drop)
     launcher = [portable.console_python(), "-X", "utf8", "-m", cli.NAME, "host-session", str(path)]
-    kind = portable.window_kind()
+    kind, registered = portable.window_kind(), registration(config, env)  # from before the window opens
     try:
         window = portable.new_window(launcher, title, root, {**os.environ, **env})
     except OSError as e:
         raise cli.ColonyError(f"the {kind} did not open: {e}")
-    return started(window, status, kind)
+    return started(window, status, kind, registered)
 
 
 # What a host's cmux workspace runs: host_session from this Colony's own package, which the workspace's shell, started
@@ -462,13 +468,14 @@ def open_cmux(config: dict, title: str, argv: list[str], env: dict[str, str], dr
     cmd = [cli.cmux_command() or "cmux", "new-workspace", "--name", title, "--cwd", root,
            "--command", shlex.join(launcher)]
     cmd += [part for key, value in env.items() for part in ("--env", f"{key}={value}")]
+    registered = registration(config, env)  # from before the workspace opens
     try:
         code = subprocess.run(cmd).returncode
     except OSError as e:
         raise cli.ColonyError(f"the cmux workspace did not open: {e}")
     if code:
         raise cli.ColonyError(f"cmux ended with {code} before the session started")
-    return started(None, status, "cmux workspace")
+    return started(None, status, "cmux workspace", registered)
 
 
 def launch_file(config: dict, title: str, argv: list[str], env: dict[str, str], drop: list[str]) -> tuple[Path, Path]:
@@ -482,26 +489,54 @@ def launch_file(config: dict, title: str, argv: list[str], env: dict[str, str], 
 
 STARTUP = 20  # seconds a host-opened session runs before its launcher says it started
 OPEN_WAIT = STARTUP + 40  # seconds the host waits for that word before it replies that the session did not start
+# seconds a host waits for a helper it opened to register (its wait polls), counted from the open: a helper may need
+# well over OPEN_WAIT to start its wait, and taken within SERVE_EVERY of the request, the host still replies before
+# the requester's PATIENCE runs out and its fallback opens the helper elsewhere
+REGISTER_WAIT = PATIENCE - SERVE_EVERY - 10
 SLEEP = time.sleep  # the tests stub it
-REPLY_WAIT = PATIENCE + OPEN_WAIT + SERVE_EVERY  # `open --on` waits for the reply: the host may take it late, then wait
+REPLY_WAIT = PATIENCE + REGISTER_WAIT + SERVE_EVERY  # `open --on` waits: the host may take it late, then wait
 REPLY_EVERY = 10  # seconds between that wait's reads of the coordination issue
 
 
-def started(window, status, kind: str) -> int:
-    """Wait until the launcher's status says the session runs (0), or raise why it did not start: the launcher's
-    error, the window's process ending with an error, or no word within OPEN_WAIT. A cmux workspace has no process of
-    its own to watch (window None)."""
-    deadline = time.monotonic() + OPEN_WAIT
+def registration(config: dict, env: dict[str, str]):
+    """For a helper a host opens: a check that says whether its `colony wait` has polled on this computer since now,
+    which is how a session registers with Colony here (its wait's state file, as cli.free_helper reads it). None for
+    a lead, which registers under the name it claims."""
+    name = str(env.get(cli.SESSION_ENV, "")).lower()
+    if not name or name == cli.LEAD:
+        return None
+    path, since = wait.state_path(config["project"]["name"], name), time.time()
+
+    def registered() -> bool:
+        polled = wait.read_json(path, {}).get("polled_at")
+        return isinstance(polled, (int, float)) and polled >= since
+    return registered
+
+
+def started(window, status, kind: str, registered=None) -> int:
+    """Wait until the launcher's status says the session runs and, for a helper (`registered`, registration), until
+    its wait has polled here (0), or raise why not: the launcher's error, the window's process or the session ending
+    first, with its exit code, no word within OPEN_WAIT, or no poll within REGISTER_WAIT. A cmux workspace has no
+    process of its own to watch (window None)."""
+    begun = time.monotonic()
     while True:
         found = wait.read_json(status, {})
-        if found.get("state") == "running":
+        if found.get("state") == "running" and (registered is None or registered()):
             return 0
         if found.get("state") == "failed":
             raise cli.ColonyError(str(found.get("error") or "its launcher failed"))
+        if found.get("state") == "ended":
+            raise cli.ColonyError(f"the session ended with {found.get('code')} before it registered with "
+                                  f"{cli.NAME}: its wait never polled")
         # `wt` ends 0 once the tab opens; a console window's process is the launcher
         if window is not None and (code := window.poll()):
             raise cli.ColonyError(f"the {kind} ended with {code} before the session started")
-        if time.monotonic() >= deadline:
+        waited = time.monotonic() - begun
+        if found.get("state") == "running":
+            if waited >= REGISTER_WAIT:
+                raise cli.ColonyError(f"the session runs (process {found.get('pid')}) but did not register with "
+                                      f"{cli.NAME} within {REGISTER_WAIT} s: its `{cli.NAME} wait` never polled")
+        elif waited >= OPEN_WAIT:
             raise cli.ColonyError(f"no session started within {OPEN_WAIT} s: the {kind} never ran "
                                   f"`{cli.NAME} host-session`")
         SLEEP(1)
@@ -523,7 +558,9 @@ def host_session(config: dict, args) -> int:
         code = session.wait(timeout=STARTUP)
     except subprocess.TimeoutExpired:
         wait.write_json(status, {"state": "running", "pid": session.pid})
-        return session.wait()
+        code = session.wait()
+        wait.write_json(status, {"state": "ended", "code": code, "pid": session.pid})  # the host may still wait on it
+        return code
     wait.write_json(status, {"state": "failed", "error": f"{argv[0]} ended with {code} within {STARTUP} s"})
     return code
 
