@@ -17,8 +17,8 @@
   pinned in its place.
 - `colony tidy [--dry-run]` closes each finished card GitHub left open, one a merged pull request finished on
   whatever branch it merged into, or whose Status is Done (finished_steps); closes a card with no update in
-  `[limits] stale_days`, or moves it to future-work when its work never started; rotates the long issues; archives Done items after `[limits] archive_days`; turns on the repo's
-  `delete_branch_on_merge`; and removes each finished worktree that is clean (`finished`), keeping and naming a dirty
+  `[limits] stale_days`, or moves it to future-work when its work never started; rotates the long issues; archives Done items after `[limits] archive_days`; reads the repo's
+  `delete_branch_on_merge` for its report and never changes a repo setting; and removes each finished worktree that is clean (`finished`), keeping and naming a dirty
   one, with the space it freed; and deletes each branch whose work is on origin's integration branch or base, on
   origin and here (branch_steps), and each local fix branch of a batch whose worktree is gone, with its own worktree
   (fix_steps), unless `[tidy] delete_branches` is false. `--dry-run` also lists the worktrees it
@@ -672,24 +672,18 @@ def rotation_steps(config: dict, issues: list[dict], before: Tally) -> list[Step
     return steps
 
 
-def setting_steps(config: dict, before: Tally) -> list[Step]:
-    """Turn on the repo's delete_branch_on_merge when it is off, so a merged branch goes away."""
-    repo = config["project"]["repo"]
+def read_setting(config: dict, before: Tally) -> None:
+    """Read the repo's delete_branch_on_merge for the report. Tidy never changes a repo setting: it deletes the
+    branches whose work is on a target itself (branch_steps), so the setting stays the person's to choose."""
     try:
-        info = json.loads(wait.gh("api", f"repos/{repo}") or "{}")
+        info = json.loads(wait.gh("api", f"repos/{config['project']['repo']}") or "{}")
     except (cli.ColonyError, ValueError) as e:
         before.setting = f"not read: {e}"
-        return []
+        return
     if not isinstance(info, dict) or "delete_branch_on_merge" not in info:
         before.setting = "not read (the gh login may lack admin rights)"
-        return []
-    if info["delete_branch_on_merge"]:
-        before.setting = "on"
-        return []
-    before.setting = "off"
-    return [Step("turn on delete_branch_on_merge, so GitHub deletes a branch when its pull request merges",
-                 lambda: wait.gh("api", "-X", "PATCH", f"repos/{repo}", "-F", "delete_branch_on_merge=true") and None,
-                 lambda t: setattr(t, "setting", "turned on"))]
+        return
+    before.setting = "on" if info["delete_branch_on_merge"] else "off, left as it is"
 
 
 def pull_requests(repo: str, bodies: bool = False) -> list[dict]:
@@ -1033,7 +1027,7 @@ def fix_steps(config: dict, root: Path, before: Tally) -> list[Step]:
 def plan(config: dict, root: Path, now: datetime) -> tuple[Tally, list[Step]]:
     """Read everything tidy needs, changing nothing, and return the counts before and the steps."""
     before, steps, closing = Tally(), [], set()
-    steps += setting_steps(config, before)
+    read_setting(config, before)
     repo = config["project"]["repo"]
     issues = open_issues(repo)
     found = board.find_board(config) if config.get("features", {}).get("board", True) else None
@@ -1085,8 +1079,7 @@ def report(before: Tally, after: Tally, dry: bool) -> list[str]:
              (f": {'; '.join(after.kept)}" if after.kept else ""),
              f"branches: {before.branches}" if before.branches else
              f"branches: {after.deleted} deleted, {before.unmerged} kept with work on no target",
-             f"delete_branch_on_merge: {before.setting}" +
-             (f" → {after.setting}" if after.setting != before.setting else "")]
+             f"delete_branch_on_merge: {before.setting}"]
     return [f"  {line}" for line in lines] if not dry else [f"  {line} (planned)" for line in lines]
 
 
@@ -1095,7 +1088,7 @@ def run_tidy(config: dict, root: Path | None = None, dry: bool = False, now: dat
     that fails says so and the others go on; the result is 1 when one failed."""
     root, now = Path(root or cli.repo_root()), now or board.utcnow()
     before, steps = plan(config, root, now)
-    after = Tally(dict(before.cards), dict(before.comments), kept=list(before.kept), setting=before.setting,
+    after = Tally(dict(before.cards), dict(before.comments), kept=list(before.kept),
                   unmerged=before.unmerged, branches=before.branches)
     print(f"{cli.NAME} tidy: " + ("dry run, nothing changes. The plan:" if dry else
                                   f"{len(steps)} {'change' if len(steps) == 1 else 'changes'}"))
