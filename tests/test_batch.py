@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from colony import batch, checks, cli, configs, portable
+from colony import batch, checks, cli, configs, portable, wait
 from colony.batch import Finding
 
 RUBRIC = ["bugs", "security and privacy", "data loading", "contract and write path",
@@ -152,6 +152,27 @@ def stubs(tmp_path, monkeypatch):
     monkeypatch.setenv("COLONY_GH_LOG", str(logs["gh"]))
     monkeypatch.setattr(batch, "tidy_at_end", lambda b: logs["tidy"].open("a").write(f"{b.name}\n"))
     return logs
+
+
+def gh_beyond_done_lines(stubs) -> str:
+    """The gh stub's log without the batch's read of each card's done lines (batch.refuse_unchecked_cards), so a test
+    that wants no other gh call, such as no pull request, sees it as empty."""
+    log = stubs["gh"].read_text() if stubs["gh"].exists() else ""
+    return re.sub(r"issue\nview\n\d+\n--repo\nexample/demo\n--json\ncomments\n", "", log)
+
+
+def card_comments(monkeypatch, lines: dict[str, list[str]]) -> None:
+    """Serve each card's comments, one per line in `lines`, to the batch's read of its done lines; every other gh
+    call goes on to the stub."""
+    real = wait.gh
+
+    def gh(*args):
+        if args[:2] == ("issue", "view") and args[-2:] == ("--json", "comments"):
+            return json.dumps({"comments": [{"createdAt": f"2026-12-02T10:0{i}:00Z", "body": body}
+                                            for i, body in enumerate(lines.get(args[2], []))]})
+        return real(*args)
+
+    monkeypatch.setattr(wait, "gh", gh)
 
 
 def batch_args(repo, *cards, dry_run=False):
@@ -348,7 +369,7 @@ def test_a_fixer_that_commits_nothing_stops_the_batch(repo, config, stubs, capsy
     assert batch.run_batch(config, batch_args(repo, "11=card/a", "12=card/b")) == 1
     assert "the fixer for #12 in round 1 committed nothing" in capsys.readouterr().out
     assert git(repo.parent / "origin.git", "branch", "--list", "demo/*") == ""
-    assert not stubs["gh"].exists()
+    assert gh_beyond_done_lines(stubs) == ""
 
 
 def test_a_rerun_of_a_removed_batch_drops_its_old_fix_branches_and_gets_past_round_1s_fixer(repo, config, stubs,
@@ -647,6 +668,39 @@ def test_a_card_named_as_origin_branch_merges_origins_tip(repo, config):
     assert git(b.wt, "merge-base", "--is-ancestor", new, "HEAD") == ""
 
 
+def test_a_card_whose_done_line_says_its_fast_check_failed_is_refused_naming_the_card_the_line_and_the_step(
+        repo, config, stubs, monkeypatch):
+    failed = "fast check: failed for backend, exit 1: 2 failed, 40 passed in 9s"
+    card_comments(monkeypatch, {"11": ["for pat-lead: done, builder-1/11 pushed, fast check: passed: 41 passed "
+                                       "(from builder-1)"],
+                                "12": [f"for pat-lead: done, builder-2/12 pushed, {failed} (from builder-2)"]})
+    with pytest.raises(cli.ColonyError) as refused:
+        batch.run_batch(config, batch_args(repo, "11=card/a", "12=card/b"))
+    said = str(refused.value)
+    assert "card #12's fast check failed" in said and failed in said and "#11" not in said
+    assert "its builder reruns `colony fast-check` on the card's branch and posts a new done line" in said
+    assert not Path(config["project"]["worktrees"], "demo-batch-b1").exists() and not stubs["claude"].exists()
+
+
+def test_a_code_card_whose_fast_check_did_not_run_is_refused_and_a_later_passing_done_line_clears_it(
+        repo, config, stubs, monkeypatch):
+    skipped = "fast check: not run for backend, its output only says NOT RUN: NOT RUN backend (no test runner)"
+    lines = {"12": [f"**for pat-lead: done, builder-2/12 pushed, {skipped} (from builder-2)**"]}
+    card_comments(monkeypatch, lines)
+    with pytest.raises(cli.ColonyError, match=r"card #12's fast check did not run, as its done line says: "
+                                              r"\"done, builder-2/12 pushed, fast check: not run for backend"):
+        batch.run_batch(config, batch_args(repo, "12=card/b"))
+    lines["12"].append("for pat-lead: done, builder-2/12 pushed, fast check: passed for backend: 3 passed "
+                       "(from builder-2)")
+    assert batch.run_batch(config, batch_args(repo, "12=card/b")) == 0
+
+
+def test_a_docs_only_card_whose_fast_check_touched_no_check_area_goes_in(repo, config, stubs, monkeypatch):
+    card_comments(monkeypatch, {"11": ["for pat-lead: done, builder-1/11 pushed, fast check: not run, the change "
+                                       "touches no check area (from builder-1)"]})
+    assert batch.run_batch(config, batch_args(repo, "11=card/a")) == 0
+
+
 def test_the_reviewer_reads_the_batch_risk_list_first(repo, config):
     git(repo, "checkout", "-q", "-b", "card/d", "main")
     commit(repo, {"auth/session.py": "TOKEN_TTL = 30\n", "a.txt": "d\n"}, "sessions")
@@ -925,7 +979,7 @@ def test_fast_stops_when_the_checks_fail_and_runs_no_fixer_or_pr(repo, config, s
     args.fast = True
     assert batch.run_batch(config, args) == 1
     assert "the fast check failed, and --fast runs no fixers: checks failed: FAIL web lint" in capsys.readouterr().out
-    assert not stubs["claude"].exists() and not stubs["gh"].exists()
+    assert not stubs["claude"].exists() and gh_beyond_done_lines(stubs) == ""
     assert git(repo.parent / "origin.git", "branch", "--list", "demo/*") == ""
     args.dry_run, args.name = True, "b2"
     assert batch.run_batch(config, args) == 0
@@ -1298,7 +1352,7 @@ def test_a_check_that_still_fails_in_the_last_round_stops_the_batch(repo, config
     config["project"]["checks"] = 'echo "FAILED tests/test_x.py::test_$(git rev-parse --short HEAD)"; exit 1'
     assert batch.run_batch(config, batch_args(repo, "11=card/a", "12=card/b")) == 1
     assert "round 3 of 3 still fails its checks (failing test tests/test_x.py::test_" in capsys.readouterr().out
-    assert not stubs["gh"].exists()
+    assert gh_beyond_done_lines(stubs) == ""
     assert git(repo.parent / "origin.git", "branch", "--list", "demo/*") == ""
 
 

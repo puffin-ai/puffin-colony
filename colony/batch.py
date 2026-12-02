@@ -1218,6 +1218,64 @@ def card_ref(b: Batch, card: str, branch: str) -> str:
                f"bring them together, or take origin's with --card {card}=origin/{branch}")
 
 
+# The fast check's result in a done line, as `colony fast-check` ends (checks.result_line): `fast check: passed …`,
+# `failed …`, `failing …`, `not run …`, `cancelled …`, `stopped …` or `running in the background …`.
+FAST_CHECK_SAID = re.compile(r"\bfast check:\s*(passed|failed|failing|not run|cancelled|stopped|running)\b(.*)", re.I)
+NO_CHECK_AREA = "the change touches no check area"  # a docs-only card's not run line (checks.run_scoped)
+RERUN_STEP = ("its builder reruns `colony fast-check` on the card's branch and posts a new done line with its last "
+              "line, then the batch runs again")
+
+
+def fast_check_line(comments: list[dict]) -> str:
+    """The newest done line among a card's comments that says how its fast check ended, such as `done, builder-1/12
+    pushed, fast check: failed …`, or "" when no done line says."""
+    from colony import wait
+
+    found = ""
+    for comment in sorted(comments, key=lambda c: c.get("createdAt") or ""):
+        for raw in (comment.get("body") or "").splitlines():
+            line = wait.MARKUP.sub("", raw)
+            said = wait.LINE.match(line)
+            if said and wait.DONE.match(said[2]) and FAST_CHECK_SAID.search(said[2]):
+                found = said[2].strip()
+    return found
+
+
+def unchecked(line: str) -> str:
+    """Why a done line's fast check keeps its card out of a batch: "failed", or "did not run" for a card with code to
+    check; "" when it passed, still runs, or did not run because the change touches no check area, as a docs-only
+    card's does."""
+    said = FAST_CHECK_SAID.search(line)
+    status = said[1].lower() if said else ""
+    if status in ("failed", "failing", "cancelled", "stopped"):
+        return "failed"
+    if status == "not run" and NO_CHECK_AREA not in said[2]:
+        return "did not run"
+    return ""
+
+
+def refuse_unchecked_cards(b: Batch) -> None:
+    """`colony batch`'s check before it assembles: refuse each card whose newest done line says its fast check failed,
+    or did not run on a change with code to check, naming the card, the line and the one step that clears it. A card
+    whose done line can't be read, or has none, goes in, with a note when the read failed."""
+    from colony import wait
+
+    refused = []
+    for card in b.cards:
+        try:
+            found = json.loads(wait.gh("issue", "view", card, "--repo", b.project["repo"], "--json", "comments") or "{}")
+        except (cli.ColonyError, ValueError, OSError) as e:
+            print(f"colony batch {b.name}: card #{card}'s done line could not be read, so its fast check goes "
+                  f"unchecked: {e}", flush=True)
+            continue
+        line = fast_check_line(found.get("comments") or [])
+        why = unchecked(line)
+        if why:
+            refused.append(f"card #{card}'s fast check {why}, as its done line says: \"{line}\"")
+    if refused:
+        raise cli.ColonyError(f"colony batch {b.name} refuses {'; '.join(refused)}. To clear it, {RERUN_STEP}")
+
+
 def assemble(b: Batch) -> None:
     """Make the batch branch in its own worktree from the start point and merge each card branch into it."""
     started, clock = time.time(), time.strftime("%H:%M")
@@ -2317,6 +2375,7 @@ def run_batch(config: dict, args) -> int:
         from colony import freeze
 
         freeze.guard_batch(config, b.root, b.project["base"], b.cards)  # a merge freeze pauses all but named fixes
+        refuse_unchecked_cards(b)  # a card whose done line says its fast check failed or ran nothing stays out
     if not b.resume:
         drop_old_fixes(b)
     replaced = stop_on_signal(b) if threading.current_thread() is threading.main_thread() else {}
