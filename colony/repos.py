@@ -10,6 +10,15 @@
   `.colony/bin/colony`, with the same arguments when the repo has one, so the repo's own Colony version runs. Without
   a launcher the command carries on in this process. It can't loop: the launcher starts inside the repo, which was
   checked to be a git checkout, so it never picks a repo again.
+- Inside a checkout, the repo's pin decides too (hand_off): when its launcher pins another version than this one, the
+  command runs through the launcher with the same arguments, before it is even parsed, so a command only the pinned
+  version knows still works. The launcher's own install, a matching version, and an editable install run inside the
+  Colony repo itself never hand off, and `$COLONY_NO_HANDOFF=1` turns it off. An editable install matches no pin, since
+  its branch's code is no release, so a clone's own colony runs the pinned release in other repos.
+- Your own install says, at most once a day, on stderr in one line, when it is older than the newest release tag on
+  GitHub or the pin of the repo it runs for, with the command that updates it for how it was installed
+  (update_notice). It never installs anything, and it says nothing offline, inside a helper session, or when it
+  can't tell how it was installed.
 - `colony repos` lists the remembered repos, marking the default and any that are gone. `colony repos default <path>`
   sets the default, and `colony repos forget <path>` drops one.
 
@@ -18,17 +27,25 @@ Python 3.11+ standard library only.
 from __future__ import annotations
 
 import os
+import re
+import shutil
 import subprocess
 import sys
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from colony import cli, portable, wait
+from colony import __version__, cli, portable, wait
 
 FILE = "repos.json"  # in the personal config folder: {"default": path, "repos": {path: {"last_used": iso time}}}
 REPO_ENV = f"{cli.NAME.upper()}_REPO"  # a repo to run in from any folder, ahead of the default
 EVERY = 60  # seconds: a repo's time is written again only when it is older than this
 ANYWHERE = ("profile", "prefer", "tools", "setup", "skill-install", "fix-links", "repos")  # these need no repo
+NO_HANDOFF_ENV = f"{cli.NAME.upper()}_NO_HANDOFF"  # 1: run this install's own code even where a repo pins another
+PIN = re.compile(r"^pin=(\S+)$", re.MULTILINE)  # the launcher's pin line, as guards.launcher writes it
+NOTICE_FILE = "update-check.json"  # in the personal config folder: when the update notice last asked GitHub
+NOTICE_EVERY = 24 * 3600  # seconds: the update notice asks GitHub at most once a day
+NOTICE = True  # the tests turn the update notice off, so no test asks GitHub
 
 
 def path() -> Path:
@@ -147,6 +164,125 @@ def run_there(argv: list[str]) -> int | None:
     if command is None:
         return None
     return subprocess.run([*command, *argv], cwd=root).returncode  # inside a checkout, so it never picks again
+
+
+# Following the repo's pin
+
+
+def pin(root: Path) -> str | None:
+    """The version the repo's launcher pins, such as 0.7.1, or None when it has no launcher or no pin line."""
+    try:
+        text = (root / cli.DIR / "bin" / cli.NAME).read_text()
+    except (OSError, UnicodeDecodeError):
+        return None
+    found = PIN.search(text)
+    return found.group(1) if found else None
+
+
+def launcher_cache() -> Path:
+    """The folder the launchers install each pinned version into, as the launcher script names it."""
+    from colony import guards
+    return (Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / guards.PACKAGE).resolve()
+
+
+def installed() -> tuple[str, str]:
+    """How this colony was installed, and the command that updates it: `launcher` for a repo's pinned launcher, which
+    the pin updates, `editable` for a clone, `pipx`, `uv` for uv tool, `npm`, or ("", "") when it can't tell."""
+    from colony import guards
+    prefix = Path(sys.prefix).resolve()
+    if prefix.is_relative_to(launcher_cache()):
+        return "launcher", ""
+    source = Path(__file__).resolve().parent.parent  # a clone holds the package beside its pyproject.toml
+    if (source / "pyproject.toml").is_file():
+        return "editable", f"git -C {source} pull"
+    if "pipx" in prefix.parts:
+        return "pipx", f"pipx upgrade {guards.PACKAGE}"
+    if {"uv", "tools"} <= set(prefix.parts):
+        return "uv", f"uv tool upgrade {guards.PACKAGE}"
+    found = shutil.which(cli.NAME)
+    if found and "node_modules" in Path(found).resolve().parts:  # npm's wrapper runs this through uvx
+        return "npm", f"npm install -g {guards.PACKAGE}@latest"
+    return "", ""
+
+
+def colony_repo(root: Path) -> bool:
+    """Whether a checkout is a clone of Colony itself, where an editable install runs its own code."""
+    try:
+        project = (root / "pyproject.toml").read_text()
+    except (OSError, UnicodeDecodeError):
+        return False
+    from colony import guards
+    return (root / "colony" / "__init__.py").is_file() and f'name = "{guards.PACKAGE}"' in project
+
+
+def hand_off(argv: list[str]) -> int | None:
+    """Inside a checkout whose launcher pins another version than this one: run the command through the launcher with
+    the same arguments, so the repo's pin decides the version wherever colony runs. Returns the launcher's exit code,
+    or None when the command should carry on in this process."""
+    if os.environ.get(NO_HANDOFF_ENV, "") not in ("", "0"):
+        return None
+    try:
+        root = cli.repo_root()
+    except cli.ColonyError:
+        return None  # outside a checkout, run_there picks a repo once the command is known
+    pinned = pin(root)
+    kind = installed()[0]
+    if pinned is None or kind == "launcher":
+        return None
+    if kind == "editable" and colony_repo(root):
+        return None
+    if kind != "editable" and pinned == __version__:
+        return None
+    command = launcher(root)
+    if command is None:
+        return None
+    return subprocess.run([*command, *argv]).returncode  # the launcher's install matches the pin, so it never loops
+
+
+def repo_for() -> Path | None:
+    """The repo a command runs for: the checkout it runs in, else the one it would pick from outside, else None."""
+    try:
+        return cli.repo_root()
+    except cli.ColonyError:
+        pass
+    try:
+        return choose()
+    except cli.ColonyError:
+        return None
+
+
+def update_notice(now: float | None = None, latest=None) -> str:
+    """One line when this install is older than the newest release on GitHub or the pin of the repo it runs for, with
+    the command that updates it, at most once a day; else an empty string. Silent offline, inside a helper session,
+    for a repo's launcher, and when it can't tell how it was installed. Best effort: nothing in it breaks a command."""
+    from colony import guards, profile
+    try:
+        session = os.environ.get(cli.SESSION_ENV, "")
+        if not NOTICE or (session and not cli.lead_named(session)):
+            return ""
+        here = guards.version_of(f"v{__version__}")
+        update = installed()[1]
+        if not update or here is None:
+            return ""
+        now = time.time() if now is None else now
+        state = profile.config_home() / NOTICE_FILE
+        last = wait.read_json(state, 0)
+        if isinstance(last, (int, float)) and now - last < NOTICE_EVERY:
+            return ""
+        wait.write_json(state, now)  # the day counts from this check, online or not
+        newest = (latest or guards.latest_release)()
+        if not newest:
+            return ""  # offline, or GitHub has no release tag
+        root = repo_for()
+        pinned = pin(root) if root else None
+        ahead = [(tag, why) for tag, why in ((newest, "the newest release"), (f"v{pinned}", "this repo's pin"))
+                 if (guards.version_of(tag) or ()) > here]
+        if not ahead:
+            return ""
+        tag, why = max(ahead, key=lambda found: guards.version_of(found[0]))
+        return f"{cli.NAME}: your {cli.DISPLAY} v{__version__} is older than {tag}, {why}: update it with `{update}`"
+    except Exception:  # a notice is a convenience, and nothing in it may break a command
+        return ""
 
 
 # `colony repos`

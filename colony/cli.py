@@ -2398,16 +2398,21 @@ def main(argv=None) -> int:
     """Parse the command line and run one command: setup when the repo has no .colony/colony.toml, else the one asked."""
     if portable.needs_utf8():
         return portable.relaunch_in_utf8(sys.argv[1:] if argv is None else list(argv))
+    from colony import repos  # the repo's pin decides the version, before parsing, and an old install says so
+    if note := repos.update_notice():
+        print(note, file=sys.stderr)
     words = sys.argv[1:] if argv is None else list(argv)
+    handed = repos.hand_off(words)
+    if handed is not None:
+        return handed
     if words[:1] == ["help"]:  # `colony help [command]` reads as `colony [command] --help`
         argv = [*words[1:2], "--help"]
     args = build_parser().parse_args(argv)
     load_identity()
     if not getattr(args, "dry_run", False):
         first_run()
-    from colony import repos  # outside a repo, run in a remembered one (repos.py)
     try:
-        if args.command not in repos.ANYWHERE:
+        if args.command not in repos.ANYWHERE:  # outside a repo, run in a remembered one (repos.py)
             moved = repos.run_there(sys.argv[1:] if argv is None else list(argv))
             if moved is not None:
                 return moved
