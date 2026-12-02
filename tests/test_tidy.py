@@ -124,14 +124,17 @@ def test_card_new_makes_the_issue_and_puts_it_on_the_board_as_to_do_with_its_lea
     gh.answer("project item-add", {"id": "PVTI_41"})
     args = parse("card", "new", "builder-2: the  login form", "--body", BODY, "--size", "M")
     assert args.run(CONFIG, args) == 0
+    # BODY predicts nothing, so its prediction comes from its size: no closed card is measured, so the default.
+    derived = "predicted: M, 45 min, 8.0M tokens (from its size: the M default minutes, the M default tokens)"
     assert gh.called("issue", "create") == [["issue", "create", "--repo", "acme/demo", "--title",
-                                             "builder-2: the login form", "--body", BODY]]
+                                             "builder-2: the login form", "--body", f"{BODY}\n\n{derived}"]]
     head = ["project", "item-edit", "--project-id", "PVT_3", "--id", "PVTI_41", "--field-id"]
     assert gh.called("project", "item-edit") == [head + ["F2", "--single-select-option-id", "F2-0"],
                                                  head + ["F3", "--text", "ana-lead"],
                                                  head + ["F5", "--single-select-option-id", "F5-1"],
                                                  head + ["F6", "--text", "2026-11-05 14:05 UTC"]]
-    assert capsys.readouterr().out.strip() == "#41 builder-2: the login form (Status=To do, Lead=ana-lead, Size=M)"
+    assert capsys.readouterr().out.strip().splitlines() == [
+        "#41 builder-2: the login form (Status=To do, Lead=ana-lead, Size=M)", derived]
 
 
 def test_card_new_prints_the_median_of_the_last_cards_of_its_size_beside_the_prediction(gh, capsys):  # noqa: F811
@@ -262,7 +265,7 @@ def test_post_refuses_a_helpers_progress_line_and_says_where_progress_goes(sent,
 
 
 @pytest.mark.parametrize("sentence", ["start: this card", "answer: yes, keep 30 s", "stop: drop this card", "urgent: stop this card"])
-def test_post_lets_a_lead_hand_out_and_answer_work(sent, monkeypatch, sentence):
+def test_post_lets_a_lead_hand_out_and_answer_work(sent, sized_card, monkeypatch, sentence):
     assert post_as(monkeypatch, "lead", "builder-2", sentence) == 0
     assert sent == [f"for builder-2: {sentence} (from lead)"]
 

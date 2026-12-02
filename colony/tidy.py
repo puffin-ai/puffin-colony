@@ -271,6 +271,12 @@ def card_new(config: dict, args) -> int:
     title, lead = " ".join(args.title.split()), (args.lead or wait.lead_name(config, args)).lower()
     waits = getattr(args, "waits_for", None) or []
     body = cards.with_waits(args.body, waits) if waits else args.body
+    from colony import cycle
+
+    derived = None if wait.hack(config) or cycle.prediction_of(body or "") else \
+        cycle.derived_prediction(config, args.size)
+    if derived:  # a card's predicted minutes and tokens come from its size when its body predicts none
+        body = f"{body.rstrip()}\n\n{derived}"
     issues = None if wait.hack(config) else open_issues(config["project"]["repo"], bodies=True)
     number = make_card(config, title, body, args.size, lead, issues=issues)
     print(f"#{number} {title} (Status=To do, Lead={lead}, Size={args.size})")
@@ -280,8 +286,7 @@ def card_new(config: dict, args) -> int:
               + "".join(f"; #{n} is not open, so it may have landed already" for n in waits if n not in open_numbers))
     for line in cards.overlap_lines(number, cards.overlaps(body, issues or [], skip=number)):
         print(line)
-    from colony import cycle
-    calibrated = cycle.calibration_line(config, args.size, cycle.prediction_of(args.body))
+    calibrated = derived or cycle.calibration_line(config, args.size, cycle.prediction_of(args.body))
     if calibrated:
         print(calibrated)
     return 0

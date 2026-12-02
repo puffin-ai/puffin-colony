@@ -31,13 +31,13 @@ def as_helper(monkeypatch, name, of):
 
 
 def card_says(monkeypatch, github, body):
-    """The card's body, as `gh issue view` gives it."""
+    """The card's body, as `gh issue view` gives it, with the prediction line every card handed out has."""
     real = github.gh
 
     def gh(*args):
         if args[:2] == ("issue", "view"):
             github.calls.append(args)
-            return json.dumps({"body": body})
+            return json.dumps({"body": f"{body}\npredicted: S, 20 min"})
         return real(*args)
     monkeypatch.setattr(wait, "gh", gh)
 

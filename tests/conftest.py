@@ -3,6 +3,7 @@ to the real Claude settings folder.
 
 On Windows, one more fixture installs tests/winshim.py, which lets the suite's POSIX habits work unchanged; macOS
 and Linux never define it."""
+import json
 import os
 import shutil
 import sys
@@ -44,6 +45,22 @@ def idle_load(monkeypatch):
     readings. A test of the reader itself puts back REAL_READ_LOAD."""
     monkeypatch.setattr(capacity, "read_load", lambda count: 0.0)
     monkeypatch.setattr(capacity, "read_memory", lambda: (64.0, 48.0))
+
+
+SIZED_CARD = "Folders: src/\npredicted: S, 20 min"
+
+
+@pytest.fixture
+def sized_card(monkeypatch):
+    """A lead's start line reads its card first, and refuses one with no size (cards.refuse_unsized): every card
+    `gh issue view` reads is SIZED_CARD, and each other gh call goes on as before."""
+    from colony import wait
+
+    real = wait.gh
+
+    def gh(*args):
+        return json.dumps({"body": SIZED_CARD}) if args[:2] == ("issue", "view") else real(*args)
+    monkeypatch.setattr(wait, "gh", gh)
 
 
 @pytest.fixture(autouse=True)

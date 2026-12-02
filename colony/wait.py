@@ -1546,6 +1546,11 @@ def post(config: dict, args) -> int:
     if getattr(args, "dry_run", False):
         return person_warning(config, to, said, dry_post(lines, f"#{board_number(config) if on_board else card}"))
     starts = me == cli.LEAD and not to.startswith("@") and any(START.match(sentence) for sentence in said)
+    if starts and card is not None and not on_board:
+        from colony import cards  # a start hands the card out: one with no size is refused, before anything is sent
+
+        found = gh("issue", "view", str(card), "--repo", config["project"]["repo"], "--json", "body")
+        cards.refuse_unsized(config, int(card), json.loads(found or "{}").get("body") or "")
     text = "\n".join(lines)
     if me != cli.LEAD and card is not None and not on_board and any(DONE.match(sentence) for sentence in said):
         from colony import cards  # a helper's done line carries its branch's changed files, read from its diff

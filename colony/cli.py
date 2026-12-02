@@ -2081,6 +2081,7 @@ def take(config: dict, args) -> int:
     from colony import cards  # a card whose `Waits for:` cards haven't landed waits
 
     cards.refuse_waiting(config, args.card, card.get("body") or "")
+    cards.refuse_unsized(config, args.card, card.get("body") or "")
     board.set_fields(config, args.card, [("Status", "In progress"), ("Helper", me)])
     print(f"#{args.card} is yours, {me}: In progress.")
     wait.session_acted(config, args.card)  # the start line for this card is taken: acknowledge it

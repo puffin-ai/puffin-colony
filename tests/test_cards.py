@@ -51,11 +51,12 @@ def test_card_new_names_each_open_card_that_plans_to_touch_the_same_paths(gh, ca
     gh.answer("issue create", "https://github.com/acme/demo/issues/41\n")
     gh.answer("fields(first", fields_answer(*FULL))
     gh.answer("project item-add", {"id": "PVTI_41"})
-    args = parse("card", "new", "builder-2: the login form", "--body", "Files: src/auth/login.ts\nFolders: src/auth/",
-                 "--size", "S", "--waits-for", "9")
+    body = "Files: src/auth/login.ts\nFolders: src/auth/\npredicted: S, 20 min"
+    args = parse("card", "new", "builder-2: the login form", "--body", body, "--size", "S", "--waits-for", "9")
     assert args.run(CONFIG, args) == 0
     created = gh.called("issue", "create")[0]
-    assert created[created.index("--body") + 1] == "Files: src/auth/login.ts\nFolders: src/auth/\nWaits for: #9"
+    assert created[created.index("--body") + 1] == ("Files: src/auth/login.ts\nFolders: src/auth/\npredicted: S, 20 min"
+                                                    "\nWaits for: #9")
     assert gh.called("issue", "list")[0][gh.called("issue", "list")[0].index("--json") + 1] == "number,title,body"
     out = capsys.readouterr().out
     assert "#41 waits for #9, and starts once it lands" in out
@@ -149,6 +150,66 @@ def test_take_runs_the_waits_for_check_before_it_marks_the_card(monkeypatch):
     with pytest.raises(cli.ColonyError, match="waits"):
         cli.take(CONFIG, Namespace(card=14))
     assert seen == [(14, "Folders: src/\nWaits for: #12")]
+
+
+# A card's size
+
+
+def sized_board(monkeypatch, size, medians=None):
+    """A board where card #14 has this Size ("" for none), `colony stats --calibrate`'s medians, and every gh call
+    recorded and answered with "{}"."""
+    calls = []
+    fields = {"status": "To do", "lead": "ana-lead", **({"size": size} if size else {})}
+    monkeypatch.setattr(board, "find_board", lambda config: {"number": 3, "id": "PVT_3", "url": ""})
+    monkeypatch.setattr(board, "items", lambda found: [{**item(14, "To do"), "fields": fields}])
+    monkeypatch.setattr(cycle, "calibration", lambda config: medians or {})
+    monkeypatch.setattr(wait, "gh", lambda *args: calls.append(list(args)) or "{}")
+    return calls
+
+
+def test_a_card_with_no_size_is_never_handed_out_by_take_or_a_start_line(monkeypatch):
+    calls = sized_board(monkeypatch, "")
+    with pytest.raises(cli.ColonyError, match=r"card #14 has no size, so nobody can judge its time: give it one, "
+                                              r"S or M or L, with `colony board set 14 Size=S`"):
+        cards.refuse_unsized(CONFIG, 14, "Folders: src/")
+    assert calls == []
+    # `colony take` refuses it before it marks the card.
+    monkeypatch.setenv(cli.SESSION_ENV, "builder-2")
+    monkeypatch.setenv(wait.LEAD_ENV, "ana-lead")
+    monkeypatch.setattr(wait, "gh", lambda *args: json.dumps({"body": "Folders: src/"}))
+    from colony import folders, presence
+
+    monkeypatch.setattr(presence, "everyone", lambda config: ([], [], ""))
+    monkeypatch.setattr(folders, "why_not_take", lambda config, alive, lead, card, paths: "")
+    monkeypatch.setattr(board, "set_fields", lambda *args: pytest.fail("the card was marked"))
+    with pytest.raises(cli.ColonyError, match="card #14 has no size"):
+        cli.take(CONFIG, Namespace(card=14))
+    # The lead's start line refuses it before anything is sent.
+    monkeypatch.setenv(cli.SESSION_ENV, cli.LEAD)
+    monkeypatch.setattr(transport, "send", lambda *args, **kwargs: pytest.fail("the start was sent"))
+    args = Namespace(card=14, to="builder-2", sentence="start: this card", urgent=False, person=None, attach=None,
+                     nudge=False, allow_unknown=False, public=False, private=False)
+    with pytest.raises(cli.ColonyError, match="card #14 has no size"):
+        wait.post(CONFIG, args)
+
+
+@pytest.mark.parametrize("medians, line", [
+    ({}, "predicted: M, 45 min, 8.0M tokens (from its size: the M default minutes, the M default tokens)"),
+    ({"M": (52.4, 12)}, "predicted: M, 52 min, 8.0M tokens (from its size: minutes the median of the last 12 M "
+                        "cards, the M default tokens)")], ids=["default", "calibrated"])
+def test_a_sized_card_with_no_prediction_gets_one_from_its_size_naming_where_it_came_from(monkeypatch, capsys, medians,
+                                                                                         line):
+    calls = sized_board(monkeypatch, "M", medians)
+    cards.refuse_unsized(CONFIG, 14, "Folders: src/\n")
+    assert calls == [["issue", "edit", "14", "--repo", "acme/demo", "--body", f"Folders: src/\n\n{line}"]]
+    assert capsys.readouterr().out.strip() == f"#14 {line}"
+    # Its minutes and tokens now show wherever "-" showed: stats, progress and the status page read this line.
+    guess = cycle.prediction_of(line)
+    assert (guess.size, guess.minutes, guess.tokens) == ("M", 52.0 if medians else 45.0, 8_000_000)
+    # A card that predicts its own time keeps its line.
+    calls.clear()
+    cards.refuse_unsized(CONFIG, 14, "Folders: src/\npredicted: L, 100 min")
+    assert calls == []
 
 
 # The lead's queue
