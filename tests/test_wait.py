@@ -194,6 +194,27 @@ def test_a_helpers_first_wait_gets_a_start_line_older_than_the_lookback(gh, caps
     assert "direction=desc" in gh.catchups()[0][-1]
 
 
+def test_a_helpers_first_wait_gets_every_start_line_of_the_comment_that_holds_the_newest(gh, capsys, monkeypatch):
+    """Regression: a lead's comment held `start: take #12` and `start: then take #9` for a helper still starting, and
+    its first wait caught up only the comment's last line, so the card it was to take first came 10 minutes later,
+    with the lead's resend."""
+    gh.answer(json.dumps([comment(3, "for builder-1: start: take #12 (from lead)\n"
+                                     "for builder-1: start: then take #9 (from lead)", "2026-11-04T21:18:00Z", issue=12),
+                          comment(2, "for builder-1: start: that card (from lead)", "2026-11-04T21:00:00Z", issue=8)]),
+              kind="catchup")
+    code, out, clock = run_as("builder-1", capsys, monkeypatch)
+    assert code == 0 and clock.naps == []
+    assert out == "#12 for builder-1: start: take #12 (from lead)\n#12 for builder-1: start: then take #9 (from lead)\n"
+
+
+def test_a_start_line_above_the_helpers_answer_in_one_comment_is_not_caught_up(gh, capsys, monkeypatch):
+    gh.answer(json.dumps([comment(3, "for builder-1: start: take #12 (from lead)\nfor lead: done (from builder-1)\n"
+                                     "for builder-1: start: then take #9 (from lead)", "2026-11-04T21:18:00Z", issue=12)]),
+              kind="catchup")
+    code, out, _ = run_as("builder-1", capsys, monkeypatch)
+    assert code == 0 and out == "#12 for builder-1: start: then take #9 (from lead)\n"
+
+
 def test_a_start_line_the_helper_answered_or_another_lead_signed_is_not_caught_up(gh, capsys, monkeypatch):
     gh.answer(json.dumps([comment(4, "for builder-1: start: this card (from sam-lead)", "2026-11-04T22:00:00Z", issue=14),
                           comment(3, "for lead: done, builder-1/12 pushed (from builder-1)", "2026-11-04T21:30:00Z",
