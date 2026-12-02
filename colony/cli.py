@@ -2297,6 +2297,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--tiny", action="store_true",
                    help="one TINY card, size S with a TINY diff: the fast check and one cheap reviewer, no walk or "
                         "fixers, to its own PR; any other card takes the ordinary batch")
+    p.add_argument("--resume", action="store_true",
+                   help="go on with the stopped batch of this name in its own worktree: keep its rounds, merge what "
+                        "the cards' branches gained since, and run the next round on that and on what failed")
     p.add_argument("--dry-run", action="store_true", help="print the plan and run nothing")
     p.set_defaults(run=batch)
 

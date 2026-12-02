@@ -3,6 +3,7 @@
 import json
 import os
 import re
+import signal
 import subprocess
 import time
 from argparse import Namespace
@@ -31,6 +32,17 @@ if "fresh batch reviewer" in prompt:
 elif "fast builder" in prompt and os.environ.get("COLONY_STUB_MODE") == "hush":
     import time
     time.sleep(60)  # no output and no commit, until the batch stops it
+elif "fast builder" in prompt and os.environ.get("COLONY_STUB_MODE") == "edit-hush":
+    checkout = re.search(r"Work only in (\S+), on its branch", prompt)[1]
+    with open(Path(checkout, "b.txt"), "a") as fixed:
+        fixed.write("fixed\n")
+    import time
+    time.sleep(60)  # edited, then waits silently with nothing committed, until the batch stops it
+elif "fast builder" in prompt and os.environ.get("COLONY_STUB_MODE") == "hush-once" and \
+        not Path(os.environ["COLONY_STUB_LOG"] + ".hushed").exists():
+    Path(os.environ["COLONY_STUB_LOG"] + ".hushed").write_text("")
+    import time
+    time.sleep(60)  # silent on its first run only; its restart commits the fix
 elif "fast builder" in prompt and os.environ.get("COLONY_STUB_MODE") != "lazy":
     checkout = re.search(r"Work only in (\S+), on its branch", prompt)[1]
     with open(Path(checkout, "b.txt"), "a") as fixed:
@@ -326,6 +338,78 @@ def test_a_fixer_stopped_as_silent_after_it_committed_has_its_commits_merged_bef
     assert "its 1 commit(s) were merged, and the next round reviewed them" in body and "left open" not in body
 
 
+def test_a_fixer_silent_before_its_first_commit_starts_again_at_once_and_its_fix_lands(repo, config, stubs, capsys,
+                                                                                       monkeypatch):
+    """Regression (bench trace, rank 1): a fixer that stalled with no commit left its findings open for the next
+    round, which often stopped the batch, instead of starting again at once."""
+    monkeypatch.setenv("COLONY_STUB_MODE", "hush-once")
+    monkeypatch.setattr(batch, "FIXER_SILENT_SECONDS", 1)
+    assert batch.run_batch(config, batch_args(repo, "11=card/a", "12=card/b")) == 0
+    out = capsys.readouterr().out
+    assert "the fixer for #12 in round 1 was stopped: fix-r1-12 was silent " in out and "It starts again now." in out
+    assert "findings stay open" not in out and "done in round 2" in out
+    wt = Path(config["project"]["worktrees"])
+    assert (wt / "demo-batch-b1" / "b.txt").read_text().endswith("fixed\n")
+    reports = wt / "demo-batch-b1" / ".colony" / "reports" / "b1"
+    state = json.loads((reports / "state.json").read_text())
+    assert state["rounds"][0]["restarted_fixers"] == ["12"] and "stopped_fixers" not in state["rounds"][0]
+    assert (reports / "fix-r1-12.jsonl").exists() and (reports / "fix-r1-12-restart.jsonl").exists()
+
+
+def test_a_silent_fixers_uncommitted_edits_are_committed_and_merged_never_dropped(repo, config, stubs, capsys,
+                                                                                 monkeypatch):
+    """Regression (bench, batch ops-passkeys): a fixer that edited, then waited on its check with nothing committed,
+    was stopped as silent, and its worktree was removed with its edits, twice."""
+    monkeypatch.setenv("COLONY_STUB_MODE", "edit-hush")
+    monkeypatch.setattr(batch, "FIXER_SILENT_SECONDS", 1)
+    assert batch.run_batch(config, batch_args(repo, "11=card/a", "12=card/b")) == 0
+    out = capsys.readouterr().out
+    assert "It starts again now." in out and "Its 1 commit(s) merge into the batch" in out
+    assert "findings stay open" not in out and "done in round 2" in out
+    wt = Path(config["project"]["worktrees"])
+    assert (wt / "demo-batch-b1" / "b.txt").read_text().endswith("fixed\n")
+    log = git(wt / "demo-batch-b1", "log", "--format=%B")
+    assert "the stopped fixer's uncommitted edits for #12, round 1" in log and batch.trailer(config) in log
+    assert not (wt / "demo-fix-b1-12-r1").exists()
+
+
+def test_a_fixers_own_running_command_counts_as_work_until_it_ends(tmp_path):
+    """Regression (bench, batch ops-passkeys): a fixer waiting on its own check, with no output for 5 minutes, was
+    stopped as silent while the check still ran."""
+    started = {"type": "system", "subtype": "task_started", "task_id": "bg1", "tool_use_id": "t1"}
+    ended = {"type": "system", "subtype": "task_notification", "task_id": "bg1", "status": "completed"}
+    script = f"echo '{json.dumps(started)}'; sleep 1.5; echo '{json.dumps(ended)}'; sleep 30"
+    proc = subprocess.Popen(["sh", "-c", script], stdout=subprocess.PIPE, text=True, **batch.portable.own_group())
+    clock = time.monotonic()
+    stream, how = batch.watch_agent(proc, tmp_path / "fixer.jsonl", 0.3, lambda: False)
+    assert how == "stalled" and time.monotonic() - clock > 1.5 and '"task_notification"' in stream
+    running: set[str] = set()
+    call = {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "t2", "name": "Bash"}]}}
+    batch.track_commands(json.dumps(call), running)
+    assert running == {"call:t2"}  # a command in the foreground, until its result
+    batch.track_commands(json.dumps({"type": "user", "message": {"content": [
+        {"type": "tool_result", "tool_use_id": "t2", "content": "Command running in background with ID: bg2"}]}}),
+        running)
+    batch.track_commands(json.dumps({**started, "task_id": "bg2"}), running)
+    assert running == {"task:bg2"}
+    batch.track_commands(json.dumps({"type": "system", "subtype": "background_tasks_changed", "tasks": []}), running)
+    assert running == set()
+    batch.track_commands("not json", running)
+
+
+def test_a_fixer_runs_only_the_fast_check_of_its_findings_areas_whatever_the_gate_runs(repo, config):
+    """Regression (bench, batch ops-passkeys): a fixer was told to run every area's full checks, `agent_checks.py all
+    --keep-going`, because one finding's file was in no area and the gate ran the full checks."""
+    with_areas(config)
+    config["project"].update(fast_check="fast {areas}", checks="suite {areas}")
+    config["gate"]["check"] = "full"
+    b = batch.Batch.from_args(config, batch_args(repo, "11=card/a"))
+    items = [Finding("web/page.tsx", 3, "wrong"), Finding("tools/x.sh", 0, "wrong too")]
+    prompt = batch.fixer_prompt(b, 1, items, repo, "fix")
+    assert "Run `fast web` in the foreground" in prompt and "`suite" not in prompt and "fast all" not in prompt
+    assert "Run `fast all`" in batch.fixer_prompt(b, 1, [Finding("tools/x.sh", 0, "wrong")], repo, "fix")
+
+
 def test_a_fixer_that_keeps_committing_is_never_counted_silent(tmp_path):
     log = tmp_path / "fixer.jsonl"
     proc = subprocess.Popen(["sh", "-c", "sleep 1.5; echo done"], stdout=subprocess.PIPE, text=True)
@@ -366,6 +450,84 @@ def test_a_conflict_outside_generated_paths_stops_the_batch(repo, config, stubs,
     assert batch.run_batch(config, batch_args(repo, "11=card/a")) == 1
     assert "already exists; pick another --name" in capsys.readouterr().out
     assert git(repo, "rev-parse", "demo/batch-b1") == stopped
+
+
+def test_a_stopped_batch_goes_on_with_resume_in_its_worktree_keeping_its_rounds(repo, config, stubs, capsys,
+                                                                                monkeypatch):
+    """Regression (bench trace, rank 1): a stopped batch could only run again as a new full batch, assembling,
+    checking, reviewing and walking every card once more."""
+    monkeypatch.setenv("COLONY_STUB_MODE", "lazy")
+    assert batch.run_batch(config, batch_args(repo, "11=card/a", "12=card/b")) == 1
+    out = capsys.readouterr().out
+    assert "the fixer for #12 in round 1 committed nothing" in out
+    assert "`colony batch --resume --name b1` with the same cards" in out
+    wt = Path(config["project"]["worktrees"]) / "demo-batch-b1"
+    stopped_head = git(wt, "rev-parse", "HEAD")
+    git(repo, "checkout", "-q", "card/b")  # the card's builder fixes the cause on its branch
+    commit(repo, {"b.txt": "b2\n"}, "fix the card")
+    git(repo, "checkout", "-q", "main")
+    monkeypatch.delenv("COLONY_STUB_MODE")
+    assert batch.run_batch(config, Namespace(**{**vars(batch_args(repo, "11=card/a", "12=card/b")), "resume": True})) == 0
+    out = capsys.readouterr().out
+    assert "goes on after its 1 recorded rounds, with the cards' new commits" in out and "done in round 2" in out
+    assert git(wt, "merge-base", "--is-ancestor", stopped_head, "HEAD") == ""  # the same branch, built on
+    assert (wt / "b.txt").read_text() == "b2\n"
+    state = json.loads((wt / ".colony" / "reports" / "b1" / "state.json").read_text())
+    assert [x["round"] for x in state["rounds"]] == [1, 2] and state["result"] == "done" and state["running"] == {}
+    assert stubs["claude"].read_text().count("You are the fresh batch reviewer") == 2  # round 1 never ran again
+
+
+def test_resume_refuses_a_batch_that_is_not_there_or_already_ended(repo, config, stubs, capsys, monkeypatch):
+    args = Namespace(**{**vars(batch_args(repo, "11=card/a")), "resume": True})
+    assert batch.run_batch(config, args) == 1
+    assert "there is no stopped batch b1 to go on with" in capsys.readouterr().out
+    monkeypatch.setenv("COLONY_STUB_MODE", "clean")
+    assert batch.run_batch(config, batch_args(repo, "11=card/a")) == 0
+    capsys.readouterr()
+    assert batch.run_batch(config, args) == 1
+    assert "the batch already ended (done)" in capsys.readouterr().out
+
+
+def test_a_batch_that_stops_or_is_signalled_leaves_no_step_marked_running(repo, config, stubs, monkeypatch):
+    """Regression (bench trace, rank 7): a stopped batch's state.json kept its steps as running, so status and the
+    trace counted them running for hours."""
+    def stopping_gate(b, r, last=False):
+        b.running(f"checks-r{r}", True)
+        raise batch.Stop("the checks' host went away")
+
+    monkeypatch.setattr(batch, "gate", stopping_gate)
+    assert batch.run_batch(config, batch_args(repo, "11=card/a")) == 1
+    state_file = Path(config["project"]["worktrees"]) / "demo-batch-b1" / ".colony" / "reports" / "b1" / "state.json"
+    state = json.loads(state_file.read_text())
+    assert state["running"] == {} and state["result"].startswith("stopped: the checks' host went away")
+    b = batch.Batch(config, "b1", {"11": "card/a"}, "main", repo, ("one", ""))
+    b.running("review-r2", True)
+    monkeypatch.setattr(batch.os, "_exit", lambda code: (_ for _ in ()).throw(SystemExit(code)))
+    replaced = batch.stop_on_signal(b)
+    try:
+        with pytest.raises(SystemExit):
+            signal.getsignal(signal.SIGTERM)(signal.SIGTERM, None)
+    finally:
+        for signum, handler in replaced.items():
+            signal.signal(signum, handler)
+    state = json.loads(state_file.read_text())
+    assert state["running"] == {} and state["result"] == "stopped: by SIGTERM"
+
+
+def test_colony_stop_clears_the_running_steps_of_a_batch_whose_process_ended(config, tmp_path):
+    ended = subprocess.Popen(["true"])
+    ended.wait()
+    folders = {}
+    for name, pid in (("gone", ended.pid), ("old", None), ("live", os.getpid())):
+        folders[name] = Path(config["project"]["worktrees"]) / f"demo-batch-{name}" / ".colony" / "reports" / name
+        folders[name].mkdir(parents=True)
+        (folders[name] / "state.json").write_text(json.dumps({"running": {"checks-r1": "09:00"}, "rounds": [],
+                                                              **({"pid": pid} if pid else {})}))
+    assert batch.clear_stale_running(config) == ["gone", "old"]
+    for name in ("gone", "old"):
+        state = json.loads((folders[name] / "state.json").read_text())
+        assert state["running"] == {} and state["result"] == "stopped: its process ended"
+    assert json.loads((folders["live"] / "state.json").read_text())["running"] == {"checks-r1": "09:00"}
 
 
 # Colony 0.2: the reviewer's risk list, the card stats in the PR body, and the agents' account

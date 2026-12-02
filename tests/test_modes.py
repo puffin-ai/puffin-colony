@@ -264,7 +264,7 @@ def test_hack_gates_on_the_fast_check_alone(tmp_path, gh):
     assert "make check" not in commands and "reviewer" not in commands and "walker" not in commands
     assert "--- reviewer" not in out and "--- walker" not in out
     assert "done at the fast check passes, walk pass or skipped" in out
-    assert "- Run `make fast` and fix what it reports." in out.split("--- fixer", 1)[1]  # the fixer runs it too
+    assert "- Run `make fast` in the foreground and fix what it reports." in out.split("--- fixer", 1)[1]  # the fixer too
 
 
 def test_review_adds_one_reviewer_to_the_hack_gate(tmp_path):
