@@ -7,6 +7,21 @@ from colony import cli
 from conftest import REAL_FIRST_RUN
 
 PACKAGE = Path(str(resources.files("colony")))
+REPO = Path(__file__).resolve().parent.parent
+SETUP_WORDS = "set up Puffin Colony"
+
+
+def test_the_install_steps_name_the_words_that_start_setup_in_a_fresh_repo():
+    """The setup skill loads in every repo, so a plain hi must not start setup where nobody wants Colony: the
+    README and the install page give the words its description answers to, and never a bare hi for setup."""
+    description = (PACKAGE / "skills" / "colony-setup" / "SKILL.md").read_text().split("\n---", 1)[0]
+    assert SETUP_WORDS in description
+    assert "says hi or opens a session without a task in a repo whose CLAUDE.md or AGENTS.md names" in description
+    for page in (REPO / "README.md", REPO / "docs" / "install.md"):
+        text = page.read_text()
+        assert SETUP_WORDS in text, page.name
+        for bare in ("Say **hi**", "there and say hi", "saying hi is enough"):
+            assert bare not in text, (page.name, bare)
 
 
 def test_the_first_run_installs_the_setup_skill_once(tmp_path, monkeypatch, capsys):

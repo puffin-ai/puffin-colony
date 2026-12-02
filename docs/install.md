@@ -25,7 +25,7 @@ These package routes come with the first PyPI and npm release, and fail until th
 
 The sessions Colony opens run `colony` commands themselves (`colony`, `colony wait`, `colony helpers`), so Colony must be on PATH. `uv tool install` puts it there for good. Once the package is published, a first `uvx` or `npx` run will do the same, once, and say so.
 
-Installing the command doesn't set your repo up. Setup runs inside Claude Code: open your repo there and say hi. `colony` in a plain terminal prints the setup prompt, which is written for the agent.
+Installing the command doesn't set your repo up. Setup runs inside Claude Code: open your repo there and say "set up Puffin Colony". A plain "hi" doesn't start setup in a repo that doesn't run Colony yet, since the setup skill loads in every repo you open. `colony` in a plain terminal prints the setup prompt, which is written for the agent.
 
 ### A helper's first start
 
@@ -97,7 +97,7 @@ Colony runs on Windows with [Git for Windows](https://gitforwindows.org), which 
 
 Run `colony` in your repo. The first time, it sets the repo up; every time after, it opens the lead. `colony --help` lists the rest, and [commands.md](commands.md) explains each one.
 
-The first time `colony` runs on a computer, it also installs the `colony-setup` skill into your Claude settings folder (`~/.claude`, or the one `CLAUDE_CONFIG_DIR` names), as `colony skill-install` does. After that, opening Claude Code in any repo and saying hi is enough: the session sets Colony up, with no extra command. It happens once; a marker file, `.colony-first-run` in that folder, records it, so a skill you remove stays removed.
+The first time `colony` runs on a computer, it also installs the `colony-setup` skill into your Claude settings folder (`~/.claude`, or the one `CLAUDE_CONFIG_DIR` names), as `colony skill-install` does. After that, opening Claude Code in any repo and saying "set up Puffin Colony" is enough: the session sets Colony up, with no extra command. Once a repo runs Colony, "hi" opens its lead. It happens once; a marker file, `.colony-first-run` in that folder, records it, so a skill you remove stays removed.
 
 ## Publishing a release (maintainers)
 

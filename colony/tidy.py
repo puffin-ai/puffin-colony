@@ -271,6 +271,12 @@ def card_new(config: dict, args) -> int:
     title, lead = " ".join(args.title.split()), (args.lead or wait.lead_name(config, args)).lower()
     waits = getattr(args, "waits_for", None) or []
     body = cards.with_waits(args.body, waits) if waits else args.body
+    from colony import cycle
+
+    derived = None if wait.hack(config) or cycle.prediction_of(body or "") else \
+        cycle.derived_prediction(config, args.size)
+    if derived:  # a card's predicted minutes and tokens come from its size when its body predicts none
+        body = f"{body.rstrip()}\n\n{derived}"
     issues = None if wait.hack(config) else open_issues(config["project"]["repo"], bodies=True)
     number = make_card(config, title, body, args.size, lead, issues=issues)
     print(f"#{number} {title} (Status=To do, Lead={lead}, Size={args.size})")
@@ -280,8 +286,7 @@ def card_new(config: dict, args) -> int:
               + "".join(f"; #{n} is not open, so it may have landed already" for n in waits if n not in open_numbers))
     for line in cards.overlap_lines(number, cards.overlaps(body, issues or [], skip=number)):
         print(line)
-    from colony import cycle
-    calibrated = cycle.calibration_line(config, args.size, cycle.prediction_of(args.body))
+    calibrated = derived or cycle.calibration_line(config, args.size, cycle.prediction_of(args.body))
     if calibrated:
         print(calibrated)
     return 0
@@ -1037,14 +1042,17 @@ def plan(config: dict, root: Path, now: datetime) -> tuple[Tally, list[Step]]:
             lead = board.field_value(item, "Lead") or "(no lead)"
             before.cards[lead] = before.cards.get(lead, 0) + 1
     cache: dict[str, list[dict]] = {}
-    if not found and not wait.hack(config):  # with no board, an open issue titled `<helper>: <what>` is a card
+    candidates = list(items)
+    if not wait.hack(config):  # an open issue titled `<helper>: <what>` is a card, on the board or not
         from colony import cards
 
-        candidates = [{"number": issue["number"], "title": issue.get("title", ""), "state": "OPEN", "fields": {},
-                       "on_board": False} for issue in issues
-                      if cards.title_helper(issue.get("title", "")) and not is_tracking(issue.get("title", ""))]
-    else:
-        candidates = items
+        # With no board these are the only cards. With one, a card the board's read lacks, as one on 2026-12-02
+        # lacked an open card, still closes when a merged pull request finishes it.
+        listed = {item.get("number") for item in items}
+        candidates += [{"number": issue["number"], "title": issue.get("title", ""), "state": "OPEN", "fields": {},
+                        "on_board": False} for issue in issues
+                       if issue["number"] not in listed and cards.title_helper(issue.get("title", ""))
+                       and not is_tracking(issue.get("title", ""))]
     with_bodies = any(item.get("state") in ("", "OPEN") for item in candidates)
 
     def pulls() -> list[dict]:  # one `gh pr list` for the whole tidy, with bodies when a card is open

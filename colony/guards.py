@@ -760,6 +760,8 @@ def read_unread(config: dict, args, me: str) -> list[dict]:
         state["unread"] = [entry for entry in state.get("unread") or [] if entry not in entries]
     else:
         shown = {wait.unread_text(entry) for entry in entries}
+        wait.note_hook_starts(state, shown, me)
+        wait.acknowledge(path, state, shown)  # shown, not taken: `colony take` or `colony ack` acknowledges it
         state["unread"] = []
         state["pending"] = [item for item in state.get("pending", []) if not item or item[0] not in shown]
         state["listed"] = [text for text in state.get("listed", []) if text not in shown]
