@@ -4,6 +4,7 @@
 
 - After the coordination issue moves at its comment limit, a live host shows in `colony who` at once, and its replies count. Every wait and host follows the move as soon as it reads the moved note, instead of keeping the closed issue for up to 10 minutes, and each status goes on the fresh issue at once, not at its next 5-minute edit. For 10 minutes after a move, Colony also reads the old issue, where a computer that hadn't followed yet may have posted. Before, on 2026-12-02 a host kept editing its status on the closed issue, so `colony who` and `colony open --on` lost it for 11 minutes, and its "opened" reply landed there unread, so the lead's fallback opened the helper a second time.
 - A lead's open request falls back to its own wave queue only after 5 minutes 50 seconds with no reply, the span `colony open --on` waits, not at 3 minutes. A host takes a request within 3 minutes and then waits up to 140 seconds for the helper to register, so its "opened" could come after the fallback had opened that helper a second time.
+- A Windows host opens each session in a Windows Terminal window of its own, named `colony-host`: `wt` starts it when it's missing and adds the tab to it when it's there. Before, the host opened with `wt -w 0`, the most recent window, and when the only one was the person's own, started from Explorer, the host's scheduled task got no tab until a window it could reach existed, so every open failed with "the Windows Terminal tab never ran colony host-session".
 
 ## 0.7.7, 2026-12-02
 

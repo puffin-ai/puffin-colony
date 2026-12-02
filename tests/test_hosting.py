@@ -174,7 +174,8 @@ def test_stop_reaches_a_session_a_host_runs(monkeypatch, setting):
 def test_the_windows_open_line_uses_wt_and_falls_back_to_a_console_window(monkeypatch):
     monkeypatch.setattr(portable.shutil, "which", lambda name: "C:/wt.exe" if name == "wt" else None)
     line, flags = portable.window_line(["claude", "--permission-mode", "x"], "demo-builder-3", "C:/repo")
-    assert line[:6] == ["C:/wt.exe", "-w", "0", "new-tab", "--title", "demo-builder-3"] and flags == 0
+    assert line[:6] == ["C:/wt.exe", "-w", "colony-host", "new-tab", "--title", "demo-builder-3"] and flags == 0
+    assert "0" not in line  # never the most recent window, which may be the person's own
     assert line[-2:] == ["--permission-mode", "x"]
     line, _ = portable.window_line(["claude", "one; two"], "t", "C:/repo")
     assert line[-1] == "one\\; two"  # wt reads a bare ; as its next command
