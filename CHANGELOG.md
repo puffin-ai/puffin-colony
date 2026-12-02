@@ -4,6 +4,7 @@
 
 - `colony host` makes a second computer a host, pasted once: it names what the computer lacks, installs itself to start at every login (a Task Scheduler task on Windows, a launchd agent on macOS, a systemd user unit on Linux), and keeps a status comment with the computer's room and each signed-in account's usage. `colony who`, `colony capacity` and `colony accounts` list each live host; an account's helpers on every computer count against its one cap. A session opened on another computer starts in the permission mode its lead published, so a helper on Windows no longer waits on a permission prompt. `--stop` removes the host and `--status` says whether it runs.
 - Leads open helpers on a host: `colony helpers --open`, `colony open` and an orchestrator's group lead send each session to the live computer with the most room, through an open request on the coordination issue that the host answers within 3 minutes, else the session waits in this computer's wave queue. On Windows the host opens a Windows Terminal tab, or a console window. `colony stop` reaches a session a host runs, and `--on <computer>` names the host for `colony open` and `colony stop`.
+- `colony batch` installs before it regenerates: on a conflict only in generated files, the batch worktree's `install` runs first, then each package folder the `regen` command runs in, such as `tools/api-generator`, so regen no longer fails with ERR_MODULE_NOT_FOUND in a fresh worktree.
 
 ## 0.7.1, 2026-12-01
 
