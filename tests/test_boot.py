@@ -411,7 +411,7 @@ def test_an_orchestrator_opens_one_lead_per_task_group_that_reports_to_it(repo, 
     code, out = run(capsys, "plan", "start")
     assert [(s, r, t) for s, r, t, _ in launched] == [("lead", "lead", "demo-web-lead"), ("lead", "lead",
                                                                                          "demo-api-lead")]
-    assert "Opened 2 leads, one per task group, each reporting to ana-main-lead. 1 more start" in out
+    assert "Opened 2 leads, one per task group, each reporting to ana-main-lead. 1 more is queued for room" in out
     prompt = launched[0][3]
     for part in ("First run `colony claim web web/`", 'The request: "Ship the new onboarding"',
                  "Done when: 1) the screen loads 2) it is tested.", "you build nothing yourself",
@@ -420,11 +420,34 @@ def test_an_orchestrator_opens_one_lead_per_task_group_that_reports_to_it(repo, 
         assert part in prompt
     held = boot.read_plan(CONFIG, "ana-main-lead")
     assert held["groups"][0]["lead"] == "ana-web-lead" and not held["groups"][2].get("started")
-    run(capsys, "plan", "done", "web")
-    assert CLOSED == [("ana-web-lead", False)]  # a finished group's lead and helpers close
+
+
+def test_every_group_starts_with_the_plan_and_a_queued_one_opens_by_itself_when_a_lead_slot_frees(repo, capsys,
+                                                                                                 launched):
+    """On 2026-12-01 two groups joined the plan 215 minutes after the notes, held back for room, not for a decision,
+    until the orchestrator ran `plan start` again. Now every group starts with the plan: the ones past team.max_leads
+    show as queued for room with their place, and `plan done` opens the next in the slot it frees."""
+    from argparse import Namespace
+
+    from colony import progress
+
+    personal('mode = "orchestrator"\n[team]\nmax_leads = 1\n')
+    run(capsys, "plan", "new", "Ship the notes")
+    for name in ("web", "api", "docs"):
+        run(capsys, "plan", "group", name, "--folders", f"{name}/", "--done", "it works")
+    code, out = run(capsys, "plan", "start")
+    assert [t for _, _, t, _ in launched] == ["demo-web-lead"] and "2 more are queued for room" in out
+    code, out = run(capsys, "plan", "show")
+    assert "api (queued for room, place 1 of 2)" in out and "docs (queued for room, place 2 of 2)" in out
+    progress.command(CONFIG, Namespace(all=False, json=False, person=None))
+    out = capsys.readouterr().out
+    assert "- task group api of ana-main-lead: queued for room, place 1 of 2" in out
     launched.clear()
-    run(capsys, "plan", "start")
-    assert [t for _, _, t, _ in launched] == ["demo-docs-lead"]
+    code, out = run(capsys, "plan", "done", "web")
+    assert CLOSED == [("ana-web-lead", False)]  # a finished group's lead and helpers close
+    assert [t for _, _, t, _ in launched] == ["demo-api-lead"] and "Started 1 queued group" in out
+    code, out = run(capsys, "plan", "show")
+    assert "api (started, lead ana-api-lead)" in out and "docs (queued for room, place 1 of 1)" in out
 
 
 def test_closing_a_finished_group_cancels_its_waves_and_stops_its_lead_and_every_helper_it_opened(repo, monkeypatch,

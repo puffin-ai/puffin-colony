@@ -222,13 +222,18 @@ def late_check(config: dict, lead: str):
 def command(config: dict, args) -> int:
     """`colony progress [--all] [--json]`: the lead's cards, or every lead's, with their minutes against their
     predictions, and when the work left ends."""
+    from colony import boot
+
     lead = None if args.all else wait.lead_name(config, args)
     cards, why = cards_or_note(config, lead)
+    held = boot.held_groups(config, lead)  # the plan's groups queued for a lead slot
     now = time.time()
     if args.json:
-        print(json.dumps({"cards": [asdict(card) for card in cards], "note": why,
+        print(json.dumps({"cards": [asdict(card) for card in cards], "note": why, "held": held,
                           **({"estimate": estimate(cards, helpers_on(cards), now)} if cards else {})}))
         return 0
+    for line in held:
+        print(f"- {line}")
     if why:
         print(why)
         return 0
