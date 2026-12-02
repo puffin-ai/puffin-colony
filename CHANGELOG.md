@@ -3,6 +3,7 @@
 ## Unreleased
 
 - `colony batch` installs before it regenerates: on a conflict only in generated files, the batch worktree's `install` runs first, then each package folder the `regen` command runs in, such as `tools/api-generator`, so regen no longer fails with ERR_MODULE_NOT_FOUND in a fresh worktree.
+- `colony batch` merges a card's branch from origin when the local one is behind it, and says so in one line, so a stale worktree's branch no longer brings back conflicts origin already fixed. A local branch and origin's that have diverged stop the batch, naming both commits, and `--card N=origin/<branch>` is accepted.
 
 ## 0.7.3, 2026-12-01
 
