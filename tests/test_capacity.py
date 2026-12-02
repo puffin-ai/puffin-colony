@@ -868,9 +868,56 @@ def test_the_lead_hears_when_the_computer_turns_busy_and_when_it_calms(monkeypat
                   {"busy": False, "why": [], "open_now": 2, "tests": 3}])
     monkeypatch.setattr(capacity, "limits", lambda config: next(rooms))
     held = {}
-    assert capacity.machine_line({}, held)[0].startswith("urgent: this computer is busy (load 9.0 on 8 cores)")
-    assert capacity.machine_line({}, held) == []
-    assert capacity.machine_line({}, held) == ["this computer has room again: 2 more helpers, 3 test runs at once"]
+    assert capacity.machine_line({}, held, now=0)[0].startswith("urgent: this computer is busy (load 9.0 on 8 cores)")
+    assert capacity.machine_line({}, held, now=60) == []
+    assert capacity.machine_line({}, held, now=120) == []  # calm, but not for ROOM_AFTER yet
+    monkeypatch.setattr(capacity, "limits", lambda config: {"busy": False, "why": [], "open_now": 2, "tests": 3})
+    assert capacity.machine_line({}, held, now=120 + capacity.ROOM_AFTER) == [
+        "this computer has room again: 2 more helpers, 3 test runs at once"]
+
+
+def test_a_load_that_hovers_at_the_limit_gives_one_busy_line_and_one_room_line(monkeypatch):
+    """Regression: on 18 cores the load moved between 18.1 and 21 around its limit of 18, and the lead's wait said
+    busy, then room again, every few minutes. Busy now holds until the load stays ROOM_MARGIN under the limit for
+    ROOM_AFTER: a hovering load gives one busy line, and one room line once it has truly calmed."""
+    readings = [18.1, 17.5, 21.0, 17.9, 18.4, 16.8, 18.0, 17.2] * 3 + [15.0] * 7
+    loads = iter(readings)
+
+    def limits(config):
+        load = next(loads)
+        return {"busy": load >= 18, "why": [f"load {load:.1f} on 18 cores"] if load >= 18 else [], "load": load,
+                "cores": 18, "open_now": 2, "tests": 4}
+
+    monkeypatch.setattr(capacity, "limits", limits)
+    held, lines = {}, []
+    for minute in range(len(readings)):
+        lines += capacity.machine_line({}, held, now=minute * 60.0)
+    assert [line.split(" (")[0].split(":")[0] for line in lines] == ["urgent", "this computer has room again"]
+    assert lines[0].startswith("urgent: this computer is busy (load 18.1 on 18 cores)")
+    # No hovering reading dipped under 16.2, the limit less ROOM_MARGIN; the room line came five minutes into the 15.0s.
+    assert held == {"busy": False}
+
+
+def test_the_busy_and_room_lines_go_only_to_a_lead_with_work_on_this_computer(host, monkeypatch):
+    """Regression: the busy and room lines woke every lead on the computer, leads with no helpers there among them.
+    They now go to a lead with a helper whose wait runs here, or with a start waiting in the load queue."""
+    config = load()
+    project = config["project"]["name"]
+    rooms = iter([{"busy": True, "why": ["load 9.0 on 8 cores"]}] * 3)
+    monkeypatch.setattr(capacity, "limits", lambda config: next(rooms))
+    assert not capacity.listens(config, "ana-main-lead")
+    assert capacity.machine_line(config, {}, "ana-main-lead") == []
+    capacity.remember_opened(config, "builder-2", "builder", "main", "ana", "ana-main-lead")
+    assert not capacity.listens(config, "ana-main-lead")  # opened, but its wait doesn't run here
+    wait.write_json(wait.state_path(project, "builder-2"), {"polled_at": time.time()})
+    assert capacity.listens(config, "ana-main-lead") and not capacity.listens(config, "ben-lead")
+    assert capacity.machine_line(config, {}, "ana-main-lead")[0].startswith("urgent: this computer is busy")
+    with queued("builder-7", time.time()):
+        folder = capacity.queue_dir()
+        ticket = next(folder.glob("*.json"))
+        wait.write_json(ticket, {**wait.read_json(ticket, {}), "lead": "ben-lead"})
+        assert capacity.listens(config, "ben-lead")
+        assert capacity.machine_line(config, {}, "ben-lead")[0].startswith("urgent: this computer is busy")
 
 
 def test_colony_capacity_shows_the_computer_the_accounts_and_their_helpers(host, monkeypatch, capsys):
@@ -1254,7 +1301,7 @@ def test_the_leads_wait_names_what_it_started_again_on_the_coordination_issue(ho
     waited = {"capacity": {"at": 0, "seen_at": 0, "account_for": "once"}}
     monkeypatch.setattr(capacity, "account_line", lambda config, name: "")
     monkeypatch.setattr(capacity, "service_lines", lambda config, held, now: [])
-    monkeypatch.setattr(capacity, "machine_line", lambda config, held: [])
+    monkeypatch.setattr(capacity, "machine_line", lambda config, held, lead="", now=None: [])
     from colony import accounts, forecast, hosting
 
     monkeypatch.setattr(hosting, "check_pending", lambda config, now=None: [])
