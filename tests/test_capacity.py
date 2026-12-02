@@ -2,8 +2,11 @@
 its usage limit resets, service checks, the account a session really runs on, this computer's limits, named locks,
 and starting again what stopped while the computer slept."""
 import argparse
+import contextlib
 import io
 import json
+import os
+import shutil
 import subprocess
 import sys
 import time
@@ -13,7 +16,7 @@ from pathlib import Path
 import pytest
 
 from conftest import REAL_READ_LOAD, stub_path
-from colony import capacity, cli, guards, presence, wait
+from colony import capacity, cli, guards, portable, presence, wait
 
 CONFIG = """
 [project]
@@ -881,6 +884,27 @@ def test_a_lock_runs_its_command_with_its_slot_and_returns_its_exit_code(host, c
     code = cli.main(["lock", "test-db", "--", sys.executable, "-c",
                      "import os, sys; print('slot', os.environ['COLONY_LOCK_SLOT']); sys.exit(3)"])
     assert code == 3 and capfd.readouterr().out == "slot 0\n"
+
+
+def test_on_windows_a_lock_runs_python3_with_only_the_stores_alias_on_path(host, monkeypatch, capfd, tmp_path):
+    load()
+    store = tmp_path / "WindowsApps"  # the App execution alias, which only opens the Store, exits 9009
+    store.mkdir()
+    for name in ("python3", "python"):
+        (store / name).write_text("#!/bin/sh\nexit 9009\n")
+        (store / name).chmod(0o755)
+    monkeypatch.setattr(portable, "WINDOWS", True)
+    monkeypatch.setattr(portable, "git_bash", lambda: None)
+    monkeypatch.setattr(portable, "needs_utf8", lambda: False)  # run here, not in a UTF-8 child that isn't stubbed
+    monkeypatch.setattr(portable, "lock", lambda handle, block=True: contextlib.nullcontext(True))  # no msvcrt here
+    tools = tmp_path / "git-only"  # git alone, since the system's folders may hold a real python3
+    tools.mkdir()
+    (tools / "git").symlink_to(shutil.which("git"))
+    monkeypatch.setenv("PATH", os.pathsep.join([str(store), str(tools)]))
+    assert cli.main(["lock", "colony-tests", "--", "python3", "-c", "print('checks ran')"]) == 0
+    assert cli.main(["lock", "colony-tests", "--", "python3 -c \"print('line ran')\" && python -c \"print(2)\""]) == 0
+    assert capfd.readouterr().out == "checks ran\nline ran\n2\n"
+    assert sys.executable in (tmp_path / ".colony" / "python" / "python3.cmd").read_text()
 
 
 def test_a_held_lock_makes_the_next_run_wait_then_names_its_holder(host, monkeypatch):

@@ -83,6 +83,7 @@ The manual route still works: `uv tool install git+https://github.com/puffin-ai/
 Colony runs on Windows with [Git for Windows](https://gitforwindows.org), which Claude Code needs there too.
 
 - It runs your repo's commands, such as `checks` and `fast_check`, through Git's bash, so a `colony.toml` written on a Mac works unchanged.
+- When PATH has no real `python3` or `python`, only the Store's alias or nothing, a command it runs, `colony lock` included, gets both, as the Python that runs Colony, from `~/.colony/python` at the front of its PATH. So `colony lock colony-tests -- python3 tools/agent_checks.py web --fast` runs as on a Mac, and so do the `python3` lines that script starts through cmd.exe.
 - It restarts itself once in Python's UTF-8 mode, so it reads gh's output and your files as UTF-8.
 - Its hooks run `python3`. Put `%USERPROFILE%\.local\bin`, where `uv tool install` and `uv python install --default` write, before `%LOCALAPPDATA%\Microsoft\WindowsApps` on your PATH. Or turn off the python and python3 aliases under Settings > Apps > Advanced app settings > App execution aliases, which only open the Microsoft Store.
 - Turn on Developer Mode (Settings > System > For developers), so git can make symbolic links. Without it, or with git's `core.symlinks` off, git writes each link as a one-line text file, and a linked rule or skill silently never loads. `colony` and `colony join` say so in one line, and `colony fix-links` repairs the repo and all its worktrees.
