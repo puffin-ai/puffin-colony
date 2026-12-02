@@ -322,6 +322,13 @@ def reply(rid, text):
     return {"user": {"login": "ana-gh"}, "body": hosting.body("reply", {"id": rid, "text": text})}
 
 
+def helper_status(name, computer, at=None):
+    """A helper's status comment, as its wait posts it once it registers on `computer`."""
+    status = presence.Status(name, "helper", person="ana", computer=computer,
+                             at=hosting.time.time() if at is None else at)
+    return {"user": {"login": "ana-gh"}, "author_association": "MEMBER", "body": presence.body(status)}
+
+
 @pytest.fixture
 def card_lines(monkeypatch):
     sent = []
@@ -335,9 +342,10 @@ def test_open_on_waits_for_the_hosts_reply_and_fails_on_not_opened(monkeypatch, 
     `open --on` now waits for the reply: 0 only on "opened", else 1 with the host's reason."""
     monkeypatch.setattr(hosting, "SLEEP", lambda seconds: None)
 
-    def answered(text):
+    def answered(text):  # with the helper's status from win, as a helper the host opened posts once it registers
         monkeypatch.setattr(presence, "read_comments",
-                            lambda config: [reply(hosting.parse(setting[-1])[1]["id"], text)])
+                            lambda config: [reply(hosting.parse(setting[-1])[1]["id"], text),
+                                            helper_status("builder-3", "win")])
 
     on = args(on="win", lead_name="ana-main-lead", card="12")
     answered("opened builder-3 on win, account a")
@@ -352,6 +360,55 @@ def test_open_on_waits_for_the_hosts_reply_and_fails_on_not_opened(monkeypatch, 
     assert (to, card) == ("ana-main-lead", 12)
     assert line.startswith("for ana-main-lead: blocked: builder-3 was not opened on win") \
         and line.endswith("(from builder-3)")
+
+
+def test_colony_open_returns_only_after_the_hosts_reply(monkeypatch, setting, capsys):
+    """Bench run 2026-12-02-4: `colony open bench-fix-2026-12-02-4`, with no --on, returned 0 as soon as its open
+    request for Zerzar was posted, so the bench posted the helper's start line 2 s later, before Zerzar's "opened"
+    came 27 s after the request. `colony open` now waits for the reply as `--on` does, and says so when none comes."""
+    monkeypatch.setattr(hosting, "SLEEP", lambda seconds: None)
+    seen = []
+    monkeypatch.setattr(presence, "read_comments", lambda config: seen.append(1) or [])
+    monkeypatch.setattr(hosting, "REPLY_WAIT", 0)
+    assert hosting.request_open(CONFIG, args(await_host=True, lead_name="ana-main-lead"), host("win", 3),
+                                "builder-3", "builder", "t", "p") == 1
+    assert seen and "no reply from win within 0 minutes, so builder-3 is not opened there" in capsys.readouterr().err
+    # a wave of `colony helpers --open` still goes on at once, and says plainly the helper is not opened yet
+    assert hosting.request_open(CONFIG, args(lead_name="ana-main-lead"), host("win", 3), "builder-4", "builder",
+                                "demo-builder-4", "p") == 0
+    assert "demo-builder-4 is not opened yet: an open request is posted for win" in capsys.readouterr().out
+
+
+def test_an_opened_reply_counts_only_once_the_helper_registered_there(monkeypatch, setting, card_lines, capsys):
+    """Bench run 2026-12-02-4: Zerzar's 0.7.4 host replied "opened wbench-11 on Zerzar, account engineering" 34 s
+    after the request, while the session it started never registered, and the lead took the reply as opened. A host
+    before 0.7.7 replies once the session runs, so the requester now waits for the helper's own status from that
+    host, and says plainly when it doesn't come."""
+    monkeypatch.setattr(hosting, "SLEEP", lambda seconds: None)
+    monkeypatch.setattr(hosting, "REGISTER_WAIT", 0)
+    comments = []
+    monkeypatch.setattr(presence, "read_comments", lambda config: comments)
+
+    def host_answers(name, *statuses):  # the host replies "opened" to the request as it is posted
+        def post(config, text):
+            comments[:] = [reply(hosting.parse(text)[1]["id"], f"opened {name} on win, account a"), *statuses]
+        monkeypatch.setattr(hosting, "post", post)
+
+    def open_one(name, **more):
+        return hosting.request_open(CONFIG, args(await_host=True, lead_name="ana-main-lead", **more), host("win", 3),
+                                    name, "builder", "t", "p")
+
+    host_answers("wbench-11")
+    assert open_one("wbench-11", card="12") == 1
+    assert "but wbench-11 has not registered there" in capsys.readouterr().err
+    (to, line, card), = card_lines
+    assert card == 12 and line.startswith("for ana-main-lead: blocked: wbench-11 was not opened on win")
+    host_answers("wbench-11", helper_status("wbench-11", "elsewhere"),  # another computer's status doesn't count,
+                 helper_status("wbench-11", "win", at=hosting.time.time() - 3600))  # nor one from before the request
+    assert open_one("wbench-11") == 1
+    host_answers("wbench-12", helper_status("wbench-12", "win"))
+    assert open_one("wbench-12") == 0
+    assert "opened wbench-12 on win, account a" in capsys.readouterr().out
 
 
 def test_open_on_with_no_reply_says_so_and_fails_and_keeps_the_fallback(monkeypatch, setting, capsys):

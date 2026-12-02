@@ -23,8 +23,10 @@ opened yet, it cancels the open request instead (cancel_open), so the host skips
 
 The lead's wait reads the replies (`check_pending`): a request with no reply within REPLY_WAIT, the longest a host
 that took it within PATIENCE may take to reply, falls back to this computer's wave queue (capacity.open_later), and the
-lead hears it. `colony open --on <host>` waits for its own reply
-(await_reply) and fails unless the host opened the session. A "not opened" reply to a helper's request for a card goes
+lead hears it. `colony open`, with or without --on, waits for its own reply
+(await_reply) and fails unless the host opened the session, and for a helper, unless the helper's own status then
+shows from that host, since a host before 0.7.7 replies "opened" before its helper registers. `colony helpers --open`
+and a group lead's open return at once, saying the session is not opened yet. A "not opened" reply to a helper's request for a card goes
 on that card in the helper's name (not_opened), so its start line stays with that name.
 """
 from __future__ import annotations
@@ -180,12 +182,12 @@ def request_open(config: dict, args, host, session: str, role: str, title: str, 
     held = wait.read_json(pending_path(config), {})
     held[data["id"]] = data
     wait.write_json(pending_path(config), held)
-    if getattr(args, "on", None):  # `colony open --on <host>`: the person named the host, so wait for its word
+    if getattr(args, "on", None) or getattr(args, "await_host", False):  # `colony open`: wait for the host's word
         print(f"{title}: an open request is posted for {host.computer}, account {args.account}; waiting up to "
               f"{REPLY_WAIT // 60} minutes for its reply.", flush=True)
         return await_reply(config, data)
-    print(f"{title} opens on {host.computer}, account {args.account}: an open request is posted, and the host "
-          f"replies within {REPLY_WAIT // 60} minutes, else it opens here from the wave queue.", flush=True)
+    print(f"{title} is not opened yet: an open request is posted for {host.computer}, account {args.account}, and "
+          f"the host replies within {REPLY_WAIT // 60} minutes, else it opens here from the wave queue.", flush=True)
     return 0
 
 
@@ -200,30 +202,58 @@ def reply_to(comments: list[dict], key: str, logins: frozenset[str]) -> str | No
     return None
 
 
+def registered(config: dict, comments: list[dict], data: dict) -> bool:
+    """Whether the helper an open request names has registered on the host: its own status comment, from that
+    computer, updated since the request (CLOCK_SKEW allowed between the two computers' clocks)."""
+    from colony import presence
+
+    name, since = str(data.get("name", "")).lower(), float(data.get("at") or 0) - CLOCK_SKEW
+    try:
+        statuses = presence.read(config, comments)
+    except (cli.ColonyError, OSError, ValueError, KeyError):
+        return False
+    return any(status.name.lower() == name and status.computer == data.get("to") and status.at >= since
+               for status in statuses)
+
+
 def await_reply(config: dict, data: dict) -> int:
-    """`colony open --on`'s wait for the host's reply: 0 on "opened", else 1 with the host's reason, or with no reply
-    within REPLY_WAIT. With no reply the request stays pending, so the lead's wait still falls back as before
-    (check_pending)."""
+    """`colony open`'s wait for the host's reply: 0 on "opened", else 1 with the host's reason, or with no reply
+    within REPLY_WAIT. For a helper, "opened" counts only once the helper's own status shows from that host
+    (registered), within REGISTER_WAIT of the reply: a host before 0.7.7 replies once the session runs, before it
+    registers, and such a helper may never run. With no reply the request stays pending, so the lead's wait still
+    falls back as before (check_pending)."""
     from colony import presence
 
     logins = own_logins(config, str(data.get("person", "")))
-    deadline = time.monotonic() + REPLY_WAIT
+    deadline, opened, settle = time.monotonic() + REPLY_WAIT, "", 0.0
     while True:
         try:
             comments = presence.read_comments(config)
         except (cli.ColonyError, OSError, ValueError, KeyError):
             comments = []
-        if (text := reply_to(comments, data["id"], logins)) is not None:
+        if opened:
+            if registered(config, comments, data):
+                print(opened)
+                return 0
+            if time.monotonic() >= settle:
+                text = f"{data['to']} replied \"{opened}\", but {data['name']} has not registered there within " \
+                       f"{REGISTER_WAIT} s, so it is not opened: a host before 0.7.7 replies before its helper registers"
+                not_opened(config, data, text)
+                print(text, file=sys.stderr)
+                return 1
+        elif (text := reply_to(comments, data["id"], logins)) is not None:
             held = wait.read_json(pending_path(config), {})
             if held.pop(data["id"], None) is not None:  # else the lead's wait settled it first (check_pending)
                 wait.write_json(pending_path(config), held)
                 not_opened(config, data, text)
-            if text.startswith("opened "):
+            if not text.startswith("opened "):
+                print(f"{data['to']} did not open {data['name']}: {text}", file=sys.stderr)
+                return 1
+            if data.get("role") == "lead" or registered(config, comments, data):  # a lead claims its own name later
                 print(text)
                 return 0
-            print(f"{data['to']} did not open {data['name']}: {text}", file=sys.stderr)
-            return 1
-        if time.monotonic() >= deadline:
+            opened, settle = text, time.monotonic() + REGISTER_WAIT
+        elif time.monotonic() >= deadline:
             then = "open it again here" if data.get("role") == "lead" else \
                 "the lead's wait puts one helper in this computer's wave queue instead"
             print(f"no reply from {data['to']} within {REPLY_WAIT // 60} minutes, so {data['name']} is not opened "
@@ -497,6 +527,7 @@ REGISTER_WAIT = PATIENCE - SERVE_EVERY - 10
 SLEEP = time.sleep  # the tests stub it
 REPLY_WAIT = PATIENCE + REGISTER_WAIT + SERVE_EVERY  # `open --on` waits: the host may take it late, then wait
 REPLY_EVERY = 10  # seconds between that wait's reads of the coordination issue
+CLOCK_SKEW = 60  # seconds a host's clock may run behind this one's when its helper's status counts as fresh
 
 
 def registration(config: dict, env: dict[str, str]):
