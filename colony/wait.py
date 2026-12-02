@@ -8,10 +8,10 @@ can't wait. The lead also takes, marked `redirected:`, each line for one of its 
 so a person or another agent writing to a helper directly is never lost (see `taken`). Leads talk to each other as
 `<person>-lead` on one issue per repo, `Colony: coordination`. Every 15
 seconds the wait asks `gh api` for the repo's issue comments changed since its last read, sending the last ETag, so
-a quiet poll costs nothing against the rate limit. Its state lives in ~/.colony/<project>/<session>.json, and a
-session's first wait reads the last hour. A helper's first wait also looks further back for the newest start line its
-lead signed for it that it hasn't answered (catch_up), so a helper that joins late still gets its card. Lines are
-posted through transport.send. Every line goes out by `colony post` on a card, or `colony say` lead to lead. When colony.cycle imports and the card board is on, the lead's wait also
+a quiet poll costs nothing against the rate limit. Its state lives in ~/.colony/<project>/<session>.json. A helper's
+new session reads from when it opened, and a lead from its last read, or the last hour (read_from). A helper's first wait
+also looks further back for the newest start line its lead signed for it that it hasn't answered (catch_up), so a
+helper that joins late still gets its card. Lines are posted through transport.send. Every line goes out by `colony post` on a card, or `colony say` lead to lead. When colony.cycle imports and the card board is on, the lead's wait also
 gathers its cycle.stale_lines.
 
 Hack mode puts every line on one board issue, `[messages] board`, after a `[<Name>'s Claude]` prefix (transport.send).
@@ -70,6 +70,7 @@ SHARED_POLL = True  # every wait on a computer reads one shared copy of the boar
 SHARED_KEPT = 500  # the newest comments the shared copy keeps
 RATE_LIMIT_WAIT = 600  # the longest a wait sleeps for GitHub's rate limit before it reads again
 LOOKBACK = timedelta(hours=1)
+OPEN_MARGIN = 60  # a new session reads from this many seconds before it opened, for its clock and GitHub's
 PAGE = 100
 CATCH_UP_PAGES = 10  # a helper's first wait looks this many pages back, newest first, for its lead's start line
 GIVE_UP = 40  # failed polls in a row, about 10 minutes, before the wait ends with the error
@@ -765,15 +766,17 @@ def shared_comments(repo: str, since: str) -> tuple[list, bool]:
     """The comments changed since `since`, from one copy every wait on this computer shares: the first wait to read
     past INTERVAL fetches what changed, under a lock, and the others read the copy. Sessions that each read GitHub
     every 15 seconds on one account would soon reach its rate limit. A wait that reads further back than the copy
-    holds starts it afresh. Returns the comments and whether a full page came."""
+    holds reads its own gap (gap_comments) and leaves the copy as it is. Returns the comments and whether a full page
+    came."""
     path = Path.home() / f".{cli.NAME}" / "polls" / f"{re.sub(r'[^A-Za-z0-9_.-]', '_', repo)}.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path.with_suffix(".lock"), "w") as held, portable.lock(held):
         copy = read_json(path, {})
         copy = copy if isinstance(copy, dict) and isinstance(copy.get("comments"), list) else {}
-        if not copy or since < str(copy.get("from", "")):
+        behind = bool(copy) and since < str(copy.get("from", ""))
+        if not copy:
             copy = {"from": since, "since": since, "comments": [], "fetched": 0.0}
-        if time.time() - float(copy.get("fetched", 0)) >= INTERVAL - 1 or copy.get("full"):
+        if not behind and (time.time() - float(copy.get("fetched", 0)) >= INTERVAL - 1 or copy.get("full")):
             url = f"repos/{repo}/issues/comments?since={copy['since']}&sort=updated&direction=asc&per_page={PAGE}"
             _, copy["etag"], fetched = gh_get(url, copy.get("etag"))
             if fetched:
@@ -786,7 +789,52 @@ def shared_comments(repo: str, since: str) -> tuple[list, bool]:
                 copy["from"] = copy["comments"][0].get("updated_at", copy["from"])
             copy["full"], copy["fetched"] = len(fetched) >= PAGE, time.time()
             write_json(path, copy)
-        return [comment for comment in copy["comments"] if comment.get("updated_at", "") >= since], bool(copy["full"])
+        if not behind:
+            return [comment for comment in copy["comments"] if comment.get("updated_at", "") >= since], \
+                bool(copy["full"])
+    return gap_comments(repo, since, copy["comments"])
+
+
+def gap_comments(repo: str, since: str, copied: list) -> tuple[list, bool]:
+    """A wait behind the shared copy reads the gap from `since` itself, one page at a time, outside the copy's lock.
+    It never starts the copy afresh from there: that would hold back every other wait on this computer until the copy
+    read forward again, page by page, which on a busy repo took about ten minutes. A short page closes the gap, so it
+    comes with the copy's comments after it, and each comment comes once."""
+    url = f"repos/{repo}/issues/comments?since={since}&sort=updated&direction=asc&per_page={PAGE}"
+    _, _, fetched = gh_get(url, None)
+    if len(fetched) >= PAGE:
+        return [slim(comment) for comment in fetched], True
+    by_id = {comment["id"]: slim(comment) for comment in fetched}
+    by_id.update({comment["id"]: comment for comment in copied if comment.get("updated_at", "") >= since})
+    return sorted(by_id.values(), key=lambda comment: comment.get("updated_at", "")), False
+
+
+def opened_at(project: str, name: str, session_id: str) -> float | None:
+    """When Claude Code session `session_id` opened under the name `name`, by its session file, which the SessionStart
+    hook writes (recover.note_session), or None when that file names another session or no time."""
+    from colony import recover
+
+    entry = read_json(recover.ledger_path(project, name), {})
+    started = entry.get("started") if isinstance(entry, dict) and entry.get("id") == session_id else None
+    return float(started) if isinstance(started, (int, float)) and not isinstance(started, bool) else None
+
+
+def read_from(project: str, name: str, state: dict, helper: bool, now: float | None = None) -> None:
+    """Set where a session's reads start, state["since"]. A helper's new Claude Code session reads from when it
+    opened, OPEN_MARGIN before, so its first wait or prompt hook gets every line posted for it since, however the
+    lines and its first wait fall, and none an earlier helper under the same name left unread: the read time that
+    session left in the file gives way. When the session file can't say, it reads the last hour, LOOKBACK, as a
+    session does with no read time on file. A lead keeps the read time it left, so it hears what came while it was
+    away. Lines already seen stay seen, so none prints twice."""
+    now = time.time() if now is None else now
+    hour_ago = time.strftime(STAMP, time.gmtime(now - LOOKBACK.total_seconds()))
+    session_id = os.environ.get(cli.CLAUDE_SESSION_ENV, "")
+    if helper and session_id and state.get("read_for") != session_id:
+        opened = opened_at(project, name, session_id)
+        state["since"] = hour_ago if opened is None else \
+            time.strftime(STAMP, time.gmtime(min(opened, now) - OPEN_MARGIN))
+        state["read_for"] = session_id
+    state.setdefault("since", hour_ago)
 
 
 def catch_up(repo: str, state: dict, me: Session) -> None:
@@ -989,7 +1037,7 @@ def _wait(repo, project, me, digest, clock, stale, heartbeat, status, outbox, si
     # its own catch-up, per Claude Code session: a session that takes over a builder's name catches up too.
     session_id = os.environ.get(cli.CLAUDE_SESSION_ENV) or "once"
     first = state.get("caught_up") != session_id
-    state.setdefault("since", (datetime.now(timezone.utc) - LOOKBACK).strftime("%Y-%m-%dT%H:%M:%SZ"))
+    read_from(project, name, state, me.name != cli.LEAD)
     state.setdefault("pending", [])
     state.setdefault("unread", [])
     state.setdefault("listed", [])

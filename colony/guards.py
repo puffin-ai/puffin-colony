@@ -735,7 +735,7 @@ def read_unread(config: dict, args, me: str) -> list[dict]:
         state["hook_polled_at"] = now  # before the call, so a hanging network is tried again only after the interval
         save_state(path, state)
         flush_outbox(config)  # a running wait flushes it at each poll
-        state.setdefault("since", (datetime.now(timezone.utc) - wait.LOOKBACK).strftime("%Y-%m-%dT%H:%M:%SZ"))
+        wait.read_from(config["project"]["name"], wait.state_name(me), state, me != cli.LEAD)
         state.setdefault("pending", [])
         try:
             wait.poll(config["project"]["repo"], state, wait.session(config, args, me))
