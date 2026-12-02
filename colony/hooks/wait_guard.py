@@ -49,9 +49,8 @@ The merge guard refuses a merge the person hasn't allowed. A `gh pr merge`, and 
 request, pass only when the pull request is in this repo, origin's, and its base is a branch `[safety] merge_into`
 allows; a `gh api` call that merges is refused, since `gh pr merge` is the way the guard can check. A GitHub tool that
 commits straight onto a protected branch name is refused unless `merge_into` allows it in this repo. A merge into
-the integration branch while a bundle, a pull request from it into the release branch, is open stops once with
-a warning that names the bundle and its author; the same merge tried again within an hour goes through, and the
-guard comments on the bundle for its author.
+the integration branch while a bundle, a pull request from it into the release branch, is open goes through at
+once, and the guard comments on the bundle, naming what joined it, so its author and the person see it.
 
 What the person allows comes from the code host, never from a file or a ref on this computer, which an agent can
 edit: a merge_into pattern counts only when the working copy names it and so does the colony.toml on the default
@@ -248,13 +247,6 @@ GH_API_VALUE_OPTIONS = {"-X", "--method", "-H", "--header", "-f", "--raw-field",
                         "--jq", "-t", "--template", "--hostname", "-p", "--preview", "--cache"}
 GH_API_FIELDS = {"-f", "--raw-field", "-F", "--field", "--input"}
 GRAPHQL_MERGE = re.compile(r"\b(?:mergePullRequest|enablePullRequestAutoMerge|mergeBranch)\b")
-# A merge into the integration branch while a bundle from it into the release branch is open stops once with a
-# warning (bundle_warning), and the same merge tried again within BUNDLE_WINDOW seconds goes through.
-BUNDLE_WARNING = "a merge that joins an open bundle: "
-BUNDLE_WINDOW = 60 * 60
-BUNDLE_REFUSAL = ("merge guard: stopped once, {reason}. Tell the bundle's author first, or wait until the bundle "
-                  "merges. To merge anyway, run the same merge again within 60 minutes: it then goes through, and "
-                  "the guard comments on the bundle so its author knows.")
 MCP_PR_MERGES = {"merge_pull_request", "merge_merge_request", "merge_pr"}  # a GitHub tool's name after its server's
 MCP_COMMITS = {"push_files", "create_or_update_file", "delete_file"}  # tools that commit straight onto a branch
 TOML_ITEM = re.compile(r"\s+|#[^\n]*|,|\"((?:[^\"\\\n]|\\.)*)\"|'([^'\n]*)'|\]")
@@ -1523,7 +1515,10 @@ def pr_allowed(base: str, home: str, cwd: str, which: str = "this pull request",
         return (f"{which} is in {there[1] or home}, not in this repo's origin, "
                 f"{mine[1] or 'which the guard cannot name'}")
     if Allowance(cwd, home).permits(base):
-        return holds_refusal(base, head, cwd, which, home) or bundle_warning(base, head, cwd, home, which)
+        refusal = holds_refusal(base, head, cwd, which, home)
+        if not refusal:
+            note_bundle(base, head, cwd, home)
+        return refusal
     return f"{which} merges into {base}, which [safety] merge_into on the repo's default branch doesn't name"
 
 
@@ -1560,49 +1555,16 @@ def bundle_author(bundle: dict) -> str:
     return str(author.get("login")) if isinstance(author, dict) and author.get("login") else "someone"
 
 
-def warned_path(cwd: str) -> Path | None:
-    """The file in the clone's common .git where the guard keeps the bundle warnings it gave, so a second try of the
-    same merge, from any worktree of the clone, goes through."""
-    common = git_line(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir")
-    return Path(common) / "colony" / "bundle-warnings.json" if common else None
-
-
-def bundle_warning(base: str, head: str, cwd: str, home: str, which: str) -> str:
-    """BUNDLE_WARNING with why a merge into the integration branch must stop once, or "": while a bundle, a pull
-    request from it into the release branch, is open, the merge joins that bundle unseen. The first try is refused
-    and remembered; the same merge tried again within BUNDLE_WINDOW goes through, and the guard tells the bundle's
-    author with a comment on it (tell_bundle)."""
+def note_bundle(base: str, head: str, cwd: str, home: str) -> None:
+    """Tell a bundle's author, with a comment on it, that a merge into the integration branch joins it, while a
+    bundle, a pull request from that branch into the release branch, is open (tell_bundle). An open bundle never
+    stops a landing: the merge goes through, and the bundle's checks run again on its new head."""
     integration, release = bundle_branches(cwd)
     if base != integration or not release:
-        return ""
+        return
     bundle = open_bundle(home, integration, release)
-    if bundle is None:
-        return ""
-    key, path, now = f"{repo_of(home)[1]}#{bundle['number']} {head or which}", warned_path(cwd), time.time()
-    try:
-        seen = json.loads(path.read_text()) if path else {}
-    except (OSError, ValueError):
-        seen = {}
-    seen = {k: v for k, v in seen.items() if isinstance(v, (int, float)) and now - v < BUNDLE_WINDOW} \
-        if isinstance(seen, dict) else {}
-    again = key in seen
-    if again:
-        seen.pop(key)
-    else:
-        seen[key] = now
-    if path:
-        try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(json.dumps(seen))
-        except OSError:
-            pass
-    if again:
+    if bundle is not None:
         tell_bundle(home, bundle, base, head)
-        return ""
-    what = f"the pull request from {head}" if head else which
-    return (f"{BUNDLE_WARNING}{what} merges into {base} while bundle #{bundle['number']} "
-            f"({str(bundle.get('title') or '')[:80]}), from {integration} into {release}, opened by "
-            f"@{bundle_author(bundle)}, is open, so it would join that bundle unseen")
 
 
 def tell_bundle(home: str, bundle: dict, base: str, head: str) -> None:
@@ -1611,7 +1573,7 @@ def tell_bundle(home: str, bundle: dict, base: str, head: str) -> None:
     host, repo = repo_of(home)
     what = f"The pull request from `{head}`" if head else "A pull request"
     body = (f"@{bundle_author(bundle)}: {what} is merging into `{base}` while this bundle is open, so it joins this "
-            "bundle. Colony's merge guard warned the agent first, and it went ahead.")
+            "bundle, and the bundle's checks run again on its new head.")
     try:
         subprocess.run(["gh", "pr", "comment", str(bundle["number"]), "--repo",
                         repo if host in ("", "github.com") else f"{host}/{repo}", "--body", body],
@@ -2788,12 +2750,8 @@ def main() -> int:
 
 
 def merge_refusals(merged: list[str]) -> list[str]:
-    """The merge guard's messages for its reasons: MERGE_REFUSAL for a merge the person hasn't allowed, and
-    BUNDLE_REFUSAL for one that would join an open bundle (bundle_warning)."""
-    bundles = [reason.removeprefix(BUNDLE_WARNING) for reason in merged if reason.startswith(BUNDLE_WARNING)]
-    others = [reason for reason in merged if not reason.startswith(BUNDLE_WARNING)]
-    return [*([MERGE_REFUSAL.format(reason="; ".join(dict.fromkeys(others)))] if others else []),
-            *([BUNDLE_REFUSAL.format(reason="; ".join(dict.fromkeys(bundles)))] if bundles else [])]
+    """The merge guard's message for its reasons, MERGE_REFUSAL for a merge the person hasn't allowed."""
+    return [MERGE_REFUSAL.format(reason="; ".join(dict.fromkeys(merged)))] if merged else []
 
 
 def check(tool: str, tool_input: dict, cwd: str, command: str) -> int:

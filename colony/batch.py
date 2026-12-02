@@ -88,6 +88,8 @@ FAILURE_SIGNAL = re.compile(r"^\S*make(\[\d+\])?: \*\*\*|\berror(\[\w+\])?:|\ber
 DURATION = re.compile(r"\d+(\.\d+)?m?s\b")  # a duration in a check's line, such as 3s or 120ms, which varies by run
 RERUN_MAX = 10  # a run with more failing tests than this reruns none of them
 RERUN_SECONDS = 600  # one test's rerun past this counts as failed again
+QUEUE_SECONDS = 3  # a shorter wait for a check slot shows as 0.0 minutes, so minutes.md writes no queue line
+STEP_KIND = re.compile(r"^(.+?)(?:-r\d+\b.*)?$")  # a minutes.md step's kind: its name before its round
 RATE_LIMIT = re.compile(r"rate_limit_error|exceed your account's rate limit|\brate[ _]limit(ed)?\b", re.I)
 # A Claude subscription's limit, as Claude Code words it at the start of its message: "You've hit your limit · resets
 # 3pm", "Claude AI usage limit reached|<time>", "5-hour limit reached ∙ resets 3pm".
@@ -320,7 +322,8 @@ def checks_env(config: dict, root: Path) -> dict:
 
 
 def minutes_table(lines) -> str:
-    """Sum `HH:MM step minutes [$cost]` lines per kind of step (the name before its first dash) into a Markdown table,
+    """Sum `HH:MM step minutes [$cost]` lines per kind of step (STEP_KIND: the name before its round, such as
+    `checks` for `checks-r2` and `checks-queue` for `checks-queue-r2`) into a Markdown table,
     then the `HH:MM saved step minutes [$cost]` lines the same way below the total, as what the skipped and narrowed
     steps saved."""
     if isinstance(lines, str):
@@ -330,7 +333,7 @@ def minutes_table(lines) -> str:
     for line in lines:
         match = SAVED.match(line.strip()) or MINUTE.match(line.strip())
         if match:
-            row = (saved if match.re is SAVED else rows).setdefault(match[2].split("-")[0], [0, 0.0, 0.0])
+            row = (saved if match.re is SAVED else rows).setdefault(STEP_KIND.match(match[2])[1], [0, 0.0, 0.0])
             row[0] += 1
             row[1] += float(match[3])
             row[2] += float(match[4] or 0)
@@ -1389,6 +1392,17 @@ def hold_slots(b: Batch, what: str, stack: contextlib.ExitStack) -> dict:
     return capacity.slot_env(held)
 
 
+def queued(b: Batch, r: int, since: float, clock: str, seconds: float | None = None) -> tuple[float, str]:
+    """Write `checks-queue-r<r>`, the minutes round r's checks waited for a slot: `seconds`, a host's own wait, else
+    the time since `since`. A wait under QUEUE_SECONDS writes nothing. Return the time and clock the checks start
+    from, now, so `checks-r<r>` holds check time alone."""
+    now = time.time()
+    seconds = now - since if seconds is None else seconds
+    if seconds >= QUEUE_SECONDS:
+        b.minute(f"checks-queue-r{r}", seconds / 60, clock=clock)
+    return now, time.strftime("%H:%M")
+
+
 def failure_key(finding: Finding) -> str:
     """What makes two runs' failures the same one: the test it names, else its text without durations."""
     return test_id(finding) or DURATION.sub("", finding.text)
@@ -1539,7 +1553,9 @@ def gate(b: Batch, r: int, last: bool = False) -> list[Finding]:
     slots = contextlib.ExitStack()  # the round's checks hold their slots until run_checks returns (hold_slots)
 
     def start_here() -> tuple[subprocess.Popen, threading.Thread]:
+        nonlocal started, clock
         slot_env = hold_slots(b, f"round {r}'s checks", slots)
+        started, clock = queued(b, r, started, clock)  # the wait for a slot, or for a host, is no check time
         with log.open("wb") as out:
             command, shell, env = portable.shell(cmd, {**b.check_env(), **slot_env})
             started_proc = subprocess.Popen(command, shell=shell, cwd=b.wt, env=env, stdout=out,
@@ -1576,6 +1592,7 @@ def gate(b: Batch, r: int, last: bool = False) -> list[Finding]:
                 proc, watcher = start_here()  # no host took them: wait for a slot here, as before
         if reply is not None:
             b.running(f"checks-r{r}", False)
+            queued(b, r, started, clock, float(reply.get("queued") or 0))
             b.minute(f"checks-r{r}", float(reply.get("seconds") or 0) / 60, clock=clock)
             passed, line, check_findings, check_minutes = remote_checks.result(b, r, cmd, reply)
             if passed and not line.startswith(ONLY_NOT_RUN):
@@ -1923,8 +1940,9 @@ def open_pr(b: Batch) -> str:
 def land(b: Batch, url: str, why_not: str = "") -> str:
     """Land a green batch's pull request with no go line from a lead, when `[safety] merge_into` names a branch: the
     merge guard's own check (wait_guard.gh_merges) must pass for `gh pr merge`, so merge_into must allow the base on
-    the default branch too, and no freeze or open bundle may stand in the way; GitHub's branch rules then decide, and
-    a merge they refuse for now, such as one waiting on required checks, is queued with --auto. `why_not` is why the
+    the default branch too, and no freeze may stand in the way, while an open bundle only gets a comment; GitHub's
+    branch rules then decide, and a merge they refuse for now, such as one waiting on required checks, is queued with
+    --auto. `why_not` is why the
     batch can't land, such as findings it left open. The outcome goes on the coordination issue (post_landing), and
     comes back as a sentence. With no merge_into, the pull request waits for a person as before, and "" comes back."""
     if not (b.config.get("safety") or {}).get("merge_into"):

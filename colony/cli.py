@@ -748,6 +748,10 @@ def launch(config: dict, args, session: str, role: str, prompt: str, title: str 
     # subscription, so a session drops it unless colony.toml says to use it.
     keep_key = config.get("budget", {}).get("use_api_key", False)
     inherited = {k: v for k, v in os.environ.items() if keep_key or k != "ANTHROPIC_API_KEY"}
+    drop = [*([] if keep_key else ["ANTHROPIC_API_KEY"]),
+            *(["CLAUDE_CONFIG_DIR"] if is_default_dir(config_dir) and "CLAUDE_CONFIG_DIR" not in env else [])]
+    if mode == "cmux" and getattr(args, "on_host", False):  # a host's open: it returns once the session runs
+        return hosting.open_cmux(config, title, argv, env, drop, root)
     if mode == "cmux":
         command = argv if keep_key else ["env", "-u", "ANTHROPIC_API_KEY", *argv]
         script = cmux_launcher(config, title, command)
@@ -756,8 +760,6 @@ def launch(config: dict, args, session: str, role: str, prompt: str, title: str 
         cmd += [part for key, value in env.items() for part in ("--env", f"{key}={value}")]
         return subprocess.run(cmd).returncode
     if mode == "window":  # a host's open, which returns once the session runs, else raises why it did not start
-        drop = [*([] if keep_key else ["ANTHROPIC_API_KEY"]),
-                *(["CLAUDE_CONFIG_DIR"] if is_default_dir(config_dir) and "CLAUDE_CONFIG_DIR" not in env else [])]
         return hosting.open_window(config, title, argv, env, drop, root)
     if mode == "background":
         at = argv.index("claude") + 1

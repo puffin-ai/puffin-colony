@@ -415,7 +415,7 @@ slots = 1
 
 ## `[safety]`
 
-What the merge guard lets agents land, and which branches it protects. See [safety.md](safety.md#the-merge-guard). Both keys take branch names and patterns, such as `release/*`. A table with neither key, or no table, is the safe default: agents merge nothing and open pull requests. While a bundle, the pull request from the integration branch into the release branch, is open, a merge into the integration branch stops once with a warning that names the bundle and its author, and goes through on a second try within 60 minutes, with a comment on the bundle for its author: see [safety.md](safety.md#the-merge-guard).
+What the merge guard lets agents land, and which branches it protects. See [safety.md](safety.md#the-merge-guard). Both keys take branch names and patterns, such as `release/*`. A table with neither key, or no table, is the safe default: agents merge nothing and open pull requests. While a bundle, the pull request from the integration branch into the release branch, is open, a merge into the integration branch goes through at once, and the guard comments on the bundle, naming what joined it: see [safety.md](safety.md#the-merge-guard).
 
 | Key | Default | What it does |
 | --- | --- | --- |

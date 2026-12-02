@@ -163,27 +163,23 @@ def test_a_passing_fast_check_lands_the_branch_on_the_base(world, capsys):
                                  f"[ana's Claude] [merged] ana/login → main {head[:7]}, fast check passed"]]
 
 
-def test_a_landing_on_the_integration_branch_stops_once_while_a_bundle_is_open(world, capsys):
-    """Regression: four pull requests landed on the integration branch while a person's bundle from it into the
-    release branch was open, so they joined it unseen. `colony merge` now stops the first try, naming the bundle and
-    its author, lands the same merge on a second try, and comments on the bundle for its author."""
+def test_a_landing_on_the_integration_branch_goes_on_and_comments_while_a_bundle_is_open(world, capsys):
+    """Regression: an open bundle froze landings on the integration branch while it waited for the person's merge,
+    since `colony merge` stopped the first try. It now lands the branch at once and comments on the bundle, naming
+    what joined it."""
     world.branch("ana/login", {"a.txt": "good\n"})
     config = world.config()
     config["project"]["release"] = "prod"
     (world.bin / "open-prs.json").write_text(json.dumps([{"number": 2422, "title": "Release main into prod",
                                                           "author": {"login": "ben"}, "url": "u"}]))
-    before = world.origin_main()
-    with pytest.raises(cli.ColonyError, match=r"ana/login would merge into main while bundle #2422 \(Release main "
-                                              r"into prod\), from main into prod, opened by @ben, is open"):
-        land(config, "ana/login")
-    assert world.origin_main() == before
-    assert ["pr", "list", "--repo", "acme/demo", "--base", "prod", "--head", "main", "--state", "open", "--limit",
-            "5", "--json", "number,title,author,url"] in world.gh_calls()
     assert land(config, "ana/login") == 0
     assert world.on_origin_main("a.txt") == "good"
+    assert ["pr", "list", "--repo", "acme/demo", "--base", "prod", "--head", "main", "--state", "open", "--limit",
+            "5", "--json", "number,title,author,url"] in world.gh_calls()
     [comment] = [call for call in world.gh_calls() if call[:2] == ["pr", "comment"]]
     assert comment[:5] == ["pr", "comment", "2422", "--repo", "acme/demo"]
-    assert comment[6].startswith("@ben: ana/login merged into `main` while this bundle is open")
+    assert comment[6] == ("@ben: ana/login merged into `main` while this bundle is open, so it joins this bundle, "
+                          "and the bundle's checks run again on its new head.")
 
 
 def test_a_landing_with_no_release_branch_or_no_bundle_asks_nothing(world, capsys):

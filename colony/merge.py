@@ -696,9 +696,9 @@ def run(config: dict, args) -> int:
     freeze.guard_merge(config, root, base, branches)  # a merge freeze or a red base pauses every lead's landing
     from colony import branches as long_lived_branches
 
-    # A landing on the integration branch while a bundle from it is open stops once, naming the bundle and its author.
+    # A landing on the integration branch while a bundle from it is open goes on, and comments on the bundle once it lands.
     what = " and ".join(branches)
-    bundle = long_lived_branches.warn_bundle(config, root, base, what)
+    bundle = long_lived_branches.joined_bundle(config, root, base)
     results: list[tuple[str, Landed]] = []
     with one_at_a_time(config), team_turn(config, root, branches):
         if len(branches) > 1:
