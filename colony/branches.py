@@ -93,9 +93,6 @@ def release_names(config: dict, root: Path | None = None) -> Names:
     return found
 
 
-BUNDLE_WINDOW = 60 * 60  # seconds in which a second try of a merge an open bundle stopped goes through
-
-
 def open_bundle(config: dict, root: Path) -> dict | None:
     """The open bundle: the pull request from the integration branch into the release branch, with its number, title
     and author, from `gh pr list`; None when the project has no release branch, there is no such pull request, or
@@ -119,41 +116,20 @@ def bundle_author(bundle: dict) -> str:
     return str(author.get("login")) if isinstance(author, dict) and author.get("login") else "someone"
 
 
-def warn_bundle(config: dict, root: Path, target: str, what: str) -> dict | None:
-    """Stop the first try of a merge of `what` into `target` while a bundle from the integration branch is open, as
-    the merge guard does for `gh pr merge`: raise a ColonyError that names the bundle and its author, and remember
-    the try. The same merge tried again within BUNDLE_WINDOW goes on, and this returns the bundle, so the caller
-    tells its author once the merge lands (tell_bundle). None when nothing stops it."""
-    found = names(config, root)
-    if target != found.integration:
+def joined_bundle(config: dict, root: Path, target: str) -> dict | None:
+    """The open bundle a merge into `target` joins, when `target` is the integration branch, so the caller tells its
+    author once the merge lands (tell_bundle); None when there is none. An open bundle never stops a landing: the
+    merge goes on, and the bundle's checks run again on its new head."""
+    if target != names(config, root).integration:
         return None
-    bundle = open_bundle(config, root)
-    if bundle is None:
-        return None
-    path, now = wait.state_path(config["project"]["name"], "bundle-warnings"), time.time()
-    key = f"#{bundle['number']} {what}"
-    seen = wait.read_json(path, {})
-    seen = {k: v for k, v in seen.items() if isinstance(v, (int, float)) and now - v < BUNDLE_WINDOW} \
-        if isinstance(seen, dict) else {}
-    if key in seen:
-        seen.pop(key)
-        wait.write_json(path, seen)
-        return bundle
-    seen[key] = now
-    wait.write_json(path, seen)
-    raise cli.ColonyError(
-        f"{what} would merge into {target} while bundle #{bundle['number']} "
-        f"({str(bundle.get('title') or '')[:80]}), from {found.integration} into {found.release}, opened by "
-        f"@{bundle_author(bundle)}, is open, so it would join that bundle unseen. Tell the bundle's author first, or "
-        "wait until the bundle merges. To merge anyway, run the same command again within 60 minutes: it then goes "
-        "on, and Colony comments on the bundle so its author knows")
+    return open_bundle(config, root)
 
 
 def tell_bundle(config: dict, bundle: dict, target: str, what: str) -> None:
     """Tell a bundle's author, with a comment on it, that `what` landed on the integration branch and joins it. A
     comment that fails says so on stderr alone, since the merge has landed."""
     body = (f"@{bundle_author(bundle)}: {what} merged into `{target}` while this bundle is open, so it joins this "
-            "bundle. Colony warned first, and the merge went ahead.")
+            "bundle, and the bundle's checks run again on its new head.")
     try:
         wait.gh("pr", "comment", str(bundle["number"]), "--repo", config["project"]["repo"], "--body", body)
     except cli.ColonyError as e:

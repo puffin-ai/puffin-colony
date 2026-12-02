@@ -1940,8 +1940,9 @@ def open_pr(b: Batch) -> str:
 def land(b: Batch, url: str, why_not: str = "") -> str:
     """Land a green batch's pull request with no go line from a lead, when `[safety] merge_into` names a branch: the
     merge guard's own check (wait_guard.gh_merges) must pass for `gh pr merge`, so merge_into must allow the base on
-    the default branch too, and no freeze or open bundle may stand in the way; GitHub's branch rules then decide, and
-    a merge they refuse for now, such as one waiting on required checks, is queued with --auto. `why_not` is why the
+    the default branch too, and no freeze may stand in the way, while an open bundle only gets a comment; GitHub's
+    branch rules then decide, and a merge they refuse for now, such as one waiting on required checks, is queued with
+    --auto. `why_not` is why the
     batch can't land, such as findings it left open. The outcome goes on the coordination issue (post_landing), and
     comes back as a sentence. With no merge_into, the pull request waits for a person as before, and "" comes back."""
     if not (b.config.get("safety") or {}).get("merge_into"):
