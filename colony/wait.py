@@ -1493,6 +1493,8 @@ def post(config: dict, args) -> int:
     for line in lines:
         print(f"#{number} {line}")
     messages.after_post(config, args, number, to, "the board" if on_board else f"card #{number}", body=body)
+    if me != cli.LEAD and card is not None:
+        session_acted(config, int(card))  # a helper that posts on its card acted on that card's start line
     if me != cli.LEAD and card is not None and any(DONE.match(sentence) for sentence in said):
         in_review(config, card)
     if me != cli.LEAD and any(DONE.match(sentence) for sentence in said):
