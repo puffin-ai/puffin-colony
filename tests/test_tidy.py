@@ -794,3 +794,27 @@ def test_tidy_deletes_the_branch_of_a_worktree_it_removes_in_the_same_run_and_ke
     assert not done.exists() and working.exists()
     assert "builder-1/12" in deleted(gh) and "builder-5/15" not in deleted(gh)
     assert git(branched, "branch", "--list", "builder-1/12") == ""
+
+
+def test_tidy_drops_a_removed_batchs_fix_branches_and_worktrees_and_keeps_a_running_batchs(gh, branched,  # noqa: F811
+                                                                                           capsys):
+    """Regression (#2702): a removed batch's local fix branches stayed, and a rerun of it stopped at round 1's fixer;
+    a running batch, whose worktree is there, keeps its own."""
+    running = branched.parent / "demo-batch-b1"
+    git(branched, "worktree", "add", "-q", "-b", "demo/batch-b1", str(running), "main")
+    commit(branched, "demo/fix-b1-12-r1", "f1.txt")
+    commit(branched, "demo/fix-b0-11-r1", "f0.txt")
+    commit(branched, "demo/fix-b0-11-r2", "f2.txt")
+    fixing = branched.parent / "demo-fix-b0-11-r2"
+    git(branched, "worktree", "add", "-q", str(fixing), "demo/fix-b0-11-r2")
+    (fixing / ".colony").mkdir()
+    (fixing / ".colony" / "notes.md").write_text("a fixer's own untracked file\n")
+    quiet(gh)
+    assert tidy.run_tidy(config(), branched) == 0
+    assert git(branched, "branch", "--list", "demo/fix-*").split() == ["demo/fix-b1-12-r1"]
+    assert running.exists() and not fixing.exists()
+    assert not [name for name in deleted(gh) if "fix-" in name]
+    out = capsys.readouterr().out
+    assert "delete the fix branch demo/fix-b0-11-r1 (here): batch b0 has been removed" in out
+    assert "delete the fix branch demo/fix-b0-11-r2 (here) and its worktree: batch b0 has been removed" in out
+    assert "branches: 6 deleted, 2 kept with work on no target" in out  # the running batch's fix branch is one

@@ -20,7 +20,8 @@
   `[limits] stale_days`, or moves it to future-work when its work never started; rotates the long issues; archives Done items after `[limits] archive_days`; turns on the repo's
   `delete_branch_on_merge`; and removes each finished worktree that is clean (`finished`), keeping and naming a dirty
   one, with the space it freed; and deletes each branch whose work is on origin's integration branch or base, on
-  origin and here (branch_steps), unless `[tidy] delete_branches` is false. `--dry-run` also lists the worktrees it
+  origin and here (branch_steps), and each local fix branch of a batch whose worktree is gone, with its own worktree
+  (fix_steps), unless `[tidy] delete_branches` is false. `--dry-run` also lists the worktrees it
   leaves, with each one's size and last commit date. It prints the counts before and after. `colony batch` runs it
   at its end.
 """
@@ -534,6 +535,7 @@ class Tally:
     kept: list[str] = field(default_factory=list)
     others: list[str] = field(default_factory=list)
     removing: list[str] = field(default_factory=list)
+    dropping: list[str] = field(default_factory=list)
     setting: str = "not read"
     deleted: int = 0
     unmerged: int = 0
@@ -960,6 +962,8 @@ def branch_steps(config: dict, root: Path, issues: list[dict], closing: set, bef
     for name in sorted(set(remote) | set(local)):
         if any(fnmatch(name, pattern) for pattern in keep) or "OPEN" in states.get(name, set()):
             continue
+        if name in before.dropping:  # fix_steps deletes it
+            continue
         if name in checked_out:
             continue
         copies = {sha: ref for sha, ref in ((local.get(name), f"refs/heads/{name}"),
@@ -978,6 +982,50 @@ def branch_steps(config: dict, root: Path, issues: list[dict], closing: set, bef
         where = " and ".join(w for w, there in (("origin", name in remote), ("here", name in local)) if there)
         steps.append(Step(f"delete the branch {name} ({where}): {why}",
                           lambda name=name, o=name in remote, h=name in local: delete_branch(root, repo, name, o, h),
+                          lambda t: setattr(t, "deleted", t.deleted + 1)))
+    return steps
+
+
+def fix_branches(root: Path, tag: str, batch: str | None = None) -> dict[str, str]:
+    """Each local fix branch, `<tag>/fix-<batch>-<card>-r<round>`, with the name of the batch it belongs to: those of
+    `batch`, or of every batch."""
+    name = re.escape(batch) if batch else ".+"
+    pattern = re.compile(rf"{re.escape(tag)}/fix-({name})-\d+-r\d+")
+    return {branch: m[1] for branch in refs(root, "refs/heads/") if (m := pattern.fullmatch(branch))}
+
+
+def drop_fix_branch(root: Path, branch: str, path: str | None) -> None:
+    """Remove a fix branch's worktree, when one has it checked out, and delete the branch in this clone: a fixer's
+    branch only ever merges locally into its batch, so origin never has it. A worktree whose folder is already gone is
+    pruned."""
+    if path and Path(path).exists():
+        git_remove(root, path, force=True)
+    elif path:
+        subprocess.run(["git", "-C", str(root), "worktree", "prune"], capture_output=True)
+    delete_branch(root, "", branch, on_origin=False, here=True)
+
+
+def fix_steps(config: dict, root: Path, before: Tally) -> list[Step]:
+    """Delete each local fix branch of a removed batch, one whose worktree is gone or goes in this tidy, with the fix
+    worktree that has it checked out, so a rerun of that batch can cut its fix branches again. A running batch has
+    its worktree, so its fix branches stay; so does a fix worktree with edits of its own, named, with its branch."""
+    if not deletes_branches(config):
+        return []
+    tag, trees, leaving = config["project"]["name"], worktrees(root), set(before.removing)
+    batches = {Path(tree["path"]).name for tree in trees if tree["path"] not in leaving}
+    checked_out = {tree["branch"]: tree["path"] for tree in trees if tree["branch"]}
+    steps = []
+    for branch, name in sorted(fix_branches(root, tag).items()):
+        if f"{tag}-batch-{name}" in batches:
+            continue
+        path = checked_out.get(branch)
+        if path and Path(path).exists() and (kept := dirt_beyond_reports(path)):
+            before.kept.append(f"{path} ({kept})")
+            continue
+        before.dropping.append(branch)
+        steps.append(Step(f"delete the fix branch {branch} (here){' and its worktree' if path else ''}: batch {name} "
+                          "has been removed",
+                          lambda branch=branch, path=path: drop_fix_branch(root, branch, path),
                           lambda t: setattr(t, "deleted", t.deleted + 1)))
     return steps
 
@@ -1018,6 +1066,7 @@ def plan(config: dict, root: Path, now: datetime) -> tuple[Tally, list[Step]]:
         steps += stale + archive_steps(config, found, items, now)
     steps += rotation_steps(config, issues, before)
     steps += worktree_steps(config, root, issues, closing, before, pulls)
+    steps += fix_steps(config, root, before)
     steps += branch_steps(config, root, issues, closing, before, pulls)
     return before, steps
 

@@ -219,7 +219,7 @@ Every agent streams its events, and Colony watches the stream. When an agent's a
 
 Otherwise every finding becomes a fix item: each review finding, each failed walk flow, and each failing test the check output names. Each item goes to the card whose branch last changed its file. Each card with items gets one fixer, and the fixers run in parallel. Each fixer:
 
-- works on its own branch, `<project>/fix-<batch>-<card>-r<round>`, cut from the batch head;
+- works on its own branch, `<project>/fix-<batch>-<card>-r<round>`, cut from the batch head. When a removed run of the same batch left fix branches, the batch deletes them and their worktrees as it starts, and says so in one line, because git refuses to cut a branch that already exists. `colony tidy` deletes a removed batch's leftover fix branches too;
 - fixes the code, adds a test that fails without the fix, and commits;
 - runs only the fast check of its findings' check areas, in the foreground, whatever the gate runs, since the next round checks the whole change;
 - commits each fix the check needs, and does not push.
