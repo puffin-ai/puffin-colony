@@ -891,10 +891,10 @@ def runner(state_path: str) -> int:
             "result": status, "kind": state["kind"], "label": state["label"], "commit": state["commit"],
             "tree": state["tree"], "command": state["command"], "line": last[:300],
             "seconds": round(state["ended"] - state["started"], 1), "failures": keys})
-    write_json(path, state)
-    if state.get("cleanup"):
+    if state.get("cleanup"):  # before the result shows, so a watch that sees it finds the worktree gone
         subprocess.run(["git", "worktree", "remove", "--force", state["cleanup"]["path"]], cwd=state["cleanup"]["root"],
                        capture_output=True)
+    write_json(path, state)
     return 0
 
 
