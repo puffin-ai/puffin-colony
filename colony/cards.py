@@ -16,6 +16,12 @@ the cards a merged pull request finished.
   list (done_files), and `colony card files` prints it.
 - finishing maps each open card to the merged pull request that finished it, on whatever branch it merged into, which
   `colony tidy` uses to close the cards GitHub left open.
+- A card whose title names a builder reserves that name for its lead (reserved), until the card closes or the helper
+  that took it stops. Another lead's card with that name is refused, with the next free name, and so is `colony open`
+  with it, while a new helper's name skips it (cli.free_helper).
+- A TINY card skips the batch: its predicted size is S and its branch's diff is TINY (cycle.classify), and nothing
+  else makes it one (tiny_reasons). The lead's wait starts a ready S card that names no helper for the first free
+  helper, and `colony batch --tiny` takes it through the fast check and one cheap reviewer to its own pull request.
 
 Optional settings live in `[cards]`: `auto_start` ("waits", "all" or "off") and `remind_minutes`.
 """
@@ -266,6 +272,26 @@ class Landing:
         return f"#{number} (#{pull['number']} into {pull.get('baseRefName', '?')})" if pull else f"#{number}"
 
 
+def is_small(body: str) -> bool:
+    """Whether a card's body predicts size S, `predicted: S, 20 min`, the only size a TINY card has."""
+    from colony import cycle
+
+    guess = cycle.prediction_of(body or "")
+    return guess is not None and guess.size == "S"
+
+
+def tiny_reasons(config: dict, body: str, ref: str, cwd=None) -> list[str]:
+    """Why a card's branch `ref` is no TINY card, or [] when it is one: a TINY card counts only by its predicted
+    size, S, and the lines its branch changes, a TINY diff against origin/<base> (cycle.tier_of)."""
+    from colony import cycle
+
+    reasons = [] if is_small(body) else ["its predicted size is not S"]
+    verdict = cycle.tier_of(config, f"origin/{config['project']['base']}", ref, cwd)
+    if verdict.tier != cycle.TINY:
+        reasons.append(f"its diff is {verdict.tier}: {'; '.join(verdict.reasons) or 'over the TINY lines'}")
+    return reasons
+
+
 def refs(numbers: list[int]) -> str:
     """Card numbers in words, such as `#12 and #13`."""
     texts = [f"#{n}" for n in numbers]
@@ -310,6 +336,56 @@ def busy_helpers(items: list[dict]) -> set[str]:
     """The helpers named on an open card In progress, lowercased."""
     return {board.field_value(item, "Helper").lower() for item in items
             if board.is_open_card(item) and status_is(item, IN_PROGRESS) and board.field_value(item, "Helper")}
+
+
+def reserved(items: list[dict], lead: str, alive: set[str] | None = None) -> dict[str, tuple[int, str]]:
+    """The builder names other leads' open cards reserve, each as name -> (card, its lead). A card whose title names a
+    builder holds that name for its own lead until it closes, or until the helper that took it, its Helper field,
+    stops: is not among `alive`, the live helpers' names (None counts each one as running)."""
+    lead, found = lead.lower(), {}
+    for item in items:
+        name, owner = title_helper(item.get("title", "")), board.field_value(item, "Lead").lower()
+        if not name or not owner or owner == lead or not board.is_open_card(item) or status_is(item, "Done"):
+            continue
+        took = board.field_value(item, "Helper").lower()
+        if took and alive is not None and took not in alive:
+            continue
+        found.setdefault(name, (number_of(item), owner))
+    return found
+
+
+def reserved_now(config: dict, lead: str, alive: list | None = None) -> dict[str, tuple[int, str]]:
+    """reserved, read from the board, with the live helpers from `alive`, presence's statuses, read when not given;
+    {} with no board, or when the board can't be read, which leaves names as they were."""
+    from colony import presence
+
+    if not config.get("features", {}).get("board", True) or wait.hack(config):
+        return {}
+    try:
+        found = board.find_board(config)
+        if not found:
+            return {}
+        if alive is None:
+            alive = presence.everyone(config)[0]
+        return reserved(board.items(found), lead, {s.name.lower() for s in alive if s.kind == "helper"})
+    except (cli.ColonyError, OSError, ValueError, KeyError):
+        return {}
+
+
+def unreserved(name: str, held: dict) -> str:
+    """The next builder name after `name` that no other lead's card reserves."""
+    n = int(name.rsplit("-", 1)[1]) + 1 if re.fullmatch(r"builder-\d+", name.lower()) else 1
+    while f"builder-{n}" in held:
+        n += 1
+    return f"builder-{n}"
+
+
+def refuse_reserved(name: str, held: dict, what: str) -> None:
+    """Refuse `what` with a builder name another lead's open card reserves, naming the card and the next free name."""
+    if name.lower() in held:
+        card, owner = held[name.lower()]
+        raise cli.ColonyError(f"{what}: {name} is reserved for {owner}, whose card #{card} names it, until that card "
+                              f"closes or its helper stops: name {unreserved(name, held)} instead")
 
 
 def live_helpers(config: dict, lead: str) -> list[str]:
@@ -375,7 +451,8 @@ def queue_path(config: dict, lead: str) -> Path:
 def lead_lines(config: dict, items: list[dict], now: datetime) -> list[str]:
     """The lead's wait's queue check, every STALE_CHECK_MINUTES with the stale-card check: for this lead's To do
     cards, start each card whose wait just ended for the helper its title names, when that helper is live and free
-    (with [cards] auto_start "all", any ready card so); say once when a card waits for one that closed without
+    (with [cards] auto_start "all", any ready card so), and a ready size-S card that names no helper for the first
+    free one, unless auto_start is "off"; say once when a card waits for one that closed without
     landing; and when ready cards sit queued while a helper of this lead is free, or none of its cards is in
     progress, give one `queued:` line naming the next, again only when that changes or after remind_minutes."""
     if wait.hack(config):
@@ -407,6 +484,8 @@ def lead_lines(config: dict, items: list[dict], now: datetime) -> list[str]:
     for item, deps in queue.ready:
         number, named = item["number"], title_helper(item.get("title", ""))
         wanted = options["auto_start"] == "all" or (options["auto_start"] == "waits" and deps)
+        if not named and free and options["auto_start"] != "off" and is_small(item.get("body") or ""):
+            named, wanted = free[0], True  # a TINY card names no helper: the first free one takes it
         if wanted and named in free and str(number) not in started:
             try:
                 start_card(config, number, named, item.get("title", ""))

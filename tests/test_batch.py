@@ -25,8 +25,12 @@ with open(os.environ["COLONY_STUB_LOG"], "a") as log:
 report = re.search(r"Write your report to (\S+):", prompt)
 if "fresh batch reviewer" in prompt:
     later = re.search(r"review-(\d+)\.md", report[1])[1] != "1" and os.environ.get("COLONY_STUB_MODE") != "stubborn"
+    later = later or os.environ.get("COLONY_STUB_MODE") == "clean"
     Path(report[1]).write_text("open: 0\n- tests: 0\nb.txt:1 — the line is wrong — tests — fixed\n" if later else
         "open: 3\n- tests: 3\n" + "".join(f"b.txt:{n} — line {n} is wrong — tests — change it\n" for n in (1, 2, 3)))
+elif "fast builder" in prompt and os.environ.get("COLONY_STUB_MODE") == "hush":
+    import time
+    time.sleep(60)  # no output and no commit, until the batch stops it
 elif "fast builder" in prompt and os.environ.get("COLONY_STUB_MODE") != "lazy":
     checkout = re.search(r"Work only in (\S+), on its branch", prompt)[1]
     with open(Path(checkout, "b.txt"), "a") as fixed:
@@ -278,6 +282,39 @@ def test_a_fixer_that_commits_nothing_stops_the_batch(repo, config, stubs, capsy
     assert not stubs["gh"].exists()
 
 
+def test_a_silent_fixer_is_stopped_and_its_round_goes_on_with_its_findings_open(repo, config, stubs, capsys,
+                                                                                monkeypatch):
+    monkeypatch.setenv("COLONY_STUB_MODE", "hush")
+    monkeypatch.setattr(batch, "FIXER_SILENT_SECONDS", 1)
+    started = time.monotonic()
+    assert batch.run_batch(config, batch_args(repo, "11=card/a", "12=card/b")) == 0
+    assert time.monotonic() - started < 40
+    out = capsys.readouterr().out
+    assert "the fixer for #12 in round 1 was stopped: fix-r1-12 was silent " in out and "with no output and no " \
+           "new commit" in out
+    assert "The round goes on, and its 3 findings stay open." in out and "done in round 2" in out
+    assert stubs["claude"].read_text().count("You are the fresh batch reviewer") == 2  # round 2 reviewed again
+    wt = Path(config["project"]["worktrees"])
+    assert not (wt / "demo-fix-b1-12-r1").exists()
+    reports = wt / "demo-batch-b1" / ".colony" / "reports" / "b1"
+    for text in ((reports / "pr.md").read_text(), (reports / "result.md").read_text()):
+        assert "- Round 1, the fixer for #12: fix-r1-12 was silent" in text
+        assert "  - left open: line 2 is wrong" in text
+    assert "## Fixers stopped as silent" in (reports / "pr.md").read_text()
+
+
+def test_a_fixer_that_keeps_committing_is_never_counted_silent(tmp_path):
+    log = tmp_path / "fixer.jsonl"
+    proc = subprocess.Popen(["sh", "-c", "sleep 1.5; echo done"], stdout=subprocess.PIPE, text=True)
+    asked = []
+    assert batch.watch_agent(proc, log, 0.2, lambda: asked.append(1) or True) == ("done\n", "done")
+    assert asked  # silent past 0.2 s, it went on only on its new commits
+    proc = subprocess.Popen(["sh", "-c", "sleep 30"], stdout=subprocess.PIPE, text=True, **batch.portable.own_group())
+    started = time.monotonic()
+    assert batch.watch_agent(proc, log, 0.5, lambda: False) == ("", "stalled")
+    assert time.monotonic() - started < 10
+
+
 def test_a_conflict_outside_generated_paths_stops_the_batch(repo, config, stubs, capsys):
     assert batch.run_batch(config, batch_args(repo, "11=card/a", "13=card/c")) == 1
     assert "merging card/c conflicts outside the generated paths: a.txt" in capsys.readouterr().out
@@ -521,6 +558,48 @@ def test_fast_runs_the_full_checks_once_with_no_agents_and_writes_gate_fast_in_t
     assert config["gate"]["walk"] is True and config["gate"]["max_rounds"] == 3  # the default gate is unchanged
 
 
+def test_a_tiny_card_gets_the_fast_check_and_one_cheap_reviewer_and_opens_its_own_pr(repo, config, stubs, capsys,
+                                                                                       monkeypatch):
+    monkeypatch.setenv("COLONY_STUB_MODE", "clean")
+    config["project"]["fast_check"] = "echo quick"
+    config["roles"]["reviewer"]["effort"] = "high"
+    args = batch_args(repo, "13=card/c")  # one line of a.txt, and the card predicts size S
+    args.tiny = True
+    assert batch.run_batch(config, args) == 0
+    assert "done in round 1. https://example.test/pull/1" in capsys.readouterr().out
+    claude = stubs["claude"].read_text()
+    assert claude.count("You are the fresh batch reviewer") == 1 and "fast builder" not in claude
+    assert "walker" not in claude.lower()
+    body = (Path(config["project"]["worktrees"]) / "demo-batch-b1" / ".colony" / "reports" / "b1" / "pr.md").read_text()
+    assert body.startswith("gate: tiny\n") and "- Closes #13, from `card/c`" in body
+    assert "- Round 1: `echo quick` pass" in body and "| 1 | 0 | skipped | pass |" in body
+    args.dry_run, args.name = True, "b2"
+    assert batch.run_batch(config, args) == 0
+    assert "--model m-reviewer --effort low" in capsys.readouterr().out  # the cheap reviewer
+
+
+def test_a_tiny_card_with_findings_stops_without_a_fixer(repo, config, stubs, capsys):
+    args = batch_args(repo, "13=card/c")
+    args.tiny = True
+    assert batch.run_batch(config, args) == 1
+    assert "the TINY path runs no fixers, and round 1 left 3 open" in capsys.readouterr().out
+    assert "fast builder" not in stubs["claude"].read_text() and "pr" not in stubs["gh"].read_text().split()
+
+
+def test_a_card_that_is_no_tiny_card_falls_back_to_the_ordinary_batch(repo, config, stubs, capsys):
+    config["roles"]["reviewer"]["effort"] = "high"
+    config["cycle"] = {"tiny_code_lines": 0}  # card/c's changed line is now over the TINY lines
+    args = batch_args(repo, "13=card/c", dry_run=True)
+    args.tiny = True
+    assert batch.run_batch(config, args) == 0
+    out = capsys.readouterr().out
+    assert "#13 is no TINY card (its diff is SMALL: 2 non-test code lines, over 0), so it takes the ordinary batch" in out
+    assert "fixers, in parallel" in out and "--model m-reviewer --effort high" in out
+    args.card = ["13=card/c", "11=card/a"]
+    with pytest.raises(SystemExit, match="--tiny takes one --card"):
+        batch.Batch.from_args(config, args)
+
+
 def test_fast_stops_when_the_checks_fail_and_runs_no_fixer_or_pr(repo, config, stubs, capsys):
     config["project"]["checks"] = "echo 'FAIL web lint (3s), exit 1'; exit 1"
     args = batch_args(repo, "11=card/a", "12=card/b")
@@ -698,6 +777,24 @@ def test_a_batch_checks_only_the_areas_its_change_touched_and_minutes_md_shows_w
     assert "| saved: walk | 2 | 54.0 | $12.00 |" in body
     state = (reports / "state.json").read_text()
     assert '"areas": [\n        "api"\n      ]' in state
+
+
+def test_a_batch_round_counts_its_checks_not_run_for_paths_no_area_names_never_skipped_or_passed(repo, config,
+                                                                                                  stubs):
+    with_areas(config)
+    config["project"]["checks"] = "echo {areas} >> ../areas.txt"
+    assert batch.areas_of(config, ["tools/build.sh"], checked=True) == []
+    assert batch.outside_areas(config, ["tools/build.sh", "gen/api.json"]) == ["tools/build.sh"]
+    assert batch.run_batch(config, batch_args(repo, "11=card/a", "12=card/b")) == 0
+    wt = Path(config["project"]["worktrees"])
+    assert (wt / "areas.txt").read_text() == "api\n"  # never every area for a.txt and b.txt
+    reports = wt / "demo-batch-b1" / ".colony" / "reports" / "b1"
+    body = (reports / "pr.md").read_text()
+    assert ("- Round 1: `echo api >> ../areas.txt` not run: its output only says NOT RUN: no check covers a.txt, "
+            "b.txt, since no check area names them; the rest passed: ") in body
+    assert "- Round 2: not run, no check covers b.txt, since no check area names it" in body
+    assert "checks: not run" in (reports / "checks-2.md").read_text()
+    assert "- no check covers `a.txt`" in (reports / "checks-1.md").read_text()
 
 
 # The output a fast check prints for a backend card when it runs the web checks alone: nothing was checked

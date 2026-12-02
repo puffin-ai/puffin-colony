@@ -40,7 +40,7 @@ class Status:
     """One session as its status, or its heartbeat, shows it."""
 
     name: str
-    kind: str  # "lead" or "helper"
+    kind: str  # "lead", "helper", or "host", a computer `colony host` keeps reporting
     person: str = ""
     lead: str = ""  # a helper's lead
     computer: str = ""
@@ -59,6 +59,7 @@ class Status:
     borrowed: list[dict] = field(default_factory=list)  # what a lead borrowed: {from, paths, cards}
     comment: int | None = None  # the status comment's id, when it came from one
     watch: dict = field(default_factory=dict)  # its intent, last report, activity and helper agents (watch.published)
+    host: dict = field(default_factory=dict)  # a host's room: os, cores, load, memory, helper cap, helpers, accounts
 
 
 def computer() -> str:
@@ -92,6 +93,8 @@ def held_text(status: Status) -> str:
 def body(status: Status) -> str:
     """A status comment: readable lines for people, and the hidden JSON copy `read` parses. It addresses no one, so
     no wait takes a line from it."""
+    if status.kind == "host":
+        return host_body(status)
     when = datetime.fromtimestamp(status.at, timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     held = held_text(status)
     lines = [f"**{status.name}** ({status.kind}" + (f" of {status.lead}" if status.lead else "") + ") status",
@@ -112,6 +115,67 @@ def body(status: Status) -> str:
 def cards(grant: dict) -> str:
     """A grant's cards, such as #12, #14."""
     return ", ".join(f"#{card}" for card in grant.get("cards", [])) or "no card"
+
+
+def host_body(status: Status) -> str:
+    """A host's status comment: its computer's room and its accounts' room, readable, then the hidden JSON copy."""
+    when = datetime.fromtimestamp(status.at, timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    lines = [f"**{status.name}** (host) status",
+             f"- person {status.person}, computer {status.computer}, {room_line(status.host)}",
+             f"- accounts: {'; '.join(status.room) or 'no reading'}",
+             f"- updated {when}, edited in place every {STATUS_EVERY // 60} minutes"]
+    data = {key: value for key, value in vars(status).items() if key != "comment"}
+    return "\n".join(lines) + f"\n\n<!-- {MARK} {json.dumps(data, separators=(',', ':'))} -->"
+
+
+def room_line(host: dict) -> str:
+    """A host computer's room in words, such as `windows, 8 cores, load 1.2, 9.5 GB memory free, helpers 1 of 4
+    (builder-3), 3 more now`."""
+    load = "unknown" if host.get("load") is None else f"{host['load']:.1f}"
+    memory = "unknown" if host.get("free_memory_gb") is None else f"{host['free_memory_gb']:.1f} GB"
+    helpers = host.get("helpers", [])
+    busy = f", busy: {'; '.join(host['why'])}" if host.get("busy") and host.get("why") else \
+        (", busy" if host.get("busy") else "")
+    return (f"{host.get('os') or 'unknown system'}, {host.get('cores', '?')} cores, load {load}, {memory} memory free, "
+            f"helpers {len(helpers)} of {host.get('max_helpers', '?')}" + (f" ({', '.join(helpers)})" if helpers else "")
+            + f", {host.get('open_now', 0)} more now{busy}")
+
+
+OS_NAMES = ("windows", "darwin", "linux")
+
+
+def clean_host(given) -> dict:
+    """A host's room from a comment anyone could write: each field its type or dropped, text one short line."""
+    if not isinstance(given, dict):
+        return {}
+    found: dict = {"os": value if (value := clean_text(given.get("os"))) in OS_NAMES else ""}
+    for key in ("cores", "max_helpers", "open_now"):
+        value = given.get(key)
+        found[key] = value if isinstance(value, int) and not isinstance(value, bool) and 0 <= value < 10_000 else 0
+    for key in ("load", "free_memory_gb"):
+        value = given.get(key)
+        found[key] = None if value is None else clean_number(value)
+    found["busy"] = given.get("busy") is True
+    found["why"] = [text for item in (given.get("why") if isinstance(given.get("why"), list) else [])[:LIST_MAX]
+                    if (text := clean_text(item))]
+    found["helpers"] = [name for item in (given.get("helpers") if isinstance(given.get("helpers"), list) else [])
+                        [:LIST_MAX] if cli.SESSION_NAME.fullmatch(name := clean_text(item).lower())]
+    accounts = []
+    for item in (given.get("accounts") if isinstance(given.get("accounts"), list) else [])[:LIST_MAX]:
+        if isinstance(item, dict) and (name := clean_text(item.get("name"))):
+            accounts.append({"name": name, "room": clean_text(item.get("room")), "at": clean_number(item.get("at"))})
+    found["accounts"] = accounts
+    return found
+
+
+def hosts(alive: list[Status]) -> list[Status]:
+    """The live hosts among the statuses: computers `colony host` keeps reporting, each with its room."""
+    return [status for status in alive if status.kind == "host"]
+
+
+def host_name(name: str) -> str:
+    """A host's status name, host-<computer> in lower case, such as host-serdar-pc."""
+    return "host-" + re.sub(r"[^a-z0-9.-]+", "-", name.lower()).strip("-.")
 
 
 TOOL = re.compile(r"[A-Za-z0-9_.:-]{1,64}")  # a tool's name, such as Bash or mcp__x__y
@@ -149,7 +213,7 @@ def parse(text: str, comment: int | None = None) -> Status | None:
     if not isinstance(data, dict) or not isinstance(data.get("name"), str):
         return None
     status = Status(clean_text(data["name"]), clean_text(data.get("kind")))
-    if not cli.SESSION_NAME.fullmatch(status.name) or status.kind not in ("lead", "helper"):
+    if not cli.SESSION_NAME.fullmatch(status.name) or status.kind not in ("lead", "helper", "host"):
         return None
     for key in ("person", "lead", "account", "work", "branch"):
         setattr(status, key, clean_text(data.get(key)))
@@ -166,6 +230,7 @@ def parse(text: str, comment: int | None = None) -> Status | None:
     from colony import watch
 
     status.watch = watch.clean(data.get("watch"))
+    status.host = clean_host(data.get("host")) if status.kind == "host" else {}
     return status
 
 
@@ -197,6 +262,15 @@ def by_team(comment: dict, logins: frozenset[str]) -> bool:
     return comment.get("author_association") in TRUSTED
 
 
+def by_person(config: dict, comment: dict, person: str) -> bool:
+    """Whether a comment's author is one of `person`'s own logins, `[people.<person>] login` and `[people] logins`;
+    never when colony.toml names none of theirs."""
+    from colony import boot
+
+    author = str((comment.get("user") or {}).get("login") or "").lower()
+    return bool(author) and author in boot.person_logins(config, person.lower())
+
+
 def where(config: dict) -> int:
     """The issue the statuses live on: the board in hack mode, else the coordination issue."""
     from colony import tidy, wait
@@ -223,6 +297,8 @@ def read(config: dict) -> list[Status]:
     found: dict[str, Status] = {}
     for comment in comments:
         status = parse(comment.get("body", ""), comment.get("id"))
+        if status and status.kind == "host" and not by_person(config, comment, status.person):
+            continue  # a host's room places helpers: only its own person's logins may write it
         if status and (status.name not in found or status.at >= found[status.name].at):
             found[status.name] = status
     return list(found.values())
@@ -262,7 +338,11 @@ def everyone(config: dict, now: float | None = None) -> tuple[list[Status], list
         statuses = read(config)
     except (cli.ColonyError, OSError, ValueError) as e:
         statuses, note = [], f"GitHub was not read, so only this computer's leads show: {e}"
-    alive = live(statuses, now)
+    from colony import wait
+
+    here, project = computer(), config["project"]["name"]
+    alive = [status for status in live(statuses, now)  # a lead here whose session ended is gone, however fresh its comment
+             if not (status.kind == "lead" and status.computer == here and wait.ended(wait.read_heartbeat(project, status.name)))]
     names = {status.name for status in alive}
     alive += [status for status in local(config, now) if status.name not in names]
     gone = [status for status in statuses if status.name not in {s.name for s in alive}]
@@ -347,12 +427,17 @@ def held_by_others(alive: list[Status], me: str, config: dict | None = None) -> 
 # Keeping a session's status comment
 
 
+def accounts_here(config: dict, person: str) -> list[tuple[str, str]]:
+    """The person's accounts whose settings folder is on this computer, each with its folder."""
+    return [(account, a["config_dir"]) for account, a in config.get("accounts", {}).items()
+            if a.get("person") in (person, "any") and Path(a["config_dir"]).expanduser().is_dir()]
+
+
 def mine(config: dict, args, name: str, kind: str, lead: str = "") -> Status:
     """This session's status now: its person, this computer, its account, its accounts' room, and its folders, a
     helper's being its lead's. Stale readings are fetched first (cli.refresh_usage)."""
     person = cli.person_of(config, args)
-    accounts = [(account, a["config_dir"]) for account, a in config.get("accounts", {}).items()
-                if a.get("person") in (person, "any") and Path(a["config_dir"]).expanduser().is_dir()]
+    accounts = accounts_here(config, person)
     cli.refresh_usage([folder for _, folder in accounts])
     rooms = [cli.room_text(account, folder) for account, folder in accounts]
     status = Status(name, kind, person=person, lead=lead, computer=computer(), account=cli.current_account(config),
@@ -464,6 +549,15 @@ def describe(status: Status, now: float, config: dict | None = None) -> str:
            f"{ago(status.at, now)}.{folders}{work}{waiting}{room}"
 
 
+def describe_host(status: Status, now: float) -> str:
+    """One host's line in `colony who`, `colony capacity` and `colony accounts`: its computer's room and its
+    accounts' room, each reading with its age."""
+    accounts = "; ".join(f"{a['room'] or a['name'] + ': no reading'}" for a in status.host.get("accounts", [])) \
+        or "no account signed in"
+    return (f"- {status.computer or status.name} ({status.person or 'unknown person'}), {ago(status.at, now)}: "
+            f"{room_line(status.host)}. Accounts: {accounts}.")
+
+
 def who(config: dict, args) -> int:
     """`colony who`: every live lead and helper, across people and computers, with their folders and their
     accounts' room, and the gone ones."""
@@ -486,6 +580,10 @@ def who(config: dict, args) -> int:
         print(note, file=sys.stderr)
     leads = [s for s in alive if s.kind == "lead"]
     helpers = [s for s in alive if s.kind == "helper"]
+    if found := hosts(alive):
+        print(f"Hosts ({len(found)}):")
+        for status in sorted(found, key=lambda s: s.name):
+            print(describe_host(status, now))
     if note:  # only this computer's heartbeats were read: say what is unknown, never "none alive"
         print(f"Leads on this computer ({len(leads)}), the rest unknown, because GitHub was not read:" if leads
               else "Leads: unknown, because GitHub was not read.")

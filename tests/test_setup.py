@@ -207,3 +207,12 @@ def test_the_never_list_allows_what_the_spliced_steps_write():
                     "the hooks in `.claude/settings.json`", "`.ignore`", "`.claude/skills/`", "`.mcp.json`"):
         assert allowed in never, allowed
     assert not (PACKAGE / "prompts" / "setup-knowledge.md").exists()  # spliced into setup.md, not kept twice
+
+
+def test_setup_checks_its_work_with_a_dry_run_and_solo_writes_only_the_home_settings_folder():
+    never = SETUP.split("## Never", 1)[1]
+    assert "Run plain `colony` to check your work" in never and "run it as `colony` with `--dry-run`, which claims nothing" in never
+    solo = SETUP.split("## Solo mode", 1)[1].split("## Hack mode", 1)[0]
+    step3 = next(line for line in solo.splitlines() if line.startswith("- **Step 3:**"))
+    assert 'one `[accounts.<login>]` table with `config_dir = "~/.claude"`' in step3
+    assert "only when the person names it" in step3

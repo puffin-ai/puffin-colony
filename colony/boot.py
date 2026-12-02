@@ -1066,7 +1066,8 @@ def own_orders(config: dict, lead: str) -> dict:
     orders = profile.render(merged, "helper") if profile.order_lines(merged, "helper") else ""
     person = os.environ.get(cli.PERSON_ENV, "").lower() or person_of_lead(lead)
     approvals = decisions.live_approvals(config, person, lead) if person else []
-    return {"lead": lead, "text": with_approvals(orders, approvals), "orders": orders, "at": time.time()}
+    return {"lead": lead, "text": with_approvals(orders, approvals), "orders": orders, "modes": cli.own_modes(config),
+            "at": time.time()}
 
 
 def with_approvals(orders: str, approvals: list[dict]) -> str:
@@ -1080,18 +1081,19 @@ def with_approvals(orders: str, approvals: list[dict]) -> str:
 
 def publish_orders(config: dict, lead: str, post: bool = True) -> dict:
     """Keep this lead's orders for helpers where its helpers read them: a file on this computer, and, when its
-    standing orders changed, a comment on the coordination issue for helpers on other computers. The comment carries
-    the orders as text alone: an approval never travels."""
+    standing orders or its roles' permission modes changed, a comment on the coordination issue for helpers on other
+    computers. The comment carries the orders as text and the permission modes (cli.own_modes), so a session on
+    another computer opens as this one's do: an approval never travels."""
     from colony import board, transport
 
     held = own_orders(config, lead)
-    key = hashlib.sha256(held["orders"].encode()).hexdigest()
+    key = hashlib.sha256(json.dumps([held["orders"], held["modes"]], sort_keys=True).encode()).hexdigest()
     path = orders_path(config, lead)
     before = wait.read_json(path, {})
     held["key"], held["posted"] = key, (before or {}).get("posted", "") if isinstance(before, dict) else ""
-    if post and held["posted"] != key and (held["orders"] or held["posted"]) and not wait.hack(config):
+    if post and held["posted"] != key and (held["orders"] or held["modes"] or held["posted"]) and not wait.hack(config):
         body = (f"{ORDERS_HEAD.format(lead=lead)}, {board.stamp(board.utcnow())}\n"
-                + transport.attachment("the orders", json.dumps({"orders": held["orders"]})))
+                + transport.attachment("the orders", json.dumps({"orders": held["orders"], "modes": held["modes"]})))
         transport.send(config, cli.LEAD, body)
         held["posted"] = key
     wait.write_json(path, held)
@@ -1132,13 +1134,20 @@ def person_logins(config: dict, person: str) -> frozenset[str]:
 
 
 def published_orders(config: dict, lead: str) -> str:
-    """A lead's standing orders for helpers as it last published them on the coordination issue: only from a comment
-    one of the lead's own person's logins wrote, and "" when colony.toml names none of their logins, so a comment
-    by an outsider or another person never reaches a helper's prompt. Anything but the orders' text is ignored."""
+    """A lead's standing orders for helpers as it last published them on the coordination issue (published)."""
+    return published(config, lead)["orders"]
+
+
+def published(config: dict, lead: str) -> dict:
+    """A lead's orders for helpers as it last published them on the coordination issue, as {orders, modes}: only from
+    a comment one of the lead's own person's logins wrote, and empty when colony.toml names none of their logins, so a
+    comment by an outsider or another person never reaches a helper's prompt or its permission mode. Anything but the
+    orders' text and known permission modes is ignored."""
+    empty = {"orders": "", "modes": {}}
     logins = person_logins(config, person_of_lead(lead))
     number = known_coordination(config) if logins else None
     if number is None:
-        return ""
+        return empty
     repo = config["project"]["repo"]
     out = wait.gh("api", "--paginate", f"repos/{repo}/issues/{number}/comments?per_page=100", "--jq", ".[]")
     comments = [json.loads(line) for line in out.splitlines() if line.strip()]
@@ -1151,9 +1160,14 @@ def published_orders(config: dict, lead: str) -> str:
             try:
                 data = json.loads(found[2].replace("&lt;!--", "<!--").replace("--&gt;", "-->"))
             except ValueError:
-                return ""
-            return str(data.get("orders") or "") if isinstance(data, dict) else ""
-    return ""
+                return empty
+            if not isinstance(data, dict):
+                return empty
+            modes = data.get("modes") if isinstance(data.get("modes"), dict) else {}
+            return {"orders": str(data.get("orders") or ""),
+                    "modes": {role: mode for role, mode in modes.items() if role in cli.ROLES + cli.BUILDER_LIKE
+                              and mode in cli.PERMISSION_MODES}}
+    return empty
 
 
 def helper_brief(config: dict, lead: str = "", fetch: bool = False) -> str:
