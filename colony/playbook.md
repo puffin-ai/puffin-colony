@@ -174,9 +174,10 @@ Set fields with `colony board set <n> Field=value ...`, such as `colony board se
 - closes a card with no update for 7 days, or moves it to future-work when its work never started, with one line on the card that says why;
 - archives an item Done for 7 days;
 - rotates the coordination issue and each Needs issue at 200 comments;
-- turns on the repo's delete-branch-on-merge setting when it is off;
 - removes a finished worktree when it is clean, a closed or merged card's or an ended batch's, merge's or retro's, names a dirty one it keeps, and prints the space freed;
 - deletes each branch whose work is on the integration branch or base, on origin and here, and keeps one that is protected, has an open pull request, is checked out, or belongs to an open card.
+
+Tidy changes no repo setting on GitHub: it deletes merged branches itself, so the repo's delete-branch-on-merge setting stays as the person left it.
 
 ## Lead
 

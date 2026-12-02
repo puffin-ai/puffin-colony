@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `colony tidy`, and so every `colony batch`, changes no repo setting on GitHub. It reads the repo's `delete_branch_on_merge` and prints it, and leaves it as the person set it. Before, tidy turned the setting on unasked. Tidy deletes the branches whose work is merged itself, so the setting was never needed.
 - The whole test suite passes on Windows, and CI runs it there, on `windows-latest`, beside Linux's 3.11 and 3.13. 30 tests failed on Windows: five found faults in Colony itself, fixed in the lines below, and the rest assumed POSIX paths, file modes or line ends.
 - On Windows, `colony batch`'s paid checks run through Git's bash, as every other repo command does. Before, they ran through cmd.exe, so a check written for sh failed there.
 - On Windows, Colony knows a clone whose origin is a local Windows path, such as `C:\src\acme\demo`, as the repo `colony.toml` names. Before, the backslashes kept the origin from matching.
