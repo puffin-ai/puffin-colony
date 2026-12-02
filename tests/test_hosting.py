@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from colony import capacity, hosting, portable, presence, stop
+from colony import capacity, hosting, messages, portable, presence, stop, transport, wait
 
 CONFIG = {"project": {"name": "demo", "repo": "ana/demo"}, "accounts": {"a": {}, "b": {}},
           "people": {"ana": {"login": "ana-gh"}}}
@@ -30,6 +30,7 @@ def setting(monkeypatch, tmp_path):
     hosting.planned.clear()
     posted = []
     monkeypatch.setattr(hosting, "post", lambda config, text: posted.append(text))
+    monkeypatch.setattr(presence, "read_comments", lambda config: [])  # no test reads GitHub
     return posted
 
 
@@ -155,6 +156,40 @@ def test_stop_reaches_a_host_opened_session_that_never_posted_a_status(monkeypat
     assert hosting.remote(CONFIG, ["builder-12", "builder-13"], alive, comments, "ana") == {}
 
 
+def test_stop_cancels_an_open_request_the_host_has_not_served(monkeypatch, setting):
+    """Regression: on 2026-12-02 a `colony stop` sent while a host's open request was still pending stopped nothing,
+    so the host opened the helper anyway, and two copies ran. Now the stop answers the request: the host skips it, and
+    the lead's fallback never opens it here."""
+    spawned, opened = [], []
+    monkeypatch.setattr(capacity, "spawn", lambda argv, log: spawned.append(argv))
+    monkeypatch.setattr(hosting, "open_here", lambda config, data, person: opened.append(data["name"]) or "opened")
+    monkeypatch.setattr(hosting.time, "time", lambda: 1000.0)
+    monkeypatch.setattr(presence, "everyone", lambda config, now=None: ([host("win", 2)], [], ""))
+    hosting.request_open(CONFIG, args(lead_name="ana-main-lead"), host("win", 3), "builder-3", "builder", "t", "p")
+    comments = [{"user": {"login": "ana-gh"}, "body": setting[0]}]
+    monkeypatch.setattr(presence, "read_comments", lambda config: comments)
+    monkeypatch.setattr(hosting.time, "time", lambda: 1010.0)
+    assert stop.stop(CONFIG, argparse.Namespace(names=["builder-3"], force=False, person="ana")) == 0
+    assert len(setting) == 2 and hosting.parse(setting[1])[0] == "reply"  # no stop request: nothing runs yet
+    assert hosting.parse(setting[1])[1]["text"].startswith("cancelled builder-3 on win")
+    comments.append({"user": {"login": "ana-gh"}, "body": setting[1]})
+    lead = presence.Status("ana-main-lead", "lead")
+    assert hosting.serve(CONFIG, "ana", comments, [lead], now=1020.0) == [] and opened == []  # the host skips it
+    assert hosting.check_pending(CONFIG, comments=[], now=1000.0 + hosting.PATIENCE + 1) == [] and spawned == []
+
+
+def test_stop_on_another_computer_cancels_only_the_persons_own_pending_request(monkeypatch, setting):
+    request = dict(to="win", name="builder-3", role="builder", lead="ana-main-lead", account="a", at=1000.0)
+    comments = [comment("mallory", "open", id="m1", **request),
+                comment("ana-gh", "open", id="o1", **{**request, "name": "builder-4"}),
+                comment("ana-gh", "reply", id="o1", text="opened builder-4 on win, account a"),
+                comment("ana-gh", "open", id="o2", **{**request, "name": "builder-5", "at": 1.0}),
+                comment("ana-gh", "open", id="o3", **request)]
+    names = ["builder-3", "builder-4", "builder-5"]
+    assert hosting.cancel_open(CONFIG, names, comments=comments, person="ana", now=1010.0) == {"builder-3": "win"}
+    assert [hosting.parse(text)[1]["id"] for text in setting] == ["o3"]  # answered, too old or another login's: kept
+
+
 class Window:
     """A stand-in for the process portable.new_window starts: `wt`, which ends 0 once its tab opens."""
 
@@ -224,3 +259,86 @@ def test_the_host_session_starts_claude_with_its_env_and_says_how_the_start_went
     argv, env = started_with[0]
     assert argv[1:] == ["a; b"] and env["COLONY_SESSION"] == "builder-10" and "ANTHROPIC_API_KEY" not in env
     assert "within 20 s" in json.loads(status.read_text())["error"]
+
+
+def reply(rid, text):
+    return {"user": {"login": "ana-gh"}, "body": hosting.body("reply", {"id": rid, "text": text})}
+
+
+@pytest.fixture
+def card_lines(monkeypatch):
+    sent = []
+    monkeypatch.setattr(transport, "send", lambda config, to, line, card=None: sent.append((to, line, card)))
+    return sent
+
+
+def test_open_on_waits_for_the_hosts_reply_and_fails_on_not_opened(monkeypatch, setting, card_lines, capsys):
+    """Bench run 2026-12-02-3: `colony open --on Zerzar` returned 0 once the request was posted, the host then
+    refused ("not opened ... this folder is not in a git checkout"), and the helper's start line had already gone.
+    `open --on` now waits for the reply: 0 only on "opened", else 1 with the host's reason."""
+    monkeypatch.setattr(hosting, "SLEEP", lambda seconds: None)
+
+    def answered(text):
+        monkeypatch.setattr(presence, "read_comments",
+                            lambda config: [reply(hosting.parse(setting[-1])[1]["id"], text)])
+
+    on = args(on="win", lead_name="ana-main-lead", card="12")
+    answered("opened builder-3 on win, account a")
+    assert hosting.request_open(CONFIG, on, host("win", 3), "builder-3", "builder", "t", "p") == 0
+    assert "opened builder-3 on win, account a" in capsys.readouterr().out and card_lines == []
+    answered("not opened builder-3 on win: run colony inside a clone of your repo: this folder is not in a git "
+             "checkout (git: fatal: not a git repository)")
+    assert hosting.request_open(CONFIG, on, host("win", 3), "builder-3", "builder", "t", "p") == 1
+    assert "win did not open builder-3: not opened builder-3 on win" in capsys.readouterr().err
+    assert hosting.wait.read_json(hosting.pending_path(CONFIG), {}) == {}  # settled, so no fallback opens it here
+    (to, line, card), = card_lines
+    assert (to, card) == ("ana-main-lead", 12)
+    assert line.startswith("for ana-main-lead: blocked: builder-3 was not opened on win") \
+        and line.endswith("(from builder-3)")
+
+
+def test_open_on_with_no_reply_says_so_and_fails_and_keeps_the_fallback(monkeypatch, setting, capsys):
+    monkeypatch.setattr(hosting, "SLEEP", lambda seconds: None)
+    monkeypatch.setattr(hosting, "REPLY_WAIT", 0)
+    assert hosting.request_open(CONFIG, args(on="win", lead_name="ana-main-lead"), host("win", 3), "builder-3",
+                                "builder", "t", "p") == 1
+    assert "no reply from win within 0 minutes, so builder-3 is not opened there" in capsys.readouterr().err
+    assert len(hosting.wait.read_json(hosting.pending_path(CONFIG), {})) == 1  # the lead's wait still falls back
+
+
+def test_a_helper_the_host_did_not_open_keeps_its_cards_start_line(monkeypatch, setting, card_lines):
+    """The "not opened" note on the card is signed with the helper's name, so the lead's start resends stop
+    (messages.helper_posted), and a later helper that reuses the name never catches the start line up as its own."""
+    monkeypatch.setattr(hosting.time, "time", lambda: 1000.0)
+    hosting.request_open(CONFIG, args(lead_name="ana-main-lead", card="12"), host("win", 3), "builder-3", "builder",
+                         "t", "p")
+    rid = hosting.parse(setting[0])[1]["id"]
+    lines = hosting.check_pending(CONFIG, comments=[reply(rid, "not opened builder-3 on win: claude ended with 1")],
+                                  now=1010.0)
+    assert lines == ["not opened builder-3 on win: claude ended with 1"]
+    (to, line, card), = card_lines
+    assert card == 12 and wait.SIGNED.search(line)[1] == "builder-3"
+    comments = [{"created_at": "2026-12-02T10:00:00Z", "user": {"login": "ana-gh"}, "body": line}]
+    monkeypatch.setattr(wait, "gh", lambda *argv: json.dumps(comments))
+    assert messages.helper_posted("ana/demo", "demo", {"card": 12, "to": "builder-3", "first": 0.0},
+                                  lambda login: True)
+
+
+def test_an_opened_or_cancelled_reply_and_a_lead_put_nothing_on_the_card(setting, card_lines):
+    data = {"name": "builder-3", "to": "win", "lead": "ana-main-lead", "card": "12", "role": "builder"}
+    hosting.not_opened(CONFIG, data, "opened builder-3 on win, account a")
+    hosting.not_opened(CONFIG, data, "cancelled builder-3 on win: `colony stop` came before the host opened it")
+    hosting.not_opened(CONFIG, {**data, "role": "lead"}, "not opened x on win: no")
+    hosting.not_opened(CONFIG, {**data, "card": ""}, "not opened builder-3 on win: no")
+    assert card_lines == []
+    hosting.not_opened(CONFIG, data, "not opened builder-3 on win: " + "x" * 400)
+    assert len(card_lines[0][1]) <= 300 + len(" (from builder-3)")
+
+
+def test_a_folder_git_cannot_read_says_gits_own_line(tmp_path, monkeypatch):
+    """At 09:57 on 2026-12-02 a stray core.worktree in a shared clone's .git/config made a host refuse with "this
+    folder is not in a git checkout" alone, which read like a missing checkout. The refusal now carries git's line."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path.parent))
+    with pytest.raises(hosting.cli.ColonyError, match=r"not in a git checkout \(git: fatal: "):
+        hosting.cli.repo_root()

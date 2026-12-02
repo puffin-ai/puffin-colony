@@ -82,9 +82,9 @@ def common_dir(start: Path | None = None) -> Path:
     where = str(start or Path.cwd())
     if where in KNOWN:
         return KNOWN[where]
-    found = cli._out(["git", "-C", where, "rev-parse", "--path-format=absolute", "--git-common-dir"])
+    found, why = cli.git_said(["git", "-C", where, "rev-parse", "--path-format=absolute", "--git-common-dir"])
     if not found:
-        raise cli.ColonyError(f"run {cli.NAME} inside a clone of your repo: this folder is not in a git checkout")
+        raise cli.not_a_checkout(why)
     KNOWN[where] = Path(found)
     return KNOWN[where]
 

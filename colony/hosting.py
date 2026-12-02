@@ -10,17 +10,20 @@ The host's loop runs `serve` each pass. It acts on a request only when it names 
 the person's own logins, it is younger than PATIENCE, no reply answers it yet, and the lead it names is live. It opens
 the session with `colony open`'s own rules (cli.launch: the account's cap, the trust-prompt check, the lead's
 published standing orders, the launchers' permission mode and allow list), in a new window: Windows Terminal or a
-console window on Windows, cmux on macOS. On Windows the window runs `colony host-session` (open_window), which
-says when the session has run STARTUP seconds. It answers no Claude Code prompt. It replies "opened <name> on
+console window on Windows, cmux on macOS. The window (open_window) or the cmux workspace (open_cmux) runs
+`colony host-session`, which says when the session has run STARTUP seconds. It answers no Claude Code prompt. It replies "opened <name> on
 <computer>, account <a>" only once the session runs, or exactly why not, the launcher's error included. A stop request
 stops a session it runs the same way. A check request runs a batch round's checks here (remote_checks).
 
 Only a live `colony open`, `colony helpers --open` or group lead's open posts an open request: a queued wave
 (capacity.open_later) opens on this computer. `colony stop <name>` posts a stop request for a session a host runs,
-which it finds by the session's status, else by the host's "opened" reply (remote).
+which it finds by the session's status, else by the host's "opened" reply (remote). For a session a host hasn't
+opened yet, it cancels the open request instead (cancel_open), so the host skips it and the fallback never opens it.
 
 The lead's wait reads the replies (`check_pending`): a request no host took within PATIENCE falls back to this
-computer's wave queue (capacity.open_later), and the lead hears it.
+computer's wave queue (capacity.open_later), and the lead hears it. `colony open --on <host>` waits for its own reply
+(await_reply) and fails unless the host opened the session. A "not opened" reply to a helper's request for a card goes
+on that card in the helper's name (not_opened), so its start line stays with that name.
 """
 from __future__ import annotations
 
@@ -28,6 +31,7 @@ import argparse
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import time
@@ -174,14 +178,122 @@ def request_open(config: dict, args, host, session: str, role: str, title: str, 
     held = wait.read_json(pending_path(config), {})
     held[data["id"]] = data
     wait.write_json(pending_path(config), held)
+    if getattr(args, "on", None):  # `colony open --on <host>`: the person named the host, so wait for its word
+        print(f"{title}: an open request is posted for {host.computer}, account {args.account}; waiting up to "
+              f"{REPLY_WAIT // 60} minutes for its reply.", flush=True)
+        return await_reply(config, data)
     print(f"{title} opens on {host.computer}, account {args.account}: an open request is posted, and the host "
           f"replies within {PATIENCE // 60} minutes, else it opens here from the wave queue.", flush=True)
     return 0
 
 
+def reply_to(comments: list[dict], key: str, logins: frozenset[str]) -> str | None:
+    """The text of the reply that answers request `key`, from the person's own logins, or None."""
+    for comment in comments:
+        if str((comment.get("user") or {}).get("login") or "").lower() not in logins:
+            continue
+        parsed = parse(comment.get("body", ""))
+        if parsed and parsed[0] == "reply" and parsed[1]["id"] == key:
+            return str(parsed[1].get("text", ""))
+    return None
+
+
+def await_reply(config: dict, data: dict) -> int:
+    """`colony open --on`'s wait for the host's reply: 0 on "opened", else 1 with the host's reason, or with no reply
+    within REPLY_WAIT. With no reply the request stays pending, so the lead's wait still falls back as before
+    (check_pending)."""
+    from colony import presence
+
+    logins = own_logins(config, str(data.get("person", "")))
+    deadline = time.monotonic() + REPLY_WAIT
+    while True:
+        try:
+            comments = presence.read_comments(config)
+        except (cli.ColonyError, OSError, ValueError, KeyError):
+            comments = []
+        if (text := reply_to(comments, data["id"], logins)) is not None:
+            held = wait.read_json(pending_path(config), {})
+            if held.pop(data["id"], None) is not None:  # else the lead's wait settled it first (check_pending)
+                wait.write_json(pending_path(config), held)
+                not_opened(config, data, text)
+            if text.startswith("opened "):
+                print(text)
+                return 0
+            print(f"{data['to']} did not open {data['name']}: {text}", file=sys.stderr)
+            return 1
+        if time.monotonic() >= deadline:
+            then = "open it again here" if data.get("role") == "lead" else \
+                "the lead's wait puts one helper in this computer's wave queue instead"
+            print(f"no reply from {data['to']} within {REPLY_WAIT // 60} minutes, so {data['name']} is not opened "
+                  f"there: {then}", file=sys.stderr)
+            return 1
+        SLEEP(REPLY_EVERY)
+
+
+def not_opened(config: dict, data: dict, text: str) -> None:
+    """When a host did not open a helper named for a card, say so on the card in a line signed with the helper's
+    name. That line counts as the helper's answer there: the lead's resends of its start line stop
+    (messages.helper_posted), and a later helper that reuses the name never picks the start line up (wait.catch_up),
+    so the card stays with that name until the lead gives it out again. It never raises."""
+    from colony import transport
+
+    card, name = str(data.get("card") or ""), str(data.get("name", ""))
+    if text.startswith(("opened ", "cancelled ")) or data.get("role") == "lead" or not card.isdigit():
+        return
+    head = f"for {data.get('lead') or cli.LEAD}: blocked: {name} was not opened on {data.get('to')}, so its start " \
+           f"lines here stay for {name} and no other helper takes them: "
+    reason = text if len(head) + len(text) <= 300 else text[:297 - len(head)] + "..."
+    try:
+        transport.send(config, data.get("lead") or cli.LEAD, f"{head}{reason} (from {name})", card=int(card))
+    except (cli.ColonyError, OSError, ValueError) as e:
+        print(f"{cli.NAME}: card #{card} was not told that {name} was not opened: {e}", file=sys.stderr)
+
+
 def request_stop(config: dict, name: str, computer: str) -> None:
     post(config, body("stop", {"id": uuid.uuid4().hex[:12], "to": computer, "name": name, "at": time.time()}))
     print(f"asked {computer} to stop {name}; its host replies on the coordination issue")
+
+
+def cancel_open(config: dict, names: list[str], alive: list | None = None, comments: list[dict] | None = None,
+                person: str = "", now: float | None = None) -> dict[str, str]:
+    """`colony stop`'s part for a session a host hasn't opened yet: answer each open request for one of `names` that
+    no reply answers and no host's PATIENCE has passed on, with a "cancelled" reply, so the host skips it (serve), and
+    drop it from this computer's pending requests, so the lead's fallback never opens it here (check_pending). It
+    reads this computer's pending file, and, while a host is live, the coordination issue, the person's own logins'
+    requests alone, so a stop on another computer than the lead's cancels too. Returns each cancelled name with its
+    host."""
+    from colony import presence
+
+    now = time.time() if now is None else now
+    project = config["project"]["name"]
+    wanted = {name.strip().lower().removeprefix(f"{project}-") for name in names if name.strip()}
+    held = wait.read_json(pending_path(config), {})
+    if comments is None:
+        if alive is None:
+            try:
+                alive = presence.everyone(config)[0]
+            except (cli.ColonyError, OSError, ValueError, KeyError):
+                alive = []
+        try:
+            comments = presence.read_comments(config) if hosts(alive) else []
+        except (cli.ColonyError, OSError, ValueError, KeyError):
+            comments = []
+    found, answered = requests(config, comments, own_logins(config, person))
+    waiting = {data["id"]: data for kind, data in found if kind == "open"}
+    waiting |= {key: data for key, data in held.items() if isinstance(data, dict)}
+    cancelled = {}
+    for key, data in waiting.items():
+        name = str(data.get("name", "")).lower()
+        if name not in wanted or key in answered or now - float(data.get("at") or 0) > PATIENCE:
+            continue
+        post(config, body("reply", {"id": key, "text": f"cancelled {name} on {data.get('to')}: "
+                                                         f"`{cli.NAME} stop` came before the host opened it"}))
+        held.pop(key, None)
+        cancelled[name] = str(data.get("to", ""))
+        print(f"cancelled the open request for {name} on {data.get('to')}: neither it nor this computer opens it")
+    if cancelled:
+        wait.write_json(pending_path(config), held)
+    return cancelled
 
 
 def remote(config: dict, names: list[str], alive: list | None = None, comments: list[dict] | None = None,
@@ -324,10 +436,7 @@ def open_window(config: dict, title: str, argv: list[str], env: dict[str, str], 
     the tab without the session's environment. It runs `colony host-session <file>` (host_session), which reads
     the session's command, the environment it adds and the names it drops from a launch file, and writes how the
     start went beside it. The file holds the session's own variables and settings, never an inherited token."""
-    path = cli.launch_path(config, title, ".json")
-    status = path.with_suffix(".status.json")
-    status.unlink(missing_ok=True)
-    path.write_text(json.dumps({"argv": argv, "env": env, "drop": drop, "status": str(status)}))
+    path, status = launch_file(config, title, argv, env, drop)
     launcher = [portable.console_python(), "-X", "utf8", "-m", cli.NAME, "host-session", str(path)]
     kind = portable.window_kind()
     try:
@@ -337,14 +446,51 @@ def open_window(config: dict, title: str, argv: list[str], env: dict[str, str], 
     return started(window, status, kind)
 
 
+# What a host's cmux workspace runs: host_session from this Colony's own package, which the workspace's shell, started
+# by the cmux app with none of the host's environment, would not find by `-m colony` when Colony runs from a folder.
+HOST_SESSION = ("import argparse, sys; sys.path.insert(0, sys.argv[1]); from colony import hosting; "
+                "sys.exit(hosting.host_session({}, argparse.Namespace(file=sys.argv[2])))")
+
+
+def open_cmux(config: dict, title: str, argv: list[str], env: dict[str, str], drop: list[str], root: str) -> int:
+    """Open a session in a cmux workspace of its own on a macOS host, and return once it runs, else raise why not.
+    `cmux new-workspace` ends 0 as soon as the workspace opens, before the session in it starts, so the workspace runs
+    the same launcher as a Windows window (open_window, host_session), and the host waits for its word (started)."""
+    path, status = launch_file(config, title, argv, env, drop)
+    package = str(Path(__file__).resolve().parent.parent)
+    launcher = [portable.console_python(), "-X", "utf8", "-c", HOST_SESSION, package, str(path)]
+    cmd = [cli.cmux_command() or "cmux", "new-workspace", "--name", title, "--cwd", root,
+           "--command", shlex.join(launcher)]
+    cmd += [part for key, value in env.items() for part in ("--env", f"{key}={value}")]
+    try:
+        code = subprocess.run(cmd).returncode
+    except OSError as e:
+        raise cli.ColonyError(f"the cmux workspace did not open: {e}")
+    if code:
+        raise cli.ColonyError(f"cmux ended with {code} before the session started")
+    return started(None, status, "cmux workspace")
+
+
+def launch_file(config: dict, title: str, argv: list[str], env: dict[str, str], drop: list[str]) -> tuple[Path, Path]:
+    """Write a host-opened session's launch file for host_session, and clear its status file; return both paths."""
+    path = cli.launch_path(config, title, ".json")
+    status = path.with_suffix(".status.json")
+    status.unlink(missing_ok=True)
+    path.write_text(json.dumps({"argv": argv, "env": env, "drop": drop, "status": str(status)}))
+    return path, status
+
+
 STARTUP = 20  # seconds a host-opened session runs before its launcher says it started
 OPEN_WAIT = STARTUP + 40  # seconds the host waits for that word before it replies that the session did not start
 SLEEP = time.sleep  # the tests stub it
+REPLY_WAIT = PATIENCE + OPEN_WAIT + SERVE_EVERY  # `open --on` waits for the reply: the host may take it late, then wait
+REPLY_EVERY = 10  # seconds between that wait's reads of the coordination issue
 
 
 def started(window, status, kind: str) -> int:
     """Wait until the launcher's status says the session runs (0), or raise why it did not start: the launcher's
-    error, the window's process ending with an error, or no word within OPEN_WAIT."""
+    error, the window's process ending with an error, or no word within OPEN_WAIT. A cmux workspace has no process of
+    its own to watch (window None)."""
     deadline = time.monotonic() + OPEN_WAIT
     while True:
         found = wait.read_json(status, {})
@@ -352,7 +498,8 @@ def started(window, status, kind: str) -> int:
             return 0
         if found.get("state") == "failed":
             raise cli.ColonyError(str(found.get("error") or "its launcher failed"))
-        if code := window.poll():  # `wt` ends 0 once the tab opens; a console window's process is the launcher
+        # `wt` ends 0 once the tab opens; a console window's process is the launcher
+        if window is not None and (code := window.poll()):
             raise cli.ColonyError(f"the {kind} ended with {code} before the session started")
         if time.monotonic() >= deadline:
             raise cli.ColonyError(f"no session started within {OPEN_WAIT} s: the {kind} never ran "
@@ -418,6 +565,7 @@ def check_pending(config: dict, comments: list[dict] | None = None, now: float |
         if key in replies:
             lines.append(replies[key])
             del held[key]
+            not_opened(config, data, replies[key])
         elif now - float(data.get("at") or 0) > PATIENCE:
             del held[key]
             if data.get("role") == "lead":
