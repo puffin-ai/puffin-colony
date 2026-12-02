@@ -135,9 +135,61 @@ class Session:
     done_waits: bool = False  # hack mode: a helper's done line waits for the digest, since no batch waits on it
 
 
+OWNER = "repo.json"  # in each state folder: the repo that owns it, {"repo": "<owner>/<name>"}
+FOLDERS: dict[str, str] = {}  # a project name -> its state folder's name on this computer, which claim_folder sets
+
+
+NAMED_REPO = re.compile(r"(?:github\.com/|\brepos/)(?!(?:orgs|users|enterprises|settings|apps|repos)/)"
+                        r"([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)")  # a repo a state file names, never a board's owner
+
+
+def names_other_repo(folder: Path, repo: str) -> bool:
+    """Whether the state files in `folder` name another GitHub repo at least as often as `repo`, by the links and API
+    paths in the lines they kept: an older folder that records no owner may hold another repo's state. A repo's own
+    lines also name the repos its cards work in, so one mention of another repo alone doesn't make the folder theirs."""
+    named: dict[str, int] = {}
+    for path in folder.glob("*.json"):
+        try:
+            text = path.read_text(errors="replace")
+        except OSError:
+            continue
+        for found in NAMED_REPO.findall(text):
+            named[found.lower()] = named.get(found.lower(), 0) + 1
+    own = named.pop(repo.lower(), 0)
+    return any(count >= own for count in named.values())
+
+
+def claim_folder(project: str, repo: str) -> str:
+    """The name of this repo's state folder in ~/.colony, remembered for state_folder. Two repos can share a
+    `[project] name`, such as two trials that took the same default or a fork and its upstream, so each folder records
+    the repo that owns it in OWNER. The first repo of a name keeps the plain name. An older folder that records no
+    owner is claimed only when its files name this repo more often than any other (names_other_repo), so its state keeps
+    working for its own repo; otherwise, and for another repo of that name, the repo gets `<name>@<owner>-<repo>`. The
+    first claim says on stderr, in one line, which folder it took and why."""
+    top = Path.home() / f".{cli.NAME}"
+    owner = read_json(top / project / OWNER, None)
+    if isinstance(owner, dict):
+        own, why = owner.get("repo") == repo, f"~/.{cli.NAME}/{project} belongs to {owner.get('repo')}"
+    else:
+        own = not names_other_repo(top / project, repo)
+        why = f"~/.{cli.NAME}/{project} holds another repo's state" if not own else \
+            "its own older state is there" if (top / project).is_dir() else f"the first repo named {project} here"
+    folder = project if own else f"{project}@{re.sub(r'[^A-Za-z0-9_.-]', '-', repo)}"
+    if read_json(top / folder / OWNER, None) != {"repo": repo}:
+        write_json(top / folder / OWNER, {"repo": repo})
+        print(f"{cli.NAME}: {repo} keeps its state in ~/.{cli.NAME}/{folder}: {why}.", file=sys.stderr)
+    FOLDERS[project] = folder
+    return folder
+
+
+def state_folder(project: str) -> Path:
+    """The project's state folder on this computer: the one claim_folder chose for this repo, else the plain name."""
+    return Path.home() / f".{cli.NAME}" / FOLDERS.get(project, project)
+
+
 def state_path(project: str, name: str) -> Path:
     """Where a wait keeps a file, such as a session's read time, its ETag and the lines it gathered or printed."""
-    return Path.home() / f".{cli.NAME}" / project / f"{name}.json"
+    return state_folder(project) / f"{name}.json"
 
 
 def read_json(path: Path, default):
@@ -500,6 +552,18 @@ def gh(*args: str) -> str:
     return run.stdout
 
 
+def remembered_issue(path: Path, repo: str) -> int | None:
+    """An issue number saved at `path` for `repo`, else None. A number is saved with its repo (remember_issue), and one
+    saved for another repo, or with no repo, is never used, so Colony never edits another repo's issue by it."""
+    held = read_json(path, None)
+    number = held.get("number") if isinstance(held, dict) and held.get("repo") == repo else None
+    return number if isinstance(number, int) and not isinstance(number, bool) else None
+
+
+def remember_issue(path: Path, repo: str, number: int) -> None:
+    write_json(path, {"repo": repo, "number": number})
+
+
 def coordination_issue(repo: str, project: str, moved: int | None = None) -> int:
     """The number of the repo's open `Colony: coordination` issue: remembered, else found by title (the newest), else
     created. The issue rotates at its comment limit (tidy.rotate), so a number remembered over 10 minutes ago is
@@ -508,14 +572,14 @@ def coordination_issue(repo: str, project: str, moved: int | None = None) -> int
     PREVIOUS_READ seconds (previous_coordination)."""
     path = state_path(project, f"{cli.LEAD}-coordination")
     checked = path.with_name(f"{cli.LEAD}-coordination-checked.json")
-    known = read_json(path, None)
+    known = remembered_issue(path, repo)
     if moved is not None:
-        if isinstance(known, int) and known != moved:
+        if known is not None and known != moved:
             write_json(previous_path(project), {"number": known, "at": time.time()})
-        write_json(path, moved)
+        remember_issue(path, repo, moved)
         write_json(checked, time.time())
         return moved
-    if isinstance(known, int):
+    if known is not None:
         at = read_json(checked, None)
         if not isinstance(at, (int, float)):  # remembered before rotations: start its 10 minutes now
             write_json(checked, time.time())
@@ -536,9 +600,9 @@ def coordination_issue(repo: str, project: str, moved: int | None = None) -> int
         body = f'Leads post lines for each other here: `{cli.NAME} say <lead-name> "<sentence>"`.'
         url = gh("issue", "create", "--repo", repo, "--title", COORDINATION, "--body", body)
         numbers = [int(url.strip().rstrip("/").rsplit("/", 1)[-1])]
-    if isinstance(known, int) and known != numbers[-1]:
+    if known is not None and known != numbers[-1]:
         write_json(previous_path(project), {"number": known, "at": time.time()})
-    write_json(path, numbers[-1])
+    remember_issue(path, repo, numbers[-1])
     write_json(checked, time.time())
     return numbers[-1]
 
@@ -570,8 +634,8 @@ def follow_move(repo: str, project: str, comments: list[dict]) -> int | None:
     replies reached no other computer."""
     from colony import tidy
 
-    known = read_json(state_path(project, f"{cli.LEAD}-coordination"), None)
-    if not isinstance(known, int) or isinstance(known, bool):
+    known = remembered_issue(state_path(project, f"{cli.LEAD}-coordination"), repo)
+    if known is None:
         return None
     for comment in comments:
         note = tidy.MOVED.match(comment.get("body") or "")
@@ -932,6 +996,37 @@ def sentence_of(line: str) -> str:
     return found[2] if found else text
 
 
+def note_hook_starts(state: dict, shown: set[str], me: str) -> None:
+    """The prompt hook showed `shown` to helper `me` while no wait ran: note each start line among them that asks
+    for an acknowledgement (state["ack_due"]), with this Claude Code session's id, when that session's first wait
+    hasn't run yet (state["caught_up"]). A line the hook shows beside a fresh session's first prompt is easily
+    missed, so that first wait prints it again (reshow_hook_starts), not the lead's resend 10 minutes later."""
+    session_id = os.environ.get(cli.CLAUDE_SESSION_ENV, "")
+    due = state.get("ack_due") or {}
+    starts = sorted(text for text in shown if text in due)
+    if me == cli.LEAD or not session_id or not starts or state.get("caught_up") == session_id:
+        return
+    held = state.get("hook_starts")
+    texts = held.get("texts", []) if isinstance(held, dict) and held.get("session") == session_id else []
+    state["hook_starts"] = {"session": session_id, "texts": list(dict.fromkeys([*texts, *starts]))}
+
+
+def reshow_hook_starts(path: Path, state: dict, session_id: str) -> None:
+    """A helper's first wait in a session: gather again each start line the prompt hook showed this same session
+    before the wait ran (note_hook_starts) that the session hasn't acted on, by `colony take`, `colony board set`
+    or `colony ack` (acted), so the wait prints it once. The note goes with this first wait, so no later wait prints
+    the start again, and a note from another session is dropped."""
+    held = state.pop("hook_starts", None)
+    if not isinstance(held, dict) or held.get("session") != session_id:
+        return
+    shown = read_shown(path)
+    waiting = {item["text"] for item in shown["starts"] if not item.get("acted")} - set(shown["acted"])
+    gathered = {item[0] for item in state["pending"] if item}
+    for text in held.get("texts") or []:
+        if text in waiting and text not in gathered:
+            state["pending"].append([text, True])
+
+
 def drop_shown(path: Path, state: dict, listed: set[str]) -> None:
     """Drop each gathered line the prompt hook already showed: one of `listed`, the lines this wait put in the
     state file's unread cache, that the file's cache no longer holds. A file with no cache to read drops nothing."""
@@ -1107,6 +1202,7 @@ def _wait(repo, project, me, digest, clock, stale, heartbeat, status, outbox, si
         except (GhError, OSError, ValueError, KeyError, subprocess.SubprocessError) as e:
             print(f"{cli.NAME} wait: could not look back for an older start line, reading the last hour only: {e}",
                   file=sys.stderr)
+        reshow_hook_starts(path, state, session_id)
     if me.name == cli.LEAD:
         held = read_heartbeat(project, name if named() else "") or {}
         since = held.get("since") if isinstance(held.get("since"), (int, float)) else time.time()
@@ -1546,6 +1642,11 @@ def post(config: dict, args) -> int:
     if getattr(args, "dry_run", False):
         return person_warning(config, to, said, dry_post(lines, f"#{board_number(config) if on_board else card}"))
     starts = me == cli.LEAD and not to.startswith("@") and any(START.match(sentence) for sentence in said)
+    if starts and card is not None and not on_board:
+        from colony import cards  # a start hands the card out: one with no size is refused, before anything is sent
+
+        found = gh("issue", "view", str(card), "--repo", config["project"]["repo"], "--json", "body")
+        cards.refuse_unsized(config, int(card), json.loads(found or "{}").get("body") or "")
     text = "\n".join(lines)
     if me != cli.LEAD and card is not None and not on_board and any(DONE.match(sentence) for sentence in said):
         from colony import cards  # a helper's done line carries its branch's changed files, read from its diff

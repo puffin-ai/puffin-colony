@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-- A new lead asks its person's setup questions in its first reply, as the briefing's last line, before any request. Before, only the prompt hook asked them, so the reply to the first request carried the plan and eight questions at once.
+- In Solo mode, or any mode with the card board off, `colony take <n>` takes the card with no board: it checks the card's folders and waits, acknowledges its start line, sets the helper's intent and prints the worktree command. Before, it refused with "this repo has no board yet: run `colony board init`", so on 2026-12-02 a helper in the second stranger trial had to make its worktree with `colony worktree add` instead. With the board on and none made, the message stays.
+- Two repos that share a `[project] name` keep their state apart. The first keeps `~/.colony/<name>/`, which now records its repo, and another gets `~/.colony/<name>@<owner>-<repo>/`. A folder from an older Colony stays with the repo its saved lines name most, with no step for you. Before, two trial repos that both took the default name `todo` shared one folder: the second's builder read the first's state, and the status page was written over the second repo's card #3.
+- Colony saves each issue number with its repo, and never posts on or edits an issue by a number saved for another repo, or saved by an older Colony with none: it finds the coordination issue and the status page again by title.
 - The whole test suite passes on Windows, and CI runs it there, on `windows-latest`, beside Linux's 3.11 and 3.13. 30 tests failed on Windows: five found faults in Colony itself, fixed in the lines below, and the rest assumed POSIX paths, file modes or line ends.
 - On Windows, `colony batch`'s paid checks run through Git's bash, as every other repo command does. Before, they ran through cmd.exe, so a check written for sh failed there.
 - On Windows, Colony knows a clone whose origin is a local Windows path, such as `C:\src\acme\demo`, as the repo `colony.toml` names. Before, the backslashes kept the origin from matching.

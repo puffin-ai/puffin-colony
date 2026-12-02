@@ -203,6 +203,9 @@ def load_config(path=None) -> dict:
         project["worktrees"] = portable.native(os.path.normpath((main or path.resolve().parent.parent)
                                                                 / project["worktrees"]))
     folders.validate(config)
+    from colony import wait  # this repo's own state folder, never one another repo of the same name holds
+
+    wait.claim_folder(project["name"], project["repo"])
     return config
 
 
@@ -2059,7 +2062,8 @@ def image(config: dict, args) -> int:
 def take(config: dict, args) -> int:
     """`colony take <n>`: a helper takes card n, which must sit in its lead's folders, and marks it In progress with
     itself as Helper. A lead with no folders holds the rest of the repo, so its card must avoid other live leads'. A
-    card whose `Waits for:` cards haven't landed is refused (cards.refuse_waiting)."""
+    card whose `Waits for:` cards haven't landed is refused (cards.refuse_waiting). In a mode with the board off,
+    such as solo, it takes the card without touching a board."""
     from colony import board, presence, wait
 
     me = os.environ.get(SESSION_ENV, "").lower()
@@ -2081,8 +2085,12 @@ def take(config: dict, args) -> int:
     from colony import cards  # a card whose `Waits for:` cards haven't landed waits
 
     cards.refuse_waiting(config, args.card, card.get("body") or "")
-    board.set_fields(config, args.card, [("Status", "In progress"), ("Helper", me)])
-    print(f"#{args.card} is yours, {me}: In progress.")
+    cards.refuse_unsized(config, args.card, card.get("body") or "")
+    if config.get("features", {}).get("board", True):
+        board.set_fields(config, args.card, [("Status", "In progress"), ("Helper", me)])
+        print(f"#{args.card} is yours, {me}: In progress.")
+    else:  # a mode with the board off, such as solo, has no board to mark: the claim is the start line's ack
+        print(f"#{args.card} is yours, {me}.")
     wait.session_acted(config, args.card)  # the start line for this card is taken: acknowledge it
     from colony import watch
 

@@ -174,9 +174,10 @@ Set fields with `colony board set <n> Field=value ...`, such as `colony board se
 - closes a card with no update for 7 days, or moves it to future-work when its work never started, with one line on the card that says why;
 - archives an item Done for 7 days;
 - rotates the coordination issue and each Needs issue at 200 comments;
-- turns on the repo's delete-branch-on-merge setting when it is off;
 - removes a finished worktree when it is clean, a closed or merged card's or an ended batch's, merge's or retro's, names a dirty one it keeps, and prints the space freed;
 - deletes each branch whose work is on the integration branch or base, on origin and here, and keeps one that is protected, has an open pull request, is checked out, or belongs to an open card.
+
+Tidy changes no repo setting on GitHub: it deletes merged branches itself, so the repo's delete-branch-on-merge setting stays as the person left it.
 
 ## Lead
 
@@ -200,6 +201,7 @@ At the start of a session, the startup routine's briefing comes by itself (see S
    - Each card: `git fetch origin && git -C "$(colony worktree path next-<batch>)" merge --no-ff --no-edit origin/<branch>`.
    - On a conflict: `git -C "$(colony worktree path next-<batch>)" merge --abort`, and send the builder a line, `colony post <n> <builder> "start: merge origin/<other branch> into your branch, resolve the conflict in <files>, push, and post done again"`.
 5. Every 3 to 5 done cards, or when the person asks, run the batch as a background command: `colony batch --name <batch> --card <n>=<branch> --card <n>=<branch> ...`. It runs `{checks}`, a fresh reviewer with the risk list and a browser walk, sends each problem to its card's fixer, and loops until 0 open problems. Its pull request says `Closes #<n>` for each card, and it ends with `colony tidy`. Then `git worktree remove --force "$(colony worktree path next-<batch>)"`. `colony status --name <batch>` shows where it stands.
+   - It refuses a card whose newest done line says its fast check failed, or did not run on a change with code to check, and names the card and the line: send its builder `colony post <n> <builder> "start: rerun colony fast-check on <branch>, fix what it reports, push, and post done again"`, and run the batch again once the new done line comes. A docs-only card whose fast check says `not run, the change touches no check area` goes in.
    - It prints `done in round N. <link>`: go to step 6.
    - It prints `stopped: <why>`: give the cause to the builder who owns it as a card, then, once its fix is pushed, go on with the same batch: the same `colony batch` line with `--resume`. It keeps the rounds that passed and checks only the new commits and what failed. Run a new batch under the next name only when the cards change.
 6. After each batch, two things, both as background commands:

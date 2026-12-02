@@ -124,14 +124,17 @@ def test_card_new_makes_the_issue_and_puts_it_on_the_board_as_to_do_with_its_lea
     gh.answer("project item-add", {"id": "PVTI_41"})
     args = parse("card", "new", "builder-2: the  login form", "--body", BODY, "--size", "M")
     assert args.run(CONFIG, args) == 0
+    # BODY predicts nothing, so its prediction comes from its size: no closed card is measured, so the default.
+    derived = "predicted: M, 45 min, 8.0M tokens (from its size: the M default minutes, the M default tokens)"
     assert gh.called("issue", "create") == [["issue", "create", "--repo", "acme/demo", "--title",
-                                             "builder-2: the login form", "--body", BODY]]
+                                             "builder-2: the login form", "--body", f"{BODY}\n\n{derived}"]]
     head = ["project", "item-edit", "--project-id", "PVT_3", "--id", "PVTI_41", "--field-id"]
     assert gh.called("project", "item-edit") == [head + ["F2", "--single-select-option-id", "F2-0"],
                                                  head + ["F3", "--text", "ana-lead"],
                                                  head + ["F5", "--single-select-option-id", "F5-1"],
                                                  head + ["F6", "--text", "2026-11-05 14:05 UTC"]]
-    assert capsys.readouterr().out.strip() == "#41 builder-2: the login form (Status=To do, Lead=ana-lead, Size=M)"
+    assert capsys.readouterr().out.strip().splitlines() == [
+        "#41 builder-2: the login form (Status=To do, Lead=ana-lead, Size=M)", derived]
 
 
 def test_card_new_prints_the_median_of_the_last_cards_of_its_size_beside_the_prediction(gh, capsys):  # noqa: F811
@@ -262,7 +265,7 @@ def test_post_refuses_a_helpers_progress_line_and_says_where_progress_goes(sent,
 
 
 @pytest.mark.parametrize("sentence", ["start: this card", "answer: yes, keep 30 s", "stop: drop this card", "urgent: stop this card"])
-def test_post_lets_a_lead_hand_out_and_answer_work(sent, monkeypatch, sentence):
+def test_post_lets_a_lead_hand_out_and_answer_work(sent, sized_card, monkeypatch, sentence):
     assert post_as(monkeypatch, "lead", "builder-2", sentence) == 0
     assert sent == [f"for builder-2: {sentence} (from lead)"]
 
@@ -324,12 +327,12 @@ def test_tidy_rotates_the_coordination_issue_at_200_comments_and_the_watcher_fol
 def test_another_computers_watcher_drops_the_closed_coordination_issue_and_finds_the_new_one(gh, tmp_path):  # noqa: F811
     state = tmp_path / "home" / ".colony" / "demo"
     state.mkdir(parents=True)
-    (state / "lead-coordination.json").write_text("5")
+    (state / "lead-coordination.json").write_text('{"repo": "acme/demo", "number": 5}')
     (state / "lead-coordination-checked.json").write_text(str(time.time() - 3600))
     gh.answer("issues/5 --jq .state", "closed\n")
     gh.answer("issue list", [{"number": 31, "title": wait.COORDINATION}])
     assert wait.coordination_issue("acme/demo", "demo") == 31
-    assert json.loads((state / "lead-coordination.json").read_text()) == 31
+    assert json.loads((state / "lead-coordination.json").read_text()) == {"repo": "acme/demo", "number": 31}
     assert wait.coordination_issue("acme/demo", "demo") == 31  # checked just now: no call for the next 10 minutes
     assert len(gh.called("issue", "list")) == 1 and len(gh.called("api")) == 1
 
@@ -490,12 +493,11 @@ def test_tidy_archives_done_items_after_7_days(gh, repo, capsys):  # noqa: F811
     assert "board items archived: 1" in capsys.readouterr().out
 
 
-def test_tidy_turns_on_delete_branch_on_merge_and_says_so(gh, repo, capsys):  # noqa: F811
+def test_tidy_leaves_delete_branch_on_merge_off_and_says_so(gh, repo, capsys):  # noqa: F811
     quiet(gh, info={"delete_branch_on_merge": False})
     assert tidy.run_tidy(CONFIG, repo) == 0
-    assert gh.called("api", "-X", "PATCH") == [["api", "-X", "PATCH", "repos/acme/demo", "-F",
-                                                "delete_branch_on_merge=true"]]
-    assert "delete_branch_on_merge: off → turned on" in capsys.readouterr().out
+    assert gh.called("api", "-X") == []
+    assert "delete_branch_on_merge: off, left as it is" in capsys.readouterr().out
 
 
 # Worktrees
@@ -544,7 +546,7 @@ def test_tidy_removes_the_worktrees_of_merged_cards_and_ended_batches_merges_and
     reports.mkdir(parents=True)
     (reports / "state.json").write_text("{}")  # a batch's own untracked state never keeps its worktree
     quiet(gh, issues=[{"number": 12, "title": "builder-1: card 12"}])
-    gh.answer("pr list", [{"headRefName": "builder-1/12", "state": "MERGED"},
+    gh.answer("pr list", [{"number": 80, "headRefName": "builder-1/12", "baseRefName": "dev", "state": "MERGED"},
                           {"headRefName": "demo/batch-b1", "state": "MERGED"},
                           {"headRefName": "demo/fix-b1-12-r1", "state": "MERGED"},
                           {"headRefName": "demo/retro-b1", "state": "CLOSED"},
@@ -555,7 +557,9 @@ def test_tidy_removes_the_worktrees_of_merged_cards_and_ended_batches_merges_and
     assert running.exists() and fresh.exists() and repo.exists()  # an open pull request, and none yet
     assert len([call for call in gh.calls() if call[:2] == ["pr", "list"]]) == 1
     out = capsys.readouterr().out
-    assert "card #12's pull request merged" in out and "demo/retro-b1's pull request closed" in out
+    # Card #12 is off the board, and its merged pull request finishes it, so tidy closes it before its worktree goes.
+    assert "#12: closed: #80 merged into dev" in out and "card #12 is closed" in out
+    assert "demo/retro-b1's pull request closed" in out
     assert re.search(r"worktrees: 7 removed, [\d.]+ (bytes|KB|MB) freed, 0 kept", out)
 
 
@@ -604,9 +608,10 @@ def test_tidy_dry_run_prints_the_plan_and_changes_nothing(gh, repo, tmp_path, ca
     assert not (tmp_path / "home" / ".colony" / "demo" / "lead-coordination.json").exists()
     out = capsys.readouterr().out
     for planned in ("dry run, nothing changes", "#20: closed:", "#21: moved to future-work",
-                    "rotate #5 Colony: coordination: 250 comments", "archive #40", "turn on delete_branch_on_merge",
+                    "rotate #5 Colony: coordination: 250 comments", "archive #40",
                     f"remove the worktree {clean}", "ana-lead 2 → 0 (planned)"):
         assert planned in out, planned
+    assert "turn on delete_branch_on_merge" not in out and "delete_branch_on_merge: off, left as it is" in out
 
 
 def test_a_failing_step_says_so_and_the_others_go_on(gh, repo, capsys):  # noqa: F811
@@ -646,7 +651,7 @@ def test_limits_come_from_the_config_and_must_be_whole_numbers():
 def test_an_old_coordination_number_starts_its_check_clock_without_a_call(gh, tmp_path):  # noqa: F811
     state = tmp_path / "home" / ".colony" / "demo"
     state.mkdir(parents=True)
-    (state / "lead-coordination.json").write_text("5")
+    (state / "lead-coordination.json").write_text('{"repo": "acme/demo", "number": 5}')
     assert wait.coordination_issue("acme/demo", "demo") == 5
     assert gh.calls() == [] and (state / "lead-coordination-checked.json").exists()
 

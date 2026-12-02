@@ -290,7 +290,7 @@ def session_path(project: str | None = None, name: str | None = None) -> Path | 
     if project and me:
         from colony import wait
 
-        return Path.home() / f".{cli.NAME}" / project / f"{wait.state_name(me)}.profile.toml"
+        return wait.state_folder(project) / f"{wait.state_name(me)}.profile.toml"
     return None
 
 

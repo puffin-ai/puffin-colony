@@ -298,6 +298,33 @@ def refs(numbers: list[int]) -> str:
     return texts[0] if len(texts) == 1 else ", ".join(texts[:-1]) + f" and {texts[-1]}"
 
 
+def board_size(config: dict, number: int) -> str:
+    """A card's Size on the board, or "" when it has none, the board is off or there is no board."""
+    if not config.get("features", {}).get("board", True):
+        return ""
+    found = board.find_board(config)
+    item = next((item for item in board.items(found) if number_of(item) == number), None) if found else None
+    return board.field_value(item, "Size").upper() if item else ""
+
+
+def refuse_unsized(config: dict, number: int, body: str) -> None:
+    """Refuse to hand out card `number`, by a start line or `colony take`, when it has no size: no prediction line
+    and no Size on the board. A card with a Size and no line gets its line now (cycle.derived_prediction), so its
+    predicted minutes and tokens show in `colony stats`, `colony progress` and the status page."""
+    from colony import cycle
+
+    if cycle.prediction_of(body or ""):
+        return
+    size = board_size(config, int(number))
+    if size not in board.SIZES:
+        raise cli.ColonyError(f"card #{number} has no size, so nobody can judge its time: give it one, "
+                              f"{' or '.join(board.SIZES)}, with `{cli.NAME} board set {number} Size=S` or a "
+                              "`predicted: S, 20 min` line in its body")
+    line = cycle.derived_prediction(config, size)
+    wait.gh("issue", "edit", str(number), "--repo", config["project"]["repo"], "--body", f"{body.rstrip()}\n\n{line}")
+    print(f"#{number} {line}")
+
+
 def refuse_waiting(config: dict, number: int, body: str) -> None:
     """Refuse to take card `number` while a card its `Waits for:` line names hasn't landed, for `colony take`."""
     deps = waits_for(body)

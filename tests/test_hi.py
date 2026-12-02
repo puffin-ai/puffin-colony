@@ -116,7 +116,7 @@ class GitHub:
             self.comments.append({"id": 100 + len(self.comments), "body": args[3].removeprefix("body="),
                                   "author_association": "OWNER"})
             return json.dumps({"id": self.comments[-1]["id"]})
-        return json.dumps({"body": "Folders: apps/web/"})
+        return json.dumps({"body": "Folders: apps/web/\npredicted: S, 20 min"})  # a card handed out has a size
 
 
 @pytest.fixture
@@ -1054,7 +1054,7 @@ def test_a_pasted_image_lands_on_the_cards_branch_for_every_helper(home, host, c
         cli.image(config, argparse.Namespace(card=12, file=str(home / "notes.txt")))
 
 
-def test_a_named_leads_card_line_reaches_its_own_helper(home, monkeypatch, capsys):
+def test_a_named_leads_card_line_reaches_its_own_helper(home, sized_card, monkeypatch, capsys):
     posted = []
     monkeypatch.setattr("colony.transport.send", lambda config, to, line, card=None: posted.append(line) or card)
     monkeypatch.setenv(cli.SESSION_ENV, "lead")
