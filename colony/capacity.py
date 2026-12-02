@@ -1291,32 +1291,68 @@ def slept(clock: dict, wall: float | None = None, awake: float | None = None, af
 
 
 def restart(config: dict, prompt: str = STOPPED_PROMPT, reopen: bool = False, dry_run: bool = False) -> list[str]:
-    """Start again the helpers on this computer that stopped: each idle helper whose wait stopped is woken (wake),
-    and with `reopen`, after a sleep or a restart of the computer, each background helper Colony saw running before
-    (remember_seen) that no longer runs opens again under its own id. Leads and the session that runs this are left
-    alone. Returns one line per helper it touched, and keeps what runs now for the next time."""
+    """Start again the sessions on this computer that stopped: each idle helper whose wait stopped is woken (wake),
+    and with `reopen`, after a sleep or a restart of the computer, each lead and background helper Colony saw running
+    before (remember_seen) that no longer runs opens again under its own id, as `colony resume` opens it, and an idle
+    lead whose wait stopped is woken too. A session a person stopped on purpose, by `colony stop` (forget_seen) or
+    `colony intent done`, and the session that runs this are left alone. Returns one line per session it touched,
+    and keeps what runs now, this session too, for the next time."""
+    from colony import watch
+
     project = config["project"]["name"]
     me = os.environ.get(cli.CLAUDE_SESSION_ENV, "")
-    here = {short(config, agent): agent for agent in cli.running_sessions(config)
-            if not me or agent.get("sessionId") != me}
+    found = cli.running_sessions(config)
+    here = {short(config, agent): agent for agent in found if not me or agent.get("sessionId") != me}
     seen = read(project, "seen")
     lines = []
     for name, agent in seen.items() if reopen else ():
-        if name in here or is_lead(name) or not isinstance(agent, dict):
+        if name in here or not isinstance(agent, dict) or watch.read_intent(project, name).get("intent") == "done":
             continue
-        if agent.get("kind") == "background" and agent.get("sessionId"):
+        if agent.get("sessionId") and (agent.get("kind") == "background" or is_lead(name)):
             lines.append(f"{name}: no longer ran; {reopen_session(config, name, agent, prompt, dry_run)}")
         else:
             lines.append(f"{name}: its window closed; open it again with `{cli.NAME} open {name}`")
     for name, agent in here.items():
-        if is_lead(name) or wait_running(project, name):
+        if (is_lead(name) and not reopen) or wait_running(project, name):
             continue
         how = wake(config, name, agent, prompt, dry_run)
         if "left alone" not in how:
             lines.append(f"{name}: its wait had stopped; {how}")
     if not dry_run:
-        remember_seen(config, list(here.values()))
+        remember_seen(config, found)
     return lines
+
+
+def post_restart(config: dict, what: str, lines: list[str]) -> None:
+    """Put one line on the coordination issue for the leads naming what a restart after a sleep or a restart of the
+    computer started again (restart), such as `this computer slept for 31 minutes; builder-1: no longer ran; started
+    again under its own id`. Nothing when it touched nothing; a post that fails waits in the outbox (guards.post)."""
+    if lines:
+        from colony import guards
+
+        guards.post(config, cli.LEAD, f"this computer {what}; " + "; ".join(lines), cli.NAME)
+
+
+def claude_restarted(config: dict, held: dict, found: list[dict] | None = None) -> bool:
+    """True when Claude Code restarted on this computer with no sleep to show for it: every background session Colony
+    saw running here (remember_seen), none of them one `colony stop` ended (forget_seen drops those), was missing from
+    `claude agents`, or `found`, on two checks in a row, so one listing that failed reopens nothing. Keeps its count
+    in `held`."""
+    ids = {agent.get("sessionId") for agent in read(config["project"]["name"], "seen").values()
+           if isinstance(agent, dict) and agent.get("kind") == "background" and agent.get("sessionId")}
+    found = cli.running_sessions(config) if found is None else found
+    gone = bool(ids) and not ids & {agent.get("sessionId") for agent in found}
+    held["gone"] = int(held.get("gone") or 0) + 1 if gone else 0
+    if held["gone"] < 2:
+        return False
+    held["gone"] = 0
+    return True
+
+
+def restart_what(gap: float) -> str:
+    """What happened to this computer, for a restart's lines, from a gap slept measured."""
+    # the wall clock and the awake clock tick apart by a hair, so the minutes are rounded, not cut
+    return "restarted" if gap < 0 else f"slept for {round(gap / 60)} minutes"
 
 
 def forget_seen(config: dict, names: list[str]) -> None:
@@ -1329,13 +1365,12 @@ def forget_seen(config: dict, names: list[str]) -> None:
 
 
 def remember_seen(config: dict, here: list[dict] | None = None) -> None:
-    """Note which helpers run on this computer now, background ones with their session id, so a restart after a
-    sleep knows what stopped."""
+    """Note which leads and helpers run on this computer now, with their session ids, so a restart after a sleep
+    knows what stopped."""
     keep = ("id", "sessionId", "kind", "config_dir", "cwd", "name")
     found = cli.running_sessions(config) if here is None else here
     wait.write_json(state(config["project"]["name"], "seen"),
-                    {name: {key: agent.get(key) for key in keep} for agent in found
-                     if (name := short(config, agent)) and not is_lead(name)})
+                    {name: {key: agent.get(key) for key in keep} for agent in found if (name := short(config, agent))})
 
 
 # Services: a check per service the team relies on
@@ -2109,23 +2144,26 @@ def helper_check(config: dict, me: str, lead: str):
 
 
 def lead_check(config: dict, name: str):
-    """What the lead's wait runs at each poll. After the computer slept or restarted, it starts again the helpers and
-    waits that stopped (restart). Every CHECK_EVERY, after the first: a line when the lead itself runs on the wrong
-    account, wakes for the sessions whose usage limit reset (wake_due), the service checks that are due
-    (service_lines), a line when this computer turns busy (machine_line), every few minutes a live reading of each
-    account with a warning ahead of a reset its helpers would reach first (forecast.lead_part), and, for the digest,
-    an account gone from this computer or a new one found (accounts.wait_lines). It never raises."""
+    """What the lead's wait runs at each poll. After the computer slept or restarted, it starts again the leads,
+    helpers and waits that stopped (restart), and names them on the coordination issue (post_restart). Every
+    CHECK_EVERY, after the first: a line when the lead itself runs on the wrong account, wakes for the sessions whose
+    usage limit reset (wake_due), the service checks that are due (service_lines), a line when this computer turns
+    busy (machine_line), every few minutes a live reading of each account with a warning ahead of a reset its helpers
+    would reach first (forecast.lead_part), and, for the digest, an account gone from this computer or a new one
+    found (accounts.wait_lines). Every SEEN_EVERY it notes what runs here (remember_seen), or, once Claude Code
+    restarted (claude_restarted), starts it again the same way. It never raises."""
+    def restarted(what: str) -> str:
+        done = restart(config, SLEPT_PROMPT, reopen=True)
+        post_restart(config, what, done)
+        return f"urgent: this computer {what}; " + ("; ".join(done) if done else
+                                                    "every helper here still runs its wait")
+
     def check(waited: dict) -> list[str]:
         lines: list[str] = []
         try:
             now, held = time.time(), waited.setdefault("capacity", {})
-            gap = slept(held.setdefault("clock", {}))
-            if gap:
-                # the wall clock and the awake clock tick apart by a hair, so the minutes are rounded, not cut
-                what = "restarted" if gap < 0 else f"slept for {round(gap / 60)} minutes"
-                done = restart(config, SLEPT_PROMPT, reopen=True)
-                lines.append(f"urgent: this computer {what}; " + ("; ".join(done) if done else
-                                                                  "every helper here still runs its wait"))
+            if gap := slept(held.setdefault("clock", {})):
+                lines.append(restarted(restart_what(gap)))
             if "at" not in held:  # the first poll: the checks start one interval later, never in a short wait
                 held["at"], held["seen_at"] = now, now - SEEN_EVERY + CHECK_EVERY
                 return lines
@@ -2151,7 +2189,11 @@ def lead_check(config: dict, name: str):
                 waited.setdefault("pending", []).append([line, False])  # it can wait for the digest
             if now - float(held.get("seen_at") or 0) >= SEEN_EVERY:
                 held["seen_at"] = now
-                remember_seen(config)
+                found = cli.running_sessions(config)
+                if claude_restarted(config, held, found):
+                    lines.append(restarted("saw Claude Code restart"))
+                elif not held.get("gone"):  # a listing that lost every session keeps the note until it is sure
+                    remember_seen(config, found)
         except Exception as e:  # a capacity check never stops a wait
             print(f"{cli.NAME} wait: the capacity check failed: {e}", file=sys.stderr)
         return lines
@@ -2262,9 +2304,9 @@ def check_services(config: dict, args) -> int:
 
 def wake_command(config: dict, args) -> int:
     """`colony wake [--after-sleep] [--follow] [--dry-run]`: wake the sessions on this computer whose usage limit reset,
-    and the idle helpers whose wait stopped; --after-sleep also opens again the background helpers that stopped
-    running. --follow keeps doing it every FOLLOW_EVERY seconds, and after a sleep, until no session waits for a reset;
-    one runs per project on this computer."""
+    and the idle helpers whose wait stopped; --after-sleep also opens again the leads and background helpers that
+    stopped running. --follow keeps doing it every FOLLOW_EVERY seconds, and after a sleep, until no session waits for
+    a reset; one runs per project on this computer."""
     if not args.follow:
         prompt = SLEPT_PROMPT if args.after_sleep else STOPPED_PROMPT
         lines = wake_due(config, dry_run=args.dry_run) + restart(config, prompt, args.after_sleep, args.dry_run)
