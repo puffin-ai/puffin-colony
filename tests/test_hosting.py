@@ -212,6 +212,65 @@ def test_stop_reaches_a_host_opened_session_that_never_posted_a_status(monkeypat
     assert hosting.remote(CONFIG, ["builder-12", "builder-13"], alive, comments, "ana") == {}
 
 
+def helper(name, computer, at, comment=None):
+    return presence.Status(name, "helper", person="ana", computer=computer, at=at, comment=comment)
+
+
+def test_stop_goes_by_the_newest_record_so_an_older_failed_host_open_never_wins(monkeypatch, setting):
+    """Regression: on 2026-12-02 the bench lead's `colony stop wbench-12` asked Zerzar, though the helper ran on the
+    lead's own Mac: it had opened there after Zerzar's host replied "opened" and it never registered. The helper's
+    live status on this computer is newer than that open, so the stop runs here and asks no host."""
+    alive = [host("win", 2), helper("wbench-12", HERE, at=2000.0)]
+    monkeypatch.setattr(presence, "everyone", lambda config, now=None: (alive, [], ""))
+    request = dict(to="win", name="wbench-12", role="builder", lead="ana-bench-lead", account="a", at=1000.0)
+    comments = [comment("ana-gh", "open", id="o1", **request),
+                comment("ana-gh", "reply", id="o1", text="opened wbench-12 on win, account a")]
+    monkeypatch.setattr(presence, "read_comments", lambda config: comments)
+    closed = []
+    monkeypatch.setattr(stop, "close", lambda config, names, force=False: closed.append(names) or (names, []))
+    monkeypatch.setattr(stop, "tell_stopped", lambda config, stopped, kept: None)
+    monkeypatch.setattr(__import__("colony.batch").batch, "clear_stale_running", lambda config: [])
+    assert stop.stop(CONFIG, argparse.Namespace(names=["wbench-12"], force=False, person="ana")) == 0
+    assert closed == [["wbench-12"]] and setting == []  # stopped here; no stop request to win
+    newer = [*comments, comment("ana-gh", "open", id="o2", **{**request, "to": "box", "at": 3000.0}),
+             comment("ana-gh", "reply", id="o2", text="opened wbench-12 on box, account a")]
+    assert hosting.remote(CONFIG, ["wbench-12"], [*alive, host("box", 1)], newer, "ana") == {"wbench-12": "box"}
+
+
+def test_stop_asks_the_host_a_quiet_helpers_last_status_names(monkeypatch, setting):
+    """Regression: on 2026-12-02 `colony stop builder-24` on the Mac answered "no session named builder-24 runs on this
+    computer" for a helper on Zerzar, whose host was live: the helper's status had gone quiet, and a host never opened
+    it, so the stop found no live record and never asked Zerzar. Its last status names the host, so the stop asks it."""
+    gone = [helper("builder-24", "win", at=500.0)]
+    monkeypatch.setattr(presence, "everyone", lambda config, now=None: ([host("win", 2)], gone, ""))
+    assert stop.stop(CONFIG, argparse.Namespace(names=["builder-24"], force=False, person="ana")) == 0
+    assert [(hosting.parse(text)[0], hosting.parse(text)[1]["to"]) for text in setting] == [("stop", "win")]
+
+
+def test_stop_that_finds_a_helper_nowhere_names_the_records_and_clears_a_leftover_status(monkeypatch, setting):
+    """When no computer runs the helper, the stop says which records it checked, and clears a status that shows this
+    computer or went quiet where no host serves, so `colony who` drops it; a live status on a computer without a host
+    stays, with where to stop it."""
+    gone = [helper("builder-24", HERE, at=500.0, comment=77), helper("builder-25", "old-pc", at=400.0, comment=78)]
+    alive = [host("win", 2), helper("builder-26", "pc-2", at=900.0, comment=79)]
+    monkeypatch.setattr(presence, "everyone", lambda config, now=None: (alive, gone, ""))
+    monkeypatch.setattr(stop.cli, "running_sessions", lambda config: [])
+    monkeypatch.setattr(stop.cli, "cmux_workspaces", lambda: [])
+    patched = []
+    monkeypatch.setattr(stop.wait, "gh", lambda *argv: patched.append(argv) or "{}")
+    names = ["builder-24", "builder-25", "builder-26"]
+    with pytest.raises(hosting.cli.ColonyError) as raised:
+        stop.stop(CONFIG, argparse.Namespace(names=names, force=False, person="ana"))
+    text = str(raised.value)
+    assert "no session named builder-24, builder-25, builder-26 runs on this computer" in text
+    assert f"builder-24: checked this computer's sessions on every account and its cmux workspaces; its status: "            f"{HERE}, gone" in text and "a host's opened reply: none; live hosts: win" in text
+    assert "Cleared its leftover status on old-pc" in text and "run `colony stop builder-26` there" in text
+    assert [argv[3] for argv in patched] == ["repos/ana/demo/issues/comments/77", "repos/ana/demo/issues/comments/78"]
+    assert all(presence.parse(argv[-1].removeprefix("body=")) is None for argv in patched)  # no reader counts them
+    assert setting == []  # no host was asked: none has them
+    assert "Cleared its leftover status on this-mac" in hosting.stop_here(CONFIG, {"name": "builder-24"}, "ana")
+
+
 def test_stop_cancels_an_open_request_the_host_has_not_served(monkeypatch, setting):
     """Regression: on 2026-12-02 a `colony stop` sent while a host's open request was still pending stopped nothing,
     so the host opened the helper anyway, and two copies ran. Now the stop answers the request: the host skips it, and
@@ -322,6 +381,13 @@ def reply(rid, text):
     return {"user": {"login": "ana-gh"}, "body": hosting.body("reply", {"id": rid, "text": text})}
 
 
+def helper_status(name, computer, at=None):
+    """A helper's status comment, as its wait posts it once it registers on `computer`."""
+    status = presence.Status(name, "helper", person="ana", computer=computer,
+                             at=hosting.time.time() if at is None else at)
+    return {"user": {"login": "ana-gh"}, "author_association": "MEMBER", "body": presence.body(status)}
+
+
 @pytest.fixture
 def card_lines(monkeypatch):
     sent = []
@@ -335,9 +401,10 @@ def test_open_on_waits_for_the_hosts_reply_and_fails_on_not_opened(monkeypatch, 
     `open --on` now waits for the reply: 0 only on "opened", else 1 with the host's reason."""
     monkeypatch.setattr(hosting, "SLEEP", lambda seconds: None)
 
-    def answered(text):
+    def answered(text):  # with the helper's status from win, as a helper the host opened posts once it registers
         monkeypatch.setattr(presence, "read_comments",
-                            lambda config: [reply(hosting.parse(setting[-1])[1]["id"], text)])
+                            lambda config: [reply(hosting.parse(setting[-1])[1]["id"], text),
+                                            helper_status("builder-3", "win")])
 
     on = args(on="win", lead_name="ana-main-lead", card="12")
     answered("opened builder-3 on win, account a")
@@ -352,6 +419,55 @@ def test_open_on_waits_for_the_hosts_reply_and_fails_on_not_opened(monkeypatch, 
     assert (to, card) == ("ana-main-lead", 12)
     assert line.startswith("for ana-main-lead: blocked: builder-3 was not opened on win") \
         and line.endswith("(from builder-3)")
+
+
+def test_colony_open_returns_only_after_the_hosts_reply(monkeypatch, setting, capsys):
+    """Bench run 2026-12-02-4: `colony open bench-fix-2026-12-02-4`, with no --on, returned 0 as soon as its open
+    request for Zerzar was posted, so the bench posted the helper's start line 2 s later, before Zerzar's "opened"
+    came 27 s after the request. `colony open` now waits for the reply as `--on` does, and says so when none comes."""
+    monkeypatch.setattr(hosting, "SLEEP", lambda seconds: None)
+    seen = []
+    monkeypatch.setattr(presence, "read_comments", lambda config: seen.append(1) or [])
+    monkeypatch.setattr(hosting, "REPLY_WAIT", 0)
+    assert hosting.request_open(CONFIG, args(await_host=True, lead_name="ana-main-lead"), host("win", 3),
+                                "builder-3", "builder", "t", "p") == 1
+    assert seen and "no reply from win within 0 minutes, so builder-3 is not opened there" in capsys.readouterr().err
+    # a wave of `colony helpers --open` still goes on at once, and says plainly the helper is not opened yet
+    assert hosting.request_open(CONFIG, args(lead_name="ana-main-lead"), host("win", 3), "builder-4", "builder",
+                                "demo-builder-4", "p") == 0
+    assert "demo-builder-4 is not opened yet: an open request is posted for win" in capsys.readouterr().out
+
+
+def test_an_opened_reply_counts_only_once_the_helper_registered_there(monkeypatch, setting, card_lines, capsys):
+    """Bench run 2026-12-02-4: Zerzar's 0.7.4 host replied "opened wbench-11 on Zerzar, account engineering" 34 s
+    after the request, while the session it started never registered, and the lead took the reply as opened. A host
+    before 0.7.7 replies once the session runs, so the requester now waits for the helper's own status from that
+    host, and says plainly when it doesn't come."""
+    monkeypatch.setattr(hosting, "SLEEP", lambda seconds: None)
+    monkeypatch.setattr(hosting, "REGISTER_WAIT", 0)
+    comments = []
+    monkeypatch.setattr(presence, "read_comments", lambda config: comments)
+
+    def host_answers(name, *statuses):  # the host replies "opened" to the request as it is posted
+        def post(config, text):
+            comments[:] = [reply(hosting.parse(text)[1]["id"], f"opened {name} on win, account a"), *statuses]
+        monkeypatch.setattr(hosting, "post", post)
+
+    def open_one(name, **more):
+        return hosting.request_open(CONFIG, args(await_host=True, lead_name="ana-main-lead", **more), host("win", 3),
+                                    name, "builder", "t", "p")
+
+    host_answers("wbench-11")
+    assert open_one("wbench-11", card="12") == 1
+    assert "but wbench-11 has not registered there" in capsys.readouterr().err
+    (to, line, card), = card_lines
+    assert card == 12 and line.startswith("for ana-main-lead: blocked: wbench-11 was not opened on win")
+    host_answers("wbench-11", helper_status("wbench-11", "elsewhere"),  # another computer's status doesn't count,
+                 helper_status("wbench-11", "win", at=hosting.time.time() - 3600))  # nor one from before the request
+    assert open_one("wbench-11") == 1
+    host_answers("wbench-12", helper_status("wbench-12", "win"))
+    assert open_one("wbench-12") == 0
+    assert "opened wbench-12 on win, account a" in capsys.readouterr().out
 
 
 def test_open_on_with_no_reply_says_so_and_fails_and_keeps_the_fallback(monkeypatch, setting, capsys):

@@ -97,6 +97,8 @@ ATTACHED = f"{cli.NAME}-attachment"  # the markers around a comment's attached f
 ATTACHMENT = re.compile(rf"<!--\s*{ATTACHED}\s*-->")  # where a comment's attachment starts: no line comes after it
 NOTE = f"{cli.NAME}-sent"  # the sender's hidden note after a comment's lines (transport.sender_note)
 NOTE_TEXT = re.compile(rf"<!--\s*{NOTE}\s+(\{{.*?\}})\s*-->", re.S)
+ORPHANED = ("{name} wait for {me} stopped: its Claude Code session, process {pid}, no longer runs, so its status "
+            "is left to go stale")
 REPLACED = "{name} wait: a newer {name} wait for {me} runs, so this one stopped: start no other"
 KEEP_STARTED = 100  # the start lines a helper's wait remembers it printed, so a start sent again shows once
 CLOCK = SimpleNamespace(now=time.monotonic, sleep=time.sleep)  # the time a wait reads and sleeps on; tests pass a fake
@@ -1081,8 +1083,11 @@ def wait(repo: str, project: str, me: Session, digest: float = DIGEST_MINUTES * 
 
 def _wait(repo, project, me, digest, clock, stale, heartbeat, status, outbox, silent, freeze, follow, starts,
           listener, redirect=None) -> int:
-    """The body of wait, once this wait listens for its session."""
-    from colony import messages
+    """The body of wait, once this wait listens for its session. It ends once the Claude Code session it runs in,
+    $CLAUDE_PID, no longer runs, so an orphaned wait never keeps a stopped session's status alive."""
+    from colony import messages, waits
+
+    owner = session_pid()
 
     name = state_name(me.name)
     path = state_path(project, name)
@@ -1147,6 +1152,11 @@ def _wait(repo, project, me, digest, clock, stale, heartbeat, status, outbox, si
             # Another wait for this session started since: it reads every line itself, so this one stops without
             # writing the state they share, and says so, so its session starts no third one.
             print(REPLACED.format(name=cli.NAME, me=me.name), flush=True)
+            return 0
+        if owner is not None and not waits.alive(owner):
+            # Its Claude Code session ended, such as by `colony stop`, and left this wait running: it stops before it
+            # edits the status comment again, so the session counts as gone and a cleared status stays cleared.
+            print(ORPHANED.format(name=cli.NAME, me=me.name, pid=owner), flush=True)
             return 0
         state["polled_at"] = time.time()
         if heartbeat is not None:
