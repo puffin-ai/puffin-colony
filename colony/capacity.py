@@ -757,15 +757,19 @@ def open_wave(config: dict, args, count: int, taken: set[str]) -> tuple[int, str
     return opened, "" if opened >= count else room_reason(room)
 
 
-def refuse_past_room(config: dict, args, name: str) -> None:
-    """For `colony open`: refuse a helper this computer has no helper slot for (limits' helpers), unless a live host
-    with room takes it (hosting.choose). A busy computer still queues it by load (wait_for_room), so only the count
-    refuses here."""
+def refuse_past_room(config: dict, args, name: str):
+    """For `colony open`: the live host with more room that takes the helper (hosting.choose), else None for this
+    computer. It refuses a helper this computer has no helper slot for (limits' helpers) when no host takes it. Only
+    an open here queues by load (wait_for_room), so only the count refuses here, and a computer past its load limit
+    sends the helper to a host with a free slot at once."""
     from colony import hosting
 
     room = limits(config, running=len(local_helpers(config, cli.running_sessions(config))))
-    if room["running"] < room["helpers"] or hosting.choose(config, args, args.account) is not None:
-        return
+    free_slot = room["running"] < room["helpers"]
+    if free_slot and not room["busy"]:  # room here: launch still asks whether a host has more
+        return None
+    if (host := hosting.choose(config, args, args.account)) is not None or free_slot:
+        return host
     raise cli.ColonyError(f"{name} did not open: {room_reason({**room, 'why': []})}, and no live host has room: stop a "
                           f"finished helper with `{cli.NAME} stop <name>`, or queue it with `{cli.NAME} helpers <n> "
                           "--open`, which opens it when a slot frees")

@@ -1485,8 +1485,8 @@ def open_builder(config: dict, args) -> int:
                           f"{held.lead or 'another lead'}: name a free one, or let `{NAME} helpers <n> --open` pick it")
     capacity.choose_helper_account(config, args)  # an account under its cap of busy helpers, unless --account
     args.hosts = True  # a host with more room may open it (hosting.choose)
-    if not args.dry_run:  # never past this computer's slots unless a host takes it; past its load limit, it waits
-        capacity.refuse_past_room(config, args, args.name)
+    # never past this computer's slots unless a host takes it; an open here, never a host's, waits past the load limit
+    if not args.dry_run and capacity.refuse_past_room(config, args, args.name) is None:
         capacity.wait_for_room(capacity.load_limit(config), {"pid": os.getpid(), "session": args.name, "lead": lead,
                                                              "command": f"{NAME} open {args.name}"})
     if lead and not args.dry_run:
