@@ -121,7 +121,7 @@ Free-text rules from every level all apply. The orders a session sees say which 
 
 ## Setup, asked once
 
-The first time a lead starts for you, it asks a short set of questions, each with a default, and writes your personal profile. It never asks again. In a terminal, `colony profile setup` asks the questions itself. In an agent's session it prints them for the lead to ask in one message, and the lead writes your answers with `colony profile setup --set <key>=<value> ...`, or `--defaults`. A question you skip keeps a value your profile already holds, else takes Colony's default, unless the team profile sets that key: then nothing is written, so the team's value and its later changes apply to you. `colony profile setup --again` asks again.
+The first time a lead starts for you, it asks a short set of questions, each with a default, and writes your personal profile. It asks them in its first reply, before any request, as its briefing's last line says, so its reply to your first request holds the plan alone. It never asks again. In a terminal, `colony profile setup` asks the questions itself. In an agent's session it prints them for the lead to ask in one message, and the lead writes your answers with `colony profile setup --set <key>=<value> ...`, or `--defaults`. A question you skip keeps a value your profile already holds, else takes Colony's default, unless the team profile sets that key: then nothing is written, so the team's value and its later changes apply to you. `colony profile setup --again` asks again.
 
 ## Learning from corrections
 
