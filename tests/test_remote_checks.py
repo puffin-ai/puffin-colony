@@ -172,6 +172,53 @@ def test_a_host_without_the_teams_check_env_file_declines_another_computers_chec
         remote_checks.run_here(config, data, root=tmp_path)
 
 
+def area_host(tmp_path, monkeypatch, check_env_areas=None):
+    """A host clone of a repo with a web and a backend check area, whose team check_env_file is not on this computer,
+    and the commit a batch sent it on its own branch."""
+    import subprocess
+
+    def git(cwd, *args):
+        return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
+
+    origin, root = tmp_path / "origin.git", tmp_path / "host"
+    git(tmp_path, "init", "-q", "--bare", str(origin))
+    git(tmp_path, "clone", "-q", str(origin), str(root))
+    (root / "a.txt").write_text("a\n")
+    git(root, "add", "a.txt")
+    git(root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "a")
+    git(root, "push", "-q", "origin", "HEAD:refs/heads/demo/check-b1-r1")
+    monkeypatch.chdir(tmp_path)
+    project = {**CONFIG["project"], "check_env_file": (tmp_path / "check.env").as_posix(),
+               "worktrees": (tmp_path / "wt").as_posix()}
+    if check_env_areas is not None:
+        project["check_env_areas"] = check_env_areas
+    config = {**CONFIG, "project": project, "checks": {"areas": {"web": ["web/"], "backend": ["backend/"]}}}
+    data = {"id": "c2", "commit": git(root, "rev-parse", "HEAD"), "branch": "demo/check-b1-r1",
+            "cmd": 'python -c "print(42)"', "batch": "b1"}
+    return config, data, root
+
+
+def test_a_host_without_the_env_file_runs_a_check_whose_areas_need_none_of_it(tmp_path, monkeypatch):
+    """A web-only check needs no test database, so a host without the file runs it rather than decline it."""
+    config, data, root = area_host(tmp_path, monkeypatch, ["backend"])
+    reply = remote_checks.run_here(config, {**data, "areas": ["web"]}, root=root)
+    assert reply.get("passed") is True and reply["last"] == "42"
+
+
+def test_a_host_without_the_env_file_declines_a_check_of_an_area_that_needs_it_and_names_it(tmp_path, monkeypatch):
+    config, data, root = area_host(tmp_path, monkeypatch, ["backend"])
+    for areas in (["web", "backend"], []):  # a request that names no area runs every one
+        with pytest.raises(cli.ColonyError, match=r"(the backend area|a check of every area) needs the env file: "
+                                                  r"\[project\] check_env_file names .*check\.env"):
+            remote_checks.run_here(config, {**data, "areas": areas}, root=root)
+
+
+def test_a_repo_that_names_no_env_areas_declines_every_check_without_the_env_file_as_before(tmp_path, monkeypatch):
+    config, data, root = area_host(tmp_path, monkeypatch)
+    with pytest.raises(cli.ColonyError, match=r"every check \(\[project\] check_env_areas names no area\) needs"):
+        remote_checks.run_here(config, {**data, "areas": ["web"]}, root=root)
+
+
 def test_a_command_this_computer_has_not_got_replies_cant_run_here():
     assert "not found here" in remote_checks.reply_fields(127, "sh: make: command not found", 0.1)["cant"]
     assert "not found here" in remote_checks.reply_fields(9009, "'make' is not recognized", 0.1)["cant"]

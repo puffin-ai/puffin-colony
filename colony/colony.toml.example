@@ -16,6 +16,8 @@ backend_paths = []                 # optional: folders whose change is never TIN
 generated = []                     # files a build writes, such as "src/generated/*"; a conflict there is rebuilt
 regen = ""                         # the command that rebuilds the generated files
 check_env_file = ""                # optional local file of KEY=VALUE lines for the checks, never committed
+check_env_areas = []               # the [checks] areas whose checks need it, such as ["backend"]; a host without
+                                   # the file runs the others' batch checks; empty, every check needs it
 install = "npm ci"                 # run in each new worktree
 integration = ""                   # optional: where the team's work gathers, which a release is cut from; the base
                                    # when empty

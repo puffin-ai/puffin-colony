@@ -1214,6 +1214,15 @@ def test_the_settings_refuse_areas_without_areas_and_an_unknown_browser_and_skip
         batch.Batch.from_args(config, batch_args(repo, "11=card/a"))
 
 
+def test_the_settings_refuse_env_areas_that_are_no_check_area(repo, config):
+    with_areas(config)
+    config["project"]["check_env_areas"] = ["nope"]
+    with pytest.raises(SystemExit, match=r"check_env_areas is a list of \[checks\] areas names"):
+        batch.Batch.from_args(config, batch_args(repo, "11=card/a"))
+    config["project"]["check_env_areas"] = [next(iter(AREAS))]
+    batch.Batch.from_args(config, batch_args(repo, "11=card/a"))
+
+
 def test_the_walker_walks_only_the_screens_the_changed_files_feed(config):
     config["gate"]["walk_paths"] = ["web/"]
     config["walk"] = {"screens": {"/calendar": ["web/calendar/"], "/settings": ["web/settings/", "web/*.css"]}}

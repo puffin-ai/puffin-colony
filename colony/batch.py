@@ -287,6 +287,19 @@ def env_file(config: dict, root: Path, strict: bool = False) -> Path | None:
     return found
 
 
+def env_needed_by(config: dict, areas) -> str:
+    """What in a check of `areas` needs [project] check_env_file, for a host's "can't run here": every check while
+    `[project] check_env_areas` names no area, as before that setting; every area when the request names none, since
+    its command then runs them all; else the first of `areas` the setting names. Empty when the check needs no env
+    file, so a host without the file runs it (remote_checks.run_here)."""
+    named = config["project"].get("check_env_areas") or []
+    if not named or not isinstance(named, list):
+        return "every check ([project] check_env_areas names no area)"
+    if not areas:
+        return "a check of every area"
+    return next((f"the {area} area" for area in areas if area in named), "")
+
+
 def set_here() -> bool:
     """Whether this computer's own .colony/colony.local.toml sets [project] check_env_file."""
     try:
@@ -922,6 +935,10 @@ def check_settings(config: dict) -> None:
     project = config["project"]
     if not check_areas(config) and any("{areas}" in (project.get(key) or "") for key in ("checks", "fast_check")):
         raise SystemExit("[project] checks has {areas}, but [checks] areas names none: add the areas and their paths")
+    named = project.get("check_env_areas") or []
+    if not isinstance(named, list) or any(name not in check_areas(config) for name in named):
+        raise SystemExit("[project] check_env_areas is a list of [checks] areas names, the areas whose checks need "
+                         "[project] check_env_file")
     try:
         checks.validate(config)
         walk_browser(config)
