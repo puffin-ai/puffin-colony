@@ -845,7 +845,7 @@ def test_paid_checks_run_once_in_the_passing_round_inside_the_ceiling_and_the_pr
     assert not (reports / "paid-checks-1.log").exists() and (reports / "paid-checks-2.log").exists()
     body = (reports / "pr.md").read_text()
     assert "## Paid checks\n- Round 2: `" in body and "pass, $1.25 spent of a $5.00 ceiling" in body
-    assert "- Total: $1.25 of the $5.00 budget" in body
+    assert "- Total: $1.25 spent by the paid checks, of the $5.00 budget" in body
 
 
 def test_paid_checks_never_run_at_a_zero_budget_and_a_spend_past_the_budget_stops_the_batch(repo, config, stubs,
@@ -854,7 +854,7 @@ def test_paid_checks_never_run_at_a_zero_budget_and_a_spend_past_the_budget_stop
     assert batch.run_batch(config, batch_args(repo, "11=card/a", "12=card/b")) == 0
     wt = Path(config["project"]["worktrees"])
     assert not (wt / "paid.txt").exists()
-    assert "None: [gate] paid_checks is unset or [budget] provider_dollars is 0, so $0.00 spent." in (
+    assert "None: [gate] paid_checks is unset or [budget] provider_dollars is 0, so no check that costs money ran." in (
         wt / "demo-batch-b1" / ".colony" / "reports" / "b1" / "pr.md").read_text()
     config["budget"]["provider_dollars"] = 1
     args = batch_args(repo, "11=card/a", "12=card/b")
@@ -863,6 +863,29 @@ def test_paid_checks_never_run_at_a_zero_budget_and_a_spend_past_the_budget_stop
     assert batch.run_batch(config, args) == 1
     assert "the paid checks spent $2.00, past the $1.00 budget" in capsys.readouterr().out
     assert git(repo.parent / "origin.git", "branch", "--list", "demo/batch-b2") == ""
+
+
+@pytest.mark.parametrize("login, said", [
+    ({"oauthAccount": {"billingType": "stripe_subscription"}},
+     "The batch ran on one, a subscription seat, so its priced use is not money spent."),
+    ({"primaryApiKey": "not-a-key"}, "The batch ran on one, billed at API prices, so its priced use is money spent."),
+    ({}, "The batch ran on one. Priced use is money spent only on an account billed at API prices"),
+])
+def test_the_pr_body_labels_priced_review_use_apart_from_the_paid_checks(repo, config, stubs, login, said):
+    # The second stranger trial's PR showed a review at $0.61 under Cost beside "Paid checks: ... $0.00 spent", which
+    # read as two figures that disagree about what was paid.
+    account = Path(config["accounts"]["one"]["config_dir"])
+    account.mkdir(parents=True, exist_ok=True)
+    (account / ".claude.json").write_text(json.dumps(login))
+    assert batch.run_batch(config, batch_args(repo, "11=card/a", "12=card/b")) == 0
+    body = (Path(config["project"]["worktrees"]) / "demo-batch-b1" / ".colony" / "reports" / "b1" / "pr.md").read_text()
+    paid = body.split("## Paid checks\n")[1].split("\n\n")[0]
+    assert paid == "None: [gate] paid_checks is unset or [budget] provider_dollars is 0, so no check that costs money ran."
+    minutes = body.split("## Minutes\n")[1].split("## ")[0]
+    assert "| Step | Runs | Minutes | Priced use |" in minutes and "| Cost |" not in minutes
+    assert re.search(r"\| review \| \d+ \| [\d.]+ \| \$0\.[1-9]\d \|", minutes)
+    assert "Priced use is each agent's model use at API prices, as Claude Code reports it." in minutes
+    assert said in minutes
 
 
 def test_fast_runs_the_fast_check_once_with_no_agents_and_writes_gate_fast_in_the_pr(repo, config, stubs, capsys):
