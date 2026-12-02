@@ -651,6 +651,8 @@ def where_to_open(args) -> str:
     terminal."""
     if getattr(args, "background", False):
         return "cmux" if cmux_usable() else "background"
+    if getattr(args, "window", False):  # a host opens each session in a window of its own: cmux on macOS
+        return "window" if portable.WINDOWS else ("cmux" if cmux_usable() else "background")
     if getattr(args, "here", False):
         return "terminal"
     if cmux_usable():
@@ -695,7 +697,15 @@ def launch(config: dict, args, session: str, role: str, prompt: str, title: str 
     account, config_dir, why = choose_account_why(config, args)
     title = title or f"{config['project']['name']}-{session}"
     lead = "" if session == LEAD else (getattr(args, "lead_name", "") or os.environ.get(LEAD_ENV, ""))
+    from colony import hosting  # a host with more room than this computer opens it instead
+
+    if session != LEAD or title:  # a group lead or a helper, never the person's own lead
+        args.account = account
+        if (host := hosting.choose(config, args, account)) is not None:
+            return hosting.request_open(config, args, host, session, role, title, prompt)
     env = session_env(person, session, config_dir, lead, account)
+    if computer := os.environ.get(f"{NAME.upper()}_COMPUTER"):  # a test host's sessions keep its name
+        env[f"{NAME.upper()}_COMPUTER"] = computer
     argv = claude_argv(config, role, title, config_dir, prompt, session_settings(config, env, masked=args.dry_run),
                        permission_mode(config, role, lead))
     if resumed := getattr(args, "resume", ""):  # `colony resume`: the session's own conversation, by its id
@@ -704,6 +714,7 @@ def launch(config: dict, args, session: str, role: str, prompt: str, title: str 
     root = str(repo_root())
     mode = where_to_open(args)
     where = {"cmux": f"a new cmux workspace at {root}", "terminal": f"this terminal at {root}",
+             "window": f"a new {portable.window_kind()} at {root}",
              "background": f"a background session at {root}; follow it in the Claude app or with `claude attach`"}[mode]
     unanswered = unanswered_mcp(config_dir, root) if mode == "background" else []
     untrusted = mode != "terminal" and not trusted(config_dir, root)  # in this terminal the person sees the question
@@ -738,6 +749,8 @@ def launch(config: dict, args, session: str, role: str, prompt: str, title: str 
                "--command", shlex.join(["sh", str(script)])]
         cmd += [part for key, value in env.items() for part in ("--env", f"{key}={value}")]
         return subprocess.run(cmd).returncode
+    if mode == "window":
+        return portable.new_window(argv, title, root, portable.process_env(inherited, env, is_default_dir(config_dir)))
     if mode == "background":
         at = argv.index("claude") + 1
         background = [*argv[:at], "--bg", "--name", title, *argv[at:]]
@@ -1443,6 +1456,7 @@ def open_builder(config: dict, args) -> int:
         wait.expect_status(config["project"]["name"], lead, args.name)
     from colony import boot
 
+    args.hosts = True  # a host with more room may open it (hosting.choose)
     return launch(config, args, args.name, "builder", builder_prompt(args.name, config, boot.helper_brief(config)))
 
 
@@ -2167,6 +2181,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("name", type=builder_name, help="the builder's name, such as builder-2")
     p.add_argument("--person", help="whose accounts to use")
     p.add_argument("--account", metavar="NAME", help=ACCOUNT_HELP)
+    p.add_argument("--on", metavar="COMPUTER", help="open it on this live host, or on this computer by its name")
     p.add_argument("--dry-run", action="store_true", help="print the command and the env names, and run nothing")
     p.set_defaults(run=open_builder)
     p = sub.add_parser("helpers", help="the lead needs n helpers: ask open-or-paste with the last answer as the "
@@ -2275,6 +2290,7 @@ def build_parser() -> argparse.ArgumentParser:
                                     "the board")
     p.add_argument("names", nargs="*", metavar="name", help="the sessions to stop, such as staff; none for all of them")
     p.add_argument("--force", action="store_true", help="stop one whose folder holds uncommitted work too")
+    p.add_argument("--on", metavar="COMPUTER", help="ask this host to stop the named sessions")
     p.set_defaults(run=stop_sessions)
     p = sub.add_parser("handoff", help="hack mode: hand this person's open work and claimed paths to another person's "
                                        "lead")

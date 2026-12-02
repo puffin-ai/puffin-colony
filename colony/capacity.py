@@ -702,6 +702,9 @@ def open_wave(config: dict, args, count: int, taken: set[str]) -> tuple[int, str
     here = cli.running_sessions(config)
     counts = busy(config, alive, here)
     room = limits(config, running=len(local_helpers(config, here)))
+    from colony import hosting  # a live host's free slots count too: launch sends a session there when it has more
+
+    room["open_now"] += sum(max(0, hosting.room(host)[0]) for host in hosting.hosts(alive))
     if room["open_now"] <= 0:
         return 0, room_reason(room)
     from colony import forecast
@@ -736,7 +739,7 @@ def open_wave(config: dict, args, count: int, taken: set[str]) -> tuple[int, str
         counts.setdefault(account, set()).add(name)
         if lead and not args.dry_run:
             wait.expect_status(config["project"]["name"], lead, name)
-        opening = argparse.Namespace(**{**vars(args), "name": name, "here": False, "account": account,
+        opening = argparse.Namespace(**{**vars(args), "name": name, "here": False, "account": account, "hosts": True,
                                         "account_why": why})
         code = cli.launch(config, opening, name, "builder", cli.builder_prompt(name, config, orders))
         if code:
@@ -1911,6 +1914,9 @@ def lead_check(config: dict, name: str):
             if limited(config):
                 start_follower(config)
                 lines += [f"urgent: {line}" for line in wake_due(config, now)]
+            from colony import hosting  # replies to open requests, and the ones no host took fall back here
+
+            lines += hosting.check_pending(config, now=now)
             lines += service_lines(config, held, now)
             lines += machine_line(config, held)
             from colony import accounts, forecast  # warnings ahead of a reset; accounts gone, signed out or new
