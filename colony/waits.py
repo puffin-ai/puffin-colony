@@ -52,8 +52,12 @@ def forget(project: str) -> None:
 
 
 def alive(pid: int) -> bool:
-    """Whether a process runs: it exists and hasn't ended as a zombie its parent hasn't collected yet. Never asked
-    on Windows, where os.kill would end it."""
+    """Whether a process runs: it exists and hasn't ended as a zombie its parent hasn't collected yet. On Windows,
+    where os.kill would end it, Windows itself is asked (recover.alive)."""
+    if portable.WINDOWS:
+        from colony import recover
+
+        return recover.alive(pid)
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
