@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `colony batch` appends each round's checks line, its command and its pass or fail result, to that round's review report under `## Checks`, once the checks and the reviewer are both done, whichever finished first. The reviewer still starts beside the checks. Before, a reviewer that ran beside the checks left a report that couldn't show the round's test run (Puffin #2770).
 - The whole test suite passes on Windows, and CI runs it there, on `windows-latest`, beside Linux's 3.11 and 3.13. 30 tests failed on Windows: five found faults in Colony itself, fixed in the lines below, and the rest assumed POSIX paths, file modes or line ends.
 - On Windows, `colony batch`'s paid checks run through Git's bash, as every other repo command does. Before, they ran through cmd.exe, so a check written for sh failed there.
 - On Windows, Colony knows a clone whose origin is a local Windows path, such as `C:\src\acme\demo`, as the repo `colony.toml` names. Before, the backslashes kept the origin from matching.
