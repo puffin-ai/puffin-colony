@@ -227,6 +227,63 @@ def test_colony_waits_lists_leftovers_and_stops_them_by_exact_id_only(tmp_path, 
                 process.kill()
 
 
+def test_colony_waits_on_windows_lists_only_live_waits_and_stops_a_listed_one(tmp_path, monkeypatch, capsys):
+    """Regression: on 2026-12-02 on Zerzar `colony waits --stop` refused on Windows, so three waits whose sessions
+    had ended were stopped with the Windows task tool, and a wait that had ended still showed in the list. Windows
+    says which processes run, and its process table gives a command line, so a listed wait stops there too, and any
+    other process is still left alone."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(portable, "WINDOWS", True)
+    running = {101, 202}
+    monkeypatch.setattr(waits, "alive", lambda pid: pid in running)
+    lines = {101: r'"C:\uv\python.exe"  -X utf8 -m colony wait', 202: r'"C:\Windows\notepad.exe" notes.txt'}
+    queries = []
+
+    def powershell(argv, **kwargs):
+        queries.append(argv)
+        pid = int(argv[-1].split("ProcessId=")[1].split("'")[0])
+        return subprocess.CompletedProcess(argv, 0, stdout=lines.get(pid, "") + "\r\n" if pid in running else "")
+    monkeypatch.setattr(waits.subprocess, "run", powershell)
+    signalled = []
+    monkeypatch.setattr(waits.os, "kill", lambda pid, sig: signalled.append(pid) or running.discard(pid))
+    for pid, session in ((101, "builder-28"), (303, "builder-32")):
+        wait.write_json(waits.folder("demo") / f"{pid}.json", {"pid": pid, "session": session, "token": "t",
+                                                               "started": time.time() - 600})
+    assert waits.run(CONFIG, Namespace(stop=None, stop_leftovers=False)) == 0
+    out = capsys.readouterr().out
+    assert "101: builder-28, a leftover" in out and "303" not in out  # an ended wait is no longer listed
+    assert not (waits.folder("demo") / "303.json").exists()
+    assert waits.run(CONFIG, Namespace(stop=[202, 101], stop_leftovers=False)) == 1
+    assert capsys.readouterr().out.splitlines() == ["202: not a colony wait on this computer, so left alone",
+                                                    "101: stopped"]
+    assert signalled == [101] and queries[0][:2] == ["powershell", "-NoProfile"]
+    assert waits.is_wait(r'"C:\Program Files\Python\python.exe" C:\Users\ana\.local\bin\colony wait')
+    assert waits.is_wait(r"C:\Users\ana\.local\bin\colony.exe --person Ana wait")
+    assert not waits.is_wait(r"C:\Users\ana\.local\bin\colony.exe who")
+
+
+@pytest.mark.skipif(not portable.WINDOWS, reason="reads Windows' own process table")
+def test_colony_waits_stops_a_real_wait_on_windows_and_leaves_another_process(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    leftover, other = fake_wait(tmp_path), subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    try:
+        wait.write_json(waits.folder("demo") / f"{leftover.pid}.json",
+                        {"pid": leftover.pid, "session": "builder-2", "token": "old", "started": time.time() - 600})
+        wait.write_json(waits.folder("demo") / "999999.json", {"pid": 999999, "session": "builder-1", "token": "t"})
+        assert waits.run(CONFIG, Namespace(stop=None, stop_leftovers=False)) == 0
+        out = capsys.readouterr().out
+        assert f"- {leftover.pid}: builder-2, a leftover" in out and "999999" not in out
+        assert waits.run(CONFIG, Namespace(stop=[other.pid], stop_leftovers=False)) == 1
+        assert other.poll() is None
+        assert waits.run(CONFIG, Namespace(stop=None, stop_leftovers=True)) == 0
+        assert capsys.readouterr().out.splitlines()[-1] == f"{leftover.pid}: stopped"
+        assert leftover.wait(timeout=5) is not None
+    finally:
+        for process in (leftover, other):
+            if process.poll() is None:
+                process.kill()
+
+
 def test_waits_takes_process_ids_and_never_this_one(monkeypatch):
     args = cli.build_parser().parse_args(["waits", "--stop", "12", "34"])
     assert args.stop == [12, 34] and args.run is waits.run
