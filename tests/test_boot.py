@@ -304,7 +304,7 @@ def quiet_parts(monkeypatch):
 
 
 def test_the_briefing_names_the_mode_and_reads_every_part(repo, quiet_parts):
-    personal('mode = "speed"\n[decisions]\nnever_raise = ["the office move"]\n')
+    personal('mode = "speed"\n[person]\nsetup = "2026-11-24"\n[decisions]\nnever_raise = ["the office move"]\n')
     lines = boot.briefing(CONFIG)
     text = "\n".join(lines)
     assert lines[0].startswith("Puffin Colony briefing for ana-main-lead") and "Mode: speed (from personal)." in text
@@ -340,10 +340,22 @@ def test_the_briefing_resumes_an_open_plan_without_asking(repo, quiet_parts):
 
 
 def test_with_no_plan_the_one_question_is_the_oldest_waiting_decision(repo, quiet_parts):
+    personal('[person]\nsetup = "2026-11-24"\n')
     decisions.record(CONFIG, kind="scope", question="keep the old page?", default="no", status="pending",
                      lead="ana-main-lead")
     assert boot.briefing(CONFIG)[-1].startswith("Next: ask the person one question, the oldest waiting decision: "
                                                 "D1 keep the old page?")
+
+
+def test_a_new_lead_asks_its_setup_questions_in_its_first_reply_before_any_request(repo, quiet_parts, monkeypatch):
+    """Both stranger trials (0.7.1 and 0.7.8) got 8 setup questions with the plan, in the lead's reply to the first
+    request, because only the prompt hook asked them. The briefing asks them first, and the hook then doesn't."""
+    monkeypatch.setenv(cli.CLAUDE_SESSION_ENV, "s-1")
+    assert boot.briefing(CONFIG)[-1].startswith("Next: ask the person its short setup questions first, in one message, "
+                                                "as `colony profile setup` prints them")
+    assert profile.setup_nudge(CONFIG, cli.LEAD) == []  # the reply to the first request holds the plan alone
+    personal('[person]\nsetup = "2026-12-02"\n')
+    assert boot.briefing(CONFIG)[-1].startswith('Next: ask the person one question, "What should we work on first?"')
 
 
 def test_a_part_not_read_in_time_says_so_and_the_briefing_goes_on(repo, quiet_parts, monkeypatch):

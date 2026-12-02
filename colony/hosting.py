@@ -686,3 +686,100 @@ def check_pending(config: dict, comments: list[dict] | None = None, now: float |
                          "helper waits in this computer's wave queue instead")
     wait.write_json(pending_path(config), held)
     return lines
+
+
+# Placement: a project keeps an area's cards on the systems [placement] names, such as its backend off Windows
+
+
+SYSTEM_NAMES = {"windows": "Windows", "darwin": "macOS", "linux": "Linux"}
+
+
+def placement(config: dict) -> dict[str, list[str]]:
+    """`[placement]`: each `[checks] areas` name whose cards run only on the systems it lists; empty when unset."""
+    return {name: list(systems) for name, systems in (config.get("placement") or {}).items()}
+
+
+def validate(config: dict) -> None:
+    """Refuse a `[placement]` that names an area `[checks] areas` doesn't hold or a system other than windows, darwin
+    and linux, so a typo never leaves an area's cards free to go anywhere."""
+    from colony import batch, presence
+
+    areas = batch.check_areas(config)
+    for name, systems in (config.get("placement") or {}).items():
+        if name not in areas:
+            raise cli.ColonyError(f"[placement] names {name!r}, which [checks] areas doesn't hold")
+        if not isinstance(systems, list) or not systems or any(system not in presence.OS_NAMES for system in systems):
+            raise cli.ColonyError(f"[placement] {name} lists systems from {', '.join(presence.OS_NAMES)}, such as "
+                                  '["darwin", "linux"]')
+
+
+def kept_to(config: dict, paths: list[str]) -> tuple[list[str], list[str]]:
+    """The placed areas a card's planned paths touch, and the systems all of them allow; ([], []) when it touches
+    none. A path touches an area that holds it, and a folder an area inside it too, as `apps/` touches `apps/api/`."""
+    from colony import batch
+
+    areas, kept = batch.check_areas(config), placement(config)
+    touched = list(dict.fromkeys(
+        name for name in kept for path in paths
+        if batch.matches(path, areas[name]) or path.endswith("/") and any(p.startswith(path) for p in areas[name])))
+    if not touched:
+        return [], []
+    return touched, [system for system in kept[touched[0]] if all(system in kept[name] for name in touched)]
+
+
+def system_of(alive: list, computer: str) -> str:
+    """A computer's system: this one's own, else the one its host status names; "" when unknown."""
+    from colony import host, presence
+
+    if computer == presence_computer():
+        return host.system()
+    return next((str(s.host.get("os") or "") for s in presence.hosts(alive) if s.computer == computer), "")
+
+
+def misplaced(config: dict, alive: list, card: int, paths: list[str], helper: str, computer: str, lead: str) -> str:
+    """Why `helper`, on `computer`, may not work card `card`, whose planned paths are `paths`, or "" when it may: the
+    card touches an area [placement] keeps off that computer's system. A computer whose system is unknown passes. The
+    refusal ends with the lead's next step as one command (fitting)."""
+    areas, systems = kept_to(config, paths)
+    found = system_of(alive, computer) if areas and computer else ""
+    if not found or found in systems:
+        return ""
+    kept = " or ".join(SYSTEM_NAMES[system] for system in systems) if systems else "no one system"
+    return (f"card #{card} touches {', '.join(areas)}, which [placement] keeps on {kept}, and {helper} runs on "
+            f"{SYSTEM_NAMES[found]} ({computer}): {fitting(config, alive, card, helper, systems, lead)}")
+
+
+def fitting(config: dict, alive: list, card: int, helper: str, systems: list[str], lead: str) -> str:
+    """The lead's next step for a card a helper's system can't take, as one command: start a live helper of its own
+    on a fitting system, else open one on this computer or on a live host that fits."""
+    from colony import presence
+
+    for status in sorted(alive, key=lambda s: s.name):
+        if status.kind == "helper" and status.name != helper and status.lead.lower() == lead.lower() \
+                and system_of(alive, status.computer) in systems:
+            return f'hand it to {status.name}, on {status.computer}: `{cli.NAME} post {card} {status.name} "start: …"`'
+    name = cli.free_helper(config, alive)
+    if system_of(alive, presence_computer()) in systems:
+        return f"open a helper here: `{cli.NAME} open {name}`"
+    for status in sorted(hosts(alive), key=lambda s: s.computer):
+        if str(status.host.get("os") or "") in systems:
+            return f"open a helper on {status.computer}: `{cli.NAME} open {name} --on {status.computer}`"
+    kept = " or ".join(SYSTEM_NAMES[system] for system in systems) or "one system"
+    return f"no live helper or host runs {kept}: run `{cli.NAME} host` on such a computer, then open one there"
+
+
+def check_start(config: dict, card: int, helper: str, lead: str) -> None:
+    """Refuse a lead's start line that hands card `card` to a live helper on a system [placement] keeps the card's
+    area off (misplaced). Nothing is read without a [placement] table, and a helper with no live status passes."""
+    if not placement(config):
+        return
+    from colony import cards, presence
+
+    found = json.loads(wait.gh("issue", "view", str(card), "--repo", config["project"]["repo"], "--json", "body"))
+    alive = presence.everyone(config)[0]
+    status = next((s for s in alive if s.kind == "helper" and s.name == helper), None)
+    if status is None:
+        return
+    why = misplaced(config, alive, card, cards.planned_paths(found.get("body") or ""), helper, status.computer, lead)
+    if why:
+        raise cli.ColonyError(f"{helper} can't start #{card}: {why}")

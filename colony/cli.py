@@ -203,6 +203,12 @@ def load_config(path=None) -> dict:
         project["worktrees"] = portable.native(os.path.normpath((main or path.resolve().parent.parent)
                                                                 / project["worktrees"]))
     folders.validate(config)
+    from colony import hosting
+
+    try:
+        hosting.validate(config)
+    except ColonyError as e:
+        raise ColonyError(f"{path}: {e}") from None
     from colony import wait  # this repo's own state folder, never one another repo of the same name holds
 
     wait.claim_folder(project["name"], project["repo"])
@@ -2090,6 +2096,11 @@ def take(config: dict, args) -> int:
         if narrow:
             why += f"; or use Folders: {', '.join(narrow)}, which {me} may take"
     if why:
+        raise ColonyError(why)
+    from colony import hosting  # a card [placement] keeps off this computer's system goes to another helper
+
+    if why := hosting.misplaced(config, alive, args.card, cards.planned_paths(card.get("body") or ""), me,
+                                presence.computer(), lead):
         raise ColonyError(why)
     cards.refuse_waiting(config, args.card, card.get("body") or "")  # a card whose `Waits for:` cards haven't landed waits
     cards.refuse_unsized(config, args.card, card.get("body") or "")
