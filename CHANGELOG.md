@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The batch reviewer's checklist always ends with a `docs` item, whatever `[gate] rubric` lists: a docstring, comment or living-spec line the batch's change made untrue counts there as an open problem, so the batch can't end while one stands. A note that is only style stays uncounted. When the report's item lines add up to more than its `open: N`, `colony batch` takes their sum. Before, batch 2026-12-02-gradescope's reviews carried untrue docstrings and a stale living-spec line as uncounted notes, and the batch ended with them still untrue.
 - The whole test suite passes on Windows, and CI runs it there, on `windows-latest`, beside Linux's 3.11 and 3.13. 30 tests failed on Windows: five found faults in Colony itself, fixed in the lines below, and the rest assumed POSIX paths, file modes or line ends.
 - On Windows, `colony batch`'s paid checks run through Git's bash, as every other repo command does. Before, they ran through cmd.exe, so a check written for sh failed there.
 - On Windows, Colony knows a clone whose origin is a local Windows path, such as `C:\src\acme\demo`, as the repo `colony.toml` names. Before, the backslashes kept the origin from matching.
