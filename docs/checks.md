@@ -43,7 +43,7 @@ With `in`, the paths start from that folder, so the web command above gets `src/
 
 **Nothing goes unchecked.** A changed file that no test names is listed, as `note: no test names <file>`, and in the batch's `checks-<round>.md`. When no fast check, no guard and no test covers a code change, the check runs the area's check command instead, as the `areas` scope would.
 
-**In a batch.** Each round runs the related check for that round's change. A round after a fix also runs the tests that failed in the round before, so the fix is proven. `colony batch --full` runs the full suite every round. A fixer's prompt names the related check for its findings' files.
+**In a batch.** Each round runs the fast check for the check areas its change touches, `[project] fast_check`, and leaves the whole suites to CI and to release time; `[gate] check = "full"` runs `[project] checks` instead. In the related scope, each round runs the related check for that round's change. A round after a fix also runs the tests that failed in the round before, so the fix is proven. `colony batch --full` runs the full suite every round. A fixer's prompt names the related check for its findings' files.
 
 ## Every check fast, or in the background
 
@@ -65,7 +65,7 @@ fast check: running in the background past its 300 s budget, so work goes on: `c
 
 `[checks] caps` stops a run past its cap, in seconds, and counts it as failed. Without a cap, a run goes on until it ends. A batch round past its cap stops the batch. Every command that runs a check follows the same settings: `colony merge` runs the fast check for the merged change in `[checks] scope` and stops it past the `fast` cap, a batch whose gate runs the fast check stops its round past the `fast` cap, and a batch's run on its start commit and its reruns stop at the round's cap.
 
-While its check runs, each background run, and each batch round's checks, holds one slot of the `tests` lock, the same lock `colony lock tests` takes (see [capacity.md](capacity.md#locks)). The lock has as many slots as test runs this computer runs at once, so a busy computer runs fewer checks at a time, and `[locks.tests] slots` sets the number yourself. A run also holds one slot of each lock `[checks] locks` names, such as `["test-db"]` for one shared test database. Its command gets each slot's number in `$COLONY_LOCK_SLOT_<NAME>`, such as `$COLONY_LOCK_SLOT_TEST_DB`, so each run can use its own database or port. A run with no free slot waits in the background, and `colony check status` says what it waits for. Its cap counts from when it gets its slots, and it gives up after 30 minutes.
+While its check runs, each background run, and each batch round's checks, holds one slot of the `tests` lock, the same lock `colony lock tests` takes (see [capacity.md](capacity.md#locks)). The lock has as many slots as test runs this computer runs at once, so a busy computer runs fewer checks at a time, and `[locks.tests] slots` sets the number yourself. A run also holds one slot of each lock `[checks] locks` names, such as `["test-db"]` for one shared test database. Its command gets each slot's number in `$COLONY_LOCK_SLOT_<NAME>`, such as `$COLONY_LOCK_SLOT_TEST_DB`, so each run can use its own database or port. A run with no free slot waits in the background in the lock's queue, and `colony check status` says what it waits for. The slots go to the queue in arrival order, across every session on this computer, so a short fast check that starts later never takes the slot ahead of a batch that waits. Its cap counts from when it gets its slots, and a background run gives up after 30 minutes. A batch round's checks never time out while they wait in the queue: they keep their place until a slot frees, or run on any computer with a free slot ([Checks on another computer](#checks-on-another-computer)).
 
 Each run lives on this computer, under `~/.colony/<project>/checks/runs/`: its state, and its whole output in a log. `colony check status` lists the runs, the running ones first, with how long each has run against its budget and its first failure. `colony status` lists the running ones too. Colony keeps the newest 50 ended runs.
 
@@ -99,6 +99,18 @@ Two more rules keep runs from piling up:
 - **Cancel what newer code made pointless.** A new run in the same checkout, of the same kind, on other code, cancels the older one.
 
 A batch reuses a pass for its head's code, and the answer of its start-commit check, which tells whether a failure was there before the cards. So a second batch from the same start never runs that check again.
+
+## Checks on another computer
+
+A batch's full checks may run on any computer with a free slot. When a batch round's checks find no free slot of a check lock on this computer, every slot held or owed to the runs already in its queue, `colony batch` asks a [host](capacity.md#hosts) instead of waiting. A host's free test slots count its queue the same way. It picks the live host with the most free test slots, from the host's status comment, and only for a live lead's batch:
+
+1. It pushes the round's commit to a branch of its own, `<project>/check-<batch>-r<round>-<short sha>`, as `git push -u origin HEAD:refs/heads/<branch>`, the push guard's one allowed form.
+2. It posts a check request on the coordination issue: the commit, the branch, the areas and the check command.
+3. The host takes it on its next pass, every 30 seconds, and replies that it took it. It fetches the commit into a worktree of its own, runs the project's `install`, then the check command as written, under its own `colony lock` slots. On Windows, `python3` runs as the Python that runs Colony.
+4. It replies with pass or fail, the exit code, the duration and the first failing lines, and removes its worktree. The reply carries no environment value: each value of the check env file, and of every variable whose name says key, token, secret or password, is hidden.
+5. The batch takes that reply as the round's result, writes it to `checks-<round>.md` as a run here would, and says in one line which computer ran it. It deletes the round's branch, while it still holds the round's commit.
+
+A host acts only on a request one of the person's own logins wrote, for a live lead, and the batch counts only a reply from those logins. When the host can't run the command, because the program or a service is missing there, it replies "can't run here: <why>", and the batch tries the next host. A host that doesn't take the request within 3 minutes is passed over the same way. With no host, or no host with a free slot, the round waits in this computer's queue for a slot, in arrival order and with no time-out. Approvals stay per computer: a request approves nothing on the host.
 
 ## CI on any commit
 

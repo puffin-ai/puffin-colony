@@ -135,8 +135,9 @@ WantedBy=default.target
 
 def status(config: dict, args, now: float | None = None) -> presence.Status:
     """This computer as a host status: its room for helpers (capacity.limits), the helpers running here, and each of
-    the person's accounts signed in here, with its live usage and how old the reading is."""
-    from colony import capacity
+    the person's accounts signed in here, with its live usage and how old the reading is, and how many check runs it
+    can start now (remote_checks.free_slots), which a batch with no free test slot of its own asks for."""
+    from colony import capacity, remote_checks
 
     now = time.time() if now is None else now
     person = cli.person_of(config, args)
@@ -154,7 +155,8 @@ def status(config: dict, args, now: float | None = None) -> presence.Status:
                            room=[row["room"] for row in rows], at=now, host={
                                "os": system(), "cores": room["cores"], "load": room["load"],
                                "free_memory_gb": room["free_memory_gb"], "max_helpers": room["helpers"],
-                               "open_now": room["open_now"], "busy": room["busy"], "why": room["why"],
+                               "open_now": room["open_now"], "tests_free": max(0, remote_checks.free_slots(config)),
+                               "busy": room["busy"], "why": room["why"],
                                "helpers": sorted(helpers), "accounts": rows})
 
 
@@ -318,3 +320,9 @@ def add_commands(sub) -> None:
     p.add_argument("--account", help="the account whose claude login to check, else the person's first")
     p.add_argument("--dry-run", action="store_true", help="print what would be installed, and install nothing")
     p.set_defaults(run=host_command)
+    from colony import hosting
+
+    p = sub.add_parser("host-session", help="what a host's window runs: start the session its launch file names, "
+                                              "and say whether it started")
+    p.add_argument("file", help="the launch file the host wrote")
+    p.set_defaults(run=hosting.host_session)

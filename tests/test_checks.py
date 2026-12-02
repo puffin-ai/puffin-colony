@@ -2,9 +2,11 @@
 to the change, time budgets and background runs, live first failures, reuse of a pass on the same code, and CI on any
 commit. They use temporary git repositories, a stub `gh` and short shell commands."""
 
+import contextlib
 import json
 import os
 import re
+import threading
 import time
 from argparse import Namespace
 from pathlib import Path
@@ -238,7 +240,7 @@ def test_a_budget_of_zero_leaves_the_run_in_the_background_at_once_and_a_cap_sto
 
 
 def test_a_batch_round_past_its_cap_is_stopped_and_stops_the_batch(repo, config, stubs, capsys):
-    config["gate"].update(review=False, walk=False)
+    config["gate"].update(check="full", review=False, walk=False)  # the whole suites, under the `checks` cap
     config["project"]["checks"] = "sleep 20"
     config["checks"] = {"caps": {"checks": 1}}
     began = time.monotonic()
@@ -332,22 +334,24 @@ def test_a_run_cancelled_while_it_waits_for_a_slot_ends_cancelled_and_never_runs
     assert lines(tmp_path / "ran.txt") == []
 
 
-def test_a_batch_rounds_checks_hold_a_tests_slot_and_a_round_with_none_free_stops_the_batch(repo, config, stubs,
-                                                                                           capsys, tmp_path,
-                                                                                           monkeypatch):
+def test_a_batch_rounds_checks_hold_a_tests_slot_and_a_round_with_none_free_waits_in_line_past_the_time_out(
+        repo, config, stubs, tmp_path, monkeypatch):
     config["gate"].update(review=False, walk=False)
     config["project"]["checks"] = f'echo "slot $COLONY_LOCK_SLOT_TESTS" >> {tmp_path / "slot.txt"}'
     assert batch.run_batch(config, batch_args(repo, "11=card/a")) == 0
     assert lines(tmp_path / "slot.txt") == ["slot 0"]
     assert capacity.holders("tests") == []
     config["locks"] = {"tests": {"slots": 1}}
-    monkeypatch.setattr(capacity, "LOCK_WAIT_MINUTES", 0)
-    monkeypatch.setattr(capacity, "SLEEP", lambda seconds: None)
-    with capacity.hold("tests", 1, 0, {"session": "builder-2", "command": "pytest"}):
-        assert batch.run_batch(config, Namespace(**{**vars(batch_args(repo, "12=card/b")), "name": "b2"})) == 1
-    assert "round 1's checks found no free slot: the lock tests stayed held for 0 minutes, by builder-2 (pytest)" \
-        in capsys.readouterr().out
-    assert lines(tmp_path / "slot.txt") == ["slot 0"]
+    monkeypatch.setattr(capacity, "LOCK_WAIT_MINUTES", 0)  # a batch in the queue waits past it all the same
+    monkeypatch.setattr(capacity, "SLEEP", lambda seconds: time.sleep(0.01))
+    monkeypatch.setattr(batch.remote_checks, "free_slots", lambda config: 1)  # no host: it waits here
+    holder = contextlib.ExitStack()
+    holder.enter_context(capacity.hold("tests", 1, 0, {"session": "builder-2", "command": "pytest"}))
+    freed = threading.Thread(target=lambda: (time.sleep(1), holder.close()))
+    freed.start()
+    assert batch.run_batch(config, Namespace(**{**vars(batch_args(repo, "12=card/b")), "name": "b2"})) == 0
+    freed.join()
+    assert lines(tmp_path / "slot.txt") == ["slot 0", "slot 0"]
 
 
 # Task 43: no repeated runs

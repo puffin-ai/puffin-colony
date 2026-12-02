@@ -24,6 +24,7 @@ Seven parts, each with its own section below:
 from __future__ import annotations
 
 import argparse
+import itertools
 import json
 import os
 import re
@@ -741,7 +742,10 @@ def open_wave(config: dict, args, count: int, taken: set[str]) -> tuple[int, str
         counts.setdefault(account, set()).add(name)
         if lead and not args.dry_run:
             wait.expect_status(config["project"]["name"], lead, name)
-        opening = argparse.Namespace(**{**vars(args), "name": name, "here": False, "account": account, "hosts": True,
+        # only a live `colony helpers --open` asks a host; a queued wave (open_later) opens here, so it never replays
+        # as open requests
+        opening = argparse.Namespace(**{**vars(args), "name": name, "here": False, "account": account,
+                                        "hosts": not getattr(args, "queued", False),
                                         "account_why": why})
         code = cli.launch(config, opening, name, "builder", cli.builder_prompt(name, config, orders))
         if code:
@@ -766,6 +770,9 @@ def open_helpers(config: dict, args, lead: str) -> int:
     account out of room, open right after the soonest reset. A dry run prints the plan."""
     pool = policy(config)
     taken: set[str] = set()
+    if not args.dry_run and (dropped := cancel_waves(config, lead)):  # this call's count replaces an older one's
+        print(f"Dropped {dropped} queued helper{'s' if dropped != 1 else ''} of an earlier `{cli.NAME} helpers "
+              "--open`: this call's count replaces them.")
     first = min(args.count, pool.wave)
     opened, why = open_wave(config, args, first, taken)
     rest = args.count - opened
@@ -781,7 +788,7 @@ def open_helpers(config: dict, args, lead: str) -> int:
         else:
             log = state(config["project"]["name"], "helpers-waves").with_suffix(".log")
             spawn([sys.executable, "-m", cli.NAME, "open-later", str(rest), "--taken", ",".join(sorted(taken)),
-                   "--lead", lead,
+                   "--lead", lead, "--asked", str(args.count),
                    *(["--person", args.person] if getattr(args, "person", None) else []),
                    *(["--account", args.account] if getattr(args, "account", None) else [])], log)
             print(f"{plan.capitalize()}. The waves log to {log}.")
@@ -805,7 +812,8 @@ def open_later(config: dict, args) -> int:
     reset (forecast.next_reset). After WAVE_PATIENCE with no room, counted from that reset when it waits for one, it
     gives up, and the lead hears how many did not open. Before each wave it quits, opening nothing, when its lead's
     waves were cancelled (cancel_waves: the lead was stopped, or its plan group is done) or the lead is gone
-    (wave_ended), so no helper opens for a lead that no longer needs it."""
+    (wave_ended), so no helper opens for a lead that no longer needs it. Its helpers open on this computer, never
+    through a host's open request: only a live `colony open` or `colony helpers --open` asks a host."""
     from colony import forecast
 
     pool, left = policy(config), args.count
@@ -814,7 +822,8 @@ def open_later(config: dict, args) -> int:
     lead = (getattr(args, "lead", None) or os.environ.get(wait.LEAD_ENV, "") or cli.LEAD).lower()
     args.lead_name = lead  # each helper it opens belongs to this lead
     args.wave_key = str(os.getpid())  # its place in the queue (share)
-    note_wave(config, lead, left)
+    args.queued = True  # its waves open here (open_wave)
+    note_wave(config, lead, left, asked=getattr(args, "asked", 0) or 0)
     try:
         while left > 0:
             SLEEP(pause)
@@ -857,14 +866,16 @@ def waves(config: dict) -> dict[str, dict]:
 
 
 def note_wave(config: dict, lead: str, left: int, pid: int | None = None, served: bool = False,
-              stuck: bool = False) -> None:
+              stuck: bool = False, asked: int = 0) -> None:
     """Note this open-later run: the lead it serves, the helpers it has left to open, when it joined the queue, when
-    it last opened one (`served`, which sends it to the back), and whether its own accounts took none last time
-    (`stuck`), keeping a cancel already noted."""
+    it last opened one (`served`, which sends it to the back), whether its own accounts took none last time
+    (`stuck`), and how many helpers the lead asked for in all (`asked`, 0 when unknown), keeping a cancel already
+    noted."""
     held, key, now = waves(config), str(os.getpid() if pid is None else pid), time.time()
     entry = held.get(key, {})
     held[key] = {**entry, "lead": lead, "left": left, "at": now, "queued": entry.get("queued", now),
-                 "served": now if served else entry.get("served"), "stuck": stuck}
+                 "served": now if served else entry.get("served"), "stuck": stuck,
+                 "asked": asked or entry.get("asked", 0)}
     wait.write_json(state(config["project"]["name"], "waves"), held)
 
 
@@ -920,20 +931,31 @@ def cancel_waves(config: dict, lead: str) -> int:
     return count
 
 
-def wave_ended(config: dict, lead: str, pid: int | None = None, now: float | None = None) -> str:
+def wave_ended(config: dict, lead: str, pid: int | None = None, now: float | None = None,
+               alive: list | None = None) -> str:
     """Why an open-later run for `lead` quits before its next wave, or "" to go on: its waves were cancelled
-    (cancel_waves), or the lead's wait last polled longer ago than a status counts as alive (presence.STATUS_STALE).
-    A lead whose wait never polled on this computer is not judged gone, since it may run elsewhere."""
+    (cancel_waves, which a newer `colony helpers --open` of the lead also does), the lead's wait last polled longer
+    ago than a status counts as alive (presence.STATUS_STALE), or the lead already has as many live helpers as it
+    asked for. A lead whose wait never polled on this computer is not judged gone, since it may run elsewhere."""
     from colony import presence
 
     now = time.time() if now is None else now
     entry = waves(config).get(str(os.getpid() if pid is None else pid), {})
     if entry.get("cancelled"):
-        return f"{lead}'s waves were cancelled: it was stopped, or its task group is done"
+        return f"{lead}'s waves were cancelled: it was stopped, its task group is done, or a newer call replaced them"
     held = wait.read_json(wait.state_path(config["project"]["name"], lead), {})
     polled = held.get("polled_at") if isinstance(held, dict) else None
     if isinstance(polled, (int, float)) and now - polled >= presence.STATUS_STALE:
         return f"{lead} is gone: its wait last polled {int((now - polled) // 60)} minutes ago"
+    if asked := int(entry.get("asked") or 0):
+        if alive is None:
+            try:
+                alive = presence.everyone(config, now)[0]
+            except (cli.ColonyError, OSError, ValueError, KeyError):
+                alive = []
+        helpers = sum(1 for status in alive if status.kind == "helper" and status.lead.lower() == lead)
+        if helpers >= asked:
+            return f"{lead} already has the {asked} helper{'s' if asked != 1 else ''} it asked for"
     return ""
 
 
@@ -1739,10 +1761,15 @@ def queue_dir(folder: Path | None = None) -> Path:
 
 
 def load_queue(folder: Path | None = None) -> list[dict]:
-    """The starts waiting for room, first in line first, each with its ticket's path. A ticket whose start died, its
-    file lock free, is stale, and goes. Its lock file goes only once closed, since Windows deletes no open file, and
-    stays for a later look while another reader still has it open."""
-    found, where = [], queue_dir(folder)
+    """The starts waiting for room, first in line first, each with its ticket's path (tickets)."""
+    return tickets(queue_dir(folder))
+
+
+def tickets(where: Path) -> list[dict]:
+    """The tickets waiting in the queue folder `where`, first in line first, each with its name as "ticket". A ticket
+    whose waiter died, its file lock free, is stale, and goes. Its lock file goes only once closed, since Windows
+    deletes no open file, and stays for a later look while another reader still has it open."""
+    found = []
     for note in sorted(where.glob("*.json")) if where.is_dir() else []:
         path = note.with_suffix(".lock")
         if path.exists():
@@ -1812,7 +1839,8 @@ def wait_for_room(limit: float, note: dict, minutes: float = LOAD_WAIT_MINUTES, 
 
 
 LOCK_POLL = 1.0  # seconds between tries for a held lock
-LOCK_WAIT_MINUTES = 30  # how long `colony lock` waits for a slot by default
+LOCK_WAIT_MINUTES = 30  # how long `colony lock` waits for a slot by default; a batch's checks wait in line for good
+TICKETS = itertools.count()  # tells apart two tickets one process takes in the same microsecond
 SLOT_ENV = f"{cli.NAME.upper()}_LOCK_SLOT"  # the slot a locked command holds, 0 up, such as for one database each
 
 
@@ -1852,45 +1880,96 @@ def holders(name: str, folder: Path | None = None) -> list[dict]:
     return found
 
 
+def lock_queue_dir(name: str, folder: Path | None = None) -> Path:
+    """Where the runs waiting for a lock hold their tickets: <name>.queue beside its slots, one line for the
+    computer, whichever session or project waits."""
+    return (folder or locks_dir()) / f"{name}.queue"
+
+
+def lock_queue(name: str, folder: Path | None = None) -> list[dict]:
+    """The runs waiting for a lock, first in line first (tickets)."""
+    return tickets(lock_queue_dir(name, folder))
+
+
+def lock_names(folder: Path | None = None) -> list[str]:
+    """Each lock with a holder's note or a queue on this computer."""
+    folder = folder or locks_dir()
+    if not folder.is_dir():
+        return []
+    return sorted({path.name.split(".")[0] for path in [*folder.glob("*.json"), *folder.glob("*.queue")]})
+
+
 @contextmanager
-def hold(name: str, count: int, minutes: float, note: dict, folder: Path | None = None, stop=None):
-    """Hold one of a named lock's `count` slots, waiting up to `minutes` for one, and yield its number. A lock is a
-    file per slot under locks_dir(), or `folder`, locked with portable.lock, so a holder that dies frees its slot at
-    once. `stop`, when given, is asked between tries, and a true answer ends the wait with a ColonyError."""
+def hold(name: str, count: int, minutes: float | None, note: dict, folder: Path | None = None, stop=None):
+    """Hold one of a named lock's `count` slots and yield its number. A lock is a file per slot under locks_dir(),
+    or `folder`, locked with portable.lock, so a holder that dies frees its slot at once. A run that finds no slot
+    free for it takes a ticket at the back of the lock's queue (lock_queue), a file it holds locked so a waiter that
+    dies frees its place, and the slots go to the queue in arrival order: a run takes a free slot only while fewer
+    runs wait ahead of it than slots are free, so a short run that came later never takes the slot ahead of one that
+    waits. It waits up to `minutes`, or for good when `minutes` is None, as a batch's checks do, keeping its place.
+    `stop`, when given, is asked between tries, and a true answer ends the wait with a ColonyError."""
     folder = folder or locks_dir()
     folder.mkdir(parents=True, exist_ok=True)
-    deadline, said = time.monotonic() + minutes * 60, False
-    while True:
+    deadline = None if minutes is None else time.monotonic() + minutes * 60
+
+    def take():
         for slot in range(count):
             stack = ExitStack()
             handle = stack.enter_context(open(folder / f"{name}.{slot}.lock", "a"))
             if stack.enter_context(portable.lock(handle, block=False)):
-                with stack:
-                    wait.write_json(folder / f"{name}.{slot}.json", {**note, "slot": slot, "since": time.time()})
-                    try:
-                        yield slot
-                    finally:
-                        (folder / f"{name}.{slot}.json").unlink(missing_ok=True)
-                return
+                return slot, stack
             stack.close()
-        held = holders(name, folder)
-        if stop is not None and stop():
-            raise cli.ColonyError(f"asked to stop while it waited for the lock {name}")
-        if time.monotonic() >= deadline:
-            raise cli.ColonyError(f"the lock {name} stayed held for {minutes:g} minutes, by "
-                                  f"{describe_holders(held) or 'a run that left no note'}")
-        if not said:
-            print(f"{cli.NAME} lock: waiting for {name}, held by {describe_holders(held) or 'another run'}",
-                  file=sys.stderr, flush=True)
-            said = True
-        SLEEP(LOCK_POLL)
+        return None, None
+
+    def wait_in_line(ticket: str):
+        said = False
+        while True:
+            waiting = [entry["ticket"] for entry in lock_queue(name, folder)]
+            held = holders(name, folder)
+            ahead = waiting.index(ticket) if ticket in waiting else len(waiting)
+            if ahead < count - len(held):
+                slot, stack = take()
+                if stack is not None:
+                    return slot, stack
+            if stop is not None and stop():
+                raise cli.ColonyError(f"asked to stop while it waited for the lock {name}")
+            if deadline is not None and time.monotonic() >= deadline:
+                raise cli.ColonyError(f"the lock {name} stayed held for {minutes:g} minutes, by "
+                                      f"{describe_holders(held) or 'a run that left no note'}")
+            if not said:
+                print(f"{cli.NAME} lock: waiting for {name}, held by {describe_holders(held) or 'another run'}, "
+                      f"{ahead} ahead in line", file=sys.stderr, flush=True)
+                said = True
+            SLEEP(LOCK_POLL)
+
+    slot, stack = (None, None) if lock_queue(name, folder) else take()
+    if stack is None:
+        where = lock_queue_dir(name, folder)
+        where.mkdir(parents=True, exist_ok=True)
+        ticket = f"{time.time():017.6f}-{os.getpid()}-{next(TICKETS)}"
+        try:
+            with open(where / f"{ticket}.lock", "a") as handle, portable.lock(handle, block=False):
+                wait.write_json(where / f"{ticket}.json", {**note, "since": time.time()})
+                try:
+                    slot, stack = wait_in_line(ticket)
+                finally:
+                    (where / f"{ticket}.json").unlink(missing_ok=True)
+        finally:
+            with suppress(OSError):  # Windows deletes no file another reader still has open; a later look does
+                (where / f"{ticket}.lock").unlink(missing_ok=True)
+    with stack:
+        wait.write_json(folder / f"{name}.{slot}.json", {**note, "slot": slot, "since": time.time()})
+        try:
+            yield slot
+        finally:
+            (folder / f"{name}.{slot}.json").unlink(missing_ok=True)
 
 
 @contextmanager
-def hold_all(locks, minutes: float, note: dict, folder: Path | None = None, stop=None):
+def hold_all(locks, minutes: float | None, note: dict, folder: Path | None = None, stop=None):
     """Hold one slot of each lock in `locks`, pairs of a name and its slots, and yield {name: slot}. They are taken
     in the order of their names, the same order for every run, so two runs that need the same locks never hold one
-    each while they wait for the other. Each waits up to `minutes`, as hold does."""
+    each while they wait for the other. Each waits up to `minutes`, or in line for good when None, as hold does."""
     with ExitStack() as stack:
         held = {}
         for name, count in sorted((str(name), int(count)) for name, count in locks):
@@ -1913,10 +1992,15 @@ def describe_holders(held: list[dict], now: float | None = None) -> str:
 
 def lock_command(config: dict, args) -> int:
     """`colony lock <name> [--slots N] [--wait MINUTES] -- <command>`: run the command while holding the named lock,
-    with its slot in $COLONY_LOCK_SLOT; `colony lock --list` names every held lock and who holds it."""
+    with its slot in $COLONY_LOCK_SLOT; `colony lock --list` names every held lock, who holds it, and its queue."""
     if args.list:
-        names = sorted({path.name.split(".")[0] for path in locks_dir().glob("*.json")}) if locks_dir().is_dir() else []
-        lines = [f"{name}: {describe_holders(found)}" for name in names if (found := holders(name))]
+        lines, now = [], time.time()
+        for name in lock_names():
+            found, queue = holders(name), lock_queue(name)
+            if found or queue:
+                lines.append(f"{name}: {describe_holders(found, now) or 'free'}")
+                lines += [f"  {place}. waiting: {describe_holders([entry], now)}"
+                          for place, entry in enumerate(queue, 1)]
         print("\n".join(lines) or "No lock is held on this computer.")
         return 0
     if not args.name or not NAME.fullmatch(args.name):
@@ -2066,8 +2150,7 @@ def show(config: dict, args) -> int:
                  "billing": billing(config, name), "billing_text": billing_text(config, name),
                  "forecast": forecast.summary(config, name)} for name in names]
     waiting = limited(config)
-    locked = {path.name.split(".")[0] for path in locks_dir().glob("*.json")} if locks_dir().is_dir() else set()
-    held = {name: found for name in sorted(locked) if (found := holders(name))}
+    held = {name: found for name in lock_names() if (found := holders(name))}
     limit, queued = load_limit(config, room["cores"]), load_queue()
     hosts = [h for h in presence.hosts(alive) if h.computer != presence.computer()]  # this one shows above
     if args.json:
@@ -2190,6 +2273,8 @@ def register(sub) -> None:
     p.add_argument("count", type=int)
     p.add_argument("--taken", default="")
     p.add_argument("--lead", help="the lead these helpers belong to, whose stop or finished group cancels the waves")
+    p.add_argument("--asked", type=int, default=0, help="how many helpers the lead asked for in all: once it has "
+                                                        "that many live, the waves end")
     p.add_argument("--person")
     p.add_argument("--account")
     p.set_defaults(run=open_later, dry_run=False, here=False)

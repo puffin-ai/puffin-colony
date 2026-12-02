@@ -1,0 +1,169 @@
+"""A batch round's checks run on a host when this computer has no free test slot: the routing, the replies, the host's
+side and the logins it trusts."""
+from types import SimpleNamespace
+
+import pytest
+
+from colony import capacity, hosting, presence, remote_checks
+
+CONFIG = {"project": {"name": "demo", "repo": "ana/demo"}, "people": {"ana": {"login": "ana-gh"}},
+          "locks": {"tests": {"slots": 1}}}
+HERE, LEAD = "this-mac", "ana-main-lead"
+HEAD = "0123456789abcdef0123456789abcdef01234567"
+
+
+def host(computer, tests_free):
+    return presence.Status(f"host-{computer}", "host", computer=computer, host={"tests_free": tests_free})
+
+
+def lead():
+    return presence.Status(LEAD, "lead", computer=HERE)
+
+
+@pytest.fixture(autouse=True)
+def setting(monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(presence, "computer", lambda: HERE)
+    monkeypatch.setattr(hosting.cli, "gh_login", lambda: "ana-gh")
+    monkeypatch.setattr(remote_checks, "round_limit", lambda b: 3600)
+    remote_checks.running.clear()
+    posted = []
+    monkeypatch.setattr(hosting, "post", lambda config, text: posted.append(text))
+    return posted
+
+
+def batch(tmp_path):
+    pushed = []
+    return SimpleNamespace(config=CONFIG, lead=LEAD, tag="demo", name="b1", person="ana", reports=tmp_path,
+                           git=lambda *args: pushed.append(args), pushed=pushed)
+
+
+@pytest.fixture(autouse=True)
+def dropped(monkeypatch):
+    found = []
+    monkeypatch.setattr(remote_checks, "drop_branch", lambda b, branch, head: found.append(branch))
+    return found
+
+
+class Replies:
+    """The coordination issue's comments as a host answers each check request: `answers` maps a computer to its
+    final reply's fields, or None for a host that never takes the request."""
+
+    def __init__(self, posted, answers, login="ana-gh"):
+        self.posted, self.answers, self.login = posted, answers, login
+
+    def __call__(self):
+        comments = []
+        for text in list(self.posted):
+            kind, data = hosting.parse(text)
+            if kind != "check" or self.answers.get(data["to"]) is None:
+                continue
+            for fields in ({"state": "taken", "text": "taken"}, {"state": "done", "text": "done",
+                                                                 **self.answers[data["to"]]}):
+                comments.append({"user": {"login": self.login},
+                                 "body": hosting.body("reply", {"id": data["id"], **fields})})
+        return comments
+
+
+def clock():
+    now = [1000.0]
+    return (lambda: now[0]), (lambda seconds: now.__setitem__(0, now[0] + seconds))
+
+
+def asked(posted):
+    return [hosting.parse(text)[1]["to"] for text in posted if hosting.parse(text)[0] == "check"]
+
+
+def test_a_busy_local_lock_routes_the_round_to_the_host_with_a_free_slot(setting, dropped, tmp_path):
+    assert remote_checks.free_slots(CONFIG) == 1
+    with capacity.hold("tests", 1, 1, {"pid": 1, "session": "", "command": "another batch"}):
+        assert remote_checks.free_slots(CONFIG) == 0  # every test slot here is held
+    b, (now, sleep) = batch(tmp_path), clock()
+    alive = [lead(), host("full-pc", 0), host("win", 2)]
+    passed = {"passed": True, "code": 0, "seconds": 90.0, "last": "2319 passed", "lines": []}
+    reply = remote_checks.run_round(b, 2, "pytest -q", ["app"], HEAD, alive=alive,
+                                    comments=Replies(setting, {"win": passed}), sleep=sleep, now=now)
+    assert asked(setting) == ["win"] and reply["computer"] == "win" and reply["passed"]
+    assert b.pushed == [("push", "-u", "origin", f"HEAD:refs/heads/demo/check-b1-r2-{HEAD[:9]}")]
+    assert dropped == [f"demo/check-b1-r2-{HEAD[:9]}"]  # the round's branch goes once its checks end
+    data = hosting.parse(setting[0])[1]
+    assert (data["commit"], data["areas"], data["cmd"], data["lead"]) == (HEAD, ["app"], "pytest -q", LEAD)
+
+
+def test_with_no_host_the_round_waits_here_as_today(setting, tmp_path):
+    b = batch(tmp_path)
+    assert remote_checks.run_round(b, 1, "pytest -q", None, HEAD, alive=[lead()]) is None
+    assert remote_checks.run_round(b, 1, "pytest -q", None, HEAD, alive=[lead(), host("win", 0)]) is None
+    assert setting == [] and b.pushed == []
+
+
+def test_a_hosts_pass_and_fail_replies_become_the_rounds_result(tmp_path):
+    b = batch(tmp_path)
+    passed, line, failures, minutes = remote_checks.result(
+        b, 1, "pytest -q", {"computer": "win", "passed": True, "code": 0, "seconds": 120, "last": "9 passed"})
+    assert (passed, failures, minutes) == (True, [], 2.0) and "ran on win" in line
+    assert (tmp_path / "checks-1.md").read_text().startswith("checks: pass")
+    reply = {"computer": "win", "passed": False, "code": 1, "seconds": 60, "last": "1 failed",
+             "lines": ["FAILED tests/test_a.py::test_one - assert 1 == 2"]}
+    passed, line, failures, minutes = remote_checks.result(b, 2, "pytest -q", reply)
+    assert not passed and len(failures) == 1 and "test_one" in failures[0].text
+    report = (tmp_path / "checks-2.md").read_text()
+    assert report.startswith("checks: fail") and "ran on win" in report
+
+
+def test_a_cant_run_here_reply_moves_on_to_the_next_host(setting, tmp_path):
+    b, (now, sleep) = batch(tmp_path), clock()
+    alive = [lead(), host("win", 3), host("box", 1)]
+    answers = {"win": {"cant": "the check command is not found here (exit 9009)"},
+               "box": {"passed": False, "code": 1, "seconds": 30, "last": "1 failed", "lines": ["boom"]}}
+    reply = remote_checks.run_round(b, 1, "make test", None, HEAD, alive=alive, comments=Replies(setting, answers),
+                                    sleep=sleep, now=now)
+    assert asked(setting) == ["win", "box"] and reply["computer"] == "box" and not reply["passed"]
+    assert len(b.pushed) == 1  # the commit goes up once
+
+
+def test_a_host_that_never_takes_the_request_is_passed_over(setting, tmp_path):
+    b, (now, sleep) = batch(tmp_path), clock()
+    reply = remote_checks.run_round(b, 1, "make test", None, HEAD, alive=[lead(), host("win", 1)],
+                                    comments=Replies(setting, {}), sleep=sleep, now=now)
+    assert reply is None and asked(setting) == ["win"] and now() > 1000 + hosting.PATIENCE
+
+
+def test_a_request_or_reply_from_a_login_not_the_persons_is_ignored(monkeypatch, setting, tmp_path):
+    taken = []
+    monkeypatch.setattr(remote_checks, "take", lambda config, data, person: taken.append(data["id"]) or "took")
+    request = {"to": HERE, "lead": LEAD, "batch": "b1", "round": 1, "branch": "demo/check-b1-r1", "commit": HEAD,
+               "cmd": "pytest -q", "at": 1000.0}
+
+    def comment(login, **data):
+        return {"user": {"login": login}, "body": hosting.body("check", {**request, **data})}
+
+    comments = [comment("mallory", id="c1"), comment("ana-gh", id="c2", lead="ana-gone-lead")]
+    assert hosting.serve(CONFIG, "ana", comments, [lead()], now=1010.0) == [] and taken == []
+    comments.append(comment("ana-gh", id="c3"))
+    assert hosting.serve(CONFIG, "ana", comments, [lead()], now=1010.0) == ["took"] and taken == ["c3"]
+    # the batch side counts no reply from another login either
+    b, (now, sleep) = batch(tmp_path), clock()
+    forged = Replies(setting, {"win": {"passed": True, "code": 0}}, login="mallory")
+    assert remote_checks.run_round(b, 1, "pytest -q", None, HEAD, alive=[lead(), host("win", 1)], comments=forged,
+                                   sleep=sleep, now=now) is None
+
+
+def test_the_host_runs_a_check_once_and_its_reply_carries_no_env_value(monkeypatch, setting):
+    monkeypatch.setenv("SERVICE_TOKEN", "s3cr3t-value")
+    monkeypatch.setattr(remote_checks, "run_here", lambda config, data: remote_checks.reply_fields(
+        1, "FAILED tests/test_a.py::test_one - token s3cr3t-value refused", 3.0))
+    data = {"id": "c9", "round": 1, "batch": "b1"}
+    started = remote_checks.take(CONFIG, data, "ana")
+    assert started and remote_checks.take(CONFIG, data, "ana") is None  # a later pass never takes it twice
+    for thread in __import__("threading").enumerate():
+        if thread.name == "check-c9":
+            thread.join(5)
+    kind, reply = hosting.parse(setting[-1])
+    assert reply["state"] == "done" and not reply["passed"]
+    assert "s3cr3t-value" not in setting[-1]
+
+
+def test_a_command_this_computer_has_not_got_replies_cant_run_here():
+    assert "not found here" in remote_checks.reply_fields(127, "sh: make: command not found", 0.1)["cant"]
+    assert "not found here" in remote_checks.reply_fields(9009, "'make' is not recognized", 0.1)["cant"]

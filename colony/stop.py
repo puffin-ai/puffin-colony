@@ -167,7 +167,8 @@ def stop(config: dict, args) -> int:
     if on := getattr(args, "on", None):  # `--on <computer>` names the host outright
         far = {name.strip().lower().removeprefix(f"{project}-"): on for name in names}
     else:
-        far = hosting.remote(config, names) if names else {}
+        person = getattr(args, "person", None) or os.environ.get(cli.PERSON_ENV, "")  # with none, this gh login's
+        far = hosting.remote(config, names, person=person) if names else {}
     for name, computer in far.items():
         hosting.request_stop(config, name, computer)
     names = [name for name in names if name.strip().lower().removeprefix(f"{project}-") not in far]

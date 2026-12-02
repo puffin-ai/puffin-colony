@@ -171,6 +171,7 @@ def test_config_shows_the_layers_the_check_settings_and_the_notes(home, host, ca
 def test_a_fast_gates_batch_round_stops_at_the_fast_cap_and_a_full_one_at_the_full_cap(home, config):
     config["checks"] = {"caps": {"fast": 600, "checks": 900, "full": 3600}}
     b = argparse.Namespace(config=config, full=False)
+    config["gate"]["check"] = "full"
     assert batch.round_cap(b) == 900
     config["gate"]["check"] = "fast"
     assert batch.round_cap(b) == 600  # a fast gate runs the fast check, so the fast cap holds it

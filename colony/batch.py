@@ -5,12 +5,14 @@ The command line in cli.py calls `run_batch(config, args)` and `batch_status(con
 optional `account`, `person`, `review` and `repo`. The account rules and the repository root come from cli.py. Each
 batch's reports go to `.colony/reports/<batch>/` in its worktree, and land on the batch branch.
 
-The mode's [gate] keys shape the gate: `check` is "full" ([project] checks) or "fast" ([project] fast_check alone,
-hack mode's), `review` runs a fresh reviewer each round (`--review` adds it when false), and `walk` walks the changed
-screens. Startup and solo run the full checks and the reviewer, and solo walks only when `walk` is true; hack runs the
+The mode's [gate] keys shape the gate: `check` is "fast" ([project] fast_check for the areas a round touches, every
+mode's default) or "full" ([project] checks, the whole suites, which a project turns back on), `review` runs a fresh
+reviewer each round (`--review` adds it when false), and `walk` walks the changed screens. The whole suites are left
+to CI and to release time. Startup and solo run the reviewer, and solo walks only when `walk` is true; hack runs the
 fast check alone. `[gate] paid_checks`, a command whose model calls cost money, runs once in the round that otherwise
-passes, only while `[budget] provider_dollars` is above 0 (paid_checks). `colony batch --fast` runs the full checks
-once, with no reviewer, walk or fixers, and opens the pull request when they pass, with `gate: fast` in its body.
+passes, only while `[budget] provider_dollars` is above 0 (paid_checks). `colony batch --fast` runs the fast check
+once, for the areas its cards touch, with no reviewer, walk or fixers, and opens the pull request when it passes, with
+`gate: fast` in its body.
 
 Fast batches. With `[checks] areas`, a round runs only the areas its change touched, through `{areas}` in the check
 command, and a round after a fix adds the areas that failed (round_areas). In the related scope, `[checks] scope`, a
@@ -55,7 +57,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import NamedTuple
 
-from colony import cli, folders, portable
+from colony import cli, folders, portable, remote_checks
 
 REPORTS = f"{cli.DIR}/reports"  # each batch's reports folder, inside its worktree
 RISKS_PLACE = "- the batch's risk list, from `colony tier` at each round's head"  # a dry run's stand-in
@@ -221,7 +223,8 @@ def owner_of(path: str, card_branches, repo, base: str | None = None) -> str:
 
 
 def fast_gate(config: dict) -> bool:
-    """Whether the gate runs the fast check alone, `[gate] check = "fast"` (hack mode's), instead of the full checks."""
+    """Whether the gate runs the fast check, `[gate] check = "fast"` (every mode's default), instead of the whole
+    suites, `[project] checks`, which `[gate] check = "full"` turns back on."""
     return config["gate"]["check"] == "fast"
 
 
@@ -629,11 +632,12 @@ class Batch:
     account: tuple[str, str]
     dry: bool = False
     review: bool = True
-    checks_only: bool = False  # `colony batch --fast`: the full checks once, with no reviewer, walk or fixers
+    checks_only: bool = False  # `colony batch --fast`: the fast check once, with no reviewer, walk or fixers
     full: bool = False  # `colony batch --full`: every round runs the full suite, whatever [checks] scope says
     tiny: bool = False  # `colony batch --tiny` on a TINY card: the fast check and one cheap reviewer, no walk or fixers
     sender: str = ""  # the demo review's signature on its board line, the lead's `<login>-main-lead`
     person: str = ""  # whose accounts a rate-limited step moves to (switch_account)
+    lead: str = ""  # the lead that runs the batch, which a host checks is live before it runs a round's checks
     limited: set = field(default_factory=set)  # the accounts that hit their rate limit in this batch
     lock: threading.RLock = field(default_factory=threading.RLock)
     procs: set = field(default_factory=set)  # the agents, checks and reruns running now, each in its own group
@@ -666,7 +670,7 @@ class Batch:
         if checks_only and demo:
             raise SystemExit("colony batch --fast takes cards: --review alone reviews the demo build")
         if checks_only:
-            config = {**config, "gate": {**config["gate"], "check": "full", "walk": False, "max_rounds": 1}}
+            config = {**config, "gate": {**config["gate"], "check": "fast", "walk": False, "max_rounds": 1}}
             review = False
         tiny = bool(getattr(args, "tiny", False))
         if tiny and (len(cards) != 1 or checks_only or getattr(args, "full", False)):
@@ -681,9 +685,11 @@ class Batch:
         b = cls(config, name, cards, start, _root(config, args), account,
                 bool(getattr(args, "dry_run", False)), review, checks_only, bool(getattr(args, "full", False)),
                 person=_person(config, args, account[0]), tiny=tiny)
-        if demo:
-            from colony import wait
+        from colony import wait
 
+        with contextlib.suppress(cli.ColonyError):
+            b.lead = wait.lead_name(config, args)
+        if demo:
             b.sender = wait.lead_name(config, args)
         return b
 
@@ -1261,9 +1267,10 @@ def run_checks(b: Batch, r: int, cmd: str, proc: subprocess.Popen, log: Path, st
 
 def hold_slots(b: Batch, what: str, stack: contextlib.ExitStack) -> dict:
     """Take a slot of each lock a check run holds (checks.run_locks), `tests` and each `[checks] locks` lock, into
-    `stack`, which frees them when it closes; return the environment that names the slots (capacity.slot_env). A slot
-    that stays held past capacity.LOCK_WAIT_MINUTES stops the batch. First the check waits its turn while this
-    computer is past its load limit (capacity.wait_for_room)."""
+    `stack`, which frees them when it closes; return the environment that names the slots (capacity.slot_env). With
+    no slot free, the batch waits in each lock's queue in arrival order and never times out while it keeps its place
+    (capacity.hold). First the check waits its turn while this computer is past its load limit
+    (capacity.wait_for_room)."""
     from colony import capacity, checks
 
     note = {"pid": os.getpid(), "session": os.environ.get(cli.SESSION_ENV, ""),
@@ -1273,7 +1280,7 @@ def hold_slots(b: Batch, what: str, stack: contextlib.ExitStack) -> dict:
     except cli.ColonyError as e:
         raise Stop(f"{what} did not start: {e}") from None
     try:
-        held = stack.enter_context(capacity.hold_all(checks.run_locks(b.config), capacity.LOCK_WAIT_MINUTES, note))
+        held = stack.enter_context(capacity.hold_all(checks.run_locks(b.config), None, note))
     except cli.ColonyError as e:
         raise Stop(f"{what} found no free slot: {e}") from None
     return capacity.slot_env(held)
@@ -1426,14 +1433,14 @@ def gate(b: Batch, r: int, last: bool = False) -> list[Finding]:
         key = scoped.commit_key(b, "HEAD", cmd)
         reused = scoped.reusable_pass(b.config, key[0])
     slots = contextlib.ExitStack()  # the round's checks hold their slots until run_checks returns (hold_slots)
-    if planned.cmd is not None and not reused:
-        b.running(f"checks-r{r}", True)
+
+    def start_here() -> tuple[subprocess.Popen, threading.Thread]:
         slot_env = hold_slots(b, f"round {r}'s checks", slots)
         with log.open("wb") as out:
             command, shell, env = portable.shell(cmd, {**b.check_env(), **slot_env})
-            proc = subprocess.Popen(command, shell=shell, cwd=b.wt, env=env, stdout=out, stderr=subprocess.STDOUT,
-                                    **portable.own_group())
-            b.track(proc)
+            started_proc = subprocess.Popen(command, shell=shell, cwd=b.wt, env=env, stdout=out,
+                                            stderr=subprocess.STDOUT, **portable.own_group())
+            b.track(started_proc)
 
         def first_failure(line: str) -> None:
             with b.lock:
@@ -1442,14 +1449,37 @@ def gate(b: Batch, r: int, last: bool = False) -> list[Finding]:
             print(f"colony batch {b.name}: round {r}'s checks: first failure at {time.strftime('%H:%M')}: {line}",
                   flush=True)
 
-        watcher = scoped.watch_log(log, proc, first_failure, scoped.settings(b.config)["failure"])
+        return started_proc, scoped.watch_log(log, started_proc, first_failure, scoped.settings(b.config)["failure"])
+
+    remote, remote_reply = None, None  # with no free test slot here, a host with one may run them (remote_checks)
+    if planned.cmd is not None and not reused:
+        b.running(f"checks-r{r}", True)
+        if not b.dry and remote_checks.free_slots(b.config) <= 0:
+            remote = futures.ThreadPoolExecutor(max_workers=1)
+            remote_reply = remote.submit(remote_checks.run_round, b, r, cmd, areas, head)
+        else:
+            proc, watcher = start_here()
     review_report, walk_report = b.reports / f"review-{r}.md", b.reports / f"walk-{r}.md"
     with slots, futures.ThreadPoolExecutor(max_workers=2) as pool:
         review = pool.submit(run_agent, b, "reviewer", reviewer_prompt(b, r, head, prev, risk_list(b, head)), b.wt,
                              f"review-r{r}", review_report, parse_open) if b.review else None
         walking = pool.submit(walk_round, b, r, head, changed) if walk else None
-        on_start, start_sha = [], ""
-        if reused:
+        on_start, start_sha, reply = [], "", None
+        if remote is not None:
+            reply = remote_reply.result()
+            remote.shutdown()
+            if reply is None:
+                proc, watcher = start_here()  # no host took them: wait for a slot here, as before
+        if reply is not None:
+            b.running(f"checks-r{r}", False)
+            b.minute(f"checks-r{r}", float(reply.get("seconds") or 0) / 60, clock=clock)
+            passed, line, check_findings, check_minutes = remote_checks.result(b, r, cmd, reply)
+            if passed and not line.startswith(ONLY_NOT_RUN):
+                scoped.keep(b, key[0], key[1], key[2], cmd, "pass", line, check_minutes)
+            elif not passed:
+                scoped.keep(b, key[0], key[1], key[2], cmd, "fail", line, check_minutes,
+                            {failure_key(f) for f in check_findings})
+        elif reused:
             line = (f"reused: passed on this same code at {scoped.clock(reused.get('at', 0))}: "
                     f"{reused.get('line', '')}")
             passed, check_findings, check_minutes = True, [], 0.0
@@ -1492,7 +1522,7 @@ def gate(b: Batch, r: int, last: bool = False) -> list[Finding]:
     walk_text = walk_report.read_text() if walk else ""
     walk_result = parse_walk(walk_text) if walk else "skipped"
     signature = sorted(DURATION.sub("", f.text) for f in check_findings)
-    ran = proc is not None or bool(reused) or bool(planned.unchecked)
+    ran = proc is not None or reply is not None or bool(reused) or bool(planned.unchecked)
     checks = "skipped" if not ran else "fail" if not passed else "not run" if line.startswith(ONLY_NOT_RUN) \
         else "pass"
     b.state["rounds"].append({"round": r, "head": head, "open": open_count if b.review else "skipped", "walk": walk_result,
@@ -1940,7 +1970,7 @@ def run_rounds(b: Batch) -> int:
                 print(f"colony batch {b.name}: done in round {r}. {open_pr(b)}")
                 return 0
             if b.checks_only:
-                raise Stop(f"the full checks failed, and --fast runs no fixers: {findings[0].text}")
+                raise Stop(f"the fast check failed, and --fast runs no fixers: {findings[0].text}")
             if b.tiny:
                 raise Stop(f"the TINY path runs no fixers, and round 1 left {len(findings)} open: {findings[0].text}; "
                            "fix it on the card's branch, or run the ordinary `colony batch` for it")

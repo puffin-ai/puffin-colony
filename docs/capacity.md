@@ -137,6 +137,7 @@ A second computer becomes a host with one command, pasted once: `colony host`. I
 - the computer's name and system, its cores, its load and its free memory;
 - its helper cap and how many more may open now, by the rules of [This computer](#this-computer), and whether it is busy and why;
 - the helpers running there;
+- its free test slots: how many check runs it can start now, the fewest free slots among its own `colony lock` locks a check run holds (`tests` and each `[checks] locks` lock), which a batch with no free slot of its own asks for ([checks.md](checks.md#checks-on-another-computer));
 - each of the person's accounts signed in there, with its live usage, reset times and how old that reading is.
 
 `colony who`, `colony capacity` and `colony accounts` list each live host with its room, beside this computer's. A host whose comment is older than 15 minutes counts as gone. Only a comment one of the host person's own logins wrote counts, `[people.<person>] login` or `[people] logins`: a teammate's or an outsider's is ignored, so no one else can make a host look free. `colony host --status` says whether it runs, and `colony host --stop` removes it. A host only reads and reports.
@@ -153,6 +154,8 @@ For a host, the lead posts an open request on the coordination issue: the sessio
 
 The lead's wait reads the replies once a minute and passes each on. A request no host took within 3 minutes falls back to this computer's wave queue, one helper for each, and the lead hears it. `colony stop <name>` posts a stop request for a session a host runs, and that host stops it the same way. `colony who` names the computer each session runs on.
 
+A host also runs a batch round's checks when the batch's computer has no free test slot: see [checks.md](checks.md#checks-on-another-computer).
+
 ## Locks
 
 Some things only one run can use at a time, such as a shared local test database or a fixed port. Run such a command under a named lock:
@@ -161,9 +164,9 @@ Some things only one run can use at a time, such as a shared local test database
 colony lock test-db -- pytest -q
 ```
 
-A second run waits for the lock, says who holds it, and gives up after `--wait` minutes (30 by default). A lock can have several slots, `[locks.<name>] slots` or `--slots`, so that many runs go at once; the command gets its slot number in `$COLONY_LOCK_SLOT`, so each run can use its own database or port. The locks `tests` and `builds` take this computer's test runs and builds at once as their slots. Everything else runs in parallel as far as the computer allows.
+A second run waits for the lock in its queue and says who holds it and how many wait ahead. The slots go to the queue in arrival order, across every session and repo on this computer: a run takes a free slot only while fewer runs wait ahead of it than slots are free, so a short run that comes later never takes the slot ahead of one that waits. A run gives up after `--wait` minutes (30 by default) and leaves the queue; a batch's checks wait in it with no time-out, keeping their place. A lock can have several slots, `[locks.<name>] slots` or `--slots`, so that many runs go at once; the command gets its slot number in `$COLONY_LOCK_SLOT`, so each run can use its own database or port. The locks `tests` and `builds` take this computer's test runs and builds at once as their slots. Everything else runs in parallel as far as the computer allows.
 
-A lock is a file per slot in `~/.colony/locks/`, shared by every repo on the computer. A run that crashes frees its slot at once. `colony lock --list` names each held lock, who holds it and for how long.
+A lock is a file per slot in `~/.colony/locks/`, shared by every repo on the computer. Each waiting run holds a ticket in `~/.colony/locks/<name>.queue/`, and a run that crashes frees its slot or its place in line at once. `colony lock --list` names each held lock, who holds it and for how long, and under each holder its queue in order.
 
 Every check run that `colony fast-check`, `colony check run` or a batch starts holds a slot of `tests` by itself. To lock a check for every helper on something more, name the lock in `[checks] locks`, such as `locks = ["test-db"]`, and the command gets its slot in `$COLONY_LOCK_SLOT_TEST_DB`; see [checks.md](checks.md#every-check-fast-or-in-the-background). Or put the lock in the command itself, such as `fast_check = "colony lock test-db -- npm test"`.
 
