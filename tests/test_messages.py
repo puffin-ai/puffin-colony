@@ -295,7 +295,7 @@ def test_waits_takes_process_ids_and_never_this_one(monkeypatch):
 # 23. Start lines that need an acknowledgement
 
 
-def test_a_start_line_from_an_agent_session_asks_for_an_acknowledgement(home, monkeypatch):
+def test_a_start_line_from_an_agent_session_asks_for_an_acknowledgement(home, sized_card, monkeypatch):
     monkeypatch.setenv(cli.SESSION_ENV, "lead")
     monkeypatch.setenv(cli.CLAUDE_SESSION_ENV, "session-abc")
     config = {**CONFIG, "messages": {}}

@@ -120,7 +120,15 @@ colony card new "builder-2: dark mode switch in settings" --body "<task, done-wh
 - It refuses a duplicate, and names the open card it repeats: a title with the same words, ignoring case and punctuation and the `<builder>:` start, or one whose words overlap by three quarters or more.
 - It creates the issue and puts it on the board as To do, with its Lead (you, or `--lead <name>`) and Size.
 
-The size is S, M or L. Cards that touch the same folders go to the same builder, which keeps conflicts down. A batch's pull request says `Closes #<n>` for each card, so the merge closes them. GitHub closes them only when the pull request merges into the repo's default branch; on another base, such as an integration branch, `colony tidy` closes them (see [Tidy](#tidy)).
+The size is S, M or L, and every card has one. When the body has no prediction line, `colony card new` writes one from the size, and says where its numbers come from: the minutes are the median of the last measured cards of that size, as `colony stats --calibrate` gives it, else 20, 45 or 90; the tokens are the size's default, 3M, 8M or 15M:
+
+```text
+predicted: M, 45 min, 8.0M tokens (from its size: the M default minutes, the M default tokens)
+```
+
+A start line and `colony take` refuse a card with no prediction line and no Size on the board, naming the sizes; an older card with a Size and no line gets its derived line then. So `colony stats`, `colony progress` and the status page show predicted minutes and tokens for each card, never `-`.
+
+Cards that touch the same folders go to the same builder, which keeps conflicts down. A batch's pull request says `Closes #<n>` for each card, so the merge closes them. GitHub closes them only when the pull request merges into the repo's default branch; on another base, such as an integration branch, `colony tidy` closes them (see [Tidy](#tidy)).
 
 ### Cards that touch the same files
 

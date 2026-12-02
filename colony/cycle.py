@@ -612,6 +612,27 @@ def prediction_of(text: str) -> Prediction | None:
     return Prediction(found["size"].upper(), float(found["minutes"]), tokens)
 
 
+DEFAULT_MINUTES = {"S": 20, "M": 45, "L": 90}  # a size's minutes when no measured card of that size is found
+DEFAULT_TOKENS = {"S": 3_000_000, "M": 8_000_000, "L": 15_000_000}  # a size's tokens: colony measures no token median
+
+
+def derived_prediction(config: dict, size: str, found: dict[str, tuple[float, int]] | None = None) -> str:
+    """The prediction line Colony writes for a card that has a size and no line of its own, naming where its minutes
+    come from: the median of the last measured cards of that size (`calibration`), else the size's default. `found`
+    is the calibration when the caller read it already."""
+    size = size.upper()
+    if found is None:
+        try:
+            found = calibration(config)
+        except cli.ColonyError:
+            found = {}
+    median = found.get(size)
+    minutes = round(median[0]) if median else DEFAULT_MINUTES[size]
+    source = (f"minutes the median of the last {median[1]} {size} cards" if median else f"the {size} default minutes")
+    return (f"predicted: {size}, {minutes} min, {tokens_text(DEFAULT_TOKENS[size])} tokens "
+            f"(from its size: {source}, the {size} default tokens)")
+
+
 def card_window(card: dict, first_commit: datetime | None = None) -> Window:
     """Read a card's builder, window and prediction from `gh issue view --json title,body,comments`.
 
