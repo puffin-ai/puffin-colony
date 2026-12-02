@@ -478,7 +478,7 @@ def upgrade(config: dict, args) -> int:
     the files Colony copied into the repo (`colony upgrade --refresh`), and commit, ready for a PR."""
     from colony import merge
 
-    from colony import configs
+    from colony import configs, repos
 
     root = cli.repo_root()
     if args.refresh:
@@ -509,7 +509,11 @@ def upgrade(config: dict, args) -> int:
     (root / LAUNCHER).parent.mkdir(parents=True, exist_ok=True)  # a repo from before the launcher has no bin/ yet
     (root / LAUNCHER).write_text(launcher(tag.removeprefix("v")))
     (root / LAUNCHER).chmod(0o755)
-    refresh = subprocess.run([str(root / LAUNCHER), "upgrade", "--refresh"], cwd=root)
+    command = repos.launcher(root)  # on Windows through Git's bash, which runs the sh launcher
+    if command is None:
+        raise cli.ColonyError(f"{tag} can't run {LAUNCHER} on this computer: on Windows it runs through Git for "
+                              f"Windows' bash, which wasn't found. {branch} holds the new pin, uncommitted")
+    refresh = subprocess.run([*command, "upgrade", "--refresh"], cwd=root)
     if refresh.returncode:
         raise cli.ColonyError(f"{tag} could not refresh the copied files: {branch} holds the new pin, uncommitted")
     merge._git(root, "add", "-A", "--", *(name for name in (cli.DIR, ".claude") if (root / name).exists()))
