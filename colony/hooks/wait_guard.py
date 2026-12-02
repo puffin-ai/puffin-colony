@@ -2173,7 +2173,8 @@ def runs_as_shell(data: bytes) -> bool:
 
 
 def script_text(name: str, cwd: str, read_by_shell: bool) -> tuple[str, str]:
-    """A script's text, read from `cwd` as the shell finds it, its zero bytes dropped, as ("text", its text); else
+    """A script's text, read from `cwd` as the shell finds it, its zero bytes dropped (and on Windows the CR of each
+    CRLF line end, as Git's bash drops it), as ("text", its text); else
     ("program", its text) for a file run by its path that runs no shell commands (runs_as_shell), ("missing", "") for a file
     that isn't there, or ("unread", "") for one the guard can't read in full: no regular file, or longer than
     FILE_LIMIT. A file a shell or source reads is always text to the guard, as it is to the shell."""
@@ -2195,6 +2196,8 @@ def script_text(name: str, cwd: str, read_by_shell: bool) -> tuple[str, str]:
     if len(data) > FILE_LIMIT:
         return "unread", ""
     text = data.replace(b"\0", b"").decode("utf-8", errors="replace")
+    if os.name == "nt":  # Git's bash drops a CRLF line end's CR, which elsewhere is part of the word before it
+        text = text.replace("\r\n", "\n")
     return ("text" if read_by_shell or runs_as_shell(data) else "program"), text
 
 
