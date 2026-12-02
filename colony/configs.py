@@ -516,7 +516,8 @@ def merge_plan(config: dict, root: Path, changed: list[str]):
     if scope == "areas" and ("{areas}" not in base or not named):
         plan = checks.Plan(base, None, [], [])
     else:
-        plan = checks.scoped(config, root, changed, batch.areas_of(config, changed) if named else None, base, scope)
+        plan = checks.scoped(config, root, changed, batch.areas_of(config, changed, checked=True) if named else None,
+                              base, scope)
     return plan, cap(config, "full" if scope == "full" else "fast")
 
 

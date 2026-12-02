@@ -122,5 +122,5 @@ It keeps the result in the ledger, so `colony check status` shows CI on the chec
 | --- | --- |
 | 0 | Passed, or reused a pass |
 | 1 | Failed, or failing at its first failure with `--until-failure` |
-| 2 | Not run: the change touches no check area, or the output only says NOT RUN |
+| 2 | Not run: the change touches no check area, a changed path no area names has no test that covers it (the line names it), or the output only says NOT RUN |
 | 3 | Still running in the background past its budget |

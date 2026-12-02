@@ -336,16 +336,26 @@ def check_areas(config: dict) -> dict[str, list[str]]:
     return dict(config.get("checks", {}).get("areas") or {})
 
 
-def areas_of(config: dict, paths) -> list[str]:
+def areas_of(config: dict, paths, checked: bool = False) -> list[str]:
     """The check areas a change to `paths` touches, in `[checks] areas` order. A path under `[checks] skip` touches
-    none, such as a docs page; a path no area names touches every area, so an unknown file never goes unchecked."""
+    none, such as a docs page; a path no area names touches every area, so an unknown file never goes unchecked. With
+    `checked`, for planning a check, it touches none: its folder's own tests check it, or the check says it was not
+    run (outside_areas, checks.scoped)."""
     areas, skip, touched = check_areas(config), config.get("checks", {}).get("skip") or [], set()
     for path in paths:
         if matches(path, skip):
             continue
         mine = {name for name, patterns in areas.items() if matches(path, patterns)}
-        touched |= mine or set(areas)
+        touched |= mine or (set() if checked else set(areas))
     return [name for name in areas if name in touched]
+
+
+def outside_areas(config: dict, paths) -> list[str]:
+    """The paths no check area names and `[checks] skip` leaves in, when the repo names areas: no area's check covers
+    them."""
+    areas, skip = check_areas(config), config.get("checks", {}).get("skip") or []
+    return [path for path in paths if areas and not matches(path, skip)
+            and not any(matches(path, patterns) for patterns in areas.values())]
 
 
 def check_command(config: dict, cmd: str, areas: list[str] | None) -> str:
@@ -1040,7 +1050,7 @@ def round_areas(b: Batch, prev: dict | None, changed: list[str]) -> list[str] | 
     every = list(check_areas(b.config))
     if not every or b.demo:
         return every or None
-    areas = set(areas_of(b.config, changed)) | set((prev or {}).get("failed_areas") or [])
+    areas = set(areas_of(b.config, changed, checked=True)) | set((prev or {}).get("failed_areas") or [])
     return [name for name in every if name in areas]
 
 
@@ -1345,6 +1355,10 @@ def gate(b: Batch, r: int, last: bool = False) -> list[Finding]:
             passed, check_findings, check_minutes = True, [], 0.0
             (b.reports / f"checks-{r}.md").write_text(f"checks: pass\n\n`{cmd}` {line}\n")
             b.saved(f"checks-r{r}", float(reused.get("seconds") or 0) / 60)
+        elif proc is None and planned.unchecked:
+            line = ONLY_NOT_RUN + scoped.uncovered(planned.unchecked)
+            passed, check_findings, check_minutes = True, [], 0.0
+            (b.reports / f"checks-{r}.md").write_text(f"checks: not run\n\n{line}\n")
         elif proc is None:
             passed, line, check_findings, check_minutes = True, "skipped: the change touches no check area", [], 0.0
             (b.reports / f"checks-{r}.md").write_text(f"checks: skipped\n\n{line}\n")
@@ -1362,6 +1376,11 @@ def gate(b: Batch, r: int, last: bool = False) -> list[Finding]:
         if planned.untested:
             with (b.reports / f"checks-{r}.md").open("a") as out:
                 out.write("".join(f"- no test names `{path}`\n" for path in planned.untested[:30]))
+        if passed and planned.unchecked and not line.startswith(ONLY_NOT_RUN):
+            # The checks that ran passed, and no check covers the rest, so the round's checks count as not run.
+            line = f"{ONLY_NOT_RUN}{scoped.uncovered(planned.unchecked)}; the rest passed: {line}"
+            with (b.reports / f"checks-{r}.md").open("a") as out:
+                out.write("".join(f"- no check covers `{path}`\n" for path in planned.unchecked[:30]))
         if review:
             review.result()
         walked = walking.result() if walking else None
@@ -1373,7 +1392,7 @@ def gate(b: Batch, r: int, last: bool = False) -> list[Finding]:
     walk_text = walk_report.read_text() if walk else ""
     walk_result = parse_walk(walk_text) if walk else "skipped"
     signature = sorted(DURATION.sub("", f.text) for f in check_findings)
-    ran = proc is not None or bool(reused)
+    ran = proc is not None or bool(reused) or bool(planned.unchecked)
     checks = "skipped" if not ran else "fail" if not passed else "not run" if line.startswith(ONLY_NOT_RUN) \
         else "pass"
     b.state["rounds"].append({"round": r, "head": head, "open": open_count if b.review else "skipped", "walk": walk_result,
@@ -1585,6 +1604,8 @@ def checks_line(x: dict) -> str:
     """One round's line in the PR body's checks section: its command and result, or why it skipped them."""
     if x["checks"] == "skipped":
         return f"- Round {x['round']}: skipped, {x['checks_line'].removeprefix('skipped: ')}"
+    if not x["checks_cmd"]:
+        return f"- Round {x['round']}: {x['checks']}, {x['checks_line'].removeprefix(ONLY_NOT_RUN)}"
     return f"- Round {x['round']}: `{x['checks_cmd']}` {x['checks']}: {x['checks_line']}"
 
 

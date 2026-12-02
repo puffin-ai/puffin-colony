@@ -713,6 +713,24 @@ def test_a_batch_checks_only_the_areas_its_change_touched_and_minutes_md_shows_w
     assert '"areas": [\n        "api"\n      ]' in state
 
 
+def test_a_batch_round_counts_its_checks_not_run_for_paths_no_area_names_never_skipped_or_passed(repo, config,
+                                                                                                  stubs):
+    with_areas(config)
+    config["project"]["checks"] = "echo {areas} >> ../areas.txt"
+    assert batch.areas_of(config, ["tools/build.sh"], checked=True) == []
+    assert batch.outside_areas(config, ["tools/build.sh", "gen/api.json"]) == ["tools/build.sh"]
+    assert batch.run_batch(config, batch_args(repo, "11=card/a", "12=card/b")) == 0
+    wt = Path(config["project"]["worktrees"])
+    assert (wt / "areas.txt").read_text() == "api\n"  # never every area for a.txt and b.txt
+    reports = wt / "demo-batch-b1" / ".colony" / "reports" / "b1"
+    body = (reports / "pr.md").read_text()
+    assert ("- Round 1: `echo api >> ../areas.txt` not run: its output only says NOT RUN: no check covers a.txt, "
+            "b.txt, since no check area names them; the rest passed: ") in body
+    assert "- Round 2: not run, no check covers b.txt, since no check area names it" in body
+    assert "checks: not run" in (reports / "checks-2.md").read_text()
+    assert "- no check covers `a.txt`" in (reports / "checks-1.md").read_text()
+
+
 # The output a fast check prints for a backend card when it runs the web checks alone: nothing was checked
 NOTHING_RAN = "BASE origin/main: the fork point.\nNOT RUN web: no changed file is in its folders.\nLogs: /tmp/c\n" \
               "FAST web passed in 0s.\n"
