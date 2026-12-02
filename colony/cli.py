@@ -704,6 +704,8 @@ def launch(config: dict, args, session: str, role: str, prompt: str, title: str 
         if (host := hosting.choose(config, args, account)) is not None:
             return hosting.request_open(config, args, host, session, role, title, prompt)
     env = session_env(person, session, config_dir, lead, account)
+    if computer := os.environ.get(f"{NAME.upper()}_COMPUTER"):  # a test host's sessions keep its name
+        env[f"{NAME.upper()}_COMPUTER"] = computer
     argv = claude_argv(config, role, title, config_dir, prompt, session_settings(config, env, masked=args.dry_run),
                        permission_mode(config, role, lead))
     if resumed := getattr(args, "resume", ""):  # `colony resume`: the session's own conversation, by its id
