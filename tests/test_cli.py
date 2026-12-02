@@ -382,6 +382,32 @@ def test_a_long_prompt_opens_cmux_with_a_short_typed_line_and_the_whole_command_
     capsys.readouterr()
 
 
+def test_a_macos_hosts_cmux_open_replies_opened_only_once_the_session_runs(home, config, capsys, monkeypatch):
+    """A macOS host replied "opened" once `cmux new-workspace` ended 0, before the session in the workspace ran, so a
+    session that never started still counted as opened and the lead's fallback never fired. The workspace now runs the
+    host-session launcher, and the host waits for its word, as a Windows host does."""
+    from colony import hosting
+
+    cmux_log = make_stub(home / "bin", "cmux")  # ends 0 as soon as the workspace opens
+    make_stub(home / "bin", "claude")
+    monkeypatch.setattr(cli, "where_to_open", lambda args: "cmux")  # a macOS host opens each session in cmux
+    monkeypatch.setattr(hosting, "OPEN_WAIT", 0)
+    monkeypatch.setattr(hosting, "SLEEP", lambda seconds: None)
+    data = {"name": "ana-web-lead", "role": "lead", "title": "demo-ana-web-lead", "prompt": "Lead the web group."}
+    reply = hosting.open_here(config, data, "ana")
+    assert reply.startswith("not opened ana-web-lead on ") and "no session started within 0 s" in reply
+    typed = cmux_log.read_text().splitlines()
+    launcher = shlex.split(typed[typed.index("--command") + 1])
+    launch = home / ".colony" / "demo" / "launch" / "demo-ana-web-lead.json"
+    assert "hosting.host_session" in launcher[-3] and launcher[-1] == str(launch)
+    assert json.loads(launch.read_text())["argv"][-1].startswith("Lead the web group.")  # the prompt, in the file
+    status = launch.with_suffix(".status.json")
+    monkeypatch.setattr(hosting, "OPEN_WAIT", 60)  # the launcher says the session runs
+    monkeypatch.setattr(hosting, "SLEEP", lambda seconds: hosting.wait.write_json(status, {"state": "running"}))
+    assert hosting.open_here(config, data, "ana").startswith("opened ana-web-lead on ")
+    capsys.readouterr()
+
+
 def live_lead(name="ana-main-lead"):
     """A lead alive on this computer by its heartbeat, as `colony claim` leaves it."""
     from colony import wait
