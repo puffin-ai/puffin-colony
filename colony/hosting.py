@@ -494,7 +494,7 @@ OPEN_WAIT = STARTUP + 40  # seconds the host waits for that word before it repli
 # the requester's PATIENCE runs out and its fallback opens the helper elsewhere
 REGISTER_WAIT = PATIENCE - SERVE_EVERY - 10
 SLEEP = time.sleep  # the tests stub it
-REPLY_WAIT = PATIENCE + OPEN_WAIT + SERVE_EVERY  # `open --on` waits for the reply: the host may take it late, then wait
+REPLY_WAIT = PATIENCE + REGISTER_WAIT + SERVE_EVERY  # `open --on` waits: the host may take it late, then wait
 REPLY_EVERY = 10  # seconds between that wait's reads of the coordination issue
 
 
