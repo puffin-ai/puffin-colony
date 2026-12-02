@@ -2068,8 +2068,10 @@ def image(config: dict, args) -> int:
 def take(config: dict, args) -> int:
     """`colony take <n>`: a helper takes card n, which must sit in its lead's folders, and marks it In progress with
     itself as Helper. A lead with no folders holds the rest of the repo, so its card must avoid other live leads'. A
-    card whose `Waits for:` cards haven't landed is refused (cards.refuse_waiting). In a mode with the board off,
-    such as solo, it takes the card without touching a board."""
+    card with a `Files:` line is checked by those files, so a broad `Folders:` line that names a parent of another
+    lead's path doesn't refuse it; without one, a refusal names the narrower `Folders:` line that would pass
+    (folders.narrower). A card whose `Waits for:` cards haven't landed is refused (cards.refuse_waiting). In a mode
+    with the board off, such as solo, it takes the card without touching a board."""
     from colony import board, presence, wait
 
     me = os.environ.get(SESSION_ENV, "").lower()
@@ -2085,15 +2087,22 @@ def take(config: dict, args) -> int:
     alive, _, note = presence.everyone(config)  # the lead's folders, and its loans and borrows, on any computer
     if note:
         print(note, file=sys.stderr)
-    why = registry.why_not_take(config, alive, lead, args.card, folders)
+    from colony import cards
+
+    files = cards.line_paths(card.get("body") or "", cards.FILES, file=True)
+    why = registry.why_not_take(config, alive, lead, args.card, files or folders)
+    if why and not files:
+        narrow = registry.narrower(config, alive, lead, args.card, folders)
+        if narrow:
+            why += f"; or use Folders: {', '.join(narrow)}, which {me} may take"
     if why:
         raise ColonyError(why)
-    from colony import cards, hosting  # a card [placement] keeps off this computer's system goes to another helper
+    from colony import hosting  # a card [placement] keeps off this computer's system goes to another helper
 
     if why := hosting.misplaced(config, alive, args.card, cards.planned_paths(card.get("body") or ""), me,
                                 presence.computer(), lead):
         raise ColonyError(why)
-    cards.refuse_waiting(config, args.card, card.get("body") or "")  # a card whose `Waits for:` haven't landed waits
+    cards.refuse_waiting(config, args.card, card.get("body") or "")  # a card whose `Waits for:` cards haven't landed waits
     cards.refuse_unsized(config, args.card, card.get("body") or "")
     if config.get("features", {}).get("board", True):
         board.set_fields(config, args.card, [("Status", "In progress"), ("Helper", me)])

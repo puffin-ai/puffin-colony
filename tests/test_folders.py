@@ -256,6 +256,63 @@ def test_a_lead_with_no_folders_that_does_not_hold_the_rest_takes_no_card(home, 
     assert take(config, 12) == 0
 
 
+def test_a_cards_files_decide_take_not_a_parent_folders_line(home, config, github, board, monkeypatch):
+    """Regression (builder-40 on #2767, 2026-12-02): a card whose Folders line named tools/ was refused, though its
+    Files were the very files its lead holds."""
+    github.add(lead(name="ana-checks-lead", folders=["tools/agent_checks.py", "tools/test_agent_checks.py"]))
+    as_helper(monkeypatch, "builder-1", "ana-checks-lead")
+    card_says(monkeypatch, github, "Folders: tools/\nFiles: tools/agent_checks.py, tools/test_agent_checks.py")
+    assert take(config, 12) == 0 and board == [12]
+    card_says(monkeypatch, github, "Folders: tools/\nFiles: tools/agent_checks.py, tools/other.py")
+    with pytest.raises(cli.ColonyError, match="touches tools/other.py, outside ana-checks-lead's folders"):
+        take(config, 13)
+
+
+def test_a_rest_owners_card_with_files_is_refused_only_for_a_file_another_lead_holds(home, config, github, board,
+                                                                                    monkeypatch):
+    owner = lead(name="ana-student-lead")
+    owner.rest = True
+    github.add(owner)
+    github.add(lead(name="sam-rules-lead", person="sam", folders=["guide/rules/testing.md"]))
+    as_helper(monkeypatch, "builder-1", "ana-student-lead")
+    card_says(monkeypatch, github, "Folders: guide/rules/\nFiles: guide/rules/commits.md")
+    assert take(config, 12) == 0
+    card_says(monkeypatch, github, "Folders: guide/rules/\nFiles: guide/rules/commits.md, guide/rules/testing.md")
+    with pytest.raises(cli.ColonyError, match="touches guide/rules/testing.md, which sam-rules-lead holds"):
+        take(config, 13)
+
+
+def test_a_refusal_without_files_names_the_narrower_folders_line_that_would_pass(home, host, config, github, board,
+                                                                                monkeypatch):
+    github.add(lead(name="ana-checks-lead", folders=["tools/agent_checks.py", "tools/test_agent_checks.py"]))
+    as_helper(monkeypatch, "builder-1", "ana-checks-lead")
+    card_says(monkeypatch, github, "Folders: tools/")
+    with pytest.raises(cli.ColonyError) as refused:
+        take(config, 12)
+    assert str(refused.value).endswith("; or use Folders: tools/agent_checks.py, tools/test_agent_checks.py, which "
+                                       "builder-1 may take")
+    card_says(monkeypatch, github, "Folders: apps/web/")
+    with pytest.raises(cli.ColonyError) as refused:
+        take(config, 13)
+    assert "use Folders" not in str(refused.value)  # no part of apps/web/ would pass, so no line is named
+
+    for name in ("commits.md", "testing.md", "writing.md"):
+        (host / "guide" / "rules").mkdir(parents=True, exist_ok=True)
+        (host / "guide" / "rules" / name).write_text("x\n")
+    commit_all(host)
+    owner = lead(name="ana-student-lead")
+    owner.rest = True
+    github.add(owner)
+    github.add(lead(name="sam-rules-lead", person="sam", folders=["guide/rules/testing.md"]))
+    as_helper(monkeypatch, "builder-2", "ana-student-lead")
+    card_says(monkeypatch, github, "Folders: guide/rules/")
+    with pytest.raises(cli.ColonyError) as refused:
+        take(config, 14)
+    assert str(refused.value).endswith("; or use Folders: guide/rules/commits.md, guide/rules/writing.md, which "
+                                       "builder-2 may take")
+    assert board == []
+
+
 def test_a_claim_may_take_a_silent_leads_folders_and_tells_it(home, config, github, capsys):
     quiet = lead(name="sam-api-lead", person="sam", folders=["apps/api/"])
     quiet.active = time.time() - 3 * HOURS

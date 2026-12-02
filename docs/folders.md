@@ -11,6 +11,8 @@ A lead claims its folders with `colony claim <stream> <folder> …`, and folders
 
 `colony take` reads the lead's folders from its live status first, and from this computer's registry when the status can't be read. Before this version, the registry was the tracked file `.colony/leads.toml`; Colony reads it once, when the new file isn't there yet, and `colony leads` says when the old file can go.
 
+It checks a card's `Files:` line when the card has one, and its `Folders:` line otherwise. A `Folders:` line may name a parent of another lead's path, such as `tools/` when another lead holds `tools/agent_checks.py`: with a `Files:` line, only a named file outside the lead's paths refuses the card. Without one, the refusal names the narrower `Folders:` line that would pass, the lead's own paths inside that folder or the folder's other files around the ones another lead holds, so the lead can fix the card in one step.
+
 ## The rest of the repo
 
 A lead that claims no folders holds the rest of the repo: every path no other live lead holds. One live lead holds it at a time. A second claim with no folders is refused while the first lead lives and acts, and the second lead names its folders instead. The first session in a repo with no lead alive becomes `<person>-main-lead` over the rest.
