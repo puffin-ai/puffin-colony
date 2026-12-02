@@ -1043,14 +1043,17 @@ def plan(config: dict, root: Path, now: datetime) -> tuple[Tally, list[Step]]:
             lead = board.field_value(item, "Lead") or "(no lead)"
             before.cards[lead] = before.cards.get(lead, 0) + 1
     cache: dict[str, list[dict]] = {}
-    if not found and not wait.hack(config):  # with no board, an open issue titled `<helper>: <what>` is a card
+    candidates = list(items)
+    if not wait.hack(config):  # an open issue titled `<helper>: <what>` is a card, on the board or not
         from colony import cards
 
-        candidates = [{"number": issue["number"], "title": issue.get("title", ""), "state": "OPEN", "fields": {},
-                       "on_board": False} for issue in issues
-                      if cards.title_helper(issue.get("title", "")) and not is_tracking(issue.get("title", ""))]
-    else:
-        candidates = items
+        # With no board these are the only cards. With one, a card the board's read lacks, as one on 2026-12-02
+        # lacked an open card, still closes when a merged pull request finishes it.
+        listed = {item.get("number") for item in items}
+        candidates += [{"number": issue["number"], "title": issue.get("title", ""), "state": "OPEN", "fields": {},
+                        "on_board": False} for issue in issues
+                       if issue["number"] not in listed and cards.title_helper(issue.get("title", ""))
+                       and not is_tracking(issue.get("title", ""))]
     with_bodies = any(item.get("state") in ("", "OPEN") for item in candidates)
 
     def pulls() -> list[dict]:  # one `gh pr list` for the whole tidy, with bodies when a card is open

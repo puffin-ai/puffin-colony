@@ -508,6 +508,23 @@ def test_tidy_closes_cards_whose_pull_request_merged_into_any_branch_and_cards_m
     assert "open cards per lead: ana-lead 3 → 1" in out
 
 
+def test_tidy_closes_a_card_a_merged_pull_request_lists_though_the_board_read_lacks_it(gh, repo, capsys):  # noqa: F811
+    # On 2026-12-02 tidy's board read lacked open card #2763, so the batch's tidy left it open though the batch pull
+    # request that merged into dev said "- Closes #2763, from `builder-6/2763`".
+    quiet(gh, items=[card(30, "In review", "2026-11-04 10:00 UTC")],
+          issues=[{"number": 30, "title": "builder-1: card 30"}, {"number": 35, "title": "builder-6: move ids"},
+                  {"number": 36, "title": "a bug a user reported"}, {"number": 37, "title": "Needs Ana"}])
+    gh.answer("pr list", [{"number": 95, "headRefName": "demo/batch-b3", "baseRefName": "dev", "state": "MERGED",
+                           "body": "## Cards\n- Closes #35, from `builder-6/35`\n- Closes #36\n- Closes #37"}])
+    assert tidy.run_tidy(CONFIG, repo) == 0
+    assert gh.called("issue", "close") == [
+        ["issue", "close", "35", "--repo", "acme/demo", "--reason", "completed", "--comment",
+         "tidy: closed: #95 merged into dev, which finishes it; GitHub closes a card by itself only when a "
+         "pull request merges into the default branch"]]  # a user's bug and a Needs issue stay open
+    out = capsys.readouterr().out
+    assert "finished cards closed: 1" in out and "open cards per lead: ana-lead 1 → 1" in out
+
+
 def test_tidy_without_a_board_closes_the_open_cards_merged_pull_requests_finished(gh, repo, capsys):  # noqa: F811
     config = {**CONFIG, "features": {"board": False}}
     gh.answer("api repos/acme/demo", {"delete_branch_on_merge": True})

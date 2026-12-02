@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `colony tidy` closes every open card a merged pull request finishes, also one its board read lacks: it checks each open issue titled `<helper>: <what>` against the merged pull requests, with a board as without one. Before, with a board it checked only the board's items. On 2026-12-02 a batch's tidy read the board without open card #2763, it counted one open card for a lead that had two, and so left #2763 open though the batch pull request that had just merged into dev said `Closes #2763`.
+
 - The whole test suite passes on Windows, and CI runs it there, on `windows-latest`, beside Linux's 3.11 and 3.13. 30 tests failed on Windows: five found faults in Colony itself, fixed in the lines below, and the rest assumed POSIX paths, file modes or line ends.
 - On Windows, `colony batch`'s paid checks run through Git's bash, as every other repo command does. Before, they ran through cmd.exe, so a check written for sh failed there.
 - On Windows, Colony knows a clone whose origin is a local Windows path, such as `C:\src\acme\demo`, as the repo `colony.toml` names. Before, the backslashes kept the origin from matching.
