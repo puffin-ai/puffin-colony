@@ -1890,6 +1890,50 @@ def open_pr(b: Batch) -> str:
     return _run(pr_cmd(b, body), b.wt).stdout.strip()
 
 
+def land(b: Batch, url: str, why_not: str = "") -> str:
+    """Land a green batch's pull request with no go line from a lead, when `[safety] merge_into` names a branch: the
+    merge guard's own check (wait_guard.gh_merges) must pass for `gh pr merge`, so merge_into must allow the base on
+    the default branch too, and no freeze or open bundle may stand in the way; GitHub's branch rules then decide, and
+    a merge they refuse for now, such as one waiting on required checks, is queued with --auto. `why_not` is why the
+    batch can't land, such as findings it left open. The outcome goes on the coordination issue (post_landing), and
+    comes back as a sentence. With no merge_into, the pull request waits for a person as before, and "" comes back."""
+    if not (b.config.get("safety") or {}).get("merge_into"):
+        return ""
+    if not why_not:
+        from colony import recover
+
+        cmd = ["gh", "pr", "merge", url, "--repo", b.project["repo"], "--merge"]
+        refused = recover.guard().gh_merges(shlex.join(cmd), str(b.wt))
+        if refused:
+            why_not = f"the merge guard refused it: {refused[0]}"
+        else:
+            tries = [_run(cmd, b.wt, check=False)]
+            if tries[0].returncode:
+                tries.append(_run([*cmd, "--auto"], b.wt, check=False))
+            if not tries[-1].returncode:
+                said = (f"It landed on {b.project['base']}." if len(tries) == 1 else
+                        f"It lands on {b.project['base']} once GitHub's required checks pass (auto-merge).")
+                post_landing(b, f"batch {b.name} ({url}) is green: {said[0].lower()}{said[1:]}")
+                return said
+            out = (tries[-1].stderr or tries[-1].stdout or "").strip().splitlines()
+            why_not = f"GitHub refused the merge: {out[-1] if out else f'exit {tries[-1].returncode}'}"
+    said = f"It did not land: {why_not}. It waits for a person to merge it."
+    post_landing(b, f"batch {b.name} ({url}) {said[0].lower()}{said[1:]}")
+    return said
+
+
+def post_landing(b: Batch, line: str) -> None:
+    """Say on the coordination issue whether a batch landed, and why not; a post that fails says so on stderr alone,
+    since the pull request stands either way."""
+    from colony import wait
+
+    try:
+        number = wait.coordination_issue(b.project["repo"], b.project["name"])
+        wait.gh("issue", "comment", str(number), "--repo", b.project["repo"], "--body", line)
+    except (cli.ColonyError, OSError, ValueError) as e:
+        print(f"colony batch {b.name}: could not post the landing on the coordination issue: {e}", file=sys.stderr)
+
+
 def planned_changes(b: Batch) -> list[str]:
     """The files the cards change against the start, for a dry run's walker prompt: each card branch's diff, read
     without fetching, and empty when git can't read it."""
@@ -2073,7 +2117,8 @@ def run_rounds(b: Batch) -> int:
         for r in range(first, rounds + 1):
             findings = gate(b, r, last=r == rounds)
             if not findings:
-                print(f"colony batch {b.name}: done in round {r}. {open_pr(b)}")
+                url = open_pr(b)
+                print(f"colony batch {b.name}: done in round {r}. {url} {land(b, url)}".rstrip())
                 return 0
             if b.checks_only:
                 raise Stop(f"the fast check failed, and --fast runs no fixers: {findings[0].text}")
@@ -2086,8 +2131,10 @@ def run_rounds(b: Batch) -> int:
                     raise Stop(f"round {r} of {rounds} still fails its checks ({failing[0].text}), and a failing "
                                "check blocks the pull request")
                 carry_over(b, r, findings)
+                url = open_pr(b)
+                left = land(b, url, f"round {r} left {len(findings)} findings open, now cards")
                 print(f"colony batch {b.name}: round {r} of {rounds} left {len(findings)} findings open, now cards "
-                      f"the pull request lists. {open_pr(b)}")
+                      f"the pull request lists. {url} {left}".rstrip())
                 return 0
             fix_round(b, r, findings)
     except (Stop, OSError) as stop:

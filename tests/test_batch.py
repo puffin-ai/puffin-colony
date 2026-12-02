@@ -280,6 +280,56 @@ def test_a_batch_loops_a_fix_to_its_card_and_opens_the_pr(repo, config, stubs, c
     assert "round 2, open 0 (round 2), walk none yet" in status and "running: nothing" in status
 
 
+def guard_says(monkeypatch, *reasons):
+    """Make the merge guard's check of `gh pr merge` give `reasons`, and the coordination issue #7; return the lines
+    the guard was asked about."""
+    from colony import recover, wait
+
+    asked = []
+    monkeypatch.setattr(recover, "guard", lambda: Namespace(gh_merges=lambda line, cwd: asked.append(line) or
+                                                                                         list(reasons)))
+    monkeypatch.setattr(wait, "coordination_issue", lambda repo, project, moved=None: 7)
+    return asked
+
+
+def test_a_green_batch_lands_its_pull_request_with_no_go_line_when_merge_into_allows_it(repo, config, stubs, capsys,
+                                                                                       monkeypatch):
+    """Regression (bench, 2026-12-01 notes trace): voice's batch went green at 00:04 and landed at 05:57, waiting on a
+    lead's go line, though [safety] merge_into let agents merge into its base."""
+    config["safety"] = {"merge_into": ["main"]}
+    asked = guard_says(monkeypatch)
+    assert batch.run_batch(config, batch_args(repo, "11=card/a", "12=card/b")) == 0
+    assert "done in round 2. https://example.test/pull/1 It landed on main." in capsys.readouterr().out
+    assert asked == ["gh pr merge https://example.test/pull/1 --repo example/demo --merge"]
+    gh = stubs["gh"].read_text().splitlines()
+    merge = gh.index("merge")
+    assert gh[merge - 1:merge + 5] == ["pr", "merge", "https://example.test/pull/1", "--repo", "example/demo", "--merge"]
+    comment = gh.index("comment")
+    assert gh[comment - 1:comment + 4] == ["issue", "comment", "7", "--repo", "example/demo"]
+    assert "batch b1 (https://example.test/pull/1) is green: it landed on main." in gh
+
+
+def test_a_batch_the_merge_guard_refuses_stays_open_and_says_why_on_the_coordination_issue(repo, config, stubs,
+                                                                                          capsys, monkeypatch):
+    config["safety"] = {"merge_into": ["main"]}
+    guard_says(monkeypatch, "a merge freeze holds main")
+    assert batch.run_batch(config, batch_args(repo, "11=card/a", "12=card/b")) == 0
+    said = "It did not land: the merge guard refused it: a merge freeze holds main. It waits for a person to merge it."
+    assert said in capsys.readouterr().out
+    gh = stubs["gh"].read_text().splitlines()
+    assert "merge" not in gh and f"batch b1 (https://example.test/pull/1) {said[0].lower()}{said[1:]}" in gh
+
+
+def test_a_batch_with_findings_left_open_or_no_merge_into_never_lands(repo, config, stubs, capsys, monkeypatch):
+    asked = guard_says(monkeypatch)
+    assert batch.run_batch(config, batch_args(repo, "11=card/a", "12=card/b")) == 0
+    assert "landed" not in capsys.readouterr().out and "merge" not in stubs["gh"].read_text().splitlines()
+    b = batch.Batch(dict(config, safety={"merge_into": ["main"]}), "b2", {}, "main", repo, ("one", ""))
+    said = batch.land(b, "https://example.test/pull/2", "round 3 left 2 findings open, now cards")
+    assert said == "It did not land: round 3 left 2 findings open, now cards. It waits for a person to merge it."
+    assert asked == [] and "merge" not in stubs["gh"].read_text().splitlines()
+
+
 def test_a_batch_with_its_worktrees_inside_the_repo_leaves_git_status_clean(repo, config, stubs, capsys):
     """Regression (audit, Job B finding 3): a batch made its worktrees with plain git, so in a clone where nothing
     else had kept the worktrees folder out of `git status`, the batch, walk and fix worktrees showed there as an
