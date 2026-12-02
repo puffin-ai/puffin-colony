@@ -31,7 +31,7 @@ from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from colony import cli
+from colony import cli, portable
 
 OFF, NOTE, WARN, FAIL = "off", "note", "warn", "fail"
 MODES = (OFF, NOTE, WARN, FAIL)  # a note warns even under --strict, which turns each warn into fail
@@ -250,6 +250,31 @@ def inside(path: Path, folder: Path) -> bool:
     return path.parts[: len(folder.parts)] == folder.parts
 
 
+def read(path: Path) -> str:
+    """A file's text, past Windows' path limit too (portable.long_path), as a worktree's longest vault names reach.
+    A file that still can't be read stops the run with one line that names it, never a traceback."""
+    try:
+        return portable.long_path(path).read_text(encoding="utf-8", errors="replace")
+    except OSError as e:
+        raise cli.ColonyError(unreadable(path, e)) from None
+
+
+def unreadable(path: Path, error: OSError) -> str:
+    """The line for a file check-docs can't read: its path and length, and the limit when that is the likely cause."""
+    limit = f", past Windows' {portable.MAX_PATH}-character path limit" if portable.too_long(path) else ""
+    return f"check-docs can't read {path} ({len(str(path))} characters{limit}): {error.strerror or error}"
+
+
+def is_file(path: Path) -> bool:
+    """Whether a file is there, past Windows' path limit too."""
+    return portable.long_path(path).is_file()
+
+
+def exists(path: Path) -> bool:
+    """Whether a file or folder is there, past Windows' path limit too."""
+    return portable.long_path(path).exists()
+
+
 @functools.lru_cache(maxsize=None)
 def mask_code(text: str, keep_inline: bool = False) -> tuple[str, ...]:
     """A page's lines with fenced blocks blanked, and inline code too unless `keep_inline`.
@@ -343,7 +368,7 @@ class Vault:
                 elif not name.startswith("."):
                     self.attachments.setdefault(name, Path(folder) / name)
         self.pages.sort()
-        self.texts = {page: page.read_text(encoding="utf-8", errors="replace") for page in self.pages}
+        self.texts = {page: read(page) for page in self.pages}
         self.stems: dict[str, list[Path]] = defaultdict(list)
         for page in self.pages:
             if page.name != README:
@@ -376,7 +401,7 @@ class Vault:
     def text(self, path: Path) -> str:
         """A page's text, read from disk when the page is outside the vault."""
         if path not in self.texts:
-            self.texts[path] = path.read_text(encoding="utf-8", errors="replace") if path.is_file() else ""
+            self.texts[path] = read(path) if is_file(path) else ""
         return self.texts[path]
 
     def headings(self, path: Path) -> Headings:
@@ -396,7 +421,7 @@ class Vault:
             return None, "wikilink names a README, which has no unique name: link its folder instead"
         elif "/" in name:
             places = [base / form for base in (self.root, page.parent) for form in (name, f"{stem}.md")]
-            found = [place for place in places if place.is_file()]
+            found = [place for place in places if is_file(place)]
             if not found:
                 return None, f"wikilink resolves to no file: [[{name}]]"
             target = real(found[0])
@@ -422,7 +447,7 @@ class Vault:
             path = real(self.repo / file_part.lstrip("/"))
         else:
             path = real(page.parent / file_part)
-        if not path.exists():
+        if not exists(path):
             return None, f"link resolves to no file: {target}"
         if anchor and path.suffix == ".md" and anchor.lower() not in self.headings(path).slugs:
             return path, f"link names no heading on that page: {target}"
@@ -497,10 +522,10 @@ def check_readme_maps(vault: Vault, pages: Sequence[Path]) -> list[Problem]:
         for child in sorted(readme.parent.iterdir()):
             if child.name == README or child.name.startswith(".") or child.name in WALK_SKIPS:
                 continue
-            if child.is_file() and child.suffix == ".md":
+            if is_file(child) and child.suffix == ".md":
                 listed = child in targets
             elif child.is_dir() and child in vault.folders:
-                if (child / README).is_file():
+                if is_file(child / README):
                     listed = child in targets or child / README in targets
                 else:
                     listed = any(inside(target, child) for target in targets)
@@ -532,7 +557,7 @@ def check_code_paths(vault: Vault, pages: Sequence[Path]) -> list[Problem]:
                 parts = path.split("/")
                 if len(parts) < 2 or parts[0] not in roots or NOT_A_PATH.search(path) or "node_modules" in parts:
                     continue
-                if not (vault.repo / path).exists():
+                if not exists(vault.repo / path):
                     problems.append((page, number, f"code path does not exist: {path}"))
     return problems
 
