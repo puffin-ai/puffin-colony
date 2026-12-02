@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- `colony batch` merges the commits of a fixer it stopped as silent, such as one that committed and then waited on a background check, so the next round reviews the fix instead of an unchanged head.
+- A changed path no `[checks] areas` entry names, and no test of its own covers, runs every area's check (`[checks] all`), as the config says, instead of ending `not run` with no check at all. A path a test names still runs only that test.
+- `colony stats` and a batch's card stats count a card with no start line from the first commit on its branch, and take its builder from its `done` line.
+
 ## 0.7.4, 2026-12-02
 
 A fair tests lock, the fast check in every batch round, helpers a host opens that start, a batch round's checks on a host with room, and a regen that installs first.
