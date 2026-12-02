@@ -8,6 +8,7 @@
 - `colony stats` and a batch's card stats count a card with no start line from the first commit on its branch, and take its builder from its `done` line.
 - `colony batch` merges a card's branch from origin when the local one is behind it, and says so in one line, so a stale worktree's branch no longer brings back conflicts origin already fixed. A local branch and origin's that have diverged stop the batch, naming both commits, and `--card N=origin/<branch>` is accepted.
 - `colony lock` takes `--wait` and `--slots` after the lock's name too, as in `colony lock tests --wait 60 -- pytest`; before, the first flag ran as the command. A word before the `--` it doesn't take, or a program that isn't on PATH, ends it with 2 and one line on stderr, never a traceback, and the command never runs.
+- Helpers open only to this computer's measured room. A queued wave counts this computer's free slots alone, since it never opens on a host; before, it added a live host's free slots and opened them all here, which ran 8 helpers on room for 4. `colony open <name>` refuses a helper past this computer's slots unless a live host has room, and says to queue it with `colony helpers <n> --open`. When every helper of a lead is busy, its ready cards queue and this computer has room for more, the lead's `queued:` line names how many to open, so the queue spreads over new helpers instead of running one after another.
 
 ## 0.7.4, 2026-12-02
 

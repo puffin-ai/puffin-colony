@@ -707,7 +707,8 @@ def open_wave(config: dict, args, count: int, taken: set[str]) -> tuple[int, str
     room = limits(config, running=len(local_helpers(config, here)))
     from colony import hosting  # a live host's free slots count too: launch sends a session there when it has more
 
-    room["open_now"] += sum(max(0, hosting.room(host)[0]) for host in hosting.hosts(alive))
+    if not getattr(args, "queued", False):  # a queued wave opens here alone, so only this computer's room counts
+        room["open_now"] += sum(max(0, hosting.room(host)[0]) for host in hosting.hosts(alive))
     if room["open_now"] <= 0:
         return 0, room_reason(room)
     from colony import forecast
@@ -752,6 +753,20 @@ def open_wave(config: dict, args, count: int, taken: set[str]) -> tuple[int, str
             raise cli.ColonyError(f"{name} did not open: claude ended with {code}")
         opened += 1
     return opened, "" if opened >= count else room_reason(room)
+
+
+def refuse_past_room(config: dict, args, name: str) -> None:
+    """For `colony open`: refuse a helper this computer has no helper slot for (limits' helpers), unless a live host
+    with room takes it (hosting.choose). A busy computer still queues it by load (wait_for_room), so only the count
+    refuses here."""
+    from colony import hosting
+
+    room = limits(config, running=len(local_helpers(config, cli.running_sessions(config))))
+    if room["running"] < room["helpers"] or hosting.choose(config, args, args.account) is not None:
+        return
+    raise cli.ColonyError(f"{name} did not open: {room_reason({**room, 'why': []})}, and no live host has room: stop a "
+                          f"finished helper with `{cli.NAME} stop <name>`, or queue it with `{cli.NAME} helpers <n> "
+                          "--open`, which opens it when a slot frees")
 
 
 def room_reason(room: dict) -> str:

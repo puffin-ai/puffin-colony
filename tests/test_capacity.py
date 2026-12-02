@@ -383,6 +383,22 @@ def test_a_wave_opens_no_helper_while_the_computer_is_busy(host, monkeypatch):
     assert opened == []
 
 
+def test_a_queued_wave_counts_only_this_computers_room_since_it_never_opens_on_a_host(host, monkeypatch):
+    """The 2026-12-01 trace ran 8 helpers on room for 4: a queued wave added a live host's free slots to this
+    computer's room, then opened every helper here, since only a live call asks a host."""
+    from colony import hosting
+
+    config = load()
+    opened = wave_world(monkeypatch, room=0)
+    monkeypatch.setattr(hosting, "hosts", lambda alive: ["laptop-2"])
+    monkeypatch.setattr(hosting, "room", lambda status: (3, 0.1))
+    queued = argparse.Namespace(person="ana", account=None, dry_run=False, queued=True)
+    assert capacity.open_wave(config, queued, 3, set())[0] == 0
+    assert opened == []
+    live = argparse.Namespace(person="ana", account=None, dry_run=False)  # a live call may still send them to the host
+    assert capacity.open_wave(config, live, 3, set())[0] == 3
+
+
 def test_the_later_waves_open_the_rest_and_give_up_with_a_line_when_no_room_comes(host, monkeypatch):
     config = load("[pool]\nwave = 2\n")
     waves, posted, clock = [2, 1], [], [1000.0]
@@ -1233,6 +1249,30 @@ def test_open_refuses_a_helper_when_every_account_is_at_its_cap(host, monkeypatc
     here.pop()  # builder-3 finished: spare has room under its cap
     assert cli.open_builder(config, args) == 0
     assert args.account == "spare"
+
+
+def test_open_refuses_a_helper_past_this_computers_slots_unless_a_host_takes_it(host, monkeypatch):
+    """`colony open` once checked the accounts and the load, but never the computer's helper slots, so a lead opened a
+    5th helper on room for 4."""
+    from colony import hosting
+
+    for name in ("main", "team", "spare"):
+        usage(host.parent / name, five=10, week=10)
+    config = load()
+    here = [running(f"builder-{n}", host.parent / ("main", "team")[n % 2]) for n in range(1, 5)]
+    monkeypatch.setattr(presence, "everyone", lambda config: ([], [], ""))
+    monkeypatch.setattr(cli, "running_sessions", lambda config: here)
+    monkeypatch.setattr(capacity, "machine", lambda config: capacity.Machine(4, 16, 12, 100, 0.5))
+    monkeypatch.setattr(capacity, "wait_for_room", lambda limit, note: None)
+    launched = []
+    monkeypatch.setattr(cli, "launch", lambda config, args, name, role, prompt: launched.append(name) or 0)
+    args = argparse.Namespace(name="builder-5", person="ana", account=None, dry_run=False, here=False)
+    with pytest.raises(cli.ColonyError, match="builder-5 did not open: this computer runs its most helpers, 4, and "
+                                              "no live host has room"):
+        cli.open_builder(config, args)
+    assert launched == []
+    monkeypatch.setattr(hosting, "choose", lambda config, args, account: "laptop-2")  # a host with room takes it
+    assert cli.open_builder(config, args) == 0 and launched == ["builder-5"]
 
 
 def test_a_limit_noted_before_its_reading_was_fresh_learns_its_reset_from_the_next_reading(home, monkeypatch):
