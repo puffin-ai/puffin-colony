@@ -93,17 +93,28 @@ def window_kind() -> str:
 
 def window_line(argv: list[str], title: str, cwd: str) -> tuple[list[str], int]:
     """The command that opens `argv` in a window of its own on Windows, never cmux, and its process flags: a new tab in
-    Windows Terminal (`wt`), or a new console window when `wt` is missing."""
+    Windows Terminal (`wt`), or a new console window when `wt` is missing. `wt` reads every `;` in its command line
+    as the start of its next command, quoted or not, so each one in `argv` goes in escaped, as `\\;`."""
     if wt := shutil.which("wt"):
-        return [wt, "-w", "0", "new-tab", "--title", title, "-d", cwd, program(argv[0]), *argv[1:]], 0
+        return [wt, "-w", "0", "new-tab", "--title", title, "-d", cwd,
+                *(part.replace(";", "\\;") for part in [program(argv[0]), *argv[1:]])], 0
     return [program(argv[0]), *argv[1:]], CREATE_NEW_CONSOLE
 
 
-def new_window(argv: list[str], title: str, cwd: str, env: dict[str, str]) -> int:
-    """Open `argv` in a window of its own (window_line) and return at once: the session runs on there."""
+def new_window(argv: list[str], title: str, cwd: str, env: dict[str, str]) -> subprocess.Popen:
+    """Open `argv` in a window of its own (window_line) and return at once with the process that opened it: `wt`,
+    which ends once the tab opens, or `argv` itself in a console window."""
     line, flags = window_line(argv, title, cwd)
-    subprocess.Popen(line, cwd=cwd, env=env, creationflags=flags)
-    return 0
+    return subprocess.Popen(line, cwd=cwd, env=env, creationflags=flags)
+
+
+def console_python() -> str:
+    """The Python that runs Colony, with a console: python.exe in place of the windowless pythonw.exe a Windows host
+    runs under (host.run_argv), whose child would have no console to type into."""
+    python = Path(sys.executable)
+    if python.name.lower() == "pythonw.exe" and (console := python.with_name("python.exe")).is_file():
+        return str(console)
+    return str(python)
 
 
 def program(name: str, path: str | None = None) -> str:

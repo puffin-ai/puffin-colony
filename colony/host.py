@@ -320,3 +320,9 @@ def add_commands(sub) -> None:
     p.add_argument("--account", help="the account whose claude login to check, else the person's first")
     p.add_argument("--dry-run", action="store_true", help="print what would be installed, and install nothing")
     p.set_defaults(run=host_command)
+    from colony import hosting
+
+    p = sub.add_parser("host-session", help="what a host's window runs: start the session its launch file names, "
+                                              "and say whether it started")
+    p.add_argument("file", help="the launch file the host wrote")
+    p.set_defaults(run=hosting.host_session)
