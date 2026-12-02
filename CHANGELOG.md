@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `colony stop <name>` cancels a pending open request for that session: a request no host has answered yet, under 3 minutes old, that one of the person's own logins posted, or that this computer still holds. It replies "cancelled <name> on <computer>" to it, so the host skips it, and drops it from this computer's pending requests, so the lead's fallback never opens it here. Before, the stop found no session and the host opened it anyway.
+
 ## 0.7.6, 2026-12-02
 
 A helper's own post on its card ends its start line's resends, agents may push a release tag the repo names, a missing check env file no longer stops a computer's checks, and the host writes its own log on every system.

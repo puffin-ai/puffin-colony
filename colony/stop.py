@@ -164,10 +164,15 @@ def stop(config: dict, args) -> int:
     names = getattr(args, "names", []) or []
     from colony import hosting  # a session a host opened is stopped by that host
 
+    person = getattr(args, "person", None) or os.environ.get(cli.PERSON_ENV, "")  # with none, this gh login's
+    # A session a host hasn't opened yet: its open request is cancelled, so neither the host nor the fallback opens it.
+    cancelled = hosting.cancel_open(config, names, person=person) if names and not getattr(args, "on", None) else {}
+    names = [name for name in names if name.strip().lower().removeprefix(f"{project}-") not in cancelled]
+    if cancelled and not names:
+        return 0
     if on := getattr(args, "on", None):  # `--on <computer>` names the host outright
         far = {name.strip().lower().removeprefix(f"{project}-"): on for name in names}
     else:
-        person = getattr(args, "person", None) or os.environ.get(cli.PERSON_ENV, "")  # with none, this gh login's
         far = hosting.remote(config, names, person=person) if names else {}
     for name, computer in far.items():
         hosting.request_stop(config, name, computer)

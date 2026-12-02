@@ -30,6 +30,7 @@ def setting(monkeypatch, tmp_path):
     hosting.planned.clear()
     posted = []
     monkeypatch.setattr(hosting, "post", lambda config, text: posted.append(text))
+    monkeypatch.setattr(presence, "read_comments", lambda config: [])  # no test reads GitHub
     return posted
 
 
@@ -153,6 +154,40 @@ def test_stop_reaches_a_host_opened_session_that_never_posted_a_status(monkeypat
     assert stop.stop(CONFIG, argparse.Namespace(names=["builder-11"], force=False, person="ana")) == 0
     assert [hosting.parse(text)[1]["to"] for text in setting] == ["win"]
     assert hosting.remote(CONFIG, ["builder-12", "builder-13"], alive, comments, "ana") == {}
+
+
+def test_stop_cancels_an_open_request_the_host_has_not_served(monkeypatch, setting):
+    """Regression: on 2026-12-02 a `colony stop` sent while a host's open request was still pending stopped nothing,
+    so the host opened the helper anyway, and two copies ran. Now the stop answers the request: the host skips it, and
+    the lead's fallback never opens it here."""
+    spawned, opened = [], []
+    monkeypatch.setattr(capacity, "spawn", lambda argv, log: spawned.append(argv))
+    monkeypatch.setattr(hosting, "open_here", lambda config, data, person: opened.append(data["name"]) or "opened")
+    monkeypatch.setattr(hosting.time, "time", lambda: 1000.0)
+    monkeypatch.setattr(presence, "everyone", lambda config, now=None: ([host("win", 2)], [], ""))
+    hosting.request_open(CONFIG, args(lead_name="ana-main-lead"), host("win", 3), "builder-3", "builder", "t", "p")
+    comments = [{"user": {"login": "ana-gh"}, "body": setting[0]}]
+    monkeypatch.setattr(presence, "read_comments", lambda config: comments)
+    monkeypatch.setattr(hosting.time, "time", lambda: 1010.0)
+    assert stop.stop(CONFIG, argparse.Namespace(names=["builder-3"], force=False, person="ana")) == 0
+    assert len(setting) == 2 and hosting.parse(setting[1])[0] == "reply"  # no stop request: nothing runs yet
+    assert hosting.parse(setting[1])[1]["text"].startswith("cancelled builder-3 on win")
+    comments.append({"user": {"login": "ana-gh"}, "body": setting[1]})
+    lead = presence.Status("ana-main-lead", "lead")
+    assert hosting.serve(CONFIG, "ana", comments, [lead], now=1020.0) == [] and opened == []  # the host skips it
+    assert hosting.check_pending(CONFIG, comments=[], now=1000.0 + hosting.PATIENCE + 1) == [] and spawned == []
+
+
+def test_stop_on_another_computer_cancels_only_the_persons_own_pending_request(monkeypatch, setting):
+    request = dict(to="win", name="builder-3", role="builder", lead="ana-main-lead", account="a", at=1000.0)
+    comments = [comment("mallory", "open", id="m1", **request),
+                comment("ana-gh", "open", id="o1", **{**request, "name": "builder-4"}),
+                comment("ana-gh", "reply", id="o1", text="opened builder-4 on win, account a"),
+                comment("ana-gh", "open", id="o2", **{**request, "name": "builder-5", "at": 1.0}),
+                comment("ana-gh", "open", id="o3", **request)]
+    names = ["builder-3", "builder-4", "builder-5"]
+    assert hosting.cancel_open(CONFIG, names, comments=comments, person="ana", now=1010.0) == {"builder-3": "win"}
+    assert [hosting.parse(text)[1]["id"] for text in setting] == ["o3"]  # answered, too old or another login's: kept
 
 
 class Window:
