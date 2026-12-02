@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `colony host --run` writes its own log, `~/.colony/<project>/host.log`, on every system: its start, each report and request, each failed pass and a crash's traceback. On Windows the log stayed empty, since the logon task runs pythonw with no console and no redirect. The launchd agent still points at the same file, and each line lands there once. Past 1 MB the log keeps its newest half.
 - A helper's own line on a card ends its start line's resends: `colony post <n>` from the helper acknowledges that card's starts, and the lead's wait also counts any line the helper signed on the card since the start went, so a helper that posted `done` within the acknowledgement window never gets the start again.
 
 ## 0.7.5, 2026-12-02

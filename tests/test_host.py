@@ -4,6 +4,7 @@ another computer opens in."""
 import argparse
 import json
 import subprocess
+import sys
 import time
 import xml.dom.minidom
 from pathlib import Path
@@ -12,7 +13,7 @@ import pytest
 
 from conftest import stub_path
 from test_capacity import CONFIG, running, usage
-from colony import accounts, boot, capacity, cli, host, portable, presence, transport, wait
+from colony import accounts, boot, capacity, cli, host, hosting, portable, presence, transport, wait
 
 PEOPLE = '[people]\nlogins = ["ana-gh", "ben-gh"]\n[people.ana]\nlogin = "ana-gh"\n'
 
@@ -137,6 +138,41 @@ def test_the_launchd_agent_and_systemd_unit_run_at_login_and_keep_alive(repo, tm
     for part in ("ExecStart=/py/python -X utf8 -m colony host --run", "Restart=always", "WantedBy=default.target"):
         assert part in unit["text"]
     assert ["systemctl", "--user", "enable", "--now", "colony-host-demo"] in unit["install"]
+
+
+def one_round(repo, monkeypatch) -> Path:
+    """Stub one host round that reports the room and serves one request, on this test's home; returns host.log."""
+    monkeypatch.setenv("USERPROFILE", str(repo.parent))  # Path.home() on Windows
+    monkeypatch.setattr(host, "report", lambda config, args: True)
+    monkeypatch.setattr(hosting, "serve", lambda config, person: ["opened builder-3"])
+    monkeypatch.setattr(presence, "computer", lambda: "Ana-PC")
+    return host.log_path(cli.load_config())
+
+
+def test_the_host_writes_its_own_log_with_no_console(repo, monkeypatch):
+    """The Windows task runs pythonw, whose stdout and stderr are None: the round's lines still reach host.log."""
+    log = one_round(repo, monkeypatch)
+    monkeypatch.setattr(sys, "stdout", None)
+    monkeypatch.setattr(sys, "stderr", None)
+    assert host.run(cli.load_config(), args()) == 0
+    lines = log.read_text(encoding="utf-8").splitlines()
+    assert [line[20:] for line in lines] == ["the host started on Ana-PC", "reported Ana-PC's room", "opened builder-3"]
+
+
+def test_the_launchd_log_gets_each_line_once_and_stays_small(repo, monkeypatch):
+    """launchd points stdout at host.log too, so the host writes each line there once; past LOG_MAX it cuts the log
+    to its newest half, from a line's start."""
+    log = one_round(repo, monkeypatch)
+    log.parent.mkdir(parents=True, exist_ok=True)
+    with log.open("a", encoding="utf-8") as out:
+        monkeypatch.setattr(sys, "stdout", out)
+        assert host.run(cli.load_config(), args()) == 0
+    assert log.read_text(encoding="utf-8").count("reported Ana-PC's room") == 1
+    monkeypatch.setattr(host, "LOG_MAX", 100)
+    log.write_text("".join(f"old line {n:02}\n" for n in range(20)), encoding="utf-8")
+    host.log(cli.load_config(), "newest")
+    lines = log.read_text(encoding="utf-8").splitlines()
+    assert lines[0].startswith("old line") and len(lines) < 10 and lines[-1].endswith(" newest")
 
 
 # 2. The host's status comment
