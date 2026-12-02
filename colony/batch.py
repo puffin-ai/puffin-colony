@@ -722,6 +722,8 @@ class Batch:
     lock: threading.RLock = field(default_factory=threading.RLock)
     procs: set = field(default_factory=set)  # the agents, checks and reruns running now, each in its own group
     stopping: bool = False  # Ctrl-C or SIGTERM came: every running process is being stopped (stop_on_signal)
+    starting: bool = False  # the main thread is inside spawn, between its Popen and counting the process as running
+    deferred: int = 0  # the signal that came while the main thread was inside spawn, which spawn raises again
     installed: set = field(default_factory=set)  # the worktrees installed for a regen (install_for_regen)
     state: dict = field(default_factory=lambda: {"round": 0, "running": {}, "rounds": [], "paid_spent": 0.0,
                                                        "switches": []})
@@ -816,17 +818,31 @@ class Batch:
         """The environment for the checks (checks_env)."""
         return checks_env(self.config, self.root)
 
-    def track(self, proc: subprocess.Popen, on: bool = True) -> None:
-        """Count a process the batch started with portable.own_group as running, or as ended. One that starts while
-        the batch is stopping on a signal is stopped at once."""
+    def spawn(self, cmd, **kwargs) -> subprocess.Popen:
+        """Start a program in its own process group (portable.own_group) and count it as running, so Ctrl-C's handler
+        (stop_on_signal) stops it with the rest. Popen and the count happen under the lock, which the handler takes
+        first, so a program never starts unseen while the handler stops the batch and exits: once the batch is
+        stopping, spawn raises Stop and starts nothing. The handler runs on the main thread, where the lock lets it
+        in again, so a signal that comes while the main thread itself is inside spawn waits for it (deferred)."""
+        main = threading.current_thread() is threading.main_thread()
         with self.lock:
-            if not on:
-                self.procs.discard(proc)
-                return
-            self.procs.add(proc)
-            stopping = self.stopping
-        if stopping:
-            portable.stop_group(proc)
+            if self.stopping:
+                raise Stop("the batch is stopping")
+            self.starting = main
+            try:
+                proc = subprocess.Popen(cmd, **kwargs, **portable.own_group())
+                self.procs.add(proc)
+            finally:
+                self.starting = False
+            signum, self.deferred = self.deferred, 0
+        if signum:
+            signal.raise_signal(signum)
+        return proc
+
+    def ended(self, proc: subprocess.Popen) -> None:
+        """Count a process spawn began as ended."""
+        with self.lock:
+            self.procs.discard(proc)
 
     def save(self) -> None:
         """Write state.json for `colony status`."""
@@ -1122,13 +1138,12 @@ def run_agent(b: Batch, role: str, prompt: str, cwd: Path, step: str, report: Pa
         account = b.account[0]
         started, clock = time.time(), time.strftime("%H:%M")
         b.running(label, True)
-        proc = subprocess.Popen(cmd, cwd=cwd, env=b.agent_env(), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                stderr=subprocess.STDOUT, text=True, errors="replace", **portable.own_group())
-        b.track(proc)
+        proc = b.spawn(cmd, cwd=cwd, env=b.agent_env(), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                       stderr=subprocess.STDOUT, text=True, errors="replace")
         try:
             stdout, how = watch_agent(proc, b.reports / f"{label}.jsonl", silent, moved)
         finally:
-            b.track(proc, on=False)
+            b.ended(proc)
         b.running(label, False)
         data = _result(stdout)
         data.setdefault("duration_ms", (time.time() - started) * 1000)  # no result line: the wall clock since it started
@@ -1331,16 +1346,15 @@ def rerun_timeouts(b: Batch, r: int, output: str, failures: list[Finding], log: 
             out.write(f"\n=== colony: {test}, once more by itself ===\n")
             out.flush()
             command, shell, env = portable.shell(cmd.replace("{test}", shlex.quote(test)), b.check_env())
-            proc = subprocess.Popen(command, shell=shell, cwd=b.wt, env=env, stdin=subprocess.DEVNULL, stdout=out,
-                                    stderr=subprocess.STDOUT, **portable.own_group())
-            b.track(proc)
+            proc = b.spawn(command, shell=shell, cwd=b.wt, env=env, stdin=subprocess.DEVNULL, stdout=out,
+                           stderr=subprocess.STDOUT)
             try:
                 code = proc.wait(timeout=min(RERUN_SECONDS, round_cap(b) or RERUN_SECONDS))
             except subprocess.TimeoutExpired:
                 portable.stop_group(proc)
                 code = None
             finally:
-                b.track(proc, on=False)
+                b.ended(proc)
             out.write(f"=== colony: {test} {'passed alone' if code == 0 else 'failed again'} ===\n")
             out.flush()
             if code == 0:
@@ -1361,7 +1375,7 @@ def run_checks(b: Batch, r: int, cmd: str, proc: subprocess.Popen, log: Path, st
     from colony import checks
 
     code = checks.wait_capped(proc, cap)
-    b.track(proc, on=False)
+    b.ended(proc)
     if watcher is not None:
         watcher.join(timeout=5)
     if code is None:
@@ -1459,13 +1473,12 @@ def start_failures(b: Batch, r: int, cmd: str) -> tuple[str, set[str]]:
         with contextlib.ExitStack() as slots, log.open("wb") as out:
             slot_env = hold_slots(b, f"round {r}'s checks on the start commit", slots)
             command, shell, env = portable.shell(cmd, {**b.check_env(), **slot_env})
-            proc = subprocess.Popen(command, shell=shell, cwd=wt, env=env, stdin=subprocess.DEVNULL, stdout=out,
-                                    stderr=subprocess.STDOUT, **portable.own_group())
-            b.track(proc)
+            proc = b.spawn(command, shell=shell, cwd=wt, env=env, stdin=subprocess.DEVNULL, stdout=out,
+                           stderr=subprocess.STDOUT)
             try:
                 code = checks.wait_capped(proc, round_cap(b))
             finally:
-                b.track(proc, on=False)
+                b.ended(proc)
         output = log.read_text(errors="replace")
         if code is None:  # past the round's cap: the start commit tells nothing, and nothing is kept
             with (b.reports / f"checks-{r}.md").open("a") as out:
@@ -1575,9 +1588,7 @@ def gate(b: Batch, r: int, last: bool = False) -> list[Finding]:
         started, clock = queued(b, r, started, clock)  # the wait for a slot, or for a host, is no check time
         with log.open("wb") as out:
             command, shell, env = portable.shell(cmd, {**b.check_env(), **slot_env})
-            started_proc = subprocess.Popen(command, shell=shell, cwd=b.wt, env=env, stdout=out,
-                                            stderr=subprocess.STDOUT, **portable.own_group())
-            b.track(started_proc)
+            started_proc = b.spawn(command, shell=shell, cwd=b.wt, env=env, stdout=out, stderr=subprocess.STDOUT)
 
         def first_failure(line: str) -> None:
             with b.lock:
@@ -2243,6 +2254,9 @@ def stop_on_signal(b: Batch) -> dict:
     replaced, for signal.signal to put back."""
 
     def stop(signum, frame) -> None:
+        if b.starting:  # this thread is inside b.spawn, which raises the signal again once its program counts
+            b.deferred = signum
+            return
         with b.lock:
             b.stopping = True
             running = list(b.procs)

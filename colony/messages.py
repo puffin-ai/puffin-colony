@@ -318,7 +318,7 @@ def read_attachment(given: str) -> tuple[str, str]:
         text = None
     if text is None or utf16:
         raise cli.ColonyError(f"{given} is not text, so it can't be attached: share it with a link")
-    return name, text
+    return name, text.replace("\r\n", "\n")  # a file written on Windows reads the same as on macOS and Linux
 
 
 def attached(config: dict, args) -> str:
