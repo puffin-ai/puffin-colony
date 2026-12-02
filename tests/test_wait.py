@@ -800,7 +800,7 @@ def test_a_line_between_leads_waits_for_the_digest_unless_it_is_urgent(gh, monke
 def test_a_newer_wait_for_the_same_session_makes_the_older_one_stop(gh, monkeypatch, capsys):
     me = wait.Session(name="builder-2", names=frozenset({"builder-2"}), leads=frozenset({"lead"}))
 
-    def a_second_wait_starts(repo, state, session):
+    def a_second_wait_starts(repo, state, session, *_):
         wait.write_json(wait.state_path("demo", "builder-2-listener"), {"pid": -1, "token": "newer"})
         state["pending"].append(["for builder-2: start: card 4 (from lead)", True])
         return False
@@ -816,7 +816,7 @@ def test_a_named_leads_wait_listens_under_its_own_name_so_another_lead_on_the_co
     monkeypatch.setenv(wait.LEAD_ENV, "ana-main-lead")
     me = wait.Session(name="lead", names=frozenset({"lead", "ana-main-lead"}))
 
-    def another_lead_starts_its_wait(repo, state, session):
+    def another_lead_starts_its_wait(repo, state, session, *_):
         wait.write_json(wait.state_path("demo", "lead-listener"), {"pid": -1, "token": "sam-web-lead"})
         state["pending"].append(["for ana-main-lead: urgent: main is red (from builder-1)", True])
         return False
@@ -891,7 +891,7 @@ def test_a_wait_behind_the_shared_copy_reads_its_own_gap_and_leaves_the_copy_to_
 def test_a_rate_limited_read_waits_for_githubs_reset_and_never_gives_up(gh, monkeypatch, capsys):
     calls = []
 
-    def poll(repo, state, me):
+    def poll(repo, state, me, *_):
         calls.append(1)
         if len(calls) <= 3:
             raise wait.RateLimited("GitHub's rate limit", 120)
@@ -904,3 +904,22 @@ def test_a_rate_limited_read_waits_for_githubs_reset_and_never_gives_up(gh, monk
     assert wait.wait("acme/demo", "demo", me, clock=clock) == 0
     assert clock.naps.count(120) == 3
     assert capsys.readouterr().err.count("GitHub's rate limit") == 1
+
+
+def test_a_wait_follows_the_coordination_issues_move_at_its_next_poll(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(wait, "SHARED_POLL", False)
+    monkeypatch.setattr(wait, "gh", lambda *args: pytest.fail(f"no call to GitHub: {args}"))
+    wait.write_json(wait.state_path("demo", "lead-coordination"), 5)  # checked just now: no check for 10 minutes
+    wait.write_json(wait.state_path("demo", "lead-coordination-checked"), time.time())
+    note = "Closed at 204 comments; this thread goes on in #31.\n\nOpen items from its last 50 comments:\n- none found"
+    page = [comment(1, note, issue=6), comment(2, note.replace("#31", "#40"), issue=5, login="mallory"),
+            comment(3, note, issue=5)]
+    monkeypatch.setattr(wait, "gh_get", lambda path, etag: (200, 'W/"e1"', page))
+    me = wait.Session("builder-1", frozenset({"builder-1"}), frozenset({"ana-gh"}))
+    wait.poll("acme/demo", {"since": "2026-11-05T09:00:00Z", "pending": []}, me, "demo")
+    # Only the team's note on the issue it remembers moves it, and with no call: this computer's status and replies
+    # go on the new issue at once, not after its 10-minute check of the old one, where no other computer looks.
+    assert wait.coordination_issue("acme/demo", "demo") == 31
+    assert wait.previous_coordination("demo") == 5
+    assert wait.previous_coordination("demo", now=time.time() + wait.PREVIOUS_READ) is None

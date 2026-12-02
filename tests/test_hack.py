@@ -533,7 +533,7 @@ def test_the_team_leads_wait_posts_the_freeze_once_when_the_last_hour_starts(tmp
 def test_the_leads_wait_runs_the_freeze_check_at_each_poll(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     checks = []
-    monkeypatch.setattr(wait, "poll", lambda repo, state, me: state["pending"].append(["for lead: hi", True]))
+    monkeypatch.setattr(wait, "poll", lambda repo, state, me, *_: state["pending"].append(["for lead: hi", True]))
     me = wait.Session(name=cli.LEAD, names=frozenset({cli.LEAD}))
     assert wait.wait("acme/demo", "demo", me, freeze=lambda: checks.append(1)) == 0
     assert checks == [1]
