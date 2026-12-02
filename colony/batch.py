@@ -350,7 +350,7 @@ def minutes_table(lines) -> str:
             row[0] += 1
             row[1] += float(match[3])
             row[2] += float(match[4] or 0)
-    table = ["| Step | Runs | Minutes | Cost |", "| --- | ---: | ---: | ---: |"]
+    table = ["| Step | Runs | Minutes | Priced use |", "| --- | ---: | ---: | ---: |"]
     table += [f"| {kind} | {runs:.0f} | {mins:.1f} | ${cost:.2f} |" for kind, (runs, mins, cost) in rows.items()]
     totals = [sum(row[i] for row in rows.values()) for i in range(3)]
     table.append(f"| **total** | {totals[0]:.0f} | {totals[1]:.1f} | ${totals[2]:.2f} |")
@@ -1727,13 +1727,32 @@ def paid_checks(b: Batch, r: int) -> list[Finding]:
 
 
 def paid_lines(b: Batch) -> list[str]:
-    """The PR body's paid checks section: each round's run, with the dollars spent against its ceiling."""
+    """The PR body's paid checks section: each round's run of the checks that cost money, with the dollars spent
+    against its ceiling. The agents' priced use is not in it: the minutes table shows that (priced_use_line)."""
     runs = [x for x in b.state["rounds"] if x.get("paid")]
     if not runs:
-        return ["None: [gate] paid_checks is unset or [budget] provider_dollars is 0, so $0.00 spent."]
+        return ["None: [gate] paid_checks is unset or [budget] provider_dollars is 0, so no check that costs money ran."]
     lines = [f"- Round {x['round']}: `{x['paid']['cmd']}` {x['paid']['result']}, ${x['paid']['spent']:.2f} spent "
              f"of a ${x['paid']['ceiling']:.2f} ceiling" for x in runs]
-    return lines + [f"- Total: ${b.state['paid_spent']:.2f} of the ${provider_dollars(b.config):.2f} budget"]
+    return lines + [f"- Total: ${b.state['paid_spent']:.2f} spent by the paid checks, of the "
+                    f"${provider_dollars(b.config):.2f} budget"]
+
+
+def priced_use_line(b: Batch) -> str:
+    """The line under the PR body's minutes table that says what its Priced use column is: each agent's model use at
+    API prices, as Claude Code reports it, which is money spent only on an account billed at API prices
+    (capacity.billing). It names the accounts the batch ran on, its first and each one a switch moved it to."""
+    from colony import capacity
+
+    names = list(dict.fromkeys([b.account[0], *(s["to"] for s in b.state.get("switches", []))]))
+    kinds = {capacity.billing(b.config, name) if name in b.config.get("accounts", {}) else capacity.UNKNOWN
+             for name in names}
+    said = f"Priced use is each agent's model use at API prices, as Claude Code reports it. The batch ran on {', '.join(names)}"
+    if kinds == {capacity.SUBSCRIPTION}:
+        return f"{said}, a subscription seat, so its priced use is not money spent."
+    if kinds == {capacity.API}:
+        return f"{said}, billed at API prices, so its priced use is money spent."
+    return f"{said}. Priced use is money spent only on an account billed at API prices, not on a subscription seat."
 
 
 def _resolve(b: Batch, path: str) -> str:
@@ -1938,7 +1957,7 @@ def pr_body(b: Batch) -> str:
                                     f"{s['to']}" for s in switches], ""] if switches else []),
         *(["## Fixers stopped as silent", *stopped_lines(b), ""] if stopped_lines(b) else []),
         "## Removed tests", *([f"- `{p}`" for p in removed_tests(b)] or ["None."]), "",
-        "## Minutes", minutes_table(minutes), "",
+        "## Minutes", minutes_table(minutes), "", priced_use_line(b), "",
         "## Card stats", card_stats(b), "",
         f"The round reports are in `{REPORTS}/{b.name}/`.", "", b.trailer, ""])
 
