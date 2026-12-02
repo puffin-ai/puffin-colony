@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- An open bundle no longer stops landings on the integration branch. A `gh pr merge`, a GitHub tool's merge or `colony merge` into it goes through at once, and Colony posts one comment on the bundle naming what joined it; the bundle's checks run again on its new head. Before, the first try stopped, and leads waited for the person's merge of the bundle rather than merge again, so the integration branch froze behind it. The merge guard's other refusals stand.
 - A new helper's first wait delivers every start line for it in the comment that holds its lead's newest one, in order, such as `start: take #41` and `start: then take #42` posted while the helper was still opening. Before, it caught up only the comment's last line, so the helper got its first card only with the lead's resend 10 minutes later.
 
 ## 0.7.6, 2026-12-02

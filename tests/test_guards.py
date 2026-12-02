@@ -544,26 +544,22 @@ BUNDLE = [{"number": 2422, "title": "Release dev into main", "author": {"login":
            "url": "https://github.com/acme/demo/pull/2422"}]
 
 
-def test_a_merge_into_the_integration_branch_stops_once_while_a_bundle_is_open(hosted, tmp_path):
-    """Regression: a lead merged four pull requests into dev two hours after a person opened the bundle from dev into
-    main, so they joined it unseen. The first try now stops with a warning that names the bundle and its author; the
-    same merge tried again goes through, and the guard comments on the bundle for its author."""
+def test_a_merge_into_the_integration_branch_goes_through_and_comments_while_a_bundle_is_open(hosted, tmp_path):
+    """Regression: an open bundle from dev into main froze dev landings while it waited for the person's merge (bench
+    #2612 stopped behind #2609), since the guard stopped the first try and leads waited. The merge now goes through
+    at once, and the guard comments on the bundle, naming what joined it, each time."""
     (hosted / ".colony" / "colony.toml").write_text(ALLOW_DEV)
     stub = github(tmp_path / "gh", default=ALLOW_DEV, pr="dev https://github.com/acme/demo/pull/5 ana/login",
                   bundle=BUNDLE)
     first = push_guard("gh pr merge 5 --squash", hosted, path=stub)
-    stop = "merge guard: stopped once, the pull request from ana/login merges into dev while bundle #2422"
-    assert first.returncode == 2 and first.stderr.startswith(stop), first.stderr
-    assert "opened by @ben" in first.stderr and "run the same merge again within 60 minutes" in first.stderr
+    assert (first.returncode, first.stderr) == (0, "")
     log = tmp_path / "gh" / "gh.log"
     assert "pr list --repo acme/demo --base main --head dev --state open" in log.read_text()
-    assert "pr comment" not in log.read_text()
-    second = push_guard("gh pr merge 5 --squash", hosted, path=stub)
-    assert (second.returncode, second.stderr) == (0, "")
-    assert "pr comment 2422 --repo acme/demo --body @ben: The pull request from `ana/login` is merging into `dev`" \
-        in log.read_text()
-    # The yes is spent: the next merge stops again.
-    assert push_guard("gh pr merge 5 --squash", hosted, path=stub).returncode == 2
+    note = ("pr comment 2422 --repo acme/demo --body @ben: The pull request from `ana/login` is merging into `dev` "
+            "while this bundle is open, so it joins this bundle, and the bundle's checks run again on its new head.")
+    assert log.read_text().count(note) == 1
+    assert push_guard("gh pr merge 5 --squash", hosted, path=stub).returncode == 0
+    assert log.read_text().count(note) == 2
 
 
 def test_no_open_bundle_or_another_branch_merges_without_a_stop(hosted, tmp_path):
@@ -571,6 +567,7 @@ def test_no_open_bundle_or_another_branch_merges_without_a_stop(hosted, tmp_path
     stub = github(tmp_path / "none", default=ALLOW_DEV, pr="dev https://github.com/acme/demo/pull/5 ana/login",
                   bundle=[])
     assert push_guard("gh pr merge 5", hosted, path=stub).returncode == 0
+    assert "pr comment" not in (tmp_path / "none" / "gh.log").read_text()
     allow_both = '[project]\nbase = "dev"\n\n[safety]\nmerge_into = ["dev", "staging"]\n'
     (hosted / ".colony" / "colony.toml").write_text(allow_both)
     stub = github(tmp_path / "staging", default=allow_both, pr="staging https://github.com/acme/demo/pull/6 ana/x",
