@@ -5,7 +5,7 @@ from argparse import Namespace
 
 import pytest
 
-from colony import cli, presence, stop, transport
+from colony import cli, hosting, presence, stop, transport
 
 CONFIG = {"project": {"name": "demo", "repo": "acme/demo", "base": "main", "mode": "hack"},
           "accounts": {"ana": {"config_dir": "~/.claude", "person": "ana"}}, "messages": {"board": 7},
@@ -46,6 +46,7 @@ def sessions(tmp_path, monkeypatch):
     monkeypatch.setattr(cli, "cmux_workspaces", lambda: [])  # no cmux here unless a test gives one
     monkeypatch.setattr(cli, "close_workspace", lambda workspace: stopped.append(f"workspace {workspace}") or True)
     monkeypatch.delenv(cli.CMUX_WORKSPACE_ENV, raising=False)
+    monkeypatch.setattr(hosting, "cancel_open", lambda config, names, **kwargs: {})  # no open request to cancel
     return stopped
 
 

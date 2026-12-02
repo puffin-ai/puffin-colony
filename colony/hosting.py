@@ -17,7 +17,8 @@ stops a session it runs the same way. A check request runs a batch round's check
 
 Only a live `colony open`, `colony helpers --open` or group lead's open posts an open request: a queued wave
 (capacity.open_later) opens on this computer. `colony stop <name>` posts a stop request for a session a host runs,
-which it finds by the session's status, else by the host's "opened" reply (remote).
+which it finds by the session's status, else by the host's "opened" reply (remote). For a session a host hasn't
+opened yet, it cancels the open request instead (cancel_open), so the host skips it and the fallback never opens it.
 
 The lead's wait reads the replies (`check_pending`): a request no host took within PATIENCE falls back to this
 computer's wave queue (capacity.open_later), and the lead hears it.
@@ -183,6 +184,48 @@ def request_open(config: dict, args, host, session: str, role: str, title: str, 
 def request_stop(config: dict, name: str, computer: str) -> None:
     post(config, body("stop", {"id": uuid.uuid4().hex[:12], "to": computer, "name": name, "at": time.time()}))
     print(f"asked {computer} to stop {name}; its host replies on the coordination issue")
+
+
+def cancel_open(config: dict, names: list[str], alive: list | None = None, comments: list[dict] | None = None,
+                person: str = "", now: float | None = None) -> dict[str, str]:
+    """`colony stop`'s part for a session a host hasn't opened yet: answer each open request for one of `names` that
+    no reply answers and no host's PATIENCE has passed on, with a "cancelled" reply, so the host skips it (serve), and
+    drop it from this computer's pending requests, so the lead's fallback never opens it here (check_pending). It
+    reads this computer's pending file, and, while a host is live, the coordination issue, the person's own logins'
+    requests alone, so a stop on another computer than the lead's cancels too. Returns each cancelled name with its
+    host."""
+    from colony import presence
+
+    now = time.time() if now is None else now
+    project = config["project"]["name"]
+    wanted = {name.strip().lower().removeprefix(f"{project}-") for name in names if name.strip()}
+    held = wait.read_json(pending_path(config), {})
+    if comments is None:
+        if alive is None:
+            try:
+                alive = presence.everyone(config)[0]
+            except (cli.ColonyError, OSError, ValueError, KeyError):
+                alive = []
+        try:
+            comments = presence.read_comments(config) if hosts(alive) else []
+        except (cli.ColonyError, OSError, ValueError, KeyError):
+            comments = []
+    found, answered = requests(config, comments, own_logins(config, person))
+    waiting = {data["id"]: data for kind, data in found if kind == "open"}
+    waiting |= {key: data for key, data in held.items() if isinstance(data, dict)}
+    cancelled = {}
+    for key, data in waiting.items():
+        name = str(data.get("name", "")).lower()
+        if name not in wanted or key in answered or now - float(data.get("at") or 0) > PATIENCE:
+            continue
+        post(config, body("reply", {"id": key, "text": f"cancelled {name} on {data.get('to')}: "
+                                                         f"`{cli.NAME} stop` came before the host opened it"}))
+        held.pop(key, None)
+        cancelled[name] = str(data.get("to", ""))
+        print(f"cancelled the open request for {name} on {data.get('to')}: neither it nor this computer opens it")
+    if cancelled:
+        wait.write_json(pending_path(config), held)
+    return cancelled
 
 
 def remote(config: dict, names: list[str], alive: list | None = None, comments: list[dict] | None = None,
