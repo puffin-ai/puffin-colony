@@ -840,8 +840,10 @@ def read_from(project: str, name: str, state: dict, helper: bool, now: float | N
 def catch_up(repo: str, state: dict, me: Session) -> None:
     """A helper's first wait: add to state["pending"] the newest `start` line its lead signed for it that no later
     line it signed on the same issue answered, however old, so a helper that joins after LOOKBACK still gets its card.
-    It reads the repo's comments newest first, at most CATCH_UP_PAGES pages, and marks the line seen, so the polls
-    that follow never print it again."""
+    The comment that holds it may hold more start lines for the helper, such as `start: take #41` and `start: then
+    take #42`, and each one above it that no line the helper signed answered comes too, in the comment's order. It
+    reads the repo's comments newest first, at most CATCH_UP_PAGES pages, and marks each line seen, so the polls that
+    follow never print it again."""
     answered: set[str] = set()
     for page in range(1, CATCH_UP_PAGES + 1):
         path = f"repos/{repo}/issues/comments?sort=created&direction=desc&per_page={PAGE}&page={page}"
@@ -850,21 +852,27 @@ def catch_up(repo: str, state: dict, me: Session) -> None:
             card, body = str(comment.get("issue_url", "")).rsplit("/", 1)[-1], comment.get("body") or ""
             author = str((comment.get("user") or {}).get("login") or "").lower()
             starts = {line for line, _ in taken(body, me, card, author) if START.match(sentence_of(line))}
+            found, shown = [], False
             for raw in reversed(strip_extras(body).splitlines()):  # a comment's later line is the newer one
                 line = MARKUP.sub("", raw)
                 signed = SIGNED.search(MARKUP.sub("", PREFIX.sub("", line)))
                 if signed and signed[1].lower() in me.names:
                     answered.add(card)
+                    if found:
+                        break  # the helper answered the start lines above this one
                 elif line in starts and card not in answered:
-                    key = f"{comment['id']}:{line}"
-                    if key in state.setdefault("seen", []):
-                        return  # the prompt hook or an earlier wait already showed it
-                    entry = unread_entry(repo, comment, card, line)
-                    state["seen"].append(key)
-                    state["pending"].append([unread_text(entry), True])
-                    state["unread"].append(entry)
-                    state["listed"].append(unread_text(entry))
-                    return
+                    if f"{comment['id']}:{line}" in state.setdefault("seen", []):
+                        shown = True  # the prompt hook or an earlier wait already showed it, and those above it
+                        break
+                    found.append(line)
+            for line in reversed(found):
+                entry = unread_entry(repo, comment, card, line)
+                state["seen"].append(f"{comment['id']}:{line}")
+                state["pending"].append([unread_text(entry), True])
+                state["unread"].append(entry)
+                state["listed"].append(unread_text(entry))
+            if found or shown:
+                return
         if len(comments) < PAGE:
             return
 
