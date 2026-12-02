@@ -9,7 +9,9 @@
 - **The sender's note.** A line posted from an agent session carries a hidden note naming the session that sent it:
   a short hash of its session id, its computer, and its lead claim's mark (sender_note). A start line's note also
   asks for an acknowledgement, an `eyes` reaction, which the helper gives once its session acts on the line, not when
-  its wait prints it (wait.session_acted). The lead's wait sends an unacknowledged start again, up to [messages]
+  its wait prints it (wait.session_acted): when it takes the card, sets its fields, posts on it, or runs `colony
+  ack`. A line the helper signs on the card since the start went, such as its done, also counts, read from the card
+  itself (helper_posted). The lead's wait sends an unacknowledged start again, up to [messages]
   start_resends times, each with a warning, and then raises it until it is acknowledged (start_check). The lead's
   `stop:` to the helper, a start on the card for another helper, the card closing, or `colony stop` ending the
   helper's session ends a start's resends.
@@ -505,9 +507,35 @@ def acknowledged(repo: str, comment: int, team) -> bool:
                for reaction in (reactions if isinstance(reactions, list) else []) if isinstance(reaction, dict))
 
 
+def helper_posted(repo: str, project: str, item: dict, team) -> bool:
+    """Whether a start line's helper signed a line of its own on the start's card since the start first went, such as
+    its done, ready or question: a helper that posted on its card acted on the start, whether or not its wait saw the
+    start or reacted to it. Only a comment the team (`team`, team_check) wrote counts, and a withdrawn line doesn't."""
+    import json
+    from datetime import datetime, timezone
+
+    from colony import wait
+
+    first = datetime.fromtimestamp(float(item.get("first", item.get("at", 0))), timezone.utc)
+    since = first.strftime("%Y-%m-%dT%H:%M:%SZ")
+    comments = json.loads(wait.gh("api", f"repos/{repo}/issues/{item['card']}/comments?since={since}&per_page=100")
+                          or "[]")
+    for comment in comments if isinstance(comments, list) else []:
+        if not isinstance(comment, dict) or str(comment.get("created_at") or "") < since \
+                or not team(str((comment.get("user") or {}).get("login") or "")):
+            continue
+        for raw in wait.strip_extras(comment.get("body") or "").splitlines():
+            text = wait.MARKUP.sub("", wait.PREFIX.sub("", wait.MARKUP.sub("", raw)))
+            signed = wait.SIGNED.search(text)
+            if signed and not text.startswith(wait.WITHDRAWN) and same_helper(project, signed[1], item.get("to")):
+                return True
+    return False
+
+
 def start_check(config: dict, project: str, name: str):
     """The lead's check of its start lines, or None with [messages] start_ack_minutes = 0. A helper acknowledges a
-    start once its session acts on it (wait.session_acted). Each start line not acknowledged within start_ack_minutes
+    start once its session acts on it (wait.session_acted), and a line it signs on the start's card, such as its done,
+    counts as acting on it too (helper_posted). Each start line not acknowledged within start_ack_minutes
     goes again, the same line in a new comment, up to start_resends times, and each time the check returns a plain
     warning for the lead's digest. After that it returns an `urgent:` line every start_ack_minutes until the start is
     acknowledged, or START_DROP after it first went. A start whose card is closed is dropped, as is one the lead's
@@ -534,7 +562,8 @@ def start_check(config: dict, project: str, name: str):
                 continue
             settled.add(item["comment"])
             try:
-                if card_closed(repo, item["card"]) or acknowledged(repo, item["comment"], team):
+                if card_closed(repo, item["card"]) or acknowledged(repo, item["comment"], team) \
+                        or helper_posted(repo, project, item, team):
                     continue
             except (cli.ColonyError, OSError, ValueError):
                 if now - float(item.get("first", item.get("at", 0))) < START_DROP:

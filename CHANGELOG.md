@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- A helper's own line on a card ends its start line's resends: `colony post <n>` from the helper acknowledges that card's starts, and the lead's wait also counts any line the helper signed on the card since the start went, so a helper that posted `done` within the acknowledgement window never gets the start again.
+
 ## 0.7.5, 2026-12-02
 
 Batches that land on green and take turns at the checks, leads and helpers that come back after a sleep or a restart, every plan group started at once, a fixer that resumes and keeps its edits, a fair first wait, helpers opened to measured room, and a Windows host without an administrator.
