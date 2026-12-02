@@ -54,6 +54,15 @@ def log_path(config: dict) -> Path:
     return wait.state_path(config["project"]["name"], "host").with_suffix(".log")
 
 
+def windows_user() -> str:
+    """This Windows user as Task Scheduler names one, DOMAIN\\name. A logon trigger that names no user fires at any
+    user's logon, which only an administrator may set up, so schtasks refused the task with Access is denied."""
+    import getpass
+
+    name, domain = os.environ.get("USERNAME") or getpass.getuser(), os.environ.get("USERDOMAIN", "")
+    return f"{domain}\\{name}" if domain else name
+
+
 def definition(config: dict, kind: str, root: Path, argv: list[str], home: Path | None = None) -> dict:
     """What keeps the host running on `kind` (windows, darwin or linux): the file to write and its text, and the
     commands that install, remove and query it."""
@@ -62,11 +71,12 @@ def definition(config: dict, kind: str, root: Path, argv: list[str], home: Path 
     path_env = os.environ.get("PATH", "")
     if kind == "windows":
         file = log.with_name(f"{name}.xml")
+        user = escape(windows_user())
         text = f"""<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo><Description>{escape(cli.DISPLAY)} host: reports this computer's room</Description></RegistrationInfo>
-  <Triggers><LogonTrigger><Enabled>true</Enabled></LogonTrigger></Triggers>
-  <Principals><Principal id="Author"><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>
+  <Triggers><LogonTrigger><Enabled>true</Enabled><UserId>{user}</UserId></LogonTrigger></Triggers>
+  <Principals><Principal id="Author"><UserId>{user}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>
   <Settings>
     <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
     <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
@@ -233,9 +243,11 @@ def install(config: dict, args) -> int:
             run_quietly(command)
     found["file"].parent.mkdir(parents=True, exist_ok=True)
     found["file"].write_text(found["text"], encoding=found["encoding"])
-    for command in found["install"]:
+    for step, command in enumerate(found["install"]):
         code, out = run_quietly(command)
         if code:
+            if step == 0:  # nothing is installed, so `--status` must not call the file an installed host
+                found["file"].unlink(missing_ok=True)
             raise cli.ColonyError(f"`{shlex.join(command)}` failed: {out.strip()[:300]}")
     print(f"{presence.computer()} is a host now, as {what}, {label(config)}: it starts at every login and reports "
           f"this computer's room every {RUN_EVERY // 60} minutes. Log: {log_path(config)}.")

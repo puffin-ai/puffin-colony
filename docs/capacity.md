@@ -142,6 +142,8 @@ A second computer becomes a host with one command, pasted once: `colony host`. I
 
 `colony who`, `colony capacity` and `colony accounts` list each live host with its room, beside this computer's. A host whose comment is older than 15 minutes counts as gone. Only a comment one of the host person's own logins wrote counts, `[people.<person>] login` or `[people] logins`: a teammate's or an outsider's is ignored, so no one else can make a host look free. `colony host --status` says whether it runs, and `colony host --stop` removes it. A host only reads and reports.
 
+On Windows the task names the person's own Windows user, so no administrator is needed: a logon task that names no user fires at any user's logon, and Windows refuses it to anyone else with "Access is denied". When the install fails, `colony host` leaves nothing behind, so `--status` says it is not installed.
+
 **One cap per account, across computers.** An account signed in on two computers has one `[pool] max_busy` cap. Each helper's own status comment names its account, so its helpers on every computer count against that one cap, each once; a host's list of its helpers adds none twice.
 
 **No permission prompt on another computer.** A session opened on a computer whose config sets no `permission_mode` for its role, such as a host or one that ran `colony join`, starts in the mode its lead published for that role, with the same allow list ([configuration.md](configuration.md)). A helper on Windows once waited 8 minutes on a Bash permission prompt because its computer lacked the lead's local mode.

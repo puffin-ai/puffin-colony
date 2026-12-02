@@ -101,6 +101,29 @@ def test_the_windows_task_starts_at_logon_with_no_window_and_restarts(repo):
     assert ["schtasks", "/Delete", "/TN", "colony-host-demo", "/F"] in found["remove"]
 
 
+def test_the_windows_task_names_its_user_so_no_administrator_is_needed(repo, monkeypatch):
+    monkeypatch.setenv("USERDOMAIN", "ANA-PC")
+    monkeypatch.setenv("USERNAME", "ana")
+    found = host.definition(cli.load_config(), "windows", Path("C:/src/demo"), ["C:/py/pythonw.exe"])
+    task = xml.dom.minidom.parseString(found["text"].replace('encoding="UTF-16"', ""))
+    for part in ("LogonTrigger", "Principal"):  # a logon trigger with no user means any user's, an administrator's job
+        users = task.getElementsByTagName(part)[0].getElementsByTagName("UserId")
+        assert users and users[0].firstChild.data == "ANA-PC\\ana"
+
+
+def test_a_host_that_failed_to_install_is_not_called_installed(repo, monkeypatch, capsys):
+    monkeypatch.setattr(cli, "join_missing", lambda config, args: [])
+    monkeypatch.setattr(host, "system", lambda: "windows")
+    config = cli.load_config()
+    found = host.definition(config, "windows", repo, host.run_argv())
+    monkeypatch.setattr(host, "run_quietly", lambda argv: (1, "ERROR: Access is denied.") if argv == found["install"][0]
+                        else (1, ""))
+    with pytest.raises(cli.ColonyError, match="Access is denied"):
+        host.install(config, args())
+    assert not found["file"].exists()
+    assert host.show_status(config, args()) == 1 and "is not installed" in capsys.readouterr().out
+
+
 def test_the_launchd_agent_and_systemd_unit_run_at_login_and_keep_alive(repo, tmp_path):
     argv = ["/py/python", "-X", "utf8", "-m", "colony", "host", "--run"]
     agent = host.definition(cli.load_config(), "darwin", repo, argv, home=tmp_path)
