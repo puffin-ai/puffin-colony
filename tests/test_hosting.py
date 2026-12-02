@@ -213,6 +213,7 @@ def test_a_host_opened_window_runs_the_launcher_and_says_opened_only_once_the_se
         lines.append(argv)
         launch = json.loads(open(argv[-1]).read())
         hosting.wait.write_json(hosting.Path(launch["status"]), outcome)
+        polled(CONFIG, "builder-10")  # the session's wait registers it (#2695)
         return Window()
 
     monkeypatch.setattr(portable, "new_window", opens)
@@ -251,7 +252,7 @@ def test_the_host_session_starts_claude_with_its_env_and_says_how_the_start_went
     path, status = tmp_path / "launch.json", tmp_path / "launch.status.json"
     path.write_text(json.dumps({"argv": ["claude", "a; b"], "env": {"COLONY_SESSION": "builder-10"},
                                 "drop": ["ANTHROPIC_API_KEY"], "status": str(status)}))
-    for runs, state in ((True, "running"), (False, "failed")):
+    for runs, state in ((True, "ended"), (False, "failed")):  # a session that ran says "ended" once it ends
         Session.runs = runs
         monkeypatch.setattr(hosting.subprocess, "Popen", Session)
         hosting.host_session(CONFIG, argparse.Namespace(file=str(path)))
@@ -259,3 +260,72 @@ def test_the_host_session_starts_claude_with_its_env_and_says_how_the_start_went
     argv, env = started_with[0]
     assert argv[1:] == ["a; b"] and env["COLONY_SESSION"] == "builder-10" and "ANTHROPIC_API_KEY" not in env
     assert "within 20 s" in json.loads(status.read_text())["error"]
+
+
+def polled(config, name):
+    """What a session's `colony wait` leaves when it polls: its state file's polled_at."""
+    hosting.wait.write_json(hosting.wait.state_path(config["project"]["name"], name), {"polled_at": hosting.time.time()})
+
+
+def test_a_windows_host_says_opened_only_once_the_session_registers(monkeypatch):
+    """Bench run 2026-12-02-3: at 10:15 Zerzar's Windows host replied "opened bench-fix-2026-12-02-3", yet no session
+    of that name ever registered, so `colony post` found none. The host now waits until the session's wait has polled
+    here, and otherwise replies why not."""
+    monkeypatch.setattr(hosting, "SLEEP", lambda seconds: None)
+    monkeypatch.setattr(portable, "window_kind", lambda: "Windows Terminal tab")
+    env, argv = {"COLONY_SESSION": "builder-11"}, ["claude", "p"]
+    outcome, registers = {"state": "running", "pid": 77}, [True]
+
+    def opens(argv, title, cwd, env):
+        hosting.wait.write_json(hosting.Path(json.loads(open(argv[-1]).read())["status"]), outcome)
+        if registers[0]:
+            polled(CONFIG, "builder-11")
+        return Window()
+
+    monkeypatch.setattr(portable, "new_window", opens)
+    assert hosting.open_window(CONFIG, "demo-builder-11", argv, env, [], ".") == 0
+    hosting.wait.state_path("demo", "builder-11").unlink()
+    registers[0] = False
+    monkeypatch.setattr(hosting, "OPEN_WAIT", 0)
+    with pytest.raises(hosting.cli.ColonyError, match=r"runs \(process 77\) but did not register with colony"):
+        hosting.open_window(CONFIG, "demo-builder-11", argv, env, [], ".")
+    outcome.clear()
+    outcome.update(state="ended", code=3)
+    with pytest.raises(hosting.cli.ColonyError, match="the session ended with 3 before it registered"):
+        hosting.open_window(CONFIG, "demo-builder-11", argv, env, [], ".")
+
+
+def test_a_wait_that_polled_before_the_open_does_not_count_as_registered(monkeypatch):
+    monkeypatch.setattr(hosting.time, "time", lambda: 1000.0)
+    polled(CONFIG, "builder-12")  # an earlier session's wait under the same name
+    monkeypatch.setattr(hosting.time, "time", lambda: 2000.0)
+    registered = hosting.registration(CONFIG, {"COLONY_SESSION": "builder-12"})
+    assert not registered()
+    polled(CONFIG, "builder-12")
+    assert registered()
+    assert hosting.registration(CONFIG, {"COLONY_SESSION": "lead"}) is None
+
+
+def test_the_host_session_says_when_the_session_ended(monkeypatch, tmp_path):
+    class Session:
+        pid = 5
+
+        def wait(self, timeout=None):
+            if timeout is not None:
+                raise hosting.subprocess.TimeoutExpired("claude", timeout)
+            return 4
+
+    monkeypatch.setattr(hosting.subprocess, "Popen", lambda argv, env: Session())
+    path, status = tmp_path / "launch.json", tmp_path / "launch.status.json"
+    path.write_text(json.dumps({"argv": ["claude"], "env": {}, "drop": [], "status": str(status)}))
+    assert hosting.host_session(CONFIG, argparse.Namespace(file=str(path))) == 4
+    assert json.loads(status.read_text()) == {"state": "ended", "code": 4, "pid": 5}
+
+
+def test_a_host_opens_nothing_on_an_account_it_does_not_have(monkeypatch):
+    monkeypatch.setattr(presence, "accounts_here", lambda config, person: [("a", "/a"), ("b", "/b"), ("old", "/o")])
+    monkeypatch.setattr(hosting.cli, "signed_in", lambda folder: folder != "/o")
+    monkeypatch.setattr(hosting.cli, "launch", lambda *a, **k: pytest.fail("opened on an unknown account"))
+    data = {"name": "builder-3", "role": "builder", "lead": "ana-main-lead", "account": "engineering"}
+    assert hosting.open_here(CONFIG, data, "ana") == \
+        f"not opened builder-3 on {HERE}: account engineering is not signed in here; this host has a, b"
