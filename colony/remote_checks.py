@@ -212,7 +212,12 @@ def run_here(config: dict, data: dict, root: Path | None = None) -> dict:
     if not re.fullmatch(r"[0-9a-f]{7,40}", commit) or not cmd or not re.fullmatch(r"[\w./-]+", branch):
         return {"cant": "the request names no commit, branch or command"}
     root = root or Path(cli.repo_root())
-    batch.env_file(config, root, strict=True)  # another computer's checks never run here without the env file
+    areas = [str(area) for area in data.get("areas") or []] if isinstance(data.get("areas"), list) else []
+    if needs := batch.env_needed_by(config, areas):  # a check that needs the env file never runs here without it
+        try:
+            batch.env_file(config, root, strict=True)
+        except cli.ColonyError as e:
+            raise cli.ColonyError(f"{needs} needs the env file: {e}") from None
 
     def git(*args: str) -> subprocess.CompletedProcess:
         return subprocess.run(["git", *args], cwd=root, capture_output=True, text=True)
