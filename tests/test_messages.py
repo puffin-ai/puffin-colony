@@ -393,6 +393,44 @@ def test_a_start_line_the_prompt_hook_showed_waits_for_the_session_to_act(gh, ca
     assert reactions(gh) == [EYES_11] and wait.read_shown(path)["starts"] == []
 
 
+def test_a_helpers_first_wait_prints_a_start_the_prompt_hook_showed_before_it_once(gh, capsys, monkeypatch):
+    """Regression: on 2026-12-02 a lead posted builder-1's start line while the helper was still starting. The prompt
+    hook showed it beside the session's first prompt, the session started its wait as that prompt said, and the
+    wait's catch-up skipped the line as seen, so the helper sat idle until the lead's resend 10 minutes later."""
+    monkeypatch.setenv(cli.SESSION_ENV, "builder-1")
+    monkeypatch.setenv(cli.CLAUDE_SESSION_ENV, "new-session")
+    gh.answer(ok(start_comment(11)))
+    assert guards.read_unread(CONFIG, Namespace(person=None), "builder-1") != []  # the hook shows it, no wait runs
+    gh.answer(json.dumps([start_comment(11)]), kind="catchup")
+    code, out = wait.run(CONFIG, Namespace(person=None, waiting_on=None), clock=Clock()), capsys.readouterr().out
+    assert code == 0 and out == "#7 for builder-1: start: the form (from lead)\n"  # at once, not at the resend
+    path = wait.state_path("demo", "builder-1")
+    assert [item["comment"] for item in wait.read_shown(path)["starts"]] == [11]  # its ack waits for the session
+    gh.answer(ok(comment(12, "for builder-1: answer: keep it (from lead)", updated="2026-11-05T10:01:00Z")))
+    code, out = wait.run(CONFIG, Namespace(person=None, waiting_on=None), clock=Clock()), capsys.readouterr().out
+    assert out == "#7 for builder-1: answer: keep it (from lead)\n"  # the next wait never prints the start again
+    assert reactions(gh) == []
+    wait.session_acted(CONFIG, card=7)  # colony take 7: the start the hook and the wait showed is acknowledged once
+    assert reactions(gh) == [EYES_11]
+
+
+@pytest.mark.parametrize("acted", [True, False], ids=["acted-on", "another-session"])
+def test_a_start_the_hook_showed_an_earlier_session_or_one_it_acted_on_is_not_printed_again(gh, capsys, monkeypatch,
+                                                                                             acted):
+    monkeypatch.setenv(cli.SESSION_ENV, "builder-1")
+    monkeypatch.setenv(cli.CLAUDE_SESSION_ENV, "old-session")
+    path = wait.state_path("demo", "builder-1")
+    gh.answer(ok(start_comment(11)))
+    guards.read_unread(CONFIG, Namespace(person=None), "builder-1")
+    if acted:
+        assert wait.acted(path, card=7) == 1  # colony take 7 before the first wait: the hook's start is taken
+    else:
+        monkeypatch.setenv(cli.CLAUDE_SESSION_ENV, "new-session")  # a fresh session opens under the same name
+    gh.answer(ok(comment(12, "for builder-1: answer: keep it (from lead)", updated="2026-11-05T10:01:00Z")))
+    code, out = wait.run(CONFIG, Namespace(person=None, waiting_on=None), clock=Clock()), capsys.readouterr().out
+    assert code == 0 and out == "#7 for builder-1: answer: keep it (from lead)\n"
+
+
 def test_a_helpers_post_on_a_card_counts_as_acting_on_it(home, monkeypatch):
     """A helper that posts on its card, a question as much as its done, acted on that card's start line, so its
     acknowledgement goes at once (wait.session_acted). A lead's post acknowledges nothing."""

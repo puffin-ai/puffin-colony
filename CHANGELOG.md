@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A helper's first `colony wait` in a session prints, at once, a start line the prompt hook showed that session before the wait ran, unless the session already acted on it; no later wait prints it again. And a start the hook shows while no wait runs now counts as shown, so `colony take`, `colony board set`, a line on its card or `colony ack` acknowledges it. Before, on 2026-12-02 in the second stranger trial, a lead posted builder-1's start while the helper was opening: the hook showed it beside the first prompt, the helper's first wait skipped it as seen, and the helper sat idle about 10 minutes until the lead sent it again.
 - The whole test suite passes on Windows, and CI runs it there, on `windows-latest`, beside Linux's 3.11 and 3.13. 30 tests failed on Windows: five found faults in Colony itself, fixed in the lines below, and the rest assumed POSIX paths, file modes or line ends.
 - On Windows, `colony batch`'s paid checks run through Git's bash, as every other repo command does. Before, they ran through cmd.exe, so a check written for sh failed there.
 - On Windows, Colony knows a clone whose origin is a local Windows path, such as `C:\src\acme\demo`, as the repo `colony.toml` names. Before, the backslashes kept the origin from matching.

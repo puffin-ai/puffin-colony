@@ -126,6 +126,8 @@ The command sends the reaction at once, and one that fails goes at the wait's ne
 
 A following wait that prints while its session is idle wakes no one by itself: the start stays unacknowledged, so the lead's warning and urgent lines name the session that never took it.
 
+A start the prompt hook shows before a helper's first wait in a session, such as one the lead posted while the helper was still opening, sits beside the session's first prompt, which tells it to start its wait, and is easily missed. So that first wait prints it again, at once, unless the session has already acted on it. Only the first wait of the same Claude Code session does: a later wait, or a new session under the same name, never prints it a third time.
+
 ### A nudge for an idle session
 
 A session whose wait isn't running reads no line until something wakes it. `colony nudge <name>` types one short pointer into that session's cmux workspace on this computer and presses Enter, so the prompt hook shows the session its unread lines. Then it reads the screen and checks the pointer left the prompt box, and presses Enter again, up to three times, when it still sits there unsent. It reports `submitted`, or why not. cmux refuses to type over a draft someone is writing, or into a question that waits, and the nudge says so.
