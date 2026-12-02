@@ -1096,7 +1096,8 @@ def test_a_lead_a_person_opened_keeps_its_identity_for_its_claude_code_session(h
     assert "this session leads ana-main-lead" in out and "run colony commands as they are" in out
     assert wait.TOKEN_ENV not in out  # no token to copy into every command
     saved = home / ".colony" / "sessions" / "0f1e2d3c.json"
-    assert saved.stat().st_mode & 0o777 == 0o600
+    # Windows keeps no POSIX mode bits (chmod sets only read-only there), so the mode is a POSIX promise
+    assert saved.is_file() and (os.name == "nt" or saved.stat().st_mode & 0o777 == 0o600)
     held = json.loads(saved.read_text())
     assert (held[cli.SESSION_ENV], held[wait.LEAD_ENV], held[cli.PERSON_ENV]) == ("lead", "ana-main-lead", "ana")
     # A later command in the same session, with no env before it, is that lead.

@@ -187,10 +187,9 @@ def session_pid() -> int | None:
 
 def ended(beat: dict | None) -> bool:
     """Whether a heartbeat's Claude Code session has ended: the heartbeat names the session's process, and that
-    process no longer runs. A heartbeat without one, such as a wait run from a plain terminal, hasn't ended, and on
-    Windows no process is asked."""
+    process no longer runs. A heartbeat without one, such as a wait run from a plain terminal, hasn't ended."""
     pid = (beat or {}).get("pid")
-    if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0 or portable.WINDOWS:
+    if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
         return False
     from colony import waits
 

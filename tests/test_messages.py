@@ -735,6 +735,17 @@ def test_an_attached_file_travels_under_the_line_and_never_reads_as_lines(home, 
                                        "https://github.com/acme/demo/issues/41#issuecomment-102\n")
 
 
+def test_a_file_written_with_windows_line_endings_is_attached_with_plain_ones(home, monkeypatch, tmp_path):
+    monkeypatch.setenv(cli.SESSION_ENV, "lead")
+    notes = tmp_path / "notes.md"
+    notes.write_bytes(b"# Plan\r\none\r\ntwo\r\n")
+    args = cli.build_parser().parse_args(["post", "41", "builder-2", "answer: the plan is attached", "--attach",
+                                          str(notes)])
+    assert wait.post(CONFIG, args) == 0
+    [body] = bodies(home)
+    assert "\r" not in body and "# Plan\none\ntwo\n" in body
+
+
 def test_the_wait_says_how_to_read_an_attached_file(gh, capsys):
     attached = transport.attachment("notes.md", "the long part")
     gh.answer(ok(comment(5, f"for builder-1: start: the form (from lead)\n\n{attached}")))
