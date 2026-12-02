@@ -9,6 +9,7 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -1051,6 +1052,64 @@ def test_lock_list_names_each_held_lock_and_drops_a_dead_holders_note(host, caps
         assert cli.main(["lock", "--list"]) == 0
     assert capsys.readouterr().out.startswith("test-db: builder-1 (pytest) for ")
     assert not (folder / "old.0.json").exists()
+
+
+def wait_until(test, seconds: float = 10) -> None:
+    """Wait until `test()` is true, failing after `seconds`."""
+    end = time.monotonic() + seconds
+    while not test():
+        assert time.monotonic() < end, "timed out"
+        time.sleep(0.01)
+
+
+def test_a_lock_serves_its_waiters_in_arrival_order_so_a_later_short_run_never_takes_a_waiting_batchs_slot(
+        host, monkeypatch):
+    load()
+    got: list[str] = []
+    # the batch looks for a free slot seldom and the short run often, so with no queue the short run would win
+    monkeypatch.setattr(capacity, "SLEEP", lambda seconds: time.sleep(
+        0.3 if threading.current_thread().name == "batch" else 0.01))
+
+    def run(name: str, minutes: float | None) -> None:
+        with capacity.hold("tests", 1, minutes, {"session": name, "command": name}):
+            got.append(name)
+
+    batch = threading.Thread(target=run, args=("batch", None), name="batch")
+    short = threading.Thread(target=run, args=("fast", 5), name="fast")
+    with capacity.hold("tests", 1, 0, {"session": "builder-1", "command": "pytest"}):
+        batch.start()
+        wait_until(lambda: len(capacity.lock_queue("tests")) == 1)
+        short.start()
+        wait_until(lambda: len(capacity.lock_queue("tests")) == 2)
+        assert [entry["session"] for entry in capacity.lock_queue("tests")] == ["batch", "fast"]
+    batch.join(10)
+    short.join(10)
+    assert got == ["batch", "fast"]
+    assert capacity.lock_queue("tests") == [] and capacity.holders("tests") == []
+
+
+def test_lock_list_shows_each_locks_queue_in_order_under_its_holder(host, monkeypatch, capsys):
+    load()
+    monkeypatch.setattr(capacity, "SLEEP", lambda seconds: time.sleep(0.01))
+    done = threading.Event()
+
+    def queue(name: str) -> None:
+        with pytest.raises(cli.ColonyError, match="asked to stop"):
+            with capacity.hold("tests", 1, None, {"session": name, "command": f"{name} checks"}, stop=done.is_set):
+                pass
+
+    waiters = [threading.Thread(target=queue, args=(name,)) for name in ("b1", "b2")]
+    with capacity.hold("tests", 1, 0, {"session": "builder-1", "command": "pytest"}):
+        for count, waiter in enumerate(waiters, 1):
+            waiter.start()
+            wait_until(lambda: len(capacity.lock_queue("tests")) == count)
+        assert cli.main(["lock", "--list"]) == 0
+        out = capsys.readouterr().out.splitlines()
+        done.set()
+        for waiter in waiters:
+            waiter.join(10)
+    assert out[0].startswith("tests: builder-1 (pytest) for ")
+    assert out[1].startswith("  1. waiting: b1 (b1 checks) for ") and out[2].startswith("  2. waiting: b2 (b2 checks)")
 
 
 # 13. Sleep and wake

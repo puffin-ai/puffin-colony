@@ -1,14 +1,14 @@
 """A batch round's checks run on a `colony host` computer when this one has no free test slot.
 
 Each host's status comment says how many check runs it can start now (`tests_free`, free_slots). When a round finds
-every slot of a check lock held here, `colony batch` picks the live host with the most free slots (pick), pushes the
-round's commit to a branch of its own, and posts a check request on the coordination issue (hosting's comments): the
-commit, the branch, the areas and the check command. The host takes it on its next pass: it fetches the commit into a
+no free slot of a check lock here, each one held or owed to a run already in its queue, `colony batch` picks the live
+host with the most free slots (pick), pushes the round's commit to a branch of its own, and posts a check request on
+the coordination issue (hosting's comments): the commit, the branch, the areas and the check command. The host takes it on its next pass: it fetches the commit into a
 worktree of its own and runs the command there under its own locks, with the project's install first. It replies
 with pass or fail, the exit code, the duration and the first failing lines, never an environment value (scrub). The
 batch takes that reply as the round's result. A host that cannot run the command replies "can't run here: <why>",
 and a host that does not take the request within hosting.PATIENCE is passed over: the batch tries the next host, and
-with none left it waits for a slot here as before.
+with none left it waits in this computer's queue, in arrival order and with no time-out (capacity.hold).
 """
 from __future__ import annotations
 
@@ -31,10 +31,12 @@ running: set[str] = set()  # the check requests this host runs now, so a later p
 
 
 def free_slots(config: dict) -> int:
-    """How many check runs can start here now: the fewest free slots among the locks a check run holds."""
+    """How many check runs can start here now: the fewest free slots among the locks a check run holds, less the runs
+    already waiting in each one's queue, which go first."""
     from colony import capacity, checks
 
-    return min((count - len(capacity.holders(name)) for name, count in checks.run_locks(config)), default=0)
+    return min((count - len(capacity.holders(name)) - len(capacity.lock_queue(name))
+                for name, count in checks.run_locks(config)), default=0)
 
 
 def pick(alive: list, tried: set[str]) -> list:
@@ -231,7 +233,7 @@ def run_here(config: dict, data: dict, root: Path | None = None) -> dict:
                                 f"{scrub(config, (done.stderr or done.stdout).strip(), env)[-300:]}"}
         note = {"pid": os.getpid(), "session": "", "command": f"{cli.NAME} host: batch {data.get('batch')}'s checks"}
         started = time.time()
-        with capacity.hold_all(checks.run_locks(config), capacity.LOCK_WAIT_MINUTES, note) as held:
+        with capacity.hold_all(checks.run_locks(config), None, note) as held:  # a batch's checks wait in line for good
             command, shell, run_env = portable.shell(cmd, {**env, **capacity.slot_env(held)})
             done = subprocess.run(command, shell=shell, cwd=wt, env=run_env, stdout=subprocess.PIPE,
                                   stderr=subprocess.STDOUT, text=True, errors="replace")
