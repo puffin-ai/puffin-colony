@@ -37,8 +37,10 @@ KEEP = ("SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "PATHEXT", "TEMP", "TM
 PYTHON_STUB = ("import runpy, sys; sys.stdout.reconfigure(newline=''); sys.stderr.reconfigure(newline=''); "
                "sys.argv = sys.argv[1:]; runpy.run_path(sys.argv[0], run_name='__main__')")
 # Rebuilds "$@" from STUB_ARG_1 .. STUB_ARG_<STUB_ARGC> and runs STUB_PROGRAM with it. It holds no backslash, `[`,
-# `*` or `?`, so the command line can't change it.
-REBUILD = ('set --; for ((i=1; i<=STUB_ARGC; i++)); do n=STUB_ARG_$i; set -- "$@" "${!n}"; unset "$n"; done; '
+# `*` or `?`, so the command line can't change it. A PATH the test gave, in STUB_PATH, becomes bash's PATH as it is,
+# since Git's bash.exe puts its own /mingw64/bin and /usr/bin first, and its curl would then come before a test's stub.
+REBUILD = ('test -z "$STUB_PATH" || PATH=$(cygpath -up "$STUB_PATH"); unset STUB_PATH; '
+           'set --; for ((i=1; i<=STUB_ARGC; i++)); do n=STUB_ARG_$i; set -- "$@" "${!n}"; unset "$n"; done; '
            'p=$STUB_PROGRAM; unset STUB_ARGC STUB_PROGRAM; exec "$p" "$@"')
 
 
@@ -99,9 +101,12 @@ def child_env(env: dict | None) -> dict | None:
     return env
 
 
-def through_bash(program: str, args: list, env: dict | None) -> tuple[list[str], dict]:
-    """Git's bash running `program` with `args`, which ride in the environment (REBUILD)."""
+def through_bash(program: str, args: list, env: dict | None, path: str | None = None) -> tuple[list[str], dict]:
+    """Git's bash running `program` with `args`, which ride in the environment (REBUILD), and with `path`, the PATH
+    the test gave, as bash's PATH."""
     env = dict(env if env is not None else os.environ)
+    if path is not None:
+        env["STUB_PATH"] = path
     env.update({"STUB_PROGRAM": program, "STUB_ARGC": str(len(args)),
                 **{f"STUB_ARG_{i}": os.fspath(arg) for i, arg in enumerate(args, 1)}})
     return [BASH, "-c", REBUILD], env
@@ -112,6 +117,7 @@ class StubPopen(REAL_POPEN):
     and gives a test's child the env it needs."""
 
     def __init__(self, args, *rest, **kwargs):
+        given = (kwargs.get("env") or {}).get("PATH")  # only a PATH the test set, not the suite's own
         env = child_env(kwargs.get("env"))
         if not kwargs.get("shell") and isinstance(args, (list, tuple)) and args:
             name = os.fspath(args[0])
@@ -119,9 +125,9 @@ class StubPopen(REAL_POPEN):
             if stub and "python" in (shebang(stub) or ""):
                 args = [sys.executable, "-c", PYTHON_STUB, str(stub), *args[1:]]
             elif stub and BASH:
-                args, env = through_bash("sh", [str(stub), *args[1:]], env)
+                args, env = through_bash("sh", [str(stub), *args[1:]], env, given)
             elif name in MSYS_SHELLS and BASH:
-                args, env = through_bash(name, list(args[1:]), env)
+                args, env = through_bash(name, list(args[1:]), env, given)
         kwargs["env"] = env
         super().__init__(args, *rest, **kwargs)
 
