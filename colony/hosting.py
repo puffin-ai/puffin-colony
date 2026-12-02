@@ -11,7 +11,8 @@ the person's own logins, it is younger than PATIENCE, no reply answers it yet, a
 the session with `colony open`'s own rules (cli.launch: the account's cap, the trust-prompt check, the lead's
 published standing orders, the launchers' permission mode and allow list), in a new window: Windows Terminal or a
 console window on Windows, cmux on macOS. It answers no Claude Code prompt. It replies "opened <name> on <computer>,
-account <a>", or exactly why not. A stop request stops a session it runs the same way.
+account <a>", or exactly why not. A stop request stops a session it runs the same way. A check request runs a batch
+round's checks here (remote_checks).
 
 The lead's wait reads the replies (`check_pending`): a request no host took within PATIENCE falls back to this
 computer's wave queue (capacity.open_later), and the lead hears it.
@@ -29,7 +30,8 @@ from colony import cli, wait
 
 SERVE_EVERY = 30  # seconds between a host's passes over the requests
 PATIENCE = 3 * 60  # seconds a host has to take a request; after that the lead's own wave queue opens it
-MARK = {"open": f"{cli.NAME}-host-open", "stop": f"{cli.NAME}-host-stop", "reply": f"{cli.NAME}-host-reply"}
+MARK = {"open": f"{cli.NAME}-host-open", "stop": f"{cli.NAME}-host-stop", "check": f"{cli.NAME}-host-check",
+        "reply": f"{cli.NAME}-host-reply"}
 HIDDEN = re.compile(rf"<!--\s*({'|'.join(MARK.values())})\s+(\{{.*?\}})\s*-->", re.S)
 PENDING = "host-requests"  # the lead's requests no reply answered yet, under ~/.colony/<project>/
 planned: dict[str, int] = {}  # sessions this process sent to each computer, which its later picks count
@@ -116,6 +118,9 @@ def body(kind: str, data: dict) -> str:
                f"account {data['account']}" + (f", card #{data['card']}" if data.get("card") else "")
     elif kind == "stop":
         line = f"stop request: {data['name']} on {data['to']}"
+    elif kind == "check":
+        line = f"check request: round {data['round']} of batch {data['batch']} ({data['lead']}) on {data['to']}, " \
+               f"commit {data['commit'][:9]}"
     else:
         line = data["text"]
     return f"{line}\n\n<!-- {MARK[kind]} {json.dumps(data, separators=(',', ':'))} -->"
@@ -217,9 +222,9 @@ def requests(config: dict, comments: list[dict], logins: frozenset[str]) -> tupl
 
 def serve(config: dict, person: str, comments: list[dict] | None = None, alive: list | None = None,
           now: float | None = None) -> list[str]:
-    """One pass of the host: act on each open or stop request for this computer that waits, and reply to it. Returns
-    the replies' lines."""
-    from colony import presence
+    """One pass of the host: act on each open, stop or check request for this computer that waits, and reply to it. A
+    check request runs in the background (remote_checks.take), which replies when it ends. Returns the lines."""
+    from colony import presence, remote_checks
 
     now = time.time() if now is None else now
     here = presence.computer()
@@ -234,8 +239,12 @@ def serve(config: dict, person: str, comments: list[dict] | None = None, alive: 
         if data.get("to") != here or data["id"] in answered or now - float(data.get("at") or 0) > PATIENCE:
             continue
         lead = str(data.get("lead") or "")
-        if kind == "open" and lead and lead not in leads:
+        if kind in ("open", "check") and lead and lead not in leads or kind == "check" and not lead:
             continue  # a dead lead's request is ignored, and the lead's fallback takes it if it comes back
+        if kind == "check":
+            if taken := remote_checks.take(config, data, person):
+                lines.append(taken)
+            continue
         text = (open_here if kind == "open" else stop_here)(config, data, person)
         post(config, body("reply", {"id": data["id"], "text": text}))
         answered.add(data["id"])

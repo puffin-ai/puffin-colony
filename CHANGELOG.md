@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A batch round's checks run on a host when this computer has no free test slot: the host's status comment reports its free test slots, the batch pushes the round's commit to a branch of its own and posts a check request, and the host runs the check command in a worktree of its own under its own locks, then replies with pass or fail, the duration and the first failing lines, with no environment value. A host that can't run the command replies "can't run here", and the batch tries the next one; with no host, the round waits here as before.
 - `colony batch` installs before it regenerates: on a conflict only in generated files, the batch worktree's `install` runs first, then each package folder the `regen` command runs in, such as `tools/api-generator`, so regen no longer fails with ERR_MODULE_NOT_FOUND in a fresh worktree.
 
 ## 0.7.3, 2026-12-01
