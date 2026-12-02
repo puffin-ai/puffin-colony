@@ -350,6 +350,32 @@ def test_a_batch_rounds_checks_hold_a_tests_slot_and_a_round_with_none_free_wait
     assert lines(tmp_path / "slot.txt") == ["slot 0", "slot 0"]
 
 
+def test_one_batchs_checks_run_at_a_time_however_many_test_slots_are_free(repo, config, stubs, tmp_path, monkeypatch):
+    """The 2026-12-01 trace: closing checks of several batches shared an overloaded computer with free test slots, and
+    pytest failed after 26 minutes. A batch's checks now hold the one `batch-checks` slot too."""
+    config["gate"].update(review=False, walk=False)
+    config["project"]["checks"] = f"echo check >> {tmp_path / 'order.txt'}"
+    config["locks"] = {"tests": {"slots": 4}}
+    monkeypatch.setattr(capacity, "SLEEP", lambda seconds: time.sleep(0.01))
+    other = contextlib.ExitStack()  # another batch's checks run now
+    other.enter_context(capacity.hold(checks.BATCH_LOCK, 1, 0, {"session": "lead-b", "command": "batch b1: checks"}))
+    assert batch.remote_checks.free_slots(config) == 0  # so a host with a free slot would take the round instead
+    monkeypatch.setattr(batch.remote_checks, "free_slots", lambda config: 1)  # no host: it waits here
+
+    def finish() -> None:
+        time.sleep(1)
+        with open(tmp_path / "order.txt", "a") as out:
+            out.write("other batch done\n")
+        other.close()
+
+    freed = threading.Thread(target=finish)
+    freed.start()
+    assert batch.run_batch(config, batch_args(repo, "11=card/a")) == 0
+    freed.join()
+    assert lines(tmp_path / "order.txt") == ["other batch done", "check"]
+    assert capacity.holders(checks.BATCH_LOCK) == []
+
+
 # Task 43: no repeated runs
 
 

@@ -31,12 +31,12 @@ running: set[str] = set()  # the check requests this host runs now, so a later p
 
 
 def free_slots(config: dict) -> int:
-    """How many check runs can start here now: the fewest free slots among the locks a check run holds, less the runs
-    already waiting in each one's queue, which go first."""
+    """How many batch check runs can start here now: the fewest free slots among the locks they hold (batch_locks),
+    less the runs already waiting in each one's queue, which go first."""
     from colony import capacity, checks
 
     return min((count - len(capacity.holders(name)) - len(capacity.lock_queue(name))
-                for name, count in checks.run_locks(config)), default=0)
+                for name, count in checks.batch_locks(config)), default=0)
 
 
 def pick(alive: list, tried: set[str]) -> list:
@@ -233,7 +233,7 @@ def run_here(config: dict, data: dict, root: Path | None = None) -> dict:
                                 f"{scrub(config, (done.stderr or done.stdout).strip(), env)[-300:]}"}
         note = {"pid": os.getpid(), "session": "", "command": f"{cli.NAME} host: batch {data.get('batch')}'s checks"}
         started = time.time()
-        with capacity.hold_all(checks.run_locks(config), None, note) as held:  # a batch's checks wait in line for good
+        with capacity.hold_all(checks.batch_locks(config), None, note) as held:  # a batch's checks wait in line for good
             command, shell, run_env = portable.shell(cmd, {**env, **capacity.slot_env(held)})
             done = subprocess.run(command, shell=shell, cwd=wt, env=run_env, stdout=subprocess.PIPE,
                                   stderr=subprocess.STDOUT, text=True, errors="replace")
