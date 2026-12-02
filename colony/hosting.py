@@ -27,6 +27,7 @@ import uuid
 
 from colony import cli, wait
 
+SERVE_EVERY = 30  # seconds between a host's passes over the requests
 PATIENCE = 3 * 60  # seconds a host has to take a request; after that the lead's own wave queue opens it
 MARK = {"open": f"{cli.NAME}-host-open", "stop": f"{cli.NAME}-host-stop", "reply": f"{cli.NAME}-host-reply"}
 HIDDEN = re.compile(rf"<!--\s*({'|'.join(MARK.values())})\s+(\{{.*?\}})\s*-->", re.S)

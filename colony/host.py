@@ -1,0 +1,304 @@
+"""`colony host`: a second computer, pasted once, that keeps itself running and reports its room.
+
+`colony host` says what this computer still lacks (a clone, the claude login, gh auth, as `colony join` checks), then
+installs itself to start at every login and after a restart: a Task Scheduler task on Windows, a launchd agent on
+macOS, a systemd user unit on Linux. The installed command, `colony host --run`, keeps one status comment of kind
+`host` (presence.host_body): this computer's name, system, cores, load, free memory, helper cap and running helpers,
+and each of the person's accounts signed in here with its live usage, reset times and how old the reading is. A host
+whose comment is older than presence.STATUS_STALE counts as gone. `--stop` removes it and `--status` says whether it
+runs.
+
+The host only reads and reports: it opens no session. It never prints a token or an `.env` value, and its status
+counts only when one of its person's own logins wrote it (presence.read).
+"""
+from __future__ import annotations
+
+import os
+import shlex
+import subprocess
+import sys
+import time
+from pathlib import Path
+from xml.sax.saxutils import escape
+
+from colony import cli, portable, presence
+
+RUN_EVERY = presence.STATUS_EVERY  # the host edits its status comment this often
+SLEEP = time.sleep  # the tests stub it
+
+
+def system() -> str:
+    """This computer's system as a host status names it: windows, darwin or linux."""
+    if portable.WINDOWS:
+        return "windows"
+    return "darwin" if sys.platform == "darwin" else "linux"
+
+
+def label(config: dict) -> str:
+    """The name the task, agent or unit runs under, one per project, such as colony-host-puffin."""
+    return f"{cli.NAME}-host-{config['project']['name']}"
+
+
+def run_argv() -> list[str]:
+    """The command the installed host runs: this Python, in UTF-8 mode, running `colony host --run`."""
+    python = sys.executable
+    if portable.WINDOWS:  # pythonw runs with no console window at every logon
+        windowless = Path(python).with_name("pythonw.exe")
+        python = str(windowless) if windowless.is_file() else python
+    return [python, "-X", "utf8", "-m", cli.NAME, "host", "--run"]
+
+
+def log_path(config: dict) -> Path:
+    from colony import wait
+
+    return wait.state_path(config["project"]["name"], "host").with_suffix(".log")
+
+
+def definition(config: dict, kind: str, root: Path, argv: list[str], home: Path | None = None) -> dict:
+    """What keeps the host running on `kind` (windows, darwin or linux): the file to write and its text, and the
+    commands that install, remove and query it."""
+    home = home or Path.home()
+    name, log = label(config), log_path(config)
+    path_env = os.environ.get("PATH", "")
+    if kind == "windows":
+        file = log.with_name(f"{name}.xml")
+        text = f"""<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo><Description>{escape(cli.DISPLAY)} host: reports this computer's room</Description></RegistrationInfo>
+  <Triggers><LogonTrigger><Enabled>true</Enabled></LogonTrigger></Triggers>
+  <Principals><Principal id="Author"><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <RestartOnFailure><Interval>PT1M</Interval><Count>999</Count></RestartOnFailure>
+  </Settings>
+  <Actions Context="Author">
+    <Exec>
+      <Command>{escape(argv[0])}</Command>
+      <Arguments>{escape(subprocess.list2cmdline(argv[1:]))}</Arguments>
+      <WorkingDirectory>{escape(str(root))}</WorkingDirectory>
+    </Exec>
+  </Actions>
+</Task>
+"""
+        return {"file": file, "text": text, "encoding": "utf-16",
+                "install": [["schtasks", "/Create", "/TN", name, "/XML", str(file), "/F"], ["schtasks", "/Run", "/TN", name]],
+                "remove": [["schtasks", "/End", "/TN", name], ["schtasks", "/Delete", "/TN", name, "/F"]],
+                "query": ["schtasks", "/Query", "/TN", name, "/FO", "LIST", "/V"], "running": "Running"}
+    if kind == "darwin":
+        file = home / "Library" / "LaunchAgents" / f"{name}.plist"
+        args = "".join(f"\n    <string>{escape(part)}</string>" for part in argv)
+        text = f"""<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>{escape(name)}</string>
+  <key>ProgramArguments</key>
+  <array>{args}
+  </array>
+  <key>WorkingDirectory</key><string>{escape(str(root))}</string>
+  <key>EnvironmentVariables</key>
+  <dict><key>PATH</key><string>{escape(path_env)}</string></dict>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>StandardOutPath</key><string>{escape(str(log))}</string>
+  <key>StandardErrorPath</key><string>{escape(str(log))}</string>
+</dict>
+</plist>
+"""
+        domain = f"gui/{os.getuid() if hasattr(os, 'getuid') else 0}"
+        return {"file": file, "text": text, "encoding": "utf-8",
+                "install": [["launchctl", "bootstrap", domain, str(file)]],
+                "remove": [["launchctl", "bootout", f"{domain}/{name}"]],
+                "query": ["launchctl", "print", f"{domain}/{name}"], "running": "state = running"}
+    file = home / ".config" / "systemd" / "user" / f"{name}.service"
+    text = f"""[Unit]
+Description={cli.DISPLAY} host: reports this computer's room
+
+[Service]
+ExecStart={shlex.join(argv)}
+WorkingDirectory={root}
+Environment=PATH={path_env}
+Restart=always
+RestartSec=60
+
+[Install]
+WantedBy=default.target
+"""
+    return {"file": file, "text": text, "encoding": "utf-8",
+            "install": [["systemctl", "--user", "daemon-reload"], ["systemctl", "--user", "enable", "--now", name]],
+            "remove": [["systemctl", "--user", "disable", "--now", name]],
+            "query": ["systemctl", "--user", "is-active", name], "running": "active"}
+
+
+def status(config: dict, args, now: float | None = None) -> presence.Status:
+    """This computer as a host status: its room for helpers (capacity.limits), the helpers running here, and each of
+    the person's accounts signed in here, with its live usage and how old the reading is."""
+    from colony import capacity
+
+    now = time.time() if now is None else now
+    person = cli.person_of(config, args)
+    accounts = [(name, folder) for name, folder in presence.accounts_here(config, person) if cli.signed_in(folder)]
+    cli.refresh_usage([folder for _, folder in accounts])
+    here = cli.running_sessions(config)
+    helpers = capacity.local_helpers(config, here)
+    room = capacity.limits(config, running=len(helpers))
+    rows = []
+    for name, folder in accounts:
+        age = cli.reading_age(folder, now)
+        rows.append({"name": name, "room": cli.room_text(name, folder), "at": now - age if age is not None else 0.0})
+    computer = presence.computer()
+    return presence.Status(presence.host_name(computer), "host", person=person, computer=computer,
+                           room=[row["room"] for row in rows], at=now, host={
+                               "os": system(), "cores": room["cores"], "load": room["load"],
+                               "free_memory_gb": room["free_memory_gb"], "max_helpers": room["helpers"],
+                               "open_now": room["open_now"], "busy": room["busy"], "why": room["why"],
+                               "helpers": sorted(helpers), "accounts": rows})
+
+
+def state_path(config: dict) -> Path:
+    from colony import wait
+
+    return wait.state_path(config["project"]["name"], f"{presence.host_name(presence.computer())}-status")
+
+
+def report(config: dict, args) -> bool:
+    """Keep this host's status comment once, when due (presence.keep), and remember it. Returns whether it wrote."""
+    from colony import wait
+
+    path = state_path(config)
+    held = wait.read_json(path, {})
+    held = held if isinstance(held, dict) else {}
+    wrote = presence.keep(config, status(config, args), held)
+    if wrote:
+        wait.write_json(path, held)
+    return wrote
+
+
+def run(config: dict, args) -> int:
+    """`colony host --run`: report this computer's room every RUN_EVERY seconds, and act on the open and stop requests
+    for it every hosting.SERVE_EVERY seconds (hosting.serve), until stopped. A failed pass says why on stderr and
+    tries again next time; it never prints a token."""
+    from colony import hosting
+
+    once, reported = getattr(args, "once", False), 0.0
+    while True:
+        try:
+            if time.time() - reported >= RUN_EVERY:
+                reported = time.time()
+                if report(config, args):
+                    print(f"{time.strftime('%Y-%m-%d %H:%M:%S')} reported {presence.computer()}'s room", flush=True)
+            for line in hosting.serve(config, cli.person_of(config, args)):
+                print(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {line}", flush=True)
+        except (cli.ColonyError, OSError, ValueError, KeyError) as e:
+            print(f"{time.strftime('%Y-%m-%d %H:%M:%S')} the host pass failed: {e}", file=sys.stderr, flush=True)
+        if once:
+            return 0
+        SLEEP(hosting.SERVE_EVERY)
+
+
+def run_quietly(argv: list[str]) -> tuple[int, str]:
+    """Run one install, remove or query command, and return its exit code and output."""
+    try:
+        done = subprocess.run([portable.program(argv[0]), *argv[1:]], capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return 1, str(e)
+    return done.returncode, (done.stdout or "") + (done.stderr or "")
+
+
+def install(config: dict, args) -> int:
+    """`colony host`: name what this computer lacks, then install the host to start at every login, start it now, and
+    say how to stop it."""
+    missing = cli.join_missing(config, args)
+    for item in missing:
+        print("missing:", item)
+    if missing and not args.dry_run:
+        print(f"{cli.NAME} host: nothing installed. Fix each missing step, then run `{cli.NAME} host` again.")
+        return 1
+    kind, root = system(), cli.repo_root()
+    found = definition(config, kind, root, run_argv())
+    what = {"windows": "a Task Scheduler task at logon", "darwin": "a launchd agent",
+            "linux": "a systemd user unit"}[kind]
+    if args.dry_run:
+        print(f"dry run: would write {found['file']} and install {what}, {label(config)}:")
+        for command in found["install"]:
+            print("  " + shlex.join(command))
+        return 0
+    if running(found):  # installed already: start it fresh, so a new colony version runs
+        for command in found["remove"]:
+            run_quietly(command)
+    found["file"].parent.mkdir(parents=True, exist_ok=True)
+    found["file"].write_text(found["text"], encoding=found["encoding"])
+    for command in found["install"]:
+        code, out = run_quietly(command)
+        if code:
+            raise cli.ColonyError(f"`{shlex.join(command)}` failed: {out.strip()[:300]}")
+    print(f"{presence.computer()} is a host now, as {what}, {label(config)}: it starts at every login and reports "
+          f"this computer's room every {RUN_EVERY // 60} minutes. Log: {log_path(config)}.")
+    print(f"`{cli.NAME} host --status` says whether it runs; `{cli.NAME} host --stop` removes it.")
+    return 0
+
+
+def running(found: dict) -> bool:
+    code, out = run_quietly(found["query"])
+    return code == 0 and found["running"] in out
+
+
+def stop(config: dict, args) -> int:
+    """`colony host --stop`: stop the host and remove what starts it at login."""
+    found = definition(config, system(), cli.repo_root(), run_argv())
+    if not found["file"].exists() and not running(found):
+        print(f"No host runs here: {label(config)} is not installed.")
+        return 0
+    for command in found["remove"]:
+        run_quietly(command)
+    found["file"].unlink(missing_ok=True)
+    if system() == "linux":
+        run_quietly(["systemctl", "--user", "daemon-reload"])
+    print(f"Stopped and removed {label(config)}: {presence.computer()} reports no room from now on, and counts as "
+          f"gone {presence.STATUS_STALE // 60} minutes after its last report.")
+    return 0
+
+
+def show_status(config: dict, args) -> int:
+    """`colony host --status`: whether the host runs here, and when it last reported."""
+    from colony import wait
+
+    found = definition(config, system(), cli.repo_root(), run_argv())
+    held = wait.read_json(state_path(config), {})
+    at = held.get("status_at") if isinstance(held, dict) else None
+    last = f"last reported {cli.ago(max(0.0, time.time() - at))} ago" if isinstance(at, (int, float)) \
+        else "no report yet"
+    if running(found):
+        print(f"The host runs here, {label(config)}, {last}.")
+        return 0
+    installed = "installed but not running" if found["file"].exists() else "not installed"
+    print(f"No host runs here: {label(config)} is {installed}; {last}. `{cli.NAME} host` starts it.")
+    return 1
+
+
+def host_command(config: dict, args) -> int:
+    if args.keep_running:
+        return run(config, args)
+    if args.stop:
+        return stop(config, args)
+    if args.status:
+        return show_status(config, args)
+    return install(config, args)
+
+
+def add_commands(sub) -> None:
+    """cli.py's route to this module: `host`."""
+    p = sub.add_parser("host", help="make this computer a host: it starts at every login and reports its room")
+    group = p.add_mutually_exclusive_group()
+    group.add_argument("--stop", action="store_true", help="stop the host and remove it")
+    group.add_argument("--status", action="store_true", help="say whether the host runs here")
+    group.add_argument("--run", dest="keep_running", action="store_true", help="report this computer's room until stopped (what the "
+                                                          "installed host runs)")
+    p.add_argument("--once", action="store_true", help="with --run, report once and end")
+    p.add_argument("--person", help="whose computer this is, when $COLONY_PERSON is not set")
+    p.add_argument("--account", help="the account whose claude login to check, else the person's first")
+    p.add_argument("--dry-run", action="store_true", help="print what would be installed, and install nothing")
+    p.set_defaults(run=host_command)
