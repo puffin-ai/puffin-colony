@@ -612,11 +612,13 @@ def prediction_of(text: str) -> Prediction | None:
     return Prediction(found["size"].upper(), float(found["minutes"]), tokens)
 
 
-def card_window(card: dict) -> Window:
+def card_window(card: dict, first_commit: datetime | None = None) -> Window:
     """Read a card's builder, window and prediction from `gh issue view --json title,body,comments`.
 
-    The builder is the title's first word before its colon, else the session the first start line names. The window
-    opens at the start line for the builder, and closes at the builder's done line, else at a stop line for it.
+    The builder is the title's first word before its colon, else the session the first start line names, else the
+    one that posted the first done line. The window opens at the start line for the builder, else at `first_commit`,
+    the first commit on the card's branch, such as on a card taken with no start line; it closes at the builder's
+    done line, else at a stop line for it.
     """
     comments = sorted(card.get("comments") or [], key=lambda c: moment(c["createdAt"]))
     prediction = prediction_of(card.get("body") or "")
@@ -634,8 +636,9 @@ def card_window(card: dict) -> Window:
     head = (card.get("title") or "").partition(":")
     titled = head[0].strip().lower() if head[1] and cli.SESSION_NAME.fullmatch(head[0].strip().lower()) else ""
     starts = [(at, to) for at, to, _, sentence in lines if START_LINE.search(sentence)]
-    builder = titled or (starts[0][1] if starts else "")
-    start = next((at for at, to in starts if to == builder), None)
+    dones = [sender for _, _, sender, sentence in lines if sender and wait.DONE.match(sentence)]
+    builder = titled or (starts[0][1] if starts else dones[0] if dones else "")
+    start = next((at for at, to in starts if to == builder), first_commit)
     if start is None:
         return Window(builder, None, None, "no start line", prediction)
     later = [line for line in lines if line[0] >= start]
@@ -731,6 +734,15 @@ def diff_lines(base: str, branch: str, cwd) -> str:
     return f"+{added[1] if added else 0} -{removed[1] if removed else 0}" if out.strip() else NONE
 
 
+def first_commit(base: str, branch: str, cwd) -> datetime | None:
+    """When a branch's first commit since it forked from the base was made, or None when git can't tell."""
+    try:
+        out = _git(cwd, "log", "--reverse", "--format=%cI", f"{base}..{branch}")
+    except cli.ColonyError:
+        return None
+    return datetime.fromisoformat(out.split()[0]).astimezone(timezone.utc) if out.strip() else None
+
+
 def tokens_text(count: float | None) -> str:
     """A token count in K or M, such as 19.1M or 52K."""
     if count is None:
@@ -763,7 +775,7 @@ def stats_table(config: dict, cards: dict[str, str | None], base: str | None = N
     for number, branch in cards.items():
         card = json.loads(wait.gh("issue", "view", str(number), "--repo", config["project"]["repo"], "--json",
                                   "title,body,comments"))
-        window, used = card_window(card), None
+        window, used = card_window(card, first_commit(base, branch, root) if branch else None), None
         if window.start is not None:
             used = measure(transcripts(window.builder, homes, root, window.start), window.start, window.end or now)
         wall = ((window.end or now) - window.start).total_seconds() / 60 if window.start else None

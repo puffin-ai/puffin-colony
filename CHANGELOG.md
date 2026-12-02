@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `colony batch` merges the commits of a fixer it stopped as silent, such as one that committed and then waited on a background check, so the next round reviews the fix instead of an unchanged head.
+- A changed path no `[checks] areas` entry names, and no test of its own covers, runs every area's check (`[checks] all`), as the config says, instead of ending `not run` with no check at all. A path a test names still runs only that test.
+- `colony stats` and a batch's card stats count a card with no start line from the first commit on its branch, and take its builder from its `done` line.
+
 - `colony lock` serves its waiters in arrival order, across sessions on one computer: a run with no free slot takes a ticket in the lock's queue, so a short fast check that starts later never takes the slot ahead of a waiting batch. A batch's checks wait in the queue with no time-out, so the 30-minute stop no longer ends a queued batch, and a host's free test slots count its queue. `colony lock --list` shows each lock's queue in order under its holder.
 - A batch round's checks run on a host when this computer has no free test slot: the host's status comment reports its free test slots, the batch pushes the round's commit to a branch of its own and posts a check request, and the host runs the check command in a worktree of its own under its own locks, then replies with pass or fail, the duration and the first failing lines, with no environment value. A host that can't run the command replies "can't run here", and the batch tries the next one; with no host, the round waits here as before.
 - `colony batch` installs before it regenerates: on a conflict only in generated files, the batch worktree's `install` runs first, then each package folder the `regen` command runs in, such as `tools/api-generator`, so regen no longer fails with ERR_MODULE_NOT_FOUND in a fresh worktree.
