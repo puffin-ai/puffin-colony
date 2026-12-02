@@ -2064,7 +2064,8 @@ def take(config: dict, args) -> int:
     itself as Helper. A lead with no folders holds the rest of the repo, so its card must avoid other live leads'. A
     card with a `Files:` line is checked by those files, so a broad `Folders:` line that names a parent of another
     lead's path doesn't refuse it; without one, a refusal names the narrower `Folders:` line that would pass
-    (folders.narrower). A card whose `Waits for:` cards haven't landed is refused (cards.refuse_waiting)."""
+    (folders.narrower). A card whose `Waits for:` cards haven't landed is refused (cards.refuse_waiting). In a mode
+    with the board off, such as solo, it takes the card without touching a board."""
     from colony import board, presence, wait
 
     me = os.environ.get(SESSION_ENV, "").lower()
@@ -2091,8 +2092,11 @@ def take(config: dict, args) -> int:
     if why:
         raise ColonyError(why)
     cards.refuse_waiting(config, args.card, card.get("body") or "")  # a card whose `Waits for:` cards haven't landed waits
-    board.set_fields(config, args.card, [("Status", "In progress"), ("Helper", me)])
-    print(f"#{args.card} is yours, {me}: In progress.")
+    if config.get("features", {}).get("board", True):
+        board.set_fields(config, args.card, [("Status", "In progress"), ("Helper", me)])
+        print(f"#{args.card} is yours, {me}: In progress.")
+    else:  # a mode with the board off, such as solo, has no board to mark: the claim is the start line's ack
+        print(f"#{args.card} is yours, {me}.")
     wait.session_acted(config, args.card)  # the start line for this card is taken: acknowledge it
     from colony import watch
 
