@@ -85,11 +85,30 @@ def _out(cmd: list[str]) -> str:
     return run.stdout.strip() if run.returncode == 0 else ""
 
 
+def git_said(cmd: list[str]) -> tuple[str, str]:
+    """A read-only git command's output, stripped, and on failure git's own last error line, such as `fatal: ...`, so
+    a refusal can tell a folder outside any checkout from a broken one; ("", why) when it fails."""
+    try:
+        run = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.SubprocessError) as e:
+        return "", str(e)
+    if run.returncode == 0:
+        return run.stdout.strip(), ""
+    lines = [line.strip() for line in (run.stderr or "").splitlines() if line.strip()]
+    return "", lines[-1] if lines else f"git ended with {run.returncode}"
+
+
+def not_a_checkout(why: str) -> ColonyError:
+    """The refusal for a folder git can't read as a checkout, with git's own line when it gave one."""
+    return ColonyError(f"run {NAME} inside a clone of your repo: this folder is not in a git checkout"
+                       + (f" (git: {why})" if why else ""))
+
+
 def repo_root() -> Path:
     """The top of the git checkout this command runs in."""
-    top = _out(["git", "rev-parse", "--show-toplevel"])
+    top, why = git_said(["git", "rev-parse", "--show-toplevel"])
     if not top:
-        raise ColonyError(f"run {NAME} inside a clone of your repo: this folder is not in a git checkout")
+        raise not_a_checkout(why)
     return Path(top)
 
 

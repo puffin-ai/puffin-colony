@@ -21,7 +21,9 @@ which it finds by the session's status, else by the host's "opened" reply (remot
 opened yet, it cancels the open request instead (cancel_open), so the host skips it and the fallback never opens it.
 
 The lead's wait reads the replies (`check_pending`): a request no host took within PATIENCE falls back to this
-computer's wave queue (capacity.open_later), and the lead hears it.
+computer's wave queue (capacity.open_later), and the lead hears it. `colony open --on <host>` waits for its own reply
+(await_reply) and fails unless the host opened the session. A "not opened" reply to a helper's request for a card goes
+on that card in the helper's name (not_opened), so its start line stays with that name.
 """
 from __future__ import annotations
 
@@ -176,9 +178,75 @@ def request_open(config: dict, args, host, session: str, role: str, title: str, 
     held = wait.read_json(pending_path(config), {})
     held[data["id"]] = data
     wait.write_json(pending_path(config), held)
+    if getattr(args, "on", None):  # `colony open --on <host>`: the person named the host, so wait for its word
+        print(f"{title}: an open request is posted for {host.computer}, account {args.account}; waiting up to "
+              f"{REPLY_WAIT // 60} minutes for its reply.", flush=True)
+        return await_reply(config, data)
     print(f"{title} opens on {host.computer}, account {args.account}: an open request is posted, and the host "
           f"replies within {PATIENCE // 60} minutes, else it opens here from the wave queue.", flush=True)
     return 0
+
+
+def reply_to(comments: list[dict], key: str, logins: frozenset[str]) -> str | None:
+    """The text of the reply that answers request `key`, from the person's own logins, or None."""
+    for comment in comments:
+        if str((comment.get("user") or {}).get("login") or "").lower() not in logins:
+            continue
+        parsed = parse(comment.get("body", ""))
+        if parsed and parsed[0] == "reply" and parsed[1]["id"] == key:
+            return str(parsed[1].get("text", ""))
+    return None
+
+
+def await_reply(config: dict, data: dict) -> int:
+    """`colony open --on`'s wait for the host's reply: 0 on "opened", else 1 with the host's reason, or with no reply
+    within REPLY_WAIT. With no reply the request stays pending, so the lead's wait still falls back as before
+    (check_pending)."""
+    from colony import presence
+
+    logins = own_logins(config, str(data.get("person", "")))
+    deadline = time.monotonic() + REPLY_WAIT
+    while True:
+        try:
+            comments = presence.read_comments(config)
+        except (cli.ColonyError, OSError, ValueError, KeyError):
+            comments = []
+        if (text := reply_to(comments, data["id"], logins)) is not None:
+            held = wait.read_json(pending_path(config), {})
+            if held.pop(data["id"], None) is not None:  # else the lead's wait settled it first (check_pending)
+                wait.write_json(pending_path(config), held)
+                not_opened(config, data, text)
+            if text.startswith("opened "):
+                print(text)
+                return 0
+            print(f"{data['to']} did not open {data['name']}: {text}", file=sys.stderr)
+            return 1
+        if time.monotonic() >= deadline:
+            then = "open it again here" if data.get("role") == "lead" else \
+                "the lead's wait puts one helper in this computer's wave queue instead"
+            print(f"no reply from {data['to']} within {REPLY_WAIT // 60} minutes, so {data['name']} is not opened "
+                  f"there: {then}", file=sys.stderr)
+            return 1
+        SLEEP(REPLY_EVERY)
+
+
+def not_opened(config: dict, data: dict, text: str) -> None:
+    """When a host did not open a helper named for a card, say so on the card in a line signed with the helper's
+    name. That line counts as the helper's answer there: the lead's resends of its start line stop
+    (messages.helper_posted), and a later helper that reuses the name never picks the start line up (wait.catch_up),
+    so the card stays with that name until the lead gives it out again. It never raises."""
+    from colony import transport
+
+    card, name = str(data.get("card") or ""), str(data.get("name", ""))
+    if text.startswith(("opened ", "cancelled ")) or data.get("role") == "lead" or not card.isdigit():
+        return
+    head = f"for {data.get('lead') or cli.LEAD}: blocked: {name} was not opened on {data.get('to')}, so its start " \
+           f"lines here stay for {name} and no other helper takes them: "
+    reason = text if len(head) + len(text) <= 300 else text[:297 - len(head)] + "..."
+    try:
+        transport.send(config, data.get("lead") or cli.LEAD, f"{head}{reason} (from {name})", card=int(card))
+    except (cli.ColonyError, OSError, ValueError) as e:
+        print(f"{cli.NAME}: card #{card} was not told that {name} was not opened: {e}", file=sys.stderr)
 
 
 def request_stop(config: dict, name: str, computer: str) -> None:
@@ -415,6 +483,8 @@ def launch_file(config: dict, title: str, argv: list[str], env: dict[str, str], 
 STARTUP = 20  # seconds a host-opened session runs before its launcher says it started
 OPEN_WAIT = STARTUP + 40  # seconds the host waits for that word before it replies that the session did not start
 SLEEP = time.sleep  # the tests stub it
+REPLY_WAIT = PATIENCE + OPEN_WAIT + SERVE_EVERY  # `open --on` waits for the reply: the host may take it late, then wait
+REPLY_EVERY = 10  # seconds between that wait's reads of the coordination issue
 
 
 def started(window, status, kind: str) -> int:
@@ -495,6 +565,7 @@ def check_pending(config: dict, comments: list[dict] | None = None, now: float |
         if key in replies:
             lines.append(replies[key])
             del held[key]
+            not_opened(config, data, replies[key])
         elif now - float(data.get("at") or 0) > PATIENCE:
             del held[key]
             if data.get("role") == "lead":
