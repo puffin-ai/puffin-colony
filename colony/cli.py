@@ -1455,6 +1455,9 @@ def open_builder(config: dict, args) -> int:
         raise ColonyError(f"{args.name} is live on {held.computer or 'another computer'} for "
                           f"{held.lead or 'another lead'}: name a free one, or let `{NAME} helpers <n> --open` pick it")
     capacity.choose_helper_account(config, args)  # an account under its cap of busy helpers, unless --account
+    if not args.dry_run:  # past this computer's load limit, the helper waits its turn for room
+        capacity.wait_for_room(capacity.load_limit(config), {"pid": os.getpid(), "session": args.name,
+                                                             "command": f"{NAME} open {args.name}"})
     if lead and not args.dry_run:
         wait.expect_status(config["project"]["name"], lead, args.name)
     from colony import boot
