@@ -38,6 +38,13 @@ def batch(tmp_path):
                            git=lambda *args: pushed.append(args), pushed=pushed)
 
 
+@pytest.fixture(autouse=True)
+def dropped(monkeypatch):
+    found = []
+    monkeypatch.setattr(remote_checks, "drop_branch", lambda b, branch, head: found.append(branch))
+    return found
+
+
 class Replies:
     """The coordination issue's comments as a host answers each check request: `answers` maps a computer to its
     final reply's fields, or None for a host that never takes the request."""
@@ -67,7 +74,7 @@ def asked(posted):
     return [hosting.parse(text)[1]["to"] for text in posted if hosting.parse(text)[0] == "check"]
 
 
-def test_a_busy_local_lock_routes_the_round_to_the_host_with_a_free_slot(setting, tmp_path):
+def test_a_busy_local_lock_routes_the_round_to_the_host_with_a_free_slot(setting, dropped, tmp_path):
     assert remote_checks.free_slots(CONFIG) == 1
     with capacity.hold("tests", 1, 1, {"pid": 1, "session": "", "command": "another batch"}):
         assert remote_checks.free_slots(CONFIG) == 0  # every test slot here is held
@@ -78,6 +85,7 @@ def test_a_busy_local_lock_routes_the_round_to_the_host_with_a_free_slot(setting
                                     comments=Replies(setting, {"win": passed}), sleep=sleep, now=now)
     assert asked(setting) == ["win"] and reply["computer"] == "win" and reply["passed"]
     assert b.pushed == [("push", "-u", "origin", f"HEAD:refs/heads/demo/check-b1-r2-{HEAD[:9]}")]
+    assert dropped == [f"demo/check-b1-r2-{HEAD[:9]}"]  # the round's branch goes once its checks end
     data = hosting.parse(setting[0])[1]
     assert (data["commit"], data["areas"], data["cmd"], data["lead"]) == (HEAD, ["app"], "pytest -q", LEAD)
 

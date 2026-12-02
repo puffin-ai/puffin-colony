@@ -108,7 +108,7 @@ When a batch round's checks find every slot of a check lock held on this compute
 2. It posts a check request on the coordination issue: the commit, the branch, the areas and the check command.
 3. The host takes it on its next pass, every 30 seconds, and replies that it took it. It fetches the commit into a worktree of its own, runs the project's `install`, then the check command as written, under its own `colony lock` slots. On Windows, `python3` runs as the Python that runs Colony.
 4. It replies with pass or fail, the exit code, the duration and the first failing lines, and removes its worktree. The reply carries no environment value: each value of the check env file, and of every variable whose name says key, token, secret or password, is hidden.
-5. The batch takes that reply as the round's result, writes it to `checks-<round>.md` as a run here would, and says in one line which computer ran it.
+5. The batch takes that reply as the round's result, writes it to `checks-<round>.md` as a run here would, and says in one line which computer ran it. It deletes the round's branch, while it still holds the round's commit.
 
 A host acts only on a request one of the person's own logins wrote, for a live lead, and the batch counts only a reply from those logins. When the host can't run the command, because the program or a service is missing there, it replies "can't run here: <why>", and the batch tries the next host. A host that doesn't take the request within 3 minutes is passed over the same way. With no host, or no host with a free slot, the round waits for a slot here, as before. Approvals stay per computer: a request approves nothing on the host.
 

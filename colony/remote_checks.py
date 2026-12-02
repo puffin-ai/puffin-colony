@@ -53,26 +53,44 @@ def run_round(b, r: int, cmd: str, areas, head: str, *, alive: list | None = Non
               sleep=time.sleep, now=time.time) -> dict | None:
     """Run round r's checks on a host: each picked host in turn, until one replies with a result. Returns the reply,
     with the host's computer, or None when no host took it, so the round runs here."""
-    from colony import hosting, presence, wait
+    from colony import presence
 
-    config = b.config
     if alive is None:
         try:
-            alive = presence.everyone(config)[0]
+            alive = presence.everyone(b.config)[0]
         except (cli.ColonyError, OSError, ValueError, KeyError):
             return None
     lead = (b.lead or "").lower()
     if not lead or lead not in {status.name for status in alive if status.kind == "lead"}:
         return None  # only a live lead's batch asks a host
-    read = comments or (lambda: presence.read_comments(config))
-    tried: set[str] = set()
-    branch = f"{b.tag}/check-{b.name}-r{r}-{head[:9]}"
-    pushed = False
+    read = comments or (lambda: presence.read_comments(b.config))
+    branch, sent = f"{b.tag}/check-{b.name}-r{r}-{head[:9]}", []
+    try:
+        return ask_hosts(b, r, cmd, areas, head, alive, read, branch, lead, sent, sleep, now)
+    finally:
+        if sent:
+            drop_branch(b, branch, head)
+
+
+def drop_branch(b, branch: str, head: str) -> None:
+    """Delete the round's check branch once its checks end, only while it still holds the round's commit."""
+    from colony import checks
+
+    checks.delete_ci_branch(b.root, branch, head)
+
+
+def ask_hosts(b, r, cmd, areas, head, alive, read, branch, lead, sent, sleep, now) -> dict | None:
+    """Ask each picked host in turn, sending the round's commit to `branch` once, before the first request, and
+    noting it in `sent`."""
+    from colony import hosting
+
+    config, tried, pushed = b.config, set(), False
     for host in pick(alive, tried):
         tried.add(host.computer)
         if not pushed:
             b.git("push", "-u", "origin", f"HEAD:refs/heads/{branch}")
             pushed = True
+            sent.append(branch)
         data = {"id": uuid.uuid4().hex[:12], "to": host.computer, "lead": lead, "batch": b.name, "round": r,
                 "branch": branch, "commit": head, "areas": list(areas or []), "cmd": cmd,
                 "person": b.person, "at": now()}
