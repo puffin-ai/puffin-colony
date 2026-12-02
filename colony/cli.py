@@ -578,13 +578,45 @@ def session_settings(config: dict, env: dict[str, str], masked: bool = False) ->
     return json.dumps(settings, ensure_ascii=False)
 
 
-def claude_argv(config: dict, role: str, title: str, config_dir: str, prompt: str, settings: str = "") -> list[str]:
+PERMISSION_MODES = ("default", "acceptEdits", "plan", "auto", "dontAsk", "bypassPermissions")  # Claude Code's own
+
+
+def own_modes(config: dict) -> dict[str, str]:
+    """The permission mode each role sets on this computer, in colony.toml or this computer's colony.local.toml. A
+    lead publishes them with its orders (boot.publish_orders), so its sessions open alike on every computer."""
+    return {role: str(table["permission_mode"]) for role, table in config.get("roles", {}).items()
+            if isinstance(table, dict) and table.get("permission_mode")}
+
+
+def permission_mode(config: dict, role: str, lead: str = "") -> str:
+    """The permission mode a role's session opens in: the role's own on this computer, else the one its lead
+    published for that role (boot.published), so a helper on another computer, such as a Windows host, opens as the
+    lead's computer opens its helpers, else auto."""
+    if mode := own_modes(config).get(role):
+        return mode
+    if lead and config.get("project", {}).get("repo"):
+        from colony import boot, wait
+
+        held = wait.read_json(boot.orders_path(config, lead), None)
+        modes = held.get("modes") if isinstance(held, dict) and isinstance(held.get("modes"), dict) else None
+        if modes is None:
+            try:
+                modes = boot.published(config, lead)["modes"]
+            except (ColonyError, OSError, ValueError, wait.GhError):
+                modes = {}
+        if (mode := modes.get(role)) in PERMISSION_MODES:
+            return mode
+    return "auto"
+
+
+def claude_argv(config: dict, role: str, title: str, config_dir: str, prompt: str, settings: str = "",
+                mode: str = "") -> list[str]:
     """A session's command line: Remote Control under its title, the role's model and effort, its settings
-    (session_settings), and the first prompt."""
+    (session_settings), its permission mode (permission_mode), and the first prompt."""
     role_settings = config["roles"][role]
     argv = ["claude", "--remote-control", title, "--model", role_settings["model"], "--effort", role_settings["effort"],
             *(["--settings", settings] if settings else []),
-            "--permission-mode", role_settings.get("permission_mode", "auto"), prompt]
+            "--permission-mode", mode or permission_mode(config, role), prompt]
     # The default folder also drops a CLAUDE_CONFIG_DIR inherited from the caller's shell.
     if portable.WINDOWS:  # no `env` there: launch's portable.process_env drops it
         return argv
@@ -664,7 +696,8 @@ def launch(config: dict, args, session: str, role: str, prompt: str, title: str 
     title = title or f"{config['project']['name']}-{session}"
     lead = "" if session == LEAD else (getattr(args, "lead_name", "") or os.environ.get(LEAD_ENV, ""))
     env = session_env(person, session, config_dir, lead, account)
-    argv = claude_argv(config, role, title, config_dir, prompt, session_settings(config, env, masked=args.dry_run))
+    argv = claude_argv(config, role, title, config_dir, prompt, session_settings(config, env, masked=args.dry_run),
+                       permission_mode(config, role, lead))
     if resumed := getattr(args, "resume", ""):  # `colony resume`: the session's own conversation, by its id
         at = argv.index("claude") + 1
         argv[at:at] = ["--resume", resumed]
@@ -2273,6 +2306,8 @@ def build_parser() -> argparse.ArgumentParser:
     watch.register(sub)
     from colony import folders  # the lead registry's leads, lend and borrow, and worktree
     folders.register(sub)
+    from colony import host  # a second computer that keeps itself running and reports its room
+    host.add_commands(sub)
     from colony import configs  # config layers and migrations: `colony config`
     configs.register(sub)
 
