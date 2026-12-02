@@ -315,6 +315,26 @@ def test_a_fixer_that_keeps_committing_is_never_counted_silent(tmp_path):
     assert time.monotonic() - started < 10
 
 
+def test_a_generated_only_conflict_installs_the_worktree_and_the_regens_folder_before_regen(repo, config,
+                                                                                            monkeypatch):
+    config["project"].update(install="npm ci", regen="cd api && true && node ../tools/gen/generate.mjs")
+    b = batch.Batch(config, "b1", {}, "main", repo, ("one", ""))
+    git(repo, "worktree", "add", "-q", "-b", b.branch, str(b.wt), "main")
+    (b.wt / "api").mkdir()
+    for name, text in (("package.json", "{}"), ("package-lock.json", "{}"), ("generate.mjs", "")):
+        (b.wt / "tools" / "gen").mkdir(parents=True, exist_ok=True)
+        (b.wt / "tools" / "gen" / name).write_text(text)
+    ran = []
+    monkeypatch.setattr(b, "shell", lambda step, cmd, cwd: ran.append((step, cmd, Path(cwd))))
+    batch.merge_into_batch(b, "card/a")
+    batch.merge_into_batch(b, "card/b")  # both change gen/api.json: a conflict in generated paths alone
+    assert ran == [("install", "npm ci", b.wt),
+                   ("install tools/gen", "npm ci --no-audit --no-fund", b.wt / "tools" / "gen"),
+                   ("regen", config["project"]["regen"], b.wt)]
+    assert batch.regen_folders(b.wt, "node tools/gen/generate.mjs") == ["tools/gen"]
+    assert batch.regen_folders(b.wt, "cd tools/gen && node generate.mjs") == ["tools/gen"]
+
+
 def test_a_conflict_outside_generated_paths_stops_the_batch(repo, config, stubs, capsys):
     assert batch.run_batch(config, batch_args(repo, "11=card/a", "13=card/c")) == 1
     assert "merging card/c conflicts outside the generated paths: a.txt" in capsys.readouterr().out

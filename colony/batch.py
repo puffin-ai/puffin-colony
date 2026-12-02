@@ -638,6 +638,7 @@ class Batch:
     lock: threading.RLock = field(default_factory=threading.RLock)
     procs: set = field(default_factory=set)  # the agents, checks and reruns running now, each in its own group
     stopping: bool = False  # Ctrl-C or SIGTERM came: every running process is being stopped (stop_on_signal)
+    installed: set = field(default_factory=set)  # the worktrees installed for a regen (install_for_regen)
     state: dict = field(default_factory=lambda: {"round": 0, "running": {}, "rounds": [], "paid_spent": 0.0,
                                                        "switches": []})
 
@@ -782,6 +783,46 @@ class Batch:
         """Install packages in a new worktree when the config names an install command."""
         if self.project.get("install"):
             self.shell("install", self.project["install"], cwd)
+
+    def install_for_regen(self) -> None:
+        """Before regen: the worktree's install, once, then each package folder the regen command runs in
+        (regen_folders) that the install left without node_modules, by its lockfile: `npm ci`, else `npm install`.
+        assemble installs again after the last merge, since a later card may change the lockfile."""
+        if self.wt not in self.installed:
+            self.install(self.wt)
+            self.installed.add(self.wt)
+        for folder in regen_folders(self.wt, self.project.get("regen", "")):
+            path = self.wt / folder
+            if not (path / "node_modules").is_dir():
+                npm = "npm ci" if (path / "package-lock.json").is_file() else "npm install"
+                self.shell(f"install {folder}", f"{npm} --no-audit --no-fund", path)
+
+
+def regen_folders(root: Path, cmd: str) -> list[str]:
+    """The package folders, relative to `root`, that a regen command runs in, read from the command itself: each
+    folder it `cd`s into and the folder of each file it names, that holds a package.json. For `node
+    tools/api-generator/generate.mjs` that is tools/api-generator, which a workspace's install never covers."""
+    try:
+        words = shlex.split(cmd)
+    except ValueError:
+        return []
+    found, here, after_cd = [], Path("."), False
+    for word in words:
+        if word in ("&&", "||", ";", "|"):
+            after_cd = False
+            continue
+        if after_cd:
+            here, after_cd = Path(os.path.normpath(here / word)), False
+            candidate = here
+        elif word == "cd":
+            after_cd = True
+            continue
+        else:
+            candidate = Path(os.path.normpath(here / word))
+            candidate = candidate.parent if (root / candidate).is_file() else candidate
+        if (root / candidate / "package.json").is_file() and candidate.as_posix() not in found:
+            found.append(candidate.as_posix())
+    return found
 
 
 def _root(config: dict, args=None) -> Path:
@@ -1027,6 +1068,7 @@ def merge_into_batch(b: Batch, ref: str) -> None:
     try:
         b.git("checkout", "--theirs", "--", *paths)
         if b.project.get("regen"):
+            b.install_for_regen()  # a fresh batch worktree has no packages yet: regen's imports need them
             b.shell("regen", b.project["regen"], b.wt)
         b.git("add", "-A", "--", ".", f":(exclude){REPORTS}/{b.name}")
         b.git("commit", "--no-edit")

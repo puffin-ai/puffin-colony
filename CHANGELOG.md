@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `colony batch` installs before it regenerates: on a conflict only in generated files, the batch worktree's `install` runs first, then each package folder the `regen` command runs in, such as `tools/api-generator`, so regen no longer fails with ERR_MODULE_NOT_FOUND in a fresh worktree.
+
 ## 0.7.3, 2026-12-01
 
 The launch release: a second computer joins as a host, the README and the repo are ready for strangers, and the fixes from the stranger trial and the long runs.
