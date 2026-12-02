@@ -593,6 +593,63 @@ def test_add_sets_this_computers_folder_for_an_account_the_team_names(host):
         accounts.write_account(config, "x", "~/nowhere")
 
 
+LOGIN_STUB = """#!/bin/sh
+echo "$CLAUDE_CONFIG_DIR $*" >> "$HOME/claude.log"
+case "$1 $2" in
+  "auth login") printf '{"oauthAccount": {"accountUuid": "x"}}' > "$CLAUDE_CONFIG_DIR/.claude.json" ;;
+  "auth status") if [ -f "$CLAUDE_CONFIG_DIR/.claude.json" ]; then echo '{"loggedIn": true}'; else echo '{"loggedIn": false}'; fi ;;
+esac
+"""
+
+
+@pytest.fixture
+def login_stub(host):
+    """A stub claude whose subscription login signs its folder in, and a stdin a person types into."""
+    (host.parent / "bin").mkdir(exist_ok=True)
+    (host.parent / "bin" / "claude").write_text(LOGIN_STUB)
+    (host.parent / "bin" / "claude").chmod(0o755)
+    return host.parent / "claude.log"
+
+
+def test_login_names_a_new_accounts_folder_after_it_writes_it_and_walks_the_subscription_login(host, login_stub,
+                                                                                               monkeypatch, capsys):
+    load()
+    tracked = (host / ".colony" / "colony.toml").read_text()
+    assert cli.main(["accounts", "login", "work", "--dry-run"]) == 0
+    assert capsys.readouterr().out.splitlines()[1:] == [
+        "- make ~/.claude-work", "- write account work, ~/.claude-work, into .colony/colony.local.toml",
+        "- run `CLAUDE_CONFIG_DIR=~/.claude-work claude auth login --claudeai`, where you sign in with your subscription"]
+    assert not (host.parent / ".claude-work").exists()
+    monkeypatch.setattr(accounts.portable, "is_terminal", lambda stream: True)
+    assert cli.main(["accounts", "login", "work"]) == 0
+    out = capsys.readouterr().out
+    assert "Wrote the new account work, ~/.claude-work" in out
+    assert "Account work is signed in on ~/.claude-work." in out
+    assert login_stub.read_text().splitlines()[0] == f"{host.parent / '.claude-work'} auth login --claudeai"
+    assert '[accounts.work]\nconfig_dir = "~/.claude-work"\nperson = "ana"' in (
+        host / ".colony" / "colony.local.toml").read_text()
+    assert (host / ".colony" / "colony.toml").read_text() == tracked
+    assert accounts.suggest(host.parent / ".claude-work", set()) == "work"  # a scan reads the same name back
+
+
+def test_login_signs_in_an_account_on_its_own_folder_and_leaves_the_sign_in_to_the_person_outside_a_terminal(
+        host, login_stub, monkeypatch, capsys):
+    load()
+    assert cli.main(["accounts", "login", "spare"]) == 1  # no terminal: the person signs in themselves
+    assert "Signing in is yours to do, in a terminal: run `colony accounts login spare` there, or " \
+           "`CLAUDE_CONFIG_DIR=~/spare claude auth login --claudeai`." in capsys.readouterr().out
+    assert not login_stub.exists() and not (host / ".colony" / "colony.local.toml").exists()
+    monkeypatch.setattr(accounts.portable, "is_terminal", lambda stream: True)
+    assert cli.main(["accounts", "login", "spare"]) == 0
+    assert "Account spare is signed in on ~/spare." in capsys.readouterr().out
+    assert login_stub.read_text().splitlines()[0] == f"{host.parent / 'spare'} auth login --claudeai"
+    (host.parent / "bin" / "claude").write_text("#!/bin/sh\necho '{\"loggedIn\": false}'\n")  # the login was left
+    assert cli.main(["accounts", "login", "team"]) == 1
+    assert "Account team is not signed in yet: run `colony accounts login team` again." in capsys.readouterr().out
+    with pytest.raises(cli.ColonyError, match="an account's name is lowercase letters"):
+        accounts.login(load(), argparse.Namespace(name="Work Account", dry_run=True))
+
+
 def test_the_briefing_flags_accounts_missing_signed_out_and_new(host):
     (host.parent / "spare").rmdir()
     reading(host.parent / "team", five=5, week=5, signed_in=False)
@@ -686,7 +743,7 @@ def test_colony_accounts_lists_each_account_here_and_elsewhere(host, monkeypatch
     monkeypatch.setattr(cli, "running_sessions", lambda config: [])
     assert cli.main(["accounts"]) == 0
     out = capsys.readouterr().out
-    assert "- main (ana): signed in. 5h 40%" in out and "read 1 min ago" in out and "Forecast:" in out
+    assert "- main (ana), ~/main: signed in. 5h 40%" in out and "read 1 min ago" in out and "Forecast:" in out
     assert "read 1 min ago; billing: unknown. Helpers 0 of 3." in out
     assert "- spare (ana): not on this computer" in out and "accounts add spare --dir <folder>" in out
     assert "- other-pc, 2 min ago: team: 5h 10%, read 1 min ago." in out

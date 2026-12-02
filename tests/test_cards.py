@@ -198,6 +198,40 @@ def test_a_card_starts_only_for_a_free_helper_and_auto_start_all_starts_queued_c
     assert lead_env == [(14, "builder-2"), (15, "builder-3")]
 
 
+def test_two_leads_asking_for_one_builder_name_the_first_cards_lead_keeps_it(monkeypatch, tmp_path):
+    """Two leads' cards each named a builder-8, so lines went to the wrong helper."""
+    ana = item(14, "To do", "builder-8: the login form", lead="ana-lead")
+    items = [ana, item(15, "To do", "builder-9: the export", lead="bo-lead"), item(16, "To do", "the api", lead="ana-lead")]
+    held = cards.reserved(items, "bo-lead")
+    assert held == {"builder-8": (14, "ana-lead")}  # bo's own builder-9 and a card that names no one hold nothing
+    assert cards.reserved(items, "ana-lead") == {"builder-9": (15, "bo-lead")}
+    with pytest.raises(cli.ColonyError, match=r"no card made: builder-8 is reserved for ana-lead, whose card #14 names "
+                                              r"it, until that card closes or its helper stops: name builder-9 instead"):
+        cards.refuse_reserved("builder-8", held, "no card made")
+    cards.refuse_reserved("builder-9", held, "no card made")  # a free name passes
+    # The reservation ends when the card closes, or when the helper that took it stops.
+    closed = item(14, "Done", "builder-8: the login form", lead="ana-lead", state="CLOSED", reason="COMPLETED")
+    assert cards.reserved([closed], "bo-lead") == {}
+    taken = item(14, "In progress", "builder-8: the login form", lead="ana-lead", helper="builder-8")
+    assert cards.reserved([taken], "bo-lead", alive={"builder-8"}) == {"builder-8": (14, "ana-lead")}
+    assert cards.reserved([taken], "bo-lead", alive={"builder-2"}) == {}
+
+
+def test_a_new_helper_and_colony_open_skip_a_name_another_leads_card_reserves(monkeypatch, tmp_path):
+    from colony import presence
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    config = {**CONFIG, "project": {**CONFIG["project"], "name": "demo"}}
+    held = {"builder-1": (14, "ana-lead"), "builder-2": (17, "ana-lead")}
+    assert cli.free_helper(config, [presence.Status("builder-3", "helper")], [], held=held) == "builder-4"
+    assert cli.free_helper(config, [], []) == "builder-1"  # with no card reserving it, builder-1 is free as before
+    monkeypatch.setenv(wait.LEAD_ENV, "bo-lead")
+    monkeypatch.setattr(cards, "reserved_now", lambda config, lead: held if lead == "bo-lead" else {})
+    with pytest.raises(cli.ColonyError, match="builder-2 did not open: builder-2 is reserved for ana-lead, whose card "
+                                              "#17 names it.*name builder-3 instead"):
+        cli.open_builder(config, Namespace(name="builder-2", dry_run=True, account=None))
+
+
 def test_a_ready_size_s_card_that_names_no_helper_starts_for_the_first_free_one(lead_env):
     tiny = {17: item(17, "To do", "fix the typo in the footer", body="Folders: web/\npredicted: S, 10 min")}
     busy = {16: item(16, "In progress", "builder-2: the api", helper="builder-2")}
