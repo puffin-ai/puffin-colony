@@ -354,6 +354,41 @@ def why_not_take(config: dict, alive: list, lead: str, card: int, paths: list[st
     return ""
 
 
+def narrower(config: dict, alive: list, lead: str, card: int, paths: list[str], now: float | None = None) -> list[str]:
+    """A narrower `Folders:` line for card `card` that why_not_take refuses: each path that passes as it is, and each
+    folder that doesn't split into the parts that do, down to the paths `lead` holds, or around the ones another lead
+    holds, from the repo's tracked files and the held paths inside it. Empty when a refused path has no part that
+    passes, so the line would drop it, or when nothing narrower passes."""
+    now = time.time() if now is None else now
+    me = view_of(alive, lead)
+    marks = (list(me.folders) if me is not None else []) + lent_to(alive, lead, card)
+    marks += [path for owned in presence.held_by_others(alive, lead, config).values() for path in owned]
+    try:
+        run = subprocess.run(["git", "ls-files"], cwd=cli.repo_root(), capture_output=True, text=True)
+        tracked = run.stdout.splitlines() if run.returncode == 0 else []
+    except cli.ColonyError:
+        tracked = []
+
+    def split(path: str) -> list[str]:
+        if not why_not_take(config, alive, lead, card, [path], now):
+            return [path]
+        inner = [mark for mark in marks if mark != path and mark.startswith(path)]
+        if not path.endswith("/") or not inner:
+            return []
+        rests = [entry[len(path):] for entry in tracked + inner if entry.startswith(path) and entry != path]
+        children = sorted({path + rest.split("/")[0] + ("/" if "/" in rest else "") for rest in rests})
+        return [part for child in children for part in split(child)]
+
+    found = []
+    for path in paths:
+        parts = split(path)
+        if not parts:
+            return []
+        found += parts
+    found = list(dict.fromkeys(found))
+    return found if found != paths and not why_not_take(config, alive, lead, card, found, now) else []
+
+
 def holders(config: dict, alive: list, me: str, paths: list[str], now: float | None = None) -> dict[str, list[str]]:
     """Which live lead holds each path, other than `me`: the lead whose folders overlap it, else, for a path no lead's
     folders hold and `me` neither, the lead that holds the rest of the repo."""

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `colony take` checks a card's `Files:` line, when it has one, instead of its `Folders:` line, and refuses only a named file outside the lead's paths. Without a `Files:` line, its refusal names the narrower `Folders:` line that would pass, such as `use Folders: tools/agent_checks.py, tools/test_agent_checks.py`. Before, a `Folders:` line naming a parent of another lead's path, or of a path its own lead held only in part, was refused even when every file the card named was the lead's own: three times on 2026-12-02 (Puffin #2773).
 - The whole test suite passes on Windows, and CI runs it there, on `windows-latest`, beside Linux's 3.11 and 3.13. 30 tests failed on Windows: five found faults in Colony itself, fixed in the lines below, and the rest assumed POSIX paths, file modes or line ends.
 - On Windows, `colony batch`'s paid checks run through Git's bash, as every other repo command does. Before, they ran through cmd.exe, so a check written for sh failed there.
 - On Windows, Colony knows a clone whose origin is a local Windows path, such as `C:\src\acme\demo`, as the repo `colony.toml` names. Before, the backslashes kept the origin from matching.

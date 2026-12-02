@@ -2059,7 +2059,9 @@ def image(config: dict, args) -> int:
 def take(config: dict, args) -> int:
     """`colony take <n>`: a helper takes card n, which must sit in its lead's folders, and marks it In progress with
     itself as Helper. A lead with no folders holds the rest of the repo, so its card must avoid other live leads'. A
-    card whose `Waits for:` cards haven't landed is refused (cards.refuse_waiting)."""
+    card with a `Files:` line is checked by those files, so a broad `Folders:` line that names a parent of another
+    lead's path doesn't refuse it; without one, a refusal names the narrower `Folders:` line that would pass
+    (folders.narrower). A card whose `Waits for:` cards haven't landed is refused (cards.refuse_waiting)."""
     from colony import board, presence, wait
 
     me = os.environ.get(SESSION_ENV, "").lower()
@@ -2075,12 +2077,17 @@ def take(config: dict, args) -> int:
     alive, _, note = presence.everyone(config)  # the lead's folders, and its loans and borrows, on any computer
     if note:
         print(note, file=sys.stderr)
-    why = registry.why_not_take(config, alive, lead, args.card, folders)
+    from colony import cards
+
+    files = cards.line_paths(card.get("body") or "", cards.FILES, file=True)
+    why = registry.why_not_take(config, alive, lead, args.card, files or folders)
+    if why and not files:
+        narrow = registry.narrower(config, alive, lead, args.card, folders)
+        if narrow:
+            why += f"; or use Folders: {', '.join(narrow)}, which {me} may take"
     if why:
         raise ColonyError(why)
-    from colony import cards  # a card whose `Waits for:` cards haven't landed waits
-
-    cards.refuse_waiting(config, args.card, card.get("body") or "")
+    cards.refuse_waiting(config, args.card, card.get("body") or "")  # a card whose `Waits for:` cards haven't landed waits
     board.set_fields(config, args.card, [("Status", "In progress"), ("Helper", me)])
     print(f"#{args.card} is yours, {me}: In progress.")
     wait.session_acted(config, args.card)  # the start line for this card is taken: acknowledge it
