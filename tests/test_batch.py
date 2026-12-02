@@ -1517,71 +1517,129 @@ def test_a_dry_run_names_the_areas_the_rerun_the_browser_and_the_three_rounds(re
 
 
 STOP_SCRIPT = r'''
-import concurrent.futures as futures, json, sys
+import concurrent.futures as futures, json, os, signal, subprocess, sys, threading
 from pathlib import Path
-from colony import batch
-config, folder, agent = json.loads(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
+from colony import batch, portable
+config, folder, agent, where = json.loads(sys.argv[1]), Path(sys.argv[2]), sys.argv[3], sys.argv[4]
 batch.claude_cmd = lambda *args, **kwargs: [sys.executable, agent]
 b = batch.Batch(config, "b1", {}, "HEAD", folder, ("one", str(folder)))
 b.reports = folder
 batch.stop_on_signal(b)
-with futures.ThreadPoolExecutor(max_workers=2) as pool:
-    for step in ("review-r1", "walk-r1"):
-        pool.submit(batch.run_agent, b, "reviewer", "review it", folder, step)
-print("the pool ended", flush=True)
+alive = os.open(folder / "alive", os.O_WRONLY)  # each agent holds it from its fork, so it ends when the last one does
+popen, stop_groups, started, retried = subprocess.Popen, portable.stop_groups, [], threading.Event()
+
+
+def start(*args, **kwargs):
+    proc = popen(*args, **{**kwargs, "pass_fds": (alive,), "env": {**kwargs["env"], "ALIVE": str(alive)}})
+    started.append(proc)
+    if where == "main":  # the signal comes while the main thread is inside b.spawn
+        signal.raise_signal(signal.SIGTERM)
+    elif len(started) > 2:  # a stopped agent's run tried again: it stays between its Popen and the count
+        retried.set()
+        threading.Event().wait()
+    return proc
+
+
+def stop_then_wait(procs):  # the handler exits only once a stopped agent's run has tried again, or ended
+    stop_groups(procs)
+    retried.wait()
+
+
+subprocess.Popen = start
+if where == "main":
+    b.spawn([sys.executable, agent], env=dict(os.environ), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    print("the start returned", flush=True)
+else:
+    portable.stop_groups = stop_then_wait
+    with futures.ThreadPoolExecutor(max_workers=2) as pool:
+        for step in ("review-r1", "walk-r1"):
+            pool.submit(batch.run_agent, b, "reviewer", "review it", folder, step).add_done_callback(
+                lambda _: retried.set())
+    print("the pool ended", flush=True)
 '''
 LONG_AGENT = r'''
 import json, os, subprocess, sys, time
-child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)"])
-with open(os.path.join(os.path.dirname(__file__), "pids.txt"), "a") as out:
-    out.write(f"{os.getpid()} {child.pid}\n")
+alive = int(os.environ["ALIVE"])
+child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)"], pass_fds=(alive,))
+os.write(alive, f"{os.getpid()} {child.pid}\n".encode())
 print(json.dumps({"type": "system", "subtype": "init"}), flush=True)
 time.sleep(600)
 '''
 
 
-def gone(pid: int) -> bool:
-    """Whether a process has ended and nothing waits to reap it."""
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return True
-    run = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True)
-    return run.stdout.strip().startswith("Z") or not run.stdout.strip()
+def run_stop_script(config: dict, folder: Path, where: str) -> tuple[subprocess.Popen, int, int]:
+    """Start STOP_SCRIPT, with its agents in a thread pool (`where` "pool") or one started on the main thread
+    ("main"). Returns it, the read end of the pipe every agent and agent's child holds open, and the test's own write
+    end, which keeps the pipe from ending before the script opens its own."""
+    import sys
+
+    (folder / "stop.py").write_text(STOP_SCRIPT)
+    (folder / "agent.py").write_text(LONG_AGENT)
+    os.mkfifo(folder / "alive")
+    reader = os.open(folder / "alive", os.O_RDONLY | os.O_NONBLOCK)
+    holder = os.open(folder / "alive", os.O_WRONLY)
+    env = {**os.environ, "PYTHONPATH": str(Path(batch.__file__).resolve().parents[1])}
+    run = subprocess.Popen([sys.executable, str(folder / "stop.py"), json.dumps(config), str(folder),
+                            str(folder / "agent.py"), where], env=env, stdout=subprocess.PIPE,
+                           stderr=subprocess.STDOUT, text=True)
+    return run, reader, holder
+
+
+def read_pipe(fd: int, until, seconds: float) -> tuple[str, bool]:
+    """Read a pipe until until(text) holds or its last writer closes it, waiting at most `seconds` in all. Returns
+    the text and whether its last writer closed it."""
+    import select
+
+    text, deadline = "", time.monotonic() + seconds
+    while not until(text):
+        ready, _, _ = select.select([fd], [], [], max(0.0, deadline - time.monotonic()))
+        if not ready:
+            return text, False
+        chunk = os.read(fd, 4096)
+        if not chunk:
+            return text, True
+        text += chunk.decode()
+    return text, False
 
 
 @pytest.mark.skipif(os.name == "nt", reason="Ctrl-C reaches a process group through POSIX signals")
 @pytest.mark.parametrize("signum", ["SIGINT", "SIGTERM"])
 def test_ctrl_c_stops_every_running_agent_and_ends_the_batch_without_waiting_on_them(config, tmp_path, signum):
-    import json
-    import signal
-    import sys
+    """Each stopped agent's run tries again at once, and the batch exits while that run is between its Popen and
+    counting the process: the retry never starts, so nothing the batch started outlives it."""
+    run, reader, holder = run_stop_script(config, tmp_path, "pool")
+    try:
+        lines, _ = read_pipe(reader, lambda text: text.count("\n") == 2, 30)
+        os.close(holder)
+        if lines.count("\n") != 2:
+            run.kill()
+            pytest.fail(f"the agents never started: {run.communicate()[0]}")
+        started = time.monotonic()
+        run.send_signal(getattr(signal, signum))
+        out, _ = run.communicate(timeout=30)
+        assert time.monotonic() - started < 15
+        assert run.returncode == 128 + getattr(signal, signum), out
+        assert f"colony batch b1: stopped by {signum}, with the 2 processes it had running" in out
+        assert "the pool ended" not in out
+        rest, ended = read_pipe(reader, lambda text: False, 15)
+        assert ended, f"a process the batch started outlived it: {lines + rest}"
+    finally:
+        os.close(reader)
 
-    (tmp_path / "stop.py").write_text(STOP_SCRIPT)
-    (tmp_path / "agent.py").write_text(LONG_AGENT)
-    env = {**os.environ, "PYTHONPATH": str(Path(batch.__file__).resolve().parents[1])}
-    run = subprocess.Popen([sys.executable, str(tmp_path / "stop.py"), json.dumps(config), str(tmp_path),
-                            str(tmp_path / "agent.py")], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                           text=True)
-    pids = tmp_path / "pids.txt"
-    deadline = time.monotonic() + 30
-    while time.monotonic() < deadline and (not pids.exists() or pids.read_text().count("\n") < 2):
-        time.sleep(0.1)
-    if not pids.exists() or pids.read_text().count("\n") != 2:
-        run.kill()
-        pytest.fail(f"the agents never started: {run.communicate()[0]}")
-    started = time.monotonic()
-    run.send_signal(getattr(signal, signum))
-    out, _ = run.communicate(timeout=30)
-    assert time.monotonic() - started < 15
-    assert run.returncode == 128 + getattr(signal, signum), out
-    assert f"colony batch b1: stopped by {signum}, with the 2 processes it had running" in out
-    assert "the pool ended" not in out
-    every = [int(pid) for line in pids.read_text().split("\n") if line for pid in line.split()]
-    deadline = time.monotonic() + 10
-    while time.monotonic() < deadline and not all(gone(pid) for pid in every):
-        time.sleep(0.1)
-    assert all(gone(pid) for pid in every), every
+
+@pytest.mark.skipif(os.name == "nt", reason="Ctrl-C reaches a process group through POSIX signals")
+def test_a_signal_while_the_main_thread_starts_a_program_stops_that_program_too(config, tmp_path):
+    run, reader, holder = run_stop_script(config, tmp_path, "main")
+    try:
+        out, _ = run.communicate(timeout=30)
+        os.close(holder)
+        assert run.returncode == 128 + signal.SIGTERM, out
+        assert "colony batch b1: stopped by SIGTERM, with the 1 processes it had running" in out
+        assert "the start returned" not in out
+        lines, ended = read_pipe(reader, lambda text: False, 15)
+        assert ended, f"the program the batch started outlived it: {lines}"
+    finally:
+        os.close(reader)
 
 
 class AheadClock:
