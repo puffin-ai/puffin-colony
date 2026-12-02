@@ -157,7 +157,7 @@ A helper's `done` line carries the list of the files its branch changed, read fr
 
 | It | When |
 | --- | --- |
-| Closes a card, as completed, with one line saying why | Its work is finished, and GitHub left it open: a merged pull request finishes it, on whatever branch it merged into, by `Closes #<n>` in its body or as the card's own branch `<helper>/<n>`; or its Status on the board is Done. Without a board, it closes each open issue titled `<helper>: <what>` that a merged pull request finishes. |
+| Closes a card, as completed, with one line saying why | Its work is finished, and GitHub left it open: a merged pull request finishes it, on whatever branch it merged into, by `Closes #<n>` in its body or as the card's own branch `<helper>/<n>`; or its Status on the board is Done. It also closes each open issue titled `<helper>: <what>` that a merged pull request finishes, on the board or not, so a card closes without a board, and when the board's read lacks it. |
 | Closes a card, as not planned, with one line saying why | It shows no update for `[limits] stale_days` (7) and its work started |
 | Moves a card to future-work, and closes it with one line saying why | It shows no update for 7 days and it is still To do |
 | Rotates the coordination issue or a Needs issue | It holds `[limits] issue_comments` (200) comments |

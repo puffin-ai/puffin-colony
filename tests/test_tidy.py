@@ -543,7 +543,7 @@ def test_tidy_removes_the_worktrees_of_merged_cards_and_ended_batches_merges_and
     reports.mkdir(parents=True)
     (reports / "state.json").write_text("{}")  # a batch's own untracked state never keeps its worktree
     quiet(gh, issues=[{"number": 12, "title": "builder-1: card 12"}])
-    gh.answer("pr list", [{"headRefName": "builder-1/12", "state": "MERGED"},
+    gh.answer("pr list", [{"number": 80, "headRefName": "builder-1/12", "baseRefName": "dev", "state": "MERGED"},
                           {"headRefName": "demo/batch-b1", "state": "MERGED"},
                           {"headRefName": "demo/fix-b1-12-r1", "state": "MERGED"},
                           {"headRefName": "demo/retro-b1", "state": "CLOSED"},
@@ -554,7 +554,9 @@ def test_tidy_removes_the_worktrees_of_merged_cards_and_ended_batches_merges_and
     assert running.exists() and fresh.exists() and repo.exists()  # an open pull request, and none yet
     assert len([call for call in gh.calls() if call[:2] == ["pr", "list"]]) == 1
     out = capsys.readouterr().out
-    assert "card #12's pull request merged" in out and "demo/retro-b1's pull request closed" in out
+    # Card #12 is off the board, and its merged pull request finishes it, so tidy closes it before its worktree goes.
+    assert "#12: closed: #80 merged into dev" in out and "card #12 is closed" in out
+    assert "demo/retro-b1's pull request closed" in out
     assert re.search(r"worktrees: 7 removed, [\d.]+ (bytes|KB|MB) freed, 0 kept", out)
 
 
