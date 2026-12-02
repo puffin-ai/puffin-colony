@@ -17,8 +17,8 @@
   pinned in its place.
 - `colony tidy [--dry-run]` closes each finished card GitHub left open, one a merged pull request finished on
   whatever branch it merged into, or whose Status is Done (finished_steps); closes a card with no update in
-  `[limits] stale_days`, or moves it to future-work when its work never started; rotates the long issues; archives Done items after `[limits] archive_days`; turns on the repo's
-  `delete_branch_on_merge`; and removes each finished worktree that is clean (`finished`), keeping and naming a dirty
+  `[limits] stale_days`, or moves it to future-work when its work never started; rotates the long issues; archives Done items after `[limits] archive_days`; reads the repo's
+  `delete_branch_on_merge` for its report and never changes a repo setting; and removes each finished worktree that is clean (`finished`), keeping and naming a dirty
   one, with the space it freed; and deletes each branch whose work is on origin's integration branch or base, on
   origin and here (branch_steps), and each local fix branch of a batch whose worktree is gone, with its own worktree
   (fix_steps), unless `[tidy] delete_branches` is false. `--dry-run` also lists the worktrees it
@@ -271,6 +271,12 @@ def card_new(config: dict, args) -> int:
     title, lead = " ".join(args.title.split()), (args.lead or wait.lead_name(config, args)).lower()
     waits = getattr(args, "waits_for", None) or []
     body = cards.with_waits(args.body, waits) if waits else args.body
+    from colony import cycle
+
+    derived = None if wait.hack(config) or cycle.prediction_of(body or "") else \
+        cycle.derived_prediction(config, args.size)
+    if derived:  # a card's predicted minutes and tokens come from its size when its body predicts none
+        body = f"{body.rstrip()}\n\n{derived}"
     issues = None if wait.hack(config) else open_issues(config["project"]["repo"], bodies=True)
     number = make_card(config, title, body, args.size, lead, issues=issues)
     print(f"#{number} {title} (Status=To do, Lead={lead}, Size={args.size})")
@@ -280,8 +286,7 @@ def card_new(config: dict, args) -> int:
               + "".join(f"; #{n} is not open, so it may have landed already" for n in waits if n not in open_numbers))
     for line in cards.overlap_lines(number, cards.overlaps(body, issues or [], skip=number)):
         print(line)
-    from colony import cycle
-    calibrated = cycle.calibration_line(config, args.size, cycle.prediction_of(args.body))
+    calibrated = derived or cycle.calibration_line(config, args.size, cycle.prediction_of(args.body))
     if calibrated:
         print(calibrated)
     return 0
@@ -672,24 +677,18 @@ def rotation_steps(config: dict, issues: list[dict], before: Tally) -> list[Step
     return steps
 
 
-def setting_steps(config: dict, before: Tally) -> list[Step]:
-    """Turn on the repo's delete_branch_on_merge when it is off, so a merged branch goes away."""
-    repo = config["project"]["repo"]
+def read_setting(config: dict, before: Tally) -> None:
+    """Read the repo's delete_branch_on_merge for the report. Tidy never changes a repo setting: it deletes the
+    branches whose work is on a target itself (branch_steps), so the setting stays the person's to choose."""
     try:
-        info = json.loads(wait.gh("api", f"repos/{repo}") or "{}")
+        info = json.loads(wait.gh("api", f"repos/{config['project']['repo']}") or "{}")
     except (cli.ColonyError, ValueError) as e:
         before.setting = f"not read: {e}"
-        return []
+        return
     if not isinstance(info, dict) or "delete_branch_on_merge" not in info:
         before.setting = "not read (the gh login may lack admin rights)"
-        return []
-    if info["delete_branch_on_merge"]:
-        before.setting = "on"
-        return []
-    before.setting = "off"
-    return [Step("turn on delete_branch_on_merge, so GitHub deletes a branch when its pull request merges",
-                 lambda: wait.gh("api", "-X", "PATCH", f"repos/{repo}", "-F", "delete_branch_on_merge=true") and None,
-                 lambda t: setattr(t, "setting", "turned on"))]
+        return
+    before.setting = "on" if info["delete_branch_on_merge"] else "off, left as it is"
 
 
 def pull_requests(repo: str, bodies: bool = False) -> list[dict]:
@@ -1033,7 +1032,7 @@ def fix_steps(config: dict, root: Path, before: Tally) -> list[Step]:
 def plan(config: dict, root: Path, now: datetime) -> tuple[Tally, list[Step]]:
     """Read everything tidy needs, changing nothing, and return the counts before and the steps."""
     before, steps, closing = Tally(), [], set()
-    steps += setting_steps(config, before)
+    read_setting(config, before)
     repo = config["project"]["repo"]
     issues = open_issues(repo)
     found = board.find_board(config) if config.get("features", {}).get("board", True) else None
@@ -1043,14 +1042,17 @@ def plan(config: dict, root: Path, now: datetime) -> tuple[Tally, list[Step]]:
             lead = board.field_value(item, "Lead") or "(no lead)"
             before.cards[lead] = before.cards.get(lead, 0) + 1
     cache: dict[str, list[dict]] = {}
-    if not found and not wait.hack(config):  # with no board, an open issue titled `<helper>: <what>` is a card
+    candidates = list(items)
+    if not wait.hack(config):  # an open issue titled `<helper>: <what>` is a card, on the board or not
         from colony import cards
 
-        candidates = [{"number": issue["number"], "title": issue.get("title", ""), "state": "OPEN", "fields": {},
-                       "on_board": False} for issue in issues
-                      if cards.title_helper(issue.get("title", "")) and not is_tracking(issue.get("title", ""))]
-    else:
-        candidates = items
+        # With no board these are the only cards. With one, a card the board's read lacks, as one on 2026-12-02
+        # lacked an open card, still closes when a merged pull request finishes it.
+        listed = {item.get("number") for item in items}
+        candidates += [{"number": issue["number"], "title": issue.get("title", ""), "state": "OPEN", "fields": {},
+                        "on_board": False} for issue in issues
+                       if issue["number"] not in listed and cards.title_helper(issue.get("title", ""))
+                       and not is_tracking(issue.get("title", ""))]
     with_bodies = any(item.get("state") in ("", "OPEN") for item in candidates)
 
     def pulls() -> list[dict]:  # one `gh pr list` for the whole tidy, with bodies when a card is open
@@ -1085,8 +1087,7 @@ def report(before: Tally, after: Tally, dry: bool) -> list[str]:
              (f": {'; '.join(after.kept)}" if after.kept else ""),
              f"branches: {before.branches}" if before.branches else
              f"branches: {after.deleted} deleted, {before.unmerged} kept with work on no target",
-             f"delete_branch_on_merge: {before.setting}" +
-             (f" → {after.setting}" if after.setting != before.setting else "")]
+             f"delete_branch_on_merge: {before.setting}"]
     return [f"  {line}" for line in lines] if not dry else [f"  {line} (planned)" for line in lines]
 
 
@@ -1095,7 +1096,7 @@ def run_tidy(config: dict, root: Path | None = None, dry: bool = False, now: dat
     that fails says so and the others go on; the result is 1 when one failed."""
     root, now = Path(root or cli.repo_root()), now or board.utcnow()
     before, steps = plan(config, root, now)
-    after = Tally(dict(before.cards), dict(before.comments), kept=list(before.kept), setting=before.setting,
+    after = Tally(dict(before.cards), dict(before.comments), kept=list(before.kept),
                   unmerged=before.unmerged, branches=before.branches)
     print(f"{cli.NAME} tidy: " + ("dry run, nothing changes. The plan:" if dry else
                                   f"{len(steps)} {'change' if len(steps) == 1 else 'changes'}"))

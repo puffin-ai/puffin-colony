@@ -996,6 +996,37 @@ def sentence_of(line: str) -> str:
     return found[2] if found else text
 
 
+def note_hook_starts(state: dict, shown: set[str], me: str) -> None:
+    """The prompt hook showed `shown` to helper `me` while no wait ran: note each start line among them that asks
+    for an acknowledgement (state["ack_due"]), with this Claude Code session's id, when that session's first wait
+    hasn't run yet (state["caught_up"]). A line the hook shows beside a fresh session's first prompt is easily
+    missed, so that first wait prints it again (reshow_hook_starts), not the lead's resend 10 minutes later."""
+    session_id = os.environ.get(cli.CLAUDE_SESSION_ENV, "")
+    due = state.get("ack_due") or {}
+    starts = sorted(text for text in shown if text in due)
+    if me == cli.LEAD or not session_id or not starts or state.get("caught_up") == session_id:
+        return
+    held = state.get("hook_starts")
+    texts = held.get("texts", []) if isinstance(held, dict) and held.get("session") == session_id else []
+    state["hook_starts"] = {"session": session_id, "texts": list(dict.fromkeys([*texts, *starts]))}
+
+
+def reshow_hook_starts(path: Path, state: dict, session_id: str) -> None:
+    """A helper's first wait in a session: gather again each start line the prompt hook showed this same session
+    before the wait ran (note_hook_starts) that the session hasn't acted on, by `colony take`, `colony board set`
+    or `colony ack` (acted), so the wait prints it once. The note goes with this first wait, so no later wait prints
+    the start again, and a note from another session is dropped."""
+    held = state.pop("hook_starts", None)
+    if not isinstance(held, dict) or held.get("session") != session_id:
+        return
+    shown = read_shown(path)
+    waiting = {item["text"] for item in shown["starts"] if not item.get("acted")} - set(shown["acted"])
+    gathered = {item[0] for item in state["pending"] if item}
+    for text in held.get("texts") or []:
+        if text in waiting and text not in gathered:
+            state["pending"].append([text, True])
+
+
 def drop_shown(path: Path, state: dict, listed: set[str]) -> None:
     """Drop each gathered line the prompt hook already showed: one of `listed`, the lines this wait put in the
     state file's unread cache, that the file's cache no longer holds. A file with no cache to read drops nothing."""
@@ -1171,6 +1202,7 @@ def _wait(repo, project, me, digest, clock, stale, heartbeat, status, outbox, si
         except (GhError, OSError, ValueError, KeyError, subprocess.SubprocessError) as e:
             print(f"{cli.NAME} wait: could not look back for an older start line, reading the last hour only: {e}",
                   file=sys.stderr)
+        reshow_hook_starts(path, state, session_id)
     if me.name == cli.LEAD:
         held = read_heartbeat(project, name if named() else "") or {}
         since = held.get("since") if isinstance(held.get("since"), (int, float)) else time.time()
@@ -1610,6 +1642,11 @@ def post(config: dict, args) -> int:
     if getattr(args, "dry_run", False):
         return person_warning(config, to, said, dry_post(lines, f"#{board_number(config) if on_board else card}"))
     starts = me == cli.LEAD and not to.startswith("@") and any(START.match(sentence) for sentence in said)
+    if starts and card is not None and not on_board:
+        from colony import cards  # a start hands the card out: one with no size is refused, before anything is sent
+
+        found = gh("issue", "view", str(card), "--repo", config["project"]["repo"], "--json", "body")
+        cards.refuse_unsized(config, int(card), json.loads(found or "{}").get("body") or "")
     from colony import hosting  # a card [placement] keeps off the helper's system goes to another helper
 
     if starts and card is not None and not on_board and hosting.placement(config):

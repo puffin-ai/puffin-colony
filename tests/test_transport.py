@@ -77,7 +77,7 @@ def test_a_line_never_carries_a_secret(gh, monkeypatch, line, why):
     ("builder-2", "lead", "done, builder-2/41 pushed, 12 passed", False,
      "for lead: done, builder-2/41 pushed, 12 passed (from builder-2)"),
 ])
-def test_post_sends_a_card_line_as_a_comment(gh, monkeypatch, capsys, session, to, sentence, urgent, line):
+def test_post_sends_a_card_line_as_a_comment(gh, sized_card, monkeypatch, capsys, session, to, sentence, urgent, line):
     from colony import board
 
     monkeypatch.setattr(board, "set_fields", lambda config, card, pairs: pairs)  # a done's board move, tested below
@@ -108,7 +108,7 @@ def test_post_is_a_command_on_the_command_line(gh, tmp_path):
     assert (args.card, args.to, args.sentence, args.urgent, args.run) == (41, "lead", "main is red", True, wait.post)
 
 
-def test_the_limit_counts_the_sentence_alone_not_the_lines_wrapper(gh, monkeypatch):
+def test_the_limit_counts_the_sentence_alone_not_the_lines_wrapper(gh, sized_card, monkeypatch):
     monkeypatch.setenv("COLONY_SESSION", "lead")
     sentence = "start: " + "x" * 293  # 300 characters, and the line around it is longer
     assert wait.post(GITHUB, Namespace(card=41, to="builder-2", sentence=sentence, urgent=False)) == 0
@@ -123,7 +123,7 @@ def test_a_lead_may_tell_its_helper_to_stop(gh, monkeypatch):
                                        urgent=False)) == 0
 
 
-def test_several_sentences_go_out_as_one_comment_or_not_at_all(gh, monkeypatch, capsys):
+def test_several_sentences_go_out_as_one_comment_or_not_at_all(gh, sized_card, monkeypatch, capsys):
     monkeypatch.setenv("COLONY_SESSION", "lead")
     args = cli.build_parser().parse_args(["post", "41", "builder-2", "start: the ops page", "answer: use one table"])
     assert wait.post(GITHUB, args) == 0

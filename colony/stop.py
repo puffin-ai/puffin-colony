@@ -6,6 +6,9 @@ which keeps its conversation, and an interactive one with a terminate signal to 
 lists for it. It is the safe way to close a session by name, where a kill by pattern, which the kill guard refuses,
 can end every session on the computer. It never stops the session that runs it, and keeps one whose own folders hold
 uncommitted work unless --force: a helper's are its worktrees, never the main checkout every session shares. The session ledger notes each stop as on purpose, so `colony resume` leaves it be.
+A stopped session's `colony wait`s on this computer's list stop with it, each by its exact process id once it is checked
+to be a colony wait, on Windows too: a wait ends by itself once its session is gone, but one started under an older
+Colony, or without $CLAUDE_PID, never checks, and its heartbeat would hold a helper slot.
 The board hears who stopped, or outside hack mode the coordination issue, except in solo mode, which has one person.
 
 `colony handoff @<login>` hands this person's open work to another person's lead: the branches not yet in the base,
@@ -106,6 +109,16 @@ def end(agent: dict) -> str:
     return ""
 
 
+def stop_waits(project: str, name: str) -> list[int]:
+    """Stop the waits this computer's list holds for session `name`, each by its exact process id once it is checked
+    to be a colony wait (waits.ours), and return the ids that ended. A wait stops by itself once its session is gone
+    (wait._wait), but one from an older Colony never checks, so the stop ends it here."""
+    from colony import waits
+
+    return [entry["pid"] for entry in waits.listed(project)
+            if entry.get("session") == name and waits.ours(entry["pid"]) and waits.stop(entry["pid"])]
+
+
 class Missing(cli.ColonyError):
     """The named sessions close found running nowhere on this computer."""
 
@@ -155,6 +168,11 @@ def close(config: dict, names: list[str], force: bool = False, missing_ok: bool 
             print(f"kept {name}: it didn't stop: {e}", file=sys.stderr)
             continue
         stopped.append(name)
+        try:
+            if ended := stop_waits(project, short(project, agent)):
+                how += f", and its wait{'s' if len(ended) > 1 else ''}, process {', '.join(map(str, ended))}"
+        except (OSError, subprocess.SubprocessError) as e:
+            print(f"{cli.NAME} stop: {name}'s wait didn't stop, `{cli.NAME} waits` lists it: {e}", file=sys.stderr)
         print(f"stopped {name}{how}")
         if capacity.is_lead(short(project, agent)) and (left := capacity.cancel_waves(config, short(project, agent))):
             print(f"cancelled {left} helper{'s' if left != 1 else ''} still queued for {short(project, agent)}")

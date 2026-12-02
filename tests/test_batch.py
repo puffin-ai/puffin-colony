@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from colony import batch, checks, cli, configs, portable
+from colony import batch, checks, cli, configs, portable, wait
 from colony.batch import Finding
 
 RUBRIC = ["bugs", "security and privacy", "data loading", "contract and write path",
@@ -27,6 +27,11 @@ report = re.search(r"Write your report to (\S+):", prompt)
 if "fresh batch reviewer" in prompt:
     later = re.search(r"review-(\d+)\.md", report[1])[1] != "1" and os.environ.get("COLONY_STUB_MODE") != "stubborn"
     later = later or os.environ.get("COLONY_STUB_MODE") == "clean"
+    if os.environ.get("COLONY_STUB_ORDER"):  # how long the review takes, and when it ended
+        import time
+        time.sleep(float(os.environ.get("COLONY_STUB_REVIEW_SECONDS", "0")))
+        with open(os.environ["COLONY_STUB_ORDER"], "a") as order:
+            order.write("review\n")
     Path(report[1]).write_text("open: 0\n- tests: 0\nb.txt:1 — the line is wrong — tests — fixed\n" if later else
         "open: 3\n- tests: 3\n" + "".join(f"b.txt:{n} — line {n} is wrong — tests — change it\n" for n in (1, 2, 3)))
 elif "fast builder" in prompt and os.environ.get("COLONY_STUB_MODE") == "hush":
@@ -152,6 +157,27 @@ def stubs(tmp_path, monkeypatch):
     monkeypatch.setenv("COLONY_GH_LOG", str(logs["gh"]))
     monkeypatch.setattr(batch, "tidy_at_end", lambda b: logs["tidy"].open("a").write(f"{b.name}\n"))
     return logs
+
+
+def gh_beyond_done_lines(stubs) -> str:
+    """The gh stub's log without the batch's read of each card's done lines (batch.refuse_unchecked_cards), so a test
+    that wants no other gh call, such as no pull request, sees it as empty."""
+    log = stubs["gh"].read_text() if stubs["gh"].exists() else ""
+    return re.sub(r"issue\nview\n\d+\n--repo\nexample/demo\n--json\ncomments\n", "", log)
+
+
+def card_comments(monkeypatch, lines: dict[str, list[str]]) -> None:
+    """Serve each card's comments, one per line in `lines`, to the batch's read of its done lines; every other gh
+    call goes on to the stub."""
+    real = wait.gh
+
+    def gh(*args):
+        if args[:2] == ("issue", "view") and args[-2:] == ("--json", "comments"):
+            return json.dumps({"comments": [{"createdAt": f"2026-12-02T10:0{i}:00Z", "body": body}
+                                            for i, body in enumerate(lines.get(args[2], []))]})
+        return real(*args)
+
+    monkeypatch.setattr(wait, "gh", gh)
 
 
 def batch_args(repo, *cards, dry_run=False):
@@ -348,7 +374,7 @@ def test_a_fixer_that_commits_nothing_stops_the_batch(repo, config, stubs, capsy
     assert batch.run_batch(config, batch_args(repo, "11=card/a", "12=card/b")) == 1
     assert "the fixer for #12 in round 1 committed nothing" in capsys.readouterr().out
     assert git(repo.parent / "origin.git", "branch", "--list", "demo/*") == ""
-    assert not stubs["gh"].exists()
+    assert gh_beyond_done_lines(stubs) == ""
 
 
 def test_a_rerun_of_a_removed_batch_drops_its_old_fix_branches_and_gets_past_round_1s_fixer(repo, config, stubs,
@@ -647,6 +673,39 @@ def test_a_card_named_as_origin_branch_merges_origins_tip(repo, config):
     assert git(b.wt, "merge-base", "--is-ancestor", new, "HEAD") == ""
 
 
+def test_a_card_whose_done_line_says_its_fast_check_failed_is_refused_naming_the_card_the_line_and_the_step(
+        repo, config, stubs, monkeypatch):
+    failed = "fast check: failed for backend, exit 1: 2 failed, 40 passed in 9s"
+    card_comments(monkeypatch, {"11": ["for pat-lead: done, builder-1/11 pushed, fast check: passed: 41 passed "
+                                       "(from builder-1)"],
+                                "12": [f"for pat-lead: done, builder-2/12 pushed, {failed} (from builder-2)"]})
+    with pytest.raises(cli.ColonyError) as refused:
+        batch.run_batch(config, batch_args(repo, "11=card/a", "12=card/b"))
+    said = str(refused.value)
+    assert "card #12's fast check failed" in said and failed in said and "#11" not in said
+    assert "its builder reruns `colony fast-check` on the card's branch and posts a new done line" in said
+    assert not Path(config["project"]["worktrees"], "demo-batch-b1").exists() and not stubs["claude"].exists()
+
+
+def test_a_code_card_whose_fast_check_did_not_run_is_refused_and_a_later_passing_done_line_clears_it(
+        repo, config, stubs, monkeypatch):
+    skipped = "fast check: not run for backend, its output only says NOT RUN: NOT RUN backend (no test runner)"
+    lines = {"12": [f"**for pat-lead: done, builder-2/12 pushed, {skipped} (from builder-2)**"]}
+    card_comments(monkeypatch, lines)
+    with pytest.raises(cli.ColonyError, match=r"card #12's fast check did not run, as its done line says: "
+                                              r"\"done, builder-2/12 pushed, fast check: not run for backend"):
+        batch.run_batch(config, batch_args(repo, "12=card/b"))
+    lines["12"].append("for pat-lead: done, builder-2/12 pushed, fast check: passed for backend: 3 passed "
+                       "(from builder-2)")
+    assert batch.run_batch(config, batch_args(repo, "12=card/b")) == 0
+
+
+def test_a_docs_only_card_whose_fast_check_touched_no_check_area_goes_in(repo, config, stubs, monkeypatch):
+    card_comments(monkeypatch, {"11": ["for pat-lead: done, builder-1/11 pushed, fast check: not run, the change "
+                                       "touches no check area (from builder-1)"]})
+    assert batch.run_batch(config, batch_args(repo, "11=card/a")) == 0
+
+
 def test_the_reviewer_reads_the_batch_risk_list_first(repo, config):
     git(repo, "checkout", "-q", "-b", "card/d", "main")
     commit(repo, {"auth/session.py": "TOKEN_TTL = 30\n", "a.txt": "d\n"}, "sessions")
@@ -658,6 +717,29 @@ def test_the_reviewer_reads_the_batch_risk_list_first(repo, config):
     assert "- auth: auth/session.py" in rest.split("Check the batch", 1)[0]
     assert re.search(r"\{\w+\}", prompt) is None
     assert batch.risk_list(b, "main") == "- none found"
+
+
+# Card 2768: batch 2026-12-02-gradescope's reviews carried untrue docstrings and a stale living-spec line as notes no
+# item counted, and the batch ended with them still untrue.
+def test_a_docstring_the_batch_made_untrue_counts_as_open_under_docs(repo, config):
+    b = batch.Batch.from_args(config, batch_args(repo, "11=card/a"))
+    b.wt = repo
+    prompt = batch.reviewer_prompt(b, 1, "card/a", None, "- none found")
+    checklist = prompt.split("Check the batch against each item of this checklist:", 1)[1].split("The rules are", 1)[0]
+    assert checklist.strip().splitlines()[-1] == f"{len(config['gate']['rubric']) + 1}. docs"
+    assert "made untrue" in prompt and "only style, with nothing untrue, stays out of N" in prompt
+    report = ("open: 1\n1. bugs: 0\n2. tests: 0\n3. docs: 1\n\n## New findings\n\n"
+              "colony/models.py:135 — the `version` docstring still says Canvas's update stamp — docs — "
+              "say it holds a stamp of the facts\n\n## Notes, not counted\n\n- a sentence reads long.\n")
+    assert batch.parse_open(report) == 1
+    assert [f.path for f in batch.parse_findings(report)] == ["colony/models.py"]
+    # A count the first line left out still keeps the batch from ending.
+    assert batch.parse_open(report.replace("open: 1", "open: 0", 1)) == 1
+    assert batch.parse_open("open: 0\n1. bugs: 0\n2. docs: 0\n\n## Notes, not counted\n\n- style: 2\n") == 0
+
+
+def test_a_rubric_with_its_own_docs_item_keeps_one():
+    assert batch.review_rubric({"rubric": ["bugs", "docs and comments"]}) == ["bugs", "docs and comments"]
 
 
 def test_a_risk_list_git_cant_read_never_stops_the_review(repo, config):
@@ -845,7 +927,7 @@ def test_paid_checks_run_once_in_the_passing_round_inside_the_ceiling_and_the_pr
     assert not (reports / "paid-checks-1.log").exists() and (reports / "paid-checks-2.log").exists()
     body = (reports / "pr.md").read_text()
     assert "## Paid checks\n- Round 2: `" in body and "pass, $1.25 spent of a $5.00 ceiling" in body
-    assert "- Total: $1.25 of the $5.00 budget" in body
+    assert "- Total: $1.25 spent by the paid checks, of the $5.00 budget" in body
 
 
 def test_paid_checks_never_run_at_a_zero_budget_and_a_spend_past_the_budget_stops_the_batch(repo, config, stubs,
@@ -854,7 +936,7 @@ def test_paid_checks_never_run_at_a_zero_budget_and_a_spend_past_the_budget_stop
     assert batch.run_batch(config, batch_args(repo, "11=card/a", "12=card/b")) == 0
     wt = Path(config["project"]["worktrees"])
     assert not (wt / "paid.txt").exists()
-    assert "None: [gate] paid_checks is unset or [budget] provider_dollars is 0, so $0.00 spent." in (
+    assert "None: [gate] paid_checks is unset or [budget] provider_dollars is 0, so no check that costs money ran." in (
         wt / "demo-batch-b1" / ".colony" / "reports" / "b1" / "pr.md").read_text()
     config["budget"]["provider_dollars"] = 1
     args = batch_args(repo, "11=card/a", "12=card/b")
@@ -863,6 +945,29 @@ def test_paid_checks_never_run_at_a_zero_budget_and_a_spend_past_the_budget_stop
     assert batch.run_batch(config, args) == 1
     assert "the paid checks spent $2.00, past the $1.00 budget" in capsys.readouterr().out
     assert git(repo.parent / "origin.git", "branch", "--list", "demo/batch-b2") == ""
+
+
+@pytest.mark.parametrize("login, said", [
+    ({"oauthAccount": {"billingType": "stripe_subscription"}},
+     "The batch ran on one, a subscription seat, so its priced use is not money spent."),
+    ({"primaryApiKey": "not-a-key"}, "The batch ran on one, billed at API prices, so its priced use is money spent."),
+    ({}, "The batch ran on one. Priced use is money spent only on an account billed at API prices"),
+])
+def test_the_pr_body_labels_priced_review_use_apart_from_the_paid_checks(repo, config, stubs, login, said):
+    # The second stranger trial's PR showed a review at $0.61 under Cost beside "Paid checks: ... $0.00 spent", which
+    # read as two figures that disagree about what was paid.
+    account = Path(config["accounts"]["one"]["config_dir"])
+    account.mkdir(parents=True, exist_ok=True)
+    (account / ".claude.json").write_text(json.dumps(login))
+    assert batch.run_batch(config, batch_args(repo, "11=card/a", "12=card/b")) == 0
+    body = (Path(config["project"]["worktrees"]) / "demo-batch-b1" / ".colony" / "reports" / "b1" / "pr.md").read_text()
+    paid = body.split("## Paid checks\n")[1].split("\n\n")[0]
+    assert paid == "None: [gate] paid_checks is unset or [budget] provider_dollars is 0, so no check that costs money ran."
+    minutes = body.split("## Minutes\n")[1].split("## ")[0]
+    assert "| Step | Runs | Minutes | Priced use |" in minutes and "| Cost |" not in minutes
+    assert re.search(r"\| review \| \d+ \| [\d.]+ \| \$0\.[1-9]\d \|", minutes)
+    assert "Priced use is each agent's model use at API prices, as Claude Code reports it." in minutes
+    assert said in minutes
 
 
 def test_fast_runs_the_fast_check_once_with_no_agents_and_writes_gate_fast_in_the_pr(repo, config, stubs, capsys):
@@ -897,6 +1002,27 @@ def test_a_tiny_card_gets_the_fast_check_and_one_cheap_reviewer_and_opens_its_ow
     assert "--model m-reviewer --effort low" in capsys.readouterr().out  # the cheap reviewer
 
 
+@pytest.mark.parametrize("review_seconds,checks_seconds,order", [(0, 2, "review\nchecks\n"),
+                                                                 (2, 0, "checks\nreview\n")])
+def test_the_review_report_ends_on_the_rounds_checks_line_whichever_finished_first(
+        repo, config, stubs, tmp_path, monkeypatch, review_seconds, checks_seconds, order):
+    """Regression (retro of batch 2026-12-02-gradescope): the reviewer runs beside the checks, so its report could
+    not show the round's test run; the batch appends their line once both are done."""
+    monkeypatch.setenv("COLONY_STUB_MODE", "clean")
+    order_file = tmp_path / "order.txt"
+    monkeypatch.setenv("COLONY_STUB_ORDER", str(order_file))
+    monkeypatch.setenv("COLONY_STUB_REVIEW_SECONDS", str(review_seconds))
+    config["project"]["fast_check"] = f"sleep {checks_seconds}; echo checks >> {order_file.as_posix()}; echo quick"
+    args = batch_args(repo, "13=card/c")
+    args.tiny = True
+    assert batch.run_batch(config, args) == 0
+    assert order_file.read_text() == order
+    report = (Path(config["project"]["worktrees"]) / "demo-batch-b1" / ".colony" / "reports" / "b1" /
+              "review-1.md").read_text()
+    assert report.startswith("open: 0\n")
+    assert report.endswith(f"\n## Checks\n\n- Round 1: `{config['project']['fast_check']}` pass: quick\n")
+
+
 def test_a_tiny_card_with_findings_stops_without_a_fixer(repo, config, stubs, capsys):
     args = batch_args(repo, "13=card/c")
     args.tiny = True
@@ -925,7 +1051,7 @@ def test_fast_stops_when_the_checks_fail_and_runs_no_fixer_or_pr(repo, config, s
     args.fast = True
     assert batch.run_batch(config, args) == 1
     assert "the fast check failed, and --fast runs no fixers: checks failed: FAIL web lint" in capsys.readouterr().out
-    assert not stubs["claude"].exists() and not stubs["gh"].exists()
+    assert not stubs["claude"].exists() and gh_beyond_done_lines(stubs) == ""
     assert git(repo.parent / "origin.git", "branch", "--list", "demo/*") == ""
     args.dry_run, args.name = True, "b2"
     assert batch.run_batch(config, args) == 0
@@ -1298,7 +1424,7 @@ def test_a_check_that_still_fails_in_the_last_round_stops_the_batch(repo, config
     config["project"]["checks"] = 'echo "FAILED tests/test_x.py::test_$(git rev-parse --short HEAD)"; exit 1'
     assert batch.run_batch(config, batch_args(repo, "11=card/a", "12=card/b")) == 1
     assert "round 3 of 3 still fails its checks (failing test tests/test_x.py::test_" in capsys.readouterr().out
-    assert not stubs["gh"].exists()
+    assert gh_beyond_done_lines(stubs) == ""
     assert git(repo.parent / "origin.git", "branch", "--list", "demo/*") == ""
 
 
