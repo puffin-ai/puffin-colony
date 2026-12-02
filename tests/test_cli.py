@@ -539,7 +539,7 @@ def test_cli_dry_run_on_the_default_folder_leaves_config_dir_unset(home, host, c
 def test_the_version_comes_from_the_package(capsys):
     with pytest.raises(SystemExit):
         cli.main(["--version"])
-    assert capsys.readouterr().out.strip() == "Puffin Colony 0.7.3"
+    assert capsys.readouterr().out.strip() == "Puffin Colony 0.7.4"
 
 
 def test_lead_keeps_the_api_key_only_when_the_config_says_so(home, host, config, capsys):
@@ -562,7 +562,7 @@ COMMANDS = ("join", "open", "helpers", "view", "claim", "orchestrator", "image",
             "crash-report", "resume",
             "boot", "summary", "mode", "plan", "orders", "session-hook", "ask", "decisions", "answer", "never-raise",
             "spend", "approve", "intent", "report", "watch", "progress", "watchdog",
-            "leads", "lend", "borrow", "worktree", "host", "config", "setup", "fix-links", "skill-install", "tools", "ack", "redeliver", "waits", "nudge",
+            "leads", "lend", "borrow", "worktree", "host", "host-session", "config", "setup", "fix-links", "skill-install", "tools", "ack", "redeliver", "waits", "nudge",
             "fixtures", "findings", "repos")
 
 
