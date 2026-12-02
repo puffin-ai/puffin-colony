@@ -1,11 +1,13 @@
 # Changelog
 
-## Unreleased
+## 0.7.6, 2026-12-02
 
-- A `[project] check_env_file` that is missing on a computer no longer stops that computer's checks. When the team's file isn't there and `.colony/colony.local.toml` sets no value of its own, `colony fast-check`, `colony merge` and a batch run without it, after one note naming the setting and the local file. A local value that names a missing file still stops with an error. A host still declines another computer's batch checks without the file.
-- `colony host --run` writes its own log, `~/.colony/<project>/host.log`, on every system: its start, each report and request, each failed pass and a crash's traceback. On Windows the log stayed empty, since the logon task runs pythonw with no console and no redirect. The launchd agent still points at the same file, and each line lands there once. Past 1 MB the log keeps its newest half.
-- A helper's own line on a card ends its start line's resends: `colony post <n>` from the helper acknowledges that card's starts, and the lead's wait also counts any line the helper signed on the card since the start went, so a helper that posted `done` within the acknowledgement window never gets the start again.
-- `[safety] push_tags`, such as `["v*"]`, lets the push guard pass `git push <remote> refs/tags/<tag>` for a matching tag, which only creates one: a forced push, a delete, `--tags` and `--mirror` stay refused. A pattern counts only when the working copy and the colony.toml on GitHub's default branch both name it. Empty, the default, every tag push is refused as before. Colony's own repo sets `["v*"]`, so an agent can push a release's tag.
+A helper's own post on its card ends its start line's resends, agents may push a release tag the repo names, a missing check env file no longer stops a computer's checks, and the host writes its own log on every system.
+
+- A `[project] check_env_file` that is missing on a computer no longer stops that computer's checks. When the team's file isn't there and `.colony/colony.local.toml` sets no value of its own, `colony fast-check`, `colony merge` and a batch run without it, after one note naming the setting and the local file. A local value that names a missing file still stops with an error. A host still declines another computer's batch checks without the file (#126).
+- `colony host --run` writes its own log, `~/.colony/<project>/host.log`, on every system: its start, each report and request, each failed pass and a crash's traceback. On Windows the log stayed empty, since the logon task runs pythonw with no console and no redirect. The launchd agent still points at the same file, and each line lands there once. Past 1 MB the log keeps its newest half (#123).
+- A helper's own line on a card ends its start line's resends: `colony post <n>` from the helper acknowledges that card's starts, and the lead's wait also counts any line the helper signed on the card since the start went, so a helper that posted `done` within the acknowledgement window never gets the start again (#124).
+- `[safety] push_tags`, such as `["v*"]`, lets the push guard pass `git push <remote> refs/tags/<tag>` for a matching tag, which only creates one: a forced push, a delete, `--tags` and `--mirror` stay refused. A pattern counts only when the working copy and the colony.toml on GitHub's default branch both name it. Empty, the default, every tag push is refused as before. Colony's own repo sets `["v*"]`, so an agent can push a release's tag (#125).
 
 ## 0.7.5, 2026-12-02
 
