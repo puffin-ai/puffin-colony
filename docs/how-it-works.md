@@ -42,7 +42,7 @@ flowchart TD
 | **Lines** | One-sentence issue comments, `for <name>: … (from <name>)`, that the agents use to talk. See [messages.md](messages.md). |
 | **Your Needs issue** | `Needs <you>`, where the lead posts each decision only you make, with its default. |
 | **The gate** | `colony batch`. It runs the fast checks of the areas a round touches, a fresh reviewer, a browser walk and fixers, round by round, until 0 problems are open. |
-| **The PR** | One pull request per batch, into your base branch, for you to merge. |
+| **The PR** | One pull request per batch, into your base branch, for you to merge, or landed on green by the batch itself when `[safety] merge_into` allows its base. |
 | **The vault** | `knowledge/`, the typed pages that hold what the team decided, built and found out. See [knowledge.md](knowledge.md). |
 
 Everything Colony writes into your repo lives in `.colony/` at its root, apart from the vault and the Claude Code files it merges into. Every command finds that root with `git rev-parse --show-toplevel`, so you can run it from any folder in the clone. Outside a clone, it runs in a repo it remembers: see [commands.md](commands.md#any-folder).
@@ -245,7 +245,8 @@ When a round passes, or the last round leaves only review and walk findings, the
 
 1. writes the PR body to `pr.md` and commits the round reports;
 2. pushes the batch branch, and only that branch;
-3. opens a PR into your base branch, titled `<project>: batch <name> (#41, #42, #44)`.
+3. opens a PR into your base branch, titled `<project>: batch <name> (#41, #42, #44)`;
+4. lands it on green, with no go line from a lead, when `[safety] merge_into` names a branch. The merge guard's own check of its `gh pr merge` must pass first: `merge_into` on the default branch must allow the base, and no freeze or open bundle may stand in the way. GitHub's branch rules then decide. A merge they refuse for now, such as one that waits on required checks, is queued with `--auto`. A batch whose last round left findings open never lands. The batch says on the coordination issue whether it landed, and why it didn't. With `merge_into` empty, the default, the PR waits for you.
 
 The PR body holds the cards, the findings the last round left open as new cards, open problems by round (such as `7 → 4 → 1 → 0`), a table of each round's open count, walk and checks, the check commands and their result lines, any account switches, any test files the batch deletes, a minutes table that sums each kind of step's runs, minutes and cost and what the skips saved, and a card stats table of each card's predicted and actual minutes and tokens.
 

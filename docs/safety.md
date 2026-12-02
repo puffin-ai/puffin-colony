@@ -67,7 +67,7 @@ So `git push --force`, `git push` alone, a short destination such as `git push o
 
 ### The merge guard
 
-No agent merges into any branch without your yes. By default agents open pull requests, and you merge them. The guard refuses:
+No agent merges into any branch without your yes. By default agents open pull requests, and you merge them. A green `colony batch` lands its own pull request only when this check of its `gh pr merge` passes, and otherwise says why on the coordination issue. The guard refuses:
 
 - `gh pr merge`, including `--auto`, unless the pull request is in this repo and its base branch is one `[safety] merge_into` allows. To check, it asks `gh pr view` for the base and the pull request's address. With `merge_into` empty, the default, it refuses every one without asking. Even then, it waits while the repo's `refs/colony/holds` holds a release freeze or a red hold on that branch, unless the hold names the pull request's branch or card ([releases.md](releases.md)), and while those holds can't be read. It reads them from GitHub with `gh api`, as it reads your yes, never through git, whose remotes an agent can change. Each GitHub read gets 10 seconds, and the guard's checks of one call get 50 seconds in all: past that, the call is refused, never let through. Claude Code waits 90 seconds for the guard's hook, longer than that, since it runs a call whose hook it stops.
 - A GitHub tool that merges a pull request, such as the GitHub MCP server's `merge_pull_request`, by the same rule.
