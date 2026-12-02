@@ -59,6 +59,7 @@ class Status:
     borrowed: list[dict] = field(default_factory=list)  # what a lead borrowed: {from, paths, cards}
     comment: int | None = None  # the status comment's id, when it came from one
     watch: dict = field(default_factory=dict)  # its intent, last report, activity and helper agents (watch.published)
+    host: dict = field(default_factory=dict)  # a host's room: os, cores, load, memory, max_helpers, open_now, ...
 
 
 def computer() -> str:
@@ -246,6 +247,11 @@ def local(config: dict, now: float | None = None) -> list[Status]:
                                 computer=computer(), at=beat["at"], folders=held["folders"], rest=held["rest"],
                                 since=held["since"], lent=held["lent"], borrowed=held["borrowed"]))
     return found
+
+
+def hosts(alive: list[Status]) -> list[Status]:
+    """The live hosts among the statuses."""
+    return [status for status in alive if status.kind == "host"]
 
 
 def live(statuses: list[Status], now: float | None = None) -> list[Status]:

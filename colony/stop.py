@@ -161,7 +161,16 @@ def stop(config: dict, args) -> int:
     """`colony stop [<name> ...] [--force]`: see the module's docstring and close. Returns 1 when it kept a
     session."""
     project = config["project"]["name"]
-    stopped, kept = close(config, getattr(args, "names", []) or [], args.force)
+    names = getattr(args, "names", []) or []
+    from colony import hosting  # a session a host opened is stopped by that host
+
+    far = hosting.remote(config, names) if names else {}
+    for name, computer in far.items():
+        hosting.request_stop(config, name, computer)
+    names = [name for name in names if name.strip().lower().removeprefix(f"{project}-") not in far]
+    if far and not names:
+        return 0
+    stopped, kept = close(config, names, args.force)
     if not stopped and not kept:
         print(f"No other {cli.DISPLAY} session of {project} runs on this computer.")
         return 0

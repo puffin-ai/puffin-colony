@@ -619,6 +619,8 @@ def where_to_open(args) -> str:
     terminal."""
     if getattr(args, "background", False):
         return "cmux" if cmux_usable() else "background"
+    if getattr(args, "window", False):  # a host opens each session in a window of its own: cmux on macOS
+        return "window" if portable.WINDOWS else ("cmux" if cmux_usable() else "background")
     if getattr(args, "here", False):
         return "terminal"
     if cmux_usable():
@@ -663,6 +665,12 @@ def launch(config: dict, args, session: str, role: str, prompt: str, title: str 
     account, config_dir, why = choose_account_why(config, args)
     title = title or f"{config['project']['name']}-{session}"
     lead = "" if session == LEAD else (getattr(args, "lead_name", "") or os.environ.get(LEAD_ENV, ""))
+    from colony import hosting  # a host with more room than this computer opens it instead
+
+    if session != LEAD or title:  # a group lead or a helper, never the person's own lead
+        args.account = account
+        if (host := hosting.choose(config, args, account)) is not None:
+            return hosting.request_open(config, args, host, session, role, title, prompt)
     env = session_env(person, session, config_dir, lead, account)
     argv = claude_argv(config, role, title, config_dir, prompt, session_settings(config, env, masked=args.dry_run))
     if resumed := getattr(args, "resume", ""):  # `colony resume`: the session's own conversation, by its id
@@ -671,6 +679,7 @@ def launch(config: dict, args, session: str, role: str, prompt: str, title: str 
     root = str(repo_root())
     mode = where_to_open(args)
     where = {"cmux": f"a new cmux workspace at {root}", "terminal": f"this terminal at {root}",
+             "window": f"a new {portable.window_kind()} at {root}",
              "background": f"a background session at {root}; follow it in the Claude app or with `claude attach`"}[mode]
     unanswered = unanswered_mcp(config_dir, root) if mode == "background" else []
     untrusted = mode != "terminal" and not trusted(config_dir, root)  # in this terminal the person sees the question
@@ -705,6 +714,8 @@ def launch(config: dict, args, session: str, role: str, prompt: str, title: str 
                "--command", shlex.join(["sh", str(script)])]
         cmd += [part for key, value in env.items() for part in ("--env", f"{key}={value}")]
         return subprocess.run(cmd).returncode
+    if mode == "window":
+        return portable.new_window(argv, title, root, portable.process_env(inherited, env, is_default_dir(config_dir)))
     if mode == "background":
         at = argv.index("claude") + 1
         background = [*argv[:at], "--bg", "--name", title, *argv[at:]]
