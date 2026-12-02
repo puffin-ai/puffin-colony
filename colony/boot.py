@@ -722,10 +722,13 @@ def write_plan(config: dict, lead: str, held: dict) -> None:
 
 
 def plan_lines(held: dict) -> list[str]:
-    """Each task group of a plan in one line: its name, lead, folders, done-when results and where it stands."""
-    lines = []
+    """Each task group of a plan in one line: its name, lead, folders, done-when results and where it stands, a group
+    queued for room with its place in the plan's queue."""
+    lines, queue = [], [g["name"] for g in queued_groups(held)]
     for group in held.get("groups", []):
         where = "done" if group.get("done_at") else "started" if group.get("started") else "not started"
+        if group["name"] in queue:
+            where = f"queued for room, place {queue.index(group['name']) + 1} of {len(queue)}"
         if group.get("draft") and not group.get("approved"):
             where += ", the draft waits for the person's yes"
         owner = f", lead {group['lead']}" if group.get("lead") else ""
@@ -870,6 +873,20 @@ def study_step(config: dict, folders: list[str]) -> str:
             f"decide it, {pages}.")
 
 
+def held_groups(config: dict, lead: str | None = None) -> list[str]:
+    """One line per group queued for room, from `lead`'s plan, or every plan on this computer with no lead: the group,
+    its plan's lead and its place in the plan's queue (queued_groups)."""
+    paths = [plan_path(config, lead)] if lead else sorted(plan_path(config, "x").parent.glob("plan-*.json"))
+    lines = []
+    for path in paths:
+        held = wait.read_json(path, None)
+        if isinstance(held, dict) and isinstance(held.get("groups"), list):
+            queue = queued_groups(held)
+            lines += [f"task group {g['name']} of {held.get('lead', '')}: queued for room, place {i} of {len(queue)}"
+                      for i, g in enumerate(queue, 1)]
+    return lines
+
+
 def lead_brief(config: dict, held: dict, group: dict) -> str:
     """The first prompt of a task group's lead: claim its folders, study its area, its group and done-when results,
     and report to the orchestrator."""
@@ -907,24 +924,15 @@ def plan_start(config: dict, args, lead: str) -> int:
                          status="answered", answer=args.approved, lead=lead)
     waiting = [g for g in held["groups"] if not g.get("started") and not g.get("done_at")]
     if held["shape"] == "orchestrator":
-        merged = profile.load(config=config)
-        running = len([g for g in held["groups"] if g.get("started") and not g.get("done_at")])
-        room = max(0, merged.value("team.max_leads", 3) - running)
-        opened = 0
-        for group in waiting[:room]:
-            title = f"{config['project']['name']}-{group['name']}-lead"
-            ns = argparse.Namespace(person=args.person, account=args.account, here=False, dry_run=args.dry_run,
-                                    hosts=True)
-            cli.launch(config, ns, cli.LEAD, "lead", lead_brief(config, held, group), title=title)
-            if not args.dry_run:
-                group["started"] = time.time()
-                group["lead"] = f"{(held.get('person') or lead.split('-', 1)[0]).lower()}-{group['name']}-lead"
-            opened += 1
-        later = len(waiting) - opened
+        for group in waiting:  # every group joins the plan's queue now, in plan order (open_groups opens it)
+            group.setdefault("queued", time.time())
+        opened = open_groups(config, args, held, lead)
+        later = len(queued_groups(held))
         print(f"Opened {opened} lead{'s' if opened != 1 else ''}, one per task group, each reporting to {lead}."
-              + (f" {later} more start as groups finish (team.max_leads)." if later else ""))
+              + (f" {later} more {'are' if later != 1 else 'is'} queued for room (team.max_leads), each starting "
+                 f"by itself when `{cli.NAME} plan done` frees a lead slot." if later else ""))
         print(f"Keep `{cli.NAME} wait` running: their reports come as lines. Mark a finished group with `{cli.NAME} "
-              "plan done <group>`, then start the next with `colony plan start`.")
+              "plan done <group>`, which starts the next queued group.")
     else:
         for i, group in enumerate(waiting, 1):
             body = (f"{held['request']}. Task group {group['name']}. Done when: "
@@ -944,6 +952,29 @@ def plan_start(config: dict, args, lead: str) -> int:
         post_plan(config, held)
         publish_quietly(config)
     return 0
+
+
+def queued_groups(held: dict) -> list[dict]:
+    """The groups queued for room: started with the plan, their lead not opened yet, in plan order."""
+    return [g for g in held["groups"] if g.get("queued") and not g.get("started") and not g.get("done_at")]
+
+
+def open_groups(config: dict, args, held: dict, lead: str) -> int:
+    """Open a lead for each queued group while a lead slot is free, `team.max_leads` less the groups running, in plan
+    order, and return how many opened. The caller writes the plan."""
+    running = len([g for g in held["groups"] if g.get("started") and not g.get("done_at")])
+    room = max(0, profile.load(config=config).value("team.max_leads", 3) - running)
+    opened = 0
+    for group in queued_groups(held)[:room]:
+        title = f"{config['project']['name']}-{group['name']}-lead"
+        ns = argparse.Namespace(person=args.person, account=args.account, here=False, dry_run=args.dry_run,
+                                hosts=True)
+        cli.launch(config, ns, cli.LEAD, "lead", lead_brief(config, held, group), title=title)
+        if not args.dry_run:
+            group["started"] = time.time()
+            group["lead"] = f"{(held.get('person') or lead.split('-', 1)[0]).lower()}-{group['name']}-lead"
+        opened += 1
+    return opened
 
 
 def post_plan(config: dict, held: dict) -> None:
@@ -971,8 +1002,12 @@ def plan_done(config: dict, args, lead: str) -> int:
 
         folders.release(group["lead"])  # a done group's folders stop counting, even while its lead is kept open
         close_group(config, group["lead"], getattr(args, "force", False))
+    if queued_groups(held):  # the lead slot this group frees goes to the next queued group at once
+        if opened := open_groups(config, args, held, lead):
+            print(f"Started {opened} queued group{'s' if opened != 1 else ''} in the lead slot it freed.")
+        write_plan(config, lead, held)
     left = [g["name"] for g in held["groups"] if not g.get("done_at")]
-    waiting = [g["name"] for g in held["groups"] if not g.get("started")]
+    waiting = [g["name"] for g in held["groups"] if not g.get("started") and not g.get("queued")]
     print(f"Task group {group['name']} is done." + (f" Still going: {', '.join(left)}." if left else
                                                      " Every group is done: tell the person, with the links."))
     if waiting:
