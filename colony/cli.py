@@ -1434,8 +1434,11 @@ def open_builder(config: dict, args) -> int:
 
     from colony import capacity
 
-    capacity.choose_helper_account(config, args)  # an account under its cap of busy helpers, unless --account
+    from colony import cards
+
     lead = os.environ.get(wait.LEAD_ENV, "").lower()
+    cards.refuse_reserved(args.name, cards.reserved_now(config, lead), f"{args.name} did not open")
+    capacity.choose_helper_account(config, args)  # an account under its cap of busy helpers, unless --account
     if not args.dry_run:  # past this computer's load limit, the helper waits its turn for room
         capacity.wait_for_room(capacity.load_limit(config), {"pid": os.getpid(), "session": args.name,
                                                              "command": f"{NAME} open {args.name}"})
@@ -1811,7 +1814,7 @@ def pick_lead(config: dict, args, alive: list) -> str:
 HELPER_NAME_HELD = 24 * 3600  # a helper's status comment keeps its name from any new helper this long after its edit
 
 
-def free_helper(config: dict, alive: list, here: list[dict] | None = None, gone: list = ()) -> str:
+def free_helper(config: dict, alive: list, here: list[dict] | None = None, gone: list = (), held=()) -> str:
     """The next builder name no session uses, whichever lead, person or computer it serves: builder-1 up. A name is
     taken by a helper's status comment anywhere edited within HELPER_NAME_HELD, live or gone (`gone`, the statuses
     presence.everyone counts as gone), since a helper whose wait stopped, or whose computer slept, still runs under
@@ -1820,11 +1823,12 @@ def free_helper(config: dict, alive: list, here: list[dict] | None = None, gone:
     `here` when the caller has it), a session Colony opened here within the time a status takes to count as alive
     (capacity.remember_opened), whose wait and status may not have started yet, and a wait on this computer that
     polled within that time. Two leads on one computer once each opened a builder-2, and since one wait per name runs
-    on a computer, one of them lost every line its lead sent."""
+    on a computer, one of them lost every line its lead sent. `held` names the builders other leads' open cards
+    reserve (cards.reserved_now), which are taken too: two leads' cards each once named a builder-8."""
     from colony import capacity, presence, wait
 
     project, now = config["project"]["name"], time.time()
-    used = {s.name.lower() for s in alive if s.kind == "helper"}
+    used = {s.name.lower() for s in alive if s.kind == "helper"} | {name.lower() for name in held}
     used |= {s.name.lower() for s in gone if s.kind == "helper" and now - float(s.at or 0) < HELPER_NAME_HELD}
     try:
         listed = running_sessions(config) if here is None else here
@@ -1867,7 +1871,9 @@ def join(config: dict, args) -> int:
     if note:
         print(note, file=sys.stderr)
     args.lead_name = pick_lead(config, args, alive)
-    name = free_helper(config, alive, gone=gone)
+    from colony import cards
+
+    name = free_helper(config, alive, gone=gone, held=cards.reserved_now(config, args.lead_name, alive))
     if getattr(args, "in_session", False) or in_claude_code():
         state: dict = {}
         try:
