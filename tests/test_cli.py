@@ -562,7 +562,7 @@ COMMANDS = ("join", "open", "helpers", "view", "claim", "orchestrator", "image",
             "crash-report", "resume",
             "boot", "summary", "mode", "plan", "orders", "session-hook", "ask", "decisions", "answer", "never-raise",
             "spend", "approve", "intent", "report", "watch", "progress", "watchdog",
-            "leads", "lend", "borrow", "worktree", "host", "window-session", "config", "setup", "fix-links", "skill-install", "tools", "ack", "redeliver", "waits", "nudge",
+            "leads", "lend", "borrow", "worktree", "host", "host-session", "config", "setup", "fix-links", "skill-install", "tools", "ack", "redeliver", "waits", "nudge",
             "fixtures", "findings", "repos")
 
 

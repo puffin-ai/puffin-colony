@@ -168,7 +168,7 @@ class Window:
 def test_a_host_opened_window_runs_the_launcher_and_says_opened_only_once_the_session_runs(monkeypatch, tmp_path):
     """At 03:05 on 2026-12-02 Zerzar's host replied "opened builder-10", yet builder-10 never started: the host ran
     `wt new-tab ... claude <prompt>`, and `wt` cut that line at the prompt's first `;`. The window now runs `colony
-    window-session <file>`, whose command line holds no prompt, and the host replies "opened" only once that launcher
+    host-session <file>`, whose command line holds no prompt, and the host replies "opened" only once that launcher
     says the session runs, else with the launcher's error."""
     monkeypatch.setattr(hosting, "SLEEP", lambda seconds: None)
     monkeypatch.setattr(portable, "window_kind", lambda: "Windows Terminal tab")
@@ -184,21 +184,21 @@ def test_a_host_opened_window_runs_the_launcher_and_says_opened_only_once_the_se
     argv = ["claude", "--permission-mode", "x", "Rename this one; when you have none, skip."]
     env = {"COLONY_SESSION": "builder-10"}
     assert hosting.open_window(CONFIG, "demo-builder-10", argv, env, ["ANTHROPIC_API_KEY"], str(tmp_path)) == 0
-    assert lines[0][-2:-1] == ["window-session"] and not any(";" in part for part in lines[0])
+    assert lines[0][-2:-1] == ["host-session"] and not any(";" in part for part in lines[0])
     assert json.loads(open(lines[0][-1]).read())["argv"] == argv  # the prompt travels in the file, whole
     outcome.update(state="failed", error="claude ended with 1 within 20 s")
     with pytest.raises(hosting.cli.ColonyError, match="claude ended with 1 within 20 s"):
         hosting.open_window(CONFIG, "demo-builder-10", argv, env, [], str(tmp_path))
     monkeypatch.setattr(portable, "new_window", lambda argv, title, cwd, env: Window())  # the launcher never ran
     monkeypatch.setattr(hosting, "OPEN_WAIT", 0)
-    with pytest.raises(hosting.cli.ColonyError, match="never ran `colony window-session`"):
+    with pytest.raises(hosting.cli.ColonyError, match="never ran `colony host-session`"):
         hosting.open_window(CONFIG, "demo-builder-10", argv, env, [], str(tmp_path))
     monkeypatch.setattr(portable, "new_window", lambda argv, title, cwd, env: Window(code=2))
     with pytest.raises(hosting.cli.ColonyError, match="ended with 2 before the session started"):
         hosting.open_window(CONFIG, "demo-builder-10", argv, env, [], str(tmp_path))
 
 
-def test_the_window_session_starts_claude_with_its_env_and_says_how_the_start_went(monkeypatch, tmp_path):
+def test_the_host_session_starts_claude_with_its_env_and_says_how_the_start_went(monkeypatch, tmp_path):
     started_with = []
 
     class Session:
@@ -219,7 +219,7 @@ def test_the_window_session_starts_claude_with_its_env_and_says_how_the_start_we
     for runs, state in ((True, "running"), (False, "failed")):
         Session.runs = runs
         monkeypatch.setattr(hosting.subprocess, "Popen", Session)
-        hosting.window_session(CONFIG, argparse.Namespace(file=str(path)))
+        hosting.host_session(CONFIG, argparse.Namespace(file=str(path)))
         assert json.loads(status.read_text())["state"] == state
     argv, env = started_with[0]
     assert argv[1:] == ["a; b"] and env["COLONY_SESSION"] == "builder-10" and "ANTHROPIC_API_KEY" not in env

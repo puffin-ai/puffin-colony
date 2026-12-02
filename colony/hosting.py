@@ -10,7 +10,7 @@ The host's loop runs `serve` each pass. It acts on a request only when it names 
 the person's own logins, it is younger than PATIENCE, no reply answers it yet, and the lead it names is live. It opens
 the session with `colony open`'s own rules (cli.launch: the account's cap, the trust-prompt check, the lead's
 published standing orders, the launchers' permission mode and allow list), in a new window: Windows Terminal or a
-console window on Windows, cmux on macOS. On Windows the window runs `colony window-session` (open_window), which
+console window on Windows, cmux on macOS. On Windows the window runs `colony host-session` (open_window), which
 says when the session has run STARTUP seconds. It answers no Claude Code prompt. It replies "opened <name> on
 <computer>, account <a>" only once the session runs, or exactly why not, the launcher's error included. A stop request
 stops a session it runs the same way. A check request runs a batch round's checks here (remote_checks).
@@ -321,14 +321,14 @@ def open_here(config: dict, data: dict, person: str) -> str:
 def open_window(config: dict, title: str, argv: list[str], env: dict[str, str], drop: list[str], root: str) -> int:
     """Open a session in a window of its own on Windows (portable.new_window) and return once it runs, else raise why
     not. The window runs no `claude` line itself: `wt` cut that line at the first `;` of the prompt and could start
-    the tab without the session's environment. It runs `colony window-session <file>` (window_session), which reads
+    the tab without the session's environment. It runs `colony host-session <file>` (host_session), which reads
     the session's command, the environment it adds and the names it drops from a launch file, and writes how the
     start went beside it. The file holds the session's own variables and settings, never an inherited token."""
     path = cli.launch_path(config, title, ".json")
     status = path.with_suffix(".status.json")
     status.unlink(missing_ok=True)
     path.write_text(json.dumps({"argv": argv, "env": env, "drop": drop, "status": str(status)}))
-    launcher = [portable.console_python(), "-X", "utf8", "-m", cli.NAME, "window-session", str(path)]
+    launcher = [portable.console_python(), "-X", "utf8", "-m", cli.NAME, "host-session", str(path)]
     kind = portable.window_kind()
     try:
         window = portable.new_window(launcher, title, root, {**os.environ, **env})
@@ -356,12 +356,12 @@ def started(window, status, kind: str) -> int:
             raise cli.ColonyError(f"the {kind} ended with {code} before the session started")
         if time.monotonic() >= deadline:
             raise cli.ColonyError(f"no session started within {OPEN_WAIT} s: the {kind} never ran "
-                                  f"`{cli.NAME} window-session`")
+                                  f"`{cli.NAME} host-session`")
         SLEEP(1)
 
 
-def window_session(config: dict, args) -> int:
-    """`colony window-session <file>`, what a host's window runs (open_window): start the session's command with its
+def host_session(config: dict, args) -> int:
+    """`colony host-session <file>`, what a host's window runs (open_window): start the session's command with its
     environment, write "running" to the status file once it has run STARTUP seconds, else "failed" with why, and
     return the session's exit code."""
     data = json.loads(Path(args.file).read_text())

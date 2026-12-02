@@ -322,7 +322,7 @@ def add_commands(sub) -> None:
     p.set_defaults(run=host_command)
     from colony import hosting
 
-    p = sub.add_parser("window-session", help="what a host's window runs: start the session its launch file names, "
+    p = sub.add_parser("host-session", help="what a host's window runs: start the session its launch file names, "
                                               "and say whether it started")
     p.add_argument("file", help="the launch file the host wrote")
-    p.set_defaults(run=hosting.window_session)
+    p.set_defaults(run=hosting.host_session)
