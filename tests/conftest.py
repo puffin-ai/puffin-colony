@@ -10,10 +10,11 @@ from pathlib import Path
 
 import pytest
 
-from colony import capacity, cli, portable
+from colony import capacity, cli, portable, wait
 
 REAL_FIRST_RUN = cli.first_run
 REAL_READ_LOAD = capacity.read_load
+REAL_CLAIM_FOLDER = wait.claim_folder
 
 
 def system_path() -> list[str]:
@@ -49,6 +50,14 @@ def idle_load(monkeypatch):
 @pytest.fixture(autouse=True)
 def no_first_run(monkeypatch):
     monkeypatch.setattr(cli, "first_run", lambda: None)
+
+
+@pytest.fixture(autouse=True)
+def plain_state_folder(monkeypatch):
+    """Each test's state folder is its project's plain name, and loading a config claims none, so no test writes an
+    owner file into the real ~/.colony. A test of the claim itself puts back REAL_CLAIM_FOLDER."""
+    monkeypatch.setattr(wait, "FOLDERS", {})
+    monkeypatch.setattr(wait, "claim_folder", lambda project, repo: project)
 
 
 @pytest.fixture(autouse=True)

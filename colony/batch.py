@@ -65,6 +65,12 @@ REPORTS = f"{cli.DIR}/reports"  # each batch's reports folder, inside its worktr
 RISKS_PLACE = "- the batch's risk list, from `colony tier` at each round's head"  # a dry run's stand-in
 PROVIDER_KEYS = ("ANTHROPIC_API_KEY", "OPENAI_API_KEY")
 OPEN = re.compile(r"open:\s*(\d+)\b", re.I)
+# A review report's line for one checklist item, `2. security and privacy: 0`, in the block right after `open: N`.
+ITEM_COUNT = re.compile(r"^\s*(?:\d+[.)]|[-*])?\s*[A-Za-z][^:]{0,60}:\s*\**(\d+)\**\s*$")
+# The checklist item every review carries, whatever [gate] rubric lists: a docstring, comment or living-spec line the
+# batch made untrue is an open problem. Batch 2026-12-02-gradescope's reviews carried such lines as uncounted notes,
+# since no item of its rubric held them, and the batch ended with them still untrue.
+DOCS_ITEM = "docs"
 WALK = re.compile(r"walk:\s*(pass|fail)\b", re.I)
 FINDING = re.compile(r"^\s*(?:[-*]|\d+[.)])?\s*`?(?P<path>[^\s`:]+):(?P<line>\d+)(?:[-–:]\d+)*`?\s*(?:—|–|--?)\s*(?P<text>\S.*)$")
 FIXED = re.compile(r"^\W*fixed\b|\bfixed\W*$", re.I)
@@ -147,9 +153,29 @@ def _first_line(text: str) -> str:
 
 
 def parse_open(text: str) -> int | None:
-    """Read `open: N`, the confirmed problems still open, from a review report's first line, or None when it is not there."""
+    """Read `open: N`, the confirmed problems still open, from a review report's first line, or None when it is not there.
+
+    The checklist's item lines right after it count too: when they add up to more than N, their sum is the count, so
+    an item the reviewer counted, such as one untrue docstring under docs, still keeps the batch from ending."""
     match = OPEN.match(_first_line(text))
-    return int(match[1]) if match else None
+    if not match:
+        return None
+    lines = [line for line in text.splitlines() if line.strip()][1:]
+    items = 0
+    for line in lines:
+        item = ITEM_COUNT.match(line)
+        if not item:
+            break
+        items += int(item[1])
+    return max(int(match[1]), items)
+
+
+def review_rubric(gate: dict) -> list[str]:
+    """Answer the reviewer's checklist: `[gate] rubric`, with DOCS_ITEM last when the rubric has no docs item."""
+    rubric = list(gate["rubric"])
+    if not any(item.strip().lower().startswith(DOCS_ITEM) for item in rubric):
+        rubric.append(DOCS_ITEM)
+    return rubric
 
 
 def parse_walk(text: str) -> str | None:
@@ -350,7 +376,7 @@ def minutes_table(lines) -> str:
             row[0] += 1
             row[1] += float(match[3])
             row[2] += float(match[4] or 0)
-    table = ["| Step | Runs | Minutes | Cost |", "| --- | ---: | ---: | ---: |"]
+    table = ["| Step | Runs | Minutes | Priced use |", "| --- | ---: | ---: | ---: |"]
     table += [f"| {kind} | {runs:.0f} | {mins:.1f} | ${cost:.2f} |" for kind, (runs, mins, cost) in rows.items()]
     totals = [sum(row[i] for row in rows.values()) for i in range(3)]
     table.append(f"| **total** | {totals[0]:.0f} | {totals[1]:.1f} | ${totals[2]:.2f} |")
@@ -1009,7 +1035,7 @@ def reviewer_prompt(b: Batch, r: int, head: str, prev: dict | None, risks: str) 
                 diff_range=diff_range,
                 generated=", ".join(f"`{g}`" for g in b.project.get("generated", [])), cards=cards,
                 previous=previous, risks=risks,
-                rubric="\n".join(f"{i}. {item}" for i, item in enumerate(gate["rubric"], 1)),
+                rubric="\n".join(f"{i}. {item}" for i, item in enumerate(review_rubric(gate), 1)),
                 rules=", ".join(f"`{rule}`" for rule in gate.get("rules", [])), report=b.reports / f"review-{r}.md")
 
 
@@ -1216,6 +1242,64 @@ def card_ref(b: Batch, card: str, branch: str) -> str:
         return f"origin/{branch}"
     raise Stop(f"card #{card}'s local {branch} at {local[:10]} and origin/{branch} at {remote[:10]} have diverged; "
                f"bring them together, or take origin's with --card {card}=origin/{branch}")
+
+
+# The fast check's result in a done line, as `colony fast-check` ends (checks.result_line): `fast check: passed …`,
+# `failed …`, `failing …`, `not run …`, `cancelled …`, `stopped …` or `running in the background …`.
+FAST_CHECK_SAID = re.compile(r"\bfast check:\s*(passed|failed|failing|not run|cancelled|stopped|running)\b(.*)", re.I)
+NO_CHECK_AREA = "the change touches no check area"  # a docs-only card's not run line (checks.run_scoped)
+RERUN_STEP = ("its builder reruns `colony fast-check` on the card's branch and posts a new done line with its last "
+              "line, then the batch runs again")
+
+
+def fast_check_line(comments: list[dict]) -> str:
+    """The newest done line among a card's comments that says how its fast check ended, such as `done, builder-1/12
+    pushed, fast check: failed …`, or "" when no done line says."""
+    from colony import wait
+
+    found = ""
+    for comment in sorted(comments, key=lambda c: c.get("createdAt") or ""):
+        for raw in (comment.get("body") or "").splitlines():
+            line = wait.MARKUP.sub("", raw)
+            said = wait.LINE.match(line)
+            if said and wait.DONE.match(said[2]) and FAST_CHECK_SAID.search(said[2]):
+                found = said[2].strip()
+    return found
+
+
+def unchecked(line: str) -> str:
+    """Why a done line's fast check keeps its card out of a batch: "failed", or "did not run" for a card with code to
+    check; "" when it passed, still runs, or did not run because the change touches no check area, as a docs-only
+    card's does."""
+    said = FAST_CHECK_SAID.search(line)
+    status = said[1].lower() if said else ""
+    if status in ("failed", "failing", "cancelled", "stopped"):
+        return "failed"
+    if status == "not run" and NO_CHECK_AREA not in said[2]:
+        return "did not run"
+    return ""
+
+
+def refuse_unchecked_cards(b: Batch) -> None:
+    """`colony batch`'s check before it assembles: refuse each card whose newest done line says its fast check failed,
+    or did not run on a change with code to check, naming the card, the line and the one step that clears it. A card
+    whose done line can't be read, or has none, goes in, with a note when the read failed."""
+    from colony import wait
+
+    refused = []
+    for card in b.cards:
+        try:
+            found = json.loads(wait.gh("issue", "view", card, "--repo", b.project["repo"], "--json", "comments") or "{}")
+        except (cli.ColonyError, ValueError, OSError) as e:
+            print(f"colony batch {b.name}: card #{card}'s done line could not be read, so its fast check goes "
+                  f"unchecked: {e}", flush=True)
+            continue
+        line = fast_check_line(found.get("comments") or [])
+        why = unchecked(line)
+        if why:
+            refused.append(f"card #{card}'s fast check {why}, as its done line says: \"{line}\"")
+    if refused:
+        raise cli.ColonyError(f"colony batch {b.name} refuses {'; '.join(refused)}. To clear it, {RERUN_STEP}")
 
 
 def assemble(b: Batch) -> None:
@@ -1727,13 +1811,32 @@ def paid_checks(b: Batch, r: int) -> list[Finding]:
 
 
 def paid_lines(b: Batch) -> list[str]:
-    """The PR body's paid checks section: each round's run, with the dollars spent against its ceiling."""
+    """The PR body's paid checks section: each round's run of the checks that cost money, with the dollars spent
+    against its ceiling. The agents' priced use is not in it: the minutes table shows that (priced_use_line)."""
     runs = [x for x in b.state["rounds"] if x.get("paid")]
     if not runs:
-        return ["None: [gate] paid_checks is unset or [budget] provider_dollars is 0, so $0.00 spent."]
+        return ["None: [gate] paid_checks is unset or [budget] provider_dollars is 0, so no check that costs money ran."]
     lines = [f"- Round {x['round']}: `{x['paid']['cmd']}` {x['paid']['result']}, ${x['paid']['spent']:.2f} spent "
              f"of a ${x['paid']['ceiling']:.2f} ceiling" for x in runs]
-    return lines + [f"- Total: ${b.state['paid_spent']:.2f} of the ${provider_dollars(b.config):.2f} budget"]
+    return lines + [f"- Total: ${b.state['paid_spent']:.2f} spent by the paid checks, of the "
+                    f"${provider_dollars(b.config):.2f} budget"]
+
+
+def priced_use_line(b: Batch) -> str:
+    """The line under the PR body's minutes table that says what its Priced use column is: each agent's model use at
+    API prices, as Claude Code reports it, which is money spent only on an account billed at API prices
+    (capacity.billing). It names the accounts the batch ran on, its first and each one a switch moved it to."""
+    from colony import capacity
+
+    names = list(dict.fromkeys([b.account[0], *(s["to"] for s in b.state.get("switches", []))]))
+    kinds = {capacity.billing(b.config, name) if name in b.config.get("accounts", {}) else capacity.UNKNOWN
+             for name in names}
+    said = f"Priced use is each agent's model use at API prices, as Claude Code reports it. The batch ran on {', '.join(names)}"
+    if kinds == {capacity.SUBSCRIPTION}:
+        return f"{said}, a subscription seat, so its priced use is not money spent."
+    if kinds == {capacity.API}:
+        return f"{said}, billed at API prices, so its priced use is money spent."
+    return f"{said}. Priced use is money spent only on an account billed at API prices, not on a subscription seat."
 
 
 def _resolve(b: Batch, path: str) -> str:
@@ -1938,7 +2041,7 @@ def pr_body(b: Batch) -> str:
                                     f"{s['to']}" for s in switches], ""] if switches else []),
         *(["## Fixers stopped as silent", *stopped_lines(b), ""] if stopped_lines(b) else []),
         "## Removed tests", *([f"- `{p}`" for p in removed_tests(b)] or ["None."]), "",
-        "## Minutes", minutes_table(minutes), "",
+        "## Minutes", minutes_table(minutes), "", priced_use_line(b), "",
         "## Card stats", card_stats(b), "",
         f"The round reports are in `{REPORTS}/{b.name}/`.", "", b.trailer, ""])
 
@@ -2317,6 +2420,7 @@ def run_batch(config: dict, args) -> int:
         from colony import freeze
 
         freeze.guard_batch(config, b.root, b.project["base"], b.cards)  # a merge freeze pauses all but named fixes
+        refuse_unchecked_cards(b)  # a card whose done line says its fast check failed or ran nothing stays out
     if not b.resume:
         drop_old_fixes(b)
     replaced = stop_on_signal(b) if threading.current_thread() is threading.main_thread() else {}

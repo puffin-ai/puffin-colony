@@ -12,6 +12,8 @@ Check the batch against each item of this checklist:
 {rubric}
 The rules are {rules}. A must-line in an area's AGENTS.md counts under the item it belongs to. Wherever the batch uses a library in a way that looks risky, check it against the installed docs.
 
+The docs item holds each docstring, comment or living-spec line that the batch's change made untrue. Each one is an open problem like any other: count it in N, and report it as a finding with the line that now says something false. A note that is only style, with nothing untrue, stays out of N.
+
 Read every changed hand-written file in full. Before you report a finding, try to refute it by reading the code around it, and report only what survives. Start no agent of your own, and change no file in the repository.
 
 Write your report to {report}:

@@ -324,12 +324,12 @@ def test_tidy_rotates_the_coordination_issue_at_200_comments_and_the_watcher_fol
 def test_another_computers_watcher_drops_the_closed_coordination_issue_and_finds_the_new_one(gh, tmp_path):  # noqa: F811
     state = tmp_path / "home" / ".colony" / "demo"
     state.mkdir(parents=True)
-    (state / "lead-coordination.json").write_text("5")
+    (state / "lead-coordination.json").write_text('{"repo": "acme/demo", "number": 5}')
     (state / "lead-coordination-checked.json").write_text(str(time.time() - 3600))
     gh.answer("issues/5 --jq .state", "closed\n")
     gh.answer("issue list", [{"number": 31, "title": wait.COORDINATION}])
     assert wait.coordination_issue("acme/demo", "demo") == 31
-    assert json.loads((state / "lead-coordination.json").read_text()) == 31
+    assert json.loads((state / "lead-coordination.json").read_text()) == {"repo": "acme/demo", "number": 31}
     assert wait.coordination_issue("acme/demo", "demo") == 31  # checked just now: no call for the next 10 minutes
     assert len(gh.called("issue", "list")) == 1 and len(gh.called("api")) == 1
 
@@ -490,12 +490,11 @@ def test_tidy_archives_done_items_after_7_days(gh, repo, capsys):  # noqa: F811
     assert "board items archived: 1" in capsys.readouterr().out
 
 
-def test_tidy_turns_on_delete_branch_on_merge_and_says_so(gh, repo, capsys):  # noqa: F811
+def test_tidy_leaves_delete_branch_on_merge_off_and_says_so(gh, repo, capsys):  # noqa: F811
     quiet(gh, info={"delete_branch_on_merge": False})
     assert tidy.run_tidy(CONFIG, repo) == 0
-    assert gh.called("api", "-X", "PATCH") == [["api", "-X", "PATCH", "repos/acme/demo", "-F",
-                                                "delete_branch_on_merge=true"]]
-    assert "delete_branch_on_merge: off → turned on" in capsys.readouterr().out
+    assert gh.called("api", "-X") == []
+    assert "delete_branch_on_merge: off, left as it is" in capsys.readouterr().out
 
 
 # Worktrees
@@ -604,9 +603,10 @@ def test_tidy_dry_run_prints_the_plan_and_changes_nothing(gh, repo, tmp_path, ca
     assert not (tmp_path / "home" / ".colony" / "demo" / "lead-coordination.json").exists()
     out = capsys.readouterr().out
     for planned in ("dry run, nothing changes", "#20: closed:", "#21: moved to future-work",
-                    "rotate #5 Colony: coordination: 250 comments", "archive #40", "turn on delete_branch_on_merge",
+                    "rotate #5 Colony: coordination: 250 comments", "archive #40",
                     f"remove the worktree {clean}", "ana-lead 2 → 0 (planned)"):
         assert planned in out, planned
+    assert "turn on delete_branch_on_merge" not in out and "delete_branch_on_merge: off, left as it is" in out
 
 
 def test_a_failing_step_says_so_and_the_others_go_on(gh, repo, capsys):  # noqa: F811
@@ -646,7 +646,7 @@ def test_limits_come_from_the_config_and_must_be_whole_numbers():
 def test_an_old_coordination_number_starts_its_check_clock_without_a_call(gh, tmp_path):  # noqa: F811
     state = tmp_path / "home" / ".colony" / "demo"
     state.mkdir(parents=True)
-    (state / "lead-coordination.json").write_text("5")
+    (state / "lead-coordination.json").write_text('{"repo": "acme/demo", "number": 5}')
     assert wait.coordination_issue("acme/demo", "demo") == 5
     assert gh.calls() == [] and (state / "lead-coordination-checked.json").exists()
 
