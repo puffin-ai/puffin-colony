@@ -383,20 +383,73 @@ def test_a_wave_opens_no_helper_while_the_computer_is_busy(host, monkeypatch):
     assert opened == []
 
 
-def test_a_queued_wave_counts_only_this_computers_room_since_it_never_opens_on_a_host(host, monkeypatch):
-    """The 2026-12-01 trace ran 8 helpers on room for 4: a queued wave added a live host's free slots to this
-    computer's room, then opened every helper here, since only a live call asks a host."""
+def host_world(monkeypatch, here_room, host_free, host_cap=8):
+    """A wave's world with one live host, Zerzar, where every account is signed in: this computer has `here_room`
+    slots of 4, the host `host_free` of `host_cap`. Each launch picks the computer as cli.launch does
+    (hosting.choose), and returns where each helper went, a host's open request posted and counted (planned)."""
     from colony import hosting
 
+    wave_world(monkeypatch, room=here_room)
+    zerzar = presence.Status("host-zerzar", "host", person="ana", computer="Zerzar", at=time.time() - 60,
+                             host={"open_now": host_free, "max_helpers": host_cap, "cores": 32, "load": 6.2,
+                                   "accounts": [{"name": name} for name in ("main", "team", "spare")]})
+    monkeypatch.setattr(presence, "everyone", lambda config: ([zerzar], [], ""))
+    monkeypatch.setattr(presence, "computer", lambda: "Macs-Laptop")
+    monkeypatch.setattr(hosting, "local_room", lambda config: (here_room, 4, 4.0))
+    monkeypatch.setattr(hosting, "post", lambda config, text: None)
+    hosting.planned.clear()
+    went = []
+
+    def launch(config, args, name, role, prompt):
+        found = hosting.choose(config, args, args.account, [zerzar])
+        if found is not None:
+            hosting.request_open(config, args, found, name, role, name, prompt)
+        went.append((name, found.computer if found is not None else "here"))
+        return 0
+    monkeypatch.setattr(cli, "launch", launch)
+    return went
+
+
+def test_every_wave_a_queued_one_too_sends_its_helpers_to_a_host_while_this_computer_is_busy(host, monkeypatch):
+    """Bench run 2026-12-02-6: the Mac ran at load 73 on 18 cores, at its 4-helper cap, while Zerzar showed 4 of 8
+    helpers, and the later waves of `colony helpers --open` waited in the Mac's queue, since a queued wave never
+    asked a host. Every wave now sends each helper to the computer with the most room."""
     config = load()
-    opened = wave_world(monkeypatch, room=0)
-    monkeypatch.setattr(hosting, "hosts", lambda alive: ["laptop-2"])
-    monkeypatch.setattr(hosting, "room", lambda status: (3, 0.1))
-    queued = argparse.Namespace(person="ana", account=None, dry_run=False, queued=True)
-    assert capacity.open_wave(config, queued, 3, set())[0] == 0
-    assert opened == []
-    live = argparse.Namespace(person="ana", account=None, dry_run=False)  # a live call may still send them to the host
-    assert capacity.open_wave(config, live, 3, set())[0] == 3
+    went = host_world(monkeypatch, here_room=0, host_free=4)
+    live = argparse.Namespace(person="ana", account=None, dry_run=False)
+    assert capacity.open_wave(config, live, 2, set()) == (2, "")
+    queued = argparse.Namespace(person="ana", account=None, dry_run=False, wave_key="4321")  # as open_later runs
+    assert capacity.open_wave(config, queued, 2, set()) == (2, "")
+    assert [where for _, where in went] == ["Zerzar"] * 4
+    assert capacity.open_wave(config, queued, 1, set())[0] == 0  # the 4 sent fill Zerzar until its next status
+
+
+def test_a_wave_spreads_its_helpers_by_each_computers_share_of_free_slots(host, monkeypatch):
+    """Two free of this computer's 4 is half free, as 4 of Zerzar's 8 is: the lower load per core takes the next
+    helper. The ones a wave opens here count before this computer's reading shows them, so it never opens more here
+    than its own slots, as the 2026-12-01 trace did with 8 helpers on room for 4."""
+    config = load()
+    went = host_world(monkeypatch, here_room=2, host_free=4)
+    args = argparse.Namespace(person="ana", account=None, dry_run=False)
+    assert capacity.open_wave(config, args, 6, set())[0] == 6
+    assert sorted(where for _, where in went) == ["Zerzar"] * 4 + ["here"] * 2
+
+
+def test_the_fallback_for_an_unanswered_request_opens_here_alone_and_posts_no_request(host, monkeypatch):
+    """A queued wave now asks a host, so the fallback for a request no host answered (hosting.check_pending) runs
+    `open-later --here-only`: it counts only this computer's slots and never asks a host, so it never loops."""
+    config = load()
+    went = host_world(monkeypatch, here_room=0, host_free=4)
+    parsed = cli.build_parser().parse_args(["open-later", "1", "--here-only"])
+    assert parsed.here_only and not parsed.here
+    fallback = argparse.Namespace(person="ana", account=None, dry_run=False, here_only=True, wave_key="99")
+    assert capacity.open_wave(config, fallback, 1, set()) == (0, "this computer runs its most helpers, 4")
+    assert went == []
+    went = host_world(monkeypatch, here_room=1, host_free=4)
+    from colony import hosting
+
+    assert capacity.open_wave(config, fallback, 1, set())[0] == 1 and hosting.planned == {}  # opened here, no request
+    assert went == [("builder-1", "here")]
 
 
 def test_the_later_waves_open_the_rest_and_give_up_with_a_line_when_no_room_comes(host, monkeypatch):
@@ -1475,10 +1528,12 @@ def test_a_limit_inside_claude_code_starts_one_follower_to_wake_it_at_the_reset(
     assert started == [[cli.NAME, "wake", "--follow"]]
 
 
-def test_a_queued_wave_opens_here_and_ends_once_replaced_or_met(host, monkeypatch, capsys):
+def test_a_queued_wave_ends_once_replaced_or_met_and_its_fallback_never_asks_a_host(host, monkeypatch, capsys):
     """At 02:56 on 2026-12-02 a wave queued by an earlier `colony helpers 2 --open` replayed as two host open requests,
-    builder-9 and builder-11, which no lead asked for. A queued wave never asks a host, a newer `colony helpers
-    --open` of its lead replaces it, and it ends once the lead has the helpers it asked for."""
+    builder-9 and builder-11, which no lead asked for. A newer `colony helpers --open` of its lead replaces it, and it
+    ends once the lead has the helpers it asked for. A queued wave asks the computer with the most room since bench
+    run 2026-12-02-6, where the busy Mac's queue never reached Zerzar; only the fallback for a request no host
+    answered, --here-only, never asks a host."""
     config = load("[pool]\nwave = 2\n")
     asked_hosts = []
     monkeypatch.setattr(capacity, "SLEEP", lambda seconds: None)
@@ -1486,7 +1541,10 @@ def test_a_queued_wave_opens_here_and_ends_once_replaced_or_met(host, monkeypatc
     monkeypatch.setattr(cli, "launch", lambda config, args, name, role, prompt: asked_hosts.append(args.hosts) or 0)
     args = argparse.Namespace(count=1, taken="", lead="ana-web-lead", person="ana", account=None, asked=0)
     assert capacity.open_later(config, args) == 0
-    assert asked_hosts == [False]  # it opened here, with no open request
+    fallback = argparse.Namespace(count=1, taken="", lead="ana-web-lead", person="ana", account=None, asked=0,
+                                  here_only=True)
+    assert capacity.open_later(config, fallback) == 0
+    assert asked_hosts == [True, False]  # the queued wave may ask a host; the fallback opened here, with no request
     capacity.note_wave(config, "ana-web-lead", 2, pid=101, asked=3)
     mine = [presence.Status(f"builder-{n}", "helper", lead="ana-web-lead") for n in (1, 2)]
     assert capacity.wave_ended(config, "ana-web-lead", pid=101, alive=mine) == ""
