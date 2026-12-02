@@ -2147,6 +2147,22 @@ def review_demo(b: Batch) -> int:
     return 0
 
 
+def drop_old_fixes(b: Batch) -> None:
+    """Delete the local fix branches, and their worktrees, that a removed run of this batch left, and say so in one
+    line: round 1's fixer cuts the same names, and git refuses a branch that already exists. Only a batch with no
+    worktree and no branch starts here, so none of them is a running batch's."""
+    from colony import tidy
+
+    old = sorted(tidy.fix_branches(b.root, b.tag, b.name))
+    if not old:
+        return
+    checked_out = {tree["branch"]: tree["path"] for tree in tidy.worktrees(b.root) if tree["branch"]}
+    for branch in old:
+        tidy.drop_fix_branch(b.root, branch, checked_out.get(branch))
+    print(f"colony batch {b.name}: deleted the fix branches a removed run of this batch left, with their worktrees: "
+          f"{', '.join(old)}", flush=True)
+
+
 def tidy_at_end(b: Batch) -> None:
     """Run `colony tidy` once the batch has run. Tidy never changes the batch's result: a failure prints and goes on."""
     from colony import tidy
@@ -2287,6 +2303,8 @@ def run_batch(config: dict, args) -> int:
         from colony import freeze
 
         freeze.guard_batch(config, b.root, b.project["base"], b.cards)  # a merge freeze pauses all but named fixes
+    if not b.resume:
+        drop_old_fixes(b)
     replaced = stop_on_signal(b) if threading.current_thread() is threading.main_thread() else {}
     try:
         result = review_demo(b) if b.demo else run_rounds(b)

@@ -285,7 +285,7 @@ What `colony tidy` may change besides the cards and worktrees. See [cycle.md](cy
 
 | Key | Default | What it does |
 | --- | --- | --- |
-| `delete_branches` | `true` | Delete each branch whose work is on origin's integration branch or base, on origin and in this clone. `false` leaves every branch. |
+| `delete_branches` | `true` | Delete each branch whose work is on origin's integration branch or base, on origin and in this clone, and each local fix branch of a removed batch. `false` leaves every branch. |
 
 ## `[suppressions]`
 

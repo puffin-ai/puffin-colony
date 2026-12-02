@@ -85,6 +85,8 @@ A line shows a failure when it is pytest's `FAILED` or `ERROR` line, a pytest pr
 
 In a batch, the round's first failing line goes into `state.json`, and the batch prints it as it comes. `colony status` shows it: `checks, round 1: first failure at 10:42: …`.
 
+`colony check cancel <run>` stops a run, and so do Ctrl-C while you follow it and a newer run in the same checkout. Each waits up to 10 seconds for the run's runner to record the end, so the next reader, such as `colony check status`, already sees it cancelled. When the runner takes longer, `colony check cancel` says it asked the run to stop and the runner has not recorded the end yet, instead of `cancelled <run>`.
+
 ## No repeated runs
 
 Colony keeps each result in a ledger, `~/.colony/<project>/checks/ledger.json`, by:
