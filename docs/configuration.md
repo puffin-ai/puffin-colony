@@ -81,7 +81,7 @@ Each role takes a `model` and an `effort`. The first five are required. `spec` a
 | `model` | yes | `"claude-opus-5-5"` | The model the role runs on |
 | `effort` | yes | `"medium"` | Claude Code's effort level for the role, such as `medium` or `high` |
 | `agent` | no | `"ui-check"` | For a headless role, a Claude Code subagent to run as (`claude -p --agent <name>`). The interactive roles ignore it. |
-| `permission_mode` | no | `"auto"` | For the interactive roles, Claude Code's permission mode. Default `auto`. Headless roles always run in `auto`. |
+| `permission_mode` | no | `"auto"` | For the interactive roles, Claude Code's permission mode: `default`, `acceptEdits`, `plan`, `auto`, `dontAsk` or `bypassPermissions`. Default `auto`. Headless roles always run in `auto`. A lead publishes its roles' modes with its orders for helpers (`colony orders --publish`), and a session opened on a computer that sets none for its role, such as a host or a computer that ran `colony join`, starts in the mode its lead published, with the same allow list. Only a comment one of the lead's person's own logins wrote counts. |
 
 ```toml
 [roles]

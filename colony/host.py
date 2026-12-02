@@ -238,7 +238,23 @@ def install(config: dict, args) -> int:
     print(f"{presence.computer()} is a host now, as {what}, {label(config)}: it starts at every login and reports "
           f"this computer's room every {RUN_EVERY // 60} minutes. Log: {log_path(config)}.")
     print(f"`{cli.NAME} host --status` says whether it runs; `{cli.NAME} host --stop` removes it.")
+    if kind == "darwin" and (held := protected(root, Path(run_argv()[0]))):
+        print(f"Warning: {held} is a folder macOS guards, and a launchd agent waits there until you allow Python into "
+              f"it in System Settings, Privacy & Security; a clone outside it needs nothing.")
     return 0
+
+
+GUARDED = ("Desktop", "Documents", "Downloads")  # the home folders macOS keeps from a launchd agent until allowed
+
+
+def protected(*paths: Path, home: Path | None = None) -> str:
+    """The first home folder macOS guards that holds one of `paths`, such as ~/Desktop, or ""."""
+    home = home or Path.home()
+    for path in paths:
+        for name in GUARDED:
+            if path.resolve().is_relative_to((home / name).resolve()):
+                return f"~/{name}"
+    return ""
 
 
 def running(found: dict) -> bool:

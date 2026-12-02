@@ -124,6 +124,21 @@ From that it sets what runs at once:
 
 The computer is **busy** while its load per core is at or past `busy_load`, its free memory leaves less than one helper's share, or its free disk is under `keep_free_disk_gb`. While it is busy, no new helper opens here, test runs and builds drop toward 1, and the lead hears one line when it turns busy and one when it calms down.
 
+## Hosts
+
+A second computer becomes a host with one command, pasted once: `colony host`. It says what the computer still lacks (a clone, the `claude` login, `gh auth`), then installs itself to start at every login: a Task Scheduler task on Windows, a launchd agent on macOS, a systemd user unit on Linux. From then on it keeps one status comment on the coordination issue, of kind `host`, edited every 5 minutes, with:
+
+- the computer's name and system, its cores, its load and its free memory;
+- its helper cap and how many more may open now, by the rules of [This computer](#this-computer), and whether it is busy and why;
+- the helpers running there;
+- each of the person's accounts signed in there, with its live usage, reset times and how old that reading is.
+
+`colony who`, `colony capacity` and `colony accounts` list each live host with its room, beside this computer's. A host whose comment is older than 15 minutes counts as gone. Only a comment one of the host person's own logins wrote counts, `[people.<person>] login` or `[people] logins`: a teammate's or an outsider's is ignored, so no one else can make a host look free. `colony host --status` says whether it runs, and `colony host --stop` removes it. A host only reads and reports.
+
+**One cap per account, across computers.** An account signed in on two computers has one `[pool] max_busy` cap. Each helper's own status comment names its account, so its helpers on every computer count against that one cap, each once; a host's list of its helpers adds none twice.
+
+**No permission prompt on another computer.** A session opened on a computer whose config sets no `permission_mode` for its role, such as a host or one that ran `colony join`, starts in the mode its lead published for that role, with the same allow list ([configuration.md](configuration.md)). A helper on Windows once waited 8 minutes on a Bash permission prompt because its computer lacked the lead's local mode.
+
 ## Opening on a host
 
 When a `colony host` runs on another computer, the lead's opens, `colony helpers <n> --open`, `colony open <name>` and an orchestrator's group lead, pick the computer for each session. The account comes first, under its one cap across computers. Then the session goes to the live computer with the most free helper slots, this one or a host, where that account is signed in; the lower load per core breaks a tie, and this computer wins a full tie. Each line says where it opens. A person's `colony join` always opens here. With no live host, everything opens here as before.

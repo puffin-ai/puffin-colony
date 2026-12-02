@@ -1972,7 +1972,7 @@ def show(config: dict, args) -> int:
     waiting = limited(config)
     locked = {path.name.split(".")[0] for path in locks_dir().glob("*.json")} if locks_dir().is_dir() else set()
     held = {name: found for name in sorted(locked) if (found := holders(name))}
-    hosts = presence.hosts(alive)
+    hosts = [h for h in presence.hosts(alive) if h.computer != presence.computer()]  # this one shows above
     if args.json:
         print(json.dumps({"machine": room, "accounts": accounts, "limited": waiting, "locks": held,
                           "hosts": [{"computer": h.computer, "person": h.person, "at": h.at, **h.host} for h in hosts],
