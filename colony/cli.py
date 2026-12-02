@@ -203,6 +203,12 @@ def load_config(path=None) -> dict:
         project["worktrees"] = portable.native(os.path.normpath((main or path.resolve().parent.parent)
                                                                 / project["worktrees"]))
     folders.validate(config)
+    from colony import hosting
+
+    try:
+        hosting.validate(config)
+    except ColonyError as e:
+        raise ColonyError(f"{path}: {e}") from None
     from colony import wait  # this repo's own state folder, never one another repo of the same name holds
 
     wait.claim_folder(project["name"], project["repo"])
@@ -2081,9 +2087,12 @@ def take(config: dict, args) -> int:
     why = registry.why_not_take(config, alive, lead, args.card, folders)
     if why:
         raise ColonyError(why)
-    from colony import cards  # a card whose `Waits for:` cards haven't landed waits
+    from colony import cards, hosting  # a card [placement] keeps off this computer's system goes to another helper
 
-    cards.refuse_waiting(config, args.card, card.get("body") or "")
+    if why := hosting.misplaced(config, alive, args.card, cards.planned_paths(card.get("body") or ""), me,
+                                presence.computer(), lead):
+        raise ColonyError(why)
+    cards.refuse_waiting(config, args.card, card.get("body") or "")  # a card whose `Waits for:` haven't landed waits
     board.set_fields(config, args.card, [("Status", "In progress"), ("Helper", me)])
     print(f"#{args.card} is yours, {me}: In progress.")
     wait.session_acted(config, args.card)  # the start line for this card is taken: acknowledge it

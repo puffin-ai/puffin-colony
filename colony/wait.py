@@ -1610,6 +1610,10 @@ def post(config: dict, args) -> int:
     if getattr(args, "dry_run", False):
         return person_warning(config, to, said, dry_post(lines, f"#{board_number(config) if on_board else card}"))
     starts = me == cli.LEAD and not to.startswith("@") and any(START.match(sentence) for sentence in said)
+    from colony import hosting  # a card [placement] keeps off the helper's system goes to another helper
+
+    if starts and card is not None and not on_board and hosting.placement(config):
+        hosting.check_start(config, int(card), to, lead_name(config, args))
     text = "\n".join(lines)
     if me != cli.LEAD and card is not None and not on_board and any(DONE.match(sentence) for sentence in said):
         from colony import cards  # a helper's done line carries its branch's changed files, read from its diff
