@@ -429,7 +429,8 @@ def test_the_lead_finds_the_coordination_issue_by_title_once(gh, capsys, monkeyp
     calls = [call[:2] for call in gh.calls() if call not in gh.polls()]
     assert calls == [["issue", "list"]]
     assert '"Colony: coordination" in:title' in gh.calls()[0]
-    assert json.loads((tmp_path / ".colony" / "demo" / "lead-coordination.json").read_text()) == 3
+    assert json.loads((tmp_path / ".colony" / "demo" / "lead-coordination.json").read_text()) == \
+        {"repo": "acme/demo", "number": 3}
 
 
 def test_the_lead_creates_the_coordination_issue_on_first_use(gh, capsys, monkeypatch, tmp_path):
@@ -438,7 +439,8 @@ def test_the_lead_creates_the_coordination_issue_on_first_use(gh, capsys, monkey
     run_as("lead", capsys, monkeypatch)
     create = [call for call in gh.calls() if call[:2] == ["issue", "create"]]
     assert len(create) == 1 and create[0][create[0].index("--title") + 1] == "Colony: coordination"
-    assert json.loads((tmp_path / ".colony" / "demo" / "lead-coordination.json").read_text()) == 41
+    assert json.loads((tmp_path / ".colony" / "demo" / "lead-coordination.json").read_text()) == \
+        {"repo": "acme/demo", "number": 41}
 
 
 def test_the_lead_takes_lead_to_lead_lines_by_the_same_rules(gh, capsys, monkeypatch):
@@ -910,7 +912,7 @@ def test_a_wait_follows_the_coordination_issues_move_at_its_next_poll(tmp_path, 
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setattr(wait, "SHARED_POLL", False)
     monkeypatch.setattr(wait, "gh", lambda *args: pytest.fail(f"no call to GitHub: {args}"))
-    wait.write_json(wait.state_path("demo", "lead-coordination"), 5)  # checked just now: no check for 10 minutes
+    wait.remember_issue(wait.state_path("demo", "lead-coordination"), "acme/demo", 5)  # checked just now: no check
     wait.write_json(wait.state_path("demo", "lead-coordination-checked"), time.time())
     note = "Closed at 204 comments; this thread goes on in #31.\n\nOpen items from its last 50 comments:\n- none found"
     page = [comment(1, note, issue=6), comment(2, note.replace("#31", "#40"), issue=5, login="mallory"),

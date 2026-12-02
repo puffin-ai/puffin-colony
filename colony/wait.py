@@ -135,9 +135,61 @@ class Session:
     done_waits: bool = False  # hack mode: a helper's done line waits for the digest, since no batch waits on it
 
 
+OWNER = "repo.json"  # in each state folder: the repo that owns it, {"repo": "<owner>/<name>"}
+FOLDERS: dict[str, str] = {}  # a project name -> its state folder's name on this computer, which claim_folder sets
+
+
+NAMED_REPO = re.compile(r"(?:github\.com/|\brepos/)(?!(?:orgs|users|enterprises|settings|apps|repos)/)"
+                        r"([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)")  # a repo a state file names, never a board's owner
+
+
+def names_other_repo(folder: Path, repo: str) -> bool:
+    """Whether the state files in `folder` name another GitHub repo at least as often as `repo`, by the links and API
+    paths in the lines they kept: an older folder that records no owner may hold another repo's state. A repo's own
+    lines also name the repos its cards work in, so one mention of another repo alone doesn't make the folder theirs."""
+    named: dict[str, int] = {}
+    for path in folder.glob("*.json"):
+        try:
+            text = path.read_text(errors="replace")
+        except OSError:
+            continue
+        for found in NAMED_REPO.findall(text):
+            named[found.lower()] = named.get(found.lower(), 0) + 1
+    own = named.pop(repo.lower(), 0)
+    return any(count >= own for count in named.values())
+
+
+def claim_folder(project: str, repo: str) -> str:
+    """The name of this repo's state folder in ~/.colony, remembered for state_folder. Two repos can share a
+    `[project] name`, such as two trials that took the same default or a fork and its upstream, so each folder records
+    the repo that owns it in OWNER. The first repo of a name keeps the plain name. An older folder that records no
+    owner is claimed only when its files name this repo more often than any other (names_other_repo), so its state keeps
+    working for its own repo; otherwise, and for another repo of that name, the repo gets `<name>@<owner>-<repo>`. The
+    first claim says on stderr, in one line, which folder it took and why."""
+    top = Path.home() / f".{cli.NAME}"
+    owner = read_json(top / project / OWNER, None)
+    if isinstance(owner, dict):
+        own, why = owner.get("repo") == repo, f"~/.{cli.NAME}/{project} belongs to {owner.get('repo')}"
+    else:
+        own = not names_other_repo(top / project, repo)
+        why = f"~/.{cli.NAME}/{project} holds another repo's state" if not own else \
+            "its own older state is there" if (top / project).is_dir() else f"the first repo named {project} here"
+    folder = project if own else f"{project}@{re.sub(r'[^A-Za-z0-9_.-]', '-', repo)}"
+    if read_json(top / folder / OWNER, None) != {"repo": repo}:
+        write_json(top / folder / OWNER, {"repo": repo})
+        print(f"{cli.NAME}: {repo} keeps its state in ~/.{cli.NAME}/{folder}: {why}.", file=sys.stderr)
+    FOLDERS[project] = folder
+    return folder
+
+
+def state_folder(project: str) -> Path:
+    """The project's state folder on this computer: the one claim_folder chose for this repo, else the plain name."""
+    return Path.home() / f".{cli.NAME}" / FOLDERS.get(project, project)
+
+
 def state_path(project: str, name: str) -> Path:
     """Where a wait keeps a file, such as a session's read time, its ETag and the lines it gathered or printed."""
-    return Path.home() / f".{cli.NAME}" / project / f"{name}.json"
+    return state_folder(project) / f"{name}.json"
 
 
 def read_json(path: Path, default):
@@ -500,6 +552,18 @@ def gh(*args: str) -> str:
     return run.stdout
 
 
+def remembered_issue(path: Path, repo: str) -> int | None:
+    """An issue number saved at `path` for `repo`, else None. A number is saved with its repo (remember_issue), and one
+    saved for another repo, or with no repo, is never used, so Colony never edits another repo's issue by it."""
+    held = read_json(path, None)
+    number = held.get("number") if isinstance(held, dict) and held.get("repo") == repo else None
+    return number if isinstance(number, int) and not isinstance(number, bool) else None
+
+
+def remember_issue(path: Path, repo: str, number: int) -> None:
+    write_json(path, {"repo": repo, "number": number})
+
+
 def coordination_issue(repo: str, project: str, moved: int | None = None) -> int:
     """The number of the repo's open `Colony: coordination` issue: remembered, else found by title (the newest), else
     created. The issue rotates at its comment limit (tidy.rotate), so a number remembered over 10 minutes ago is
@@ -508,14 +572,14 @@ def coordination_issue(repo: str, project: str, moved: int | None = None) -> int
     PREVIOUS_READ seconds (previous_coordination)."""
     path = state_path(project, f"{cli.LEAD}-coordination")
     checked = path.with_name(f"{cli.LEAD}-coordination-checked.json")
-    known = read_json(path, None)
+    known = remembered_issue(path, repo)
     if moved is not None:
-        if isinstance(known, int) and known != moved:
+        if known is not None and known != moved:
             write_json(previous_path(project), {"number": known, "at": time.time()})
-        write_json(path, moved)
+        remember_issue(path, repo, moved)
         write_json(checked, time.time())
         return moved
-    if isinstance(known, int):
+    if known is not None:
         at = read_json(checked, None)
         if not isinstance(at, (int, float)):  # remembered before rotations: start its 10 minutes now
             write_json(checked, time.time())
@@ -536,9 +600,9 @@ def coordination_issue(repo: str, project: str, moved: int | None = None) -> int
         body = f'Leads post lines for each other here: `{cli.NAME} say <lead-name> "<sentence>"`.'
         url = gh("issue", "create", "--repo", repo, "--title", COORDINATION, "--body", body)
         numbers = [int(url.strip().rstrip("/").rsplit("/", 1)[-1])]
-    if isinstance(known, int) and known != numbers[-1]:
+    if known is not None and known != numbers[-1]:
         write_json(previous_path(project), {"number": known, "at": time.time()})
-    write_json(path, numbers[-1])
+    remember_issue(path, repo, numbers[-1])
     write_json(checked, time.time())
     return numbers[-1]
 
@@ -570,8 +634,8 @@ def follow_move(repo: str, project: str, comments: list[dict]) -> int | None:
     replies reached no other computer."""
     from colony import tidy
 
-    known = read_json(state_path(project, f"{cli.LEAD}-coordination"), None)
-    if not isinstance(known, int) or isinstance(known, bool):
+    known = remembered_issue(state_path(project, f"{cli.LEAD}-coordination"), repo)
+    if known is None:
         return None
     for comment in comments:
         note = tidy.MOVED.match(comment.get("body") or "")

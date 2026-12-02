@@ -30,6 +30,14 @@ Paths may start with `~`. Every command checks the required keys when it starts,
 
 `check_env_file` accepts `export KEY=VALUE`, skips `#` lines, and strips quotes around a value.
 
+### Each repo's state folder
+
+Colony keeps each repo's state on this computer in `~/.colony/<name>/`, such as the sessions' read times, heartbeats, plans, handovers and check runs. Two repos can share a `name`, such as two that took setup's default, or a fork and its upstream, so each state folder records its repo in `repo.json`. The first repo of a name keeps `~/.colony/<name>/`. Another repo of that name gets `~/.colony/<name>@<owner>-<repo>/`, so neither reads the other's state. The first command in a repo says in one line which folder it took and why.
+
+A folder an older Colony made records no repo. A repo claims it, with no step for you, when its saved lines name that repo more often than any other, so its state keeps working. When they name another repo as often, the repo starts in a fresh `<name>@<owner>-<repo>` folder instead.
+
+Colony saves an issue number with its repo, such as the coordination issue's and the status page's, and uses a saved number only for that repo. A number saved for another repo, or by an older Colony with no repo, is never used to post or edit. Colony finds the issue again by its title in this repo.
+
 `check_env_file` is often a path on one computer, so each computer can set its own: put `[project] check_env_file = "<path>"` in `.colony/colony.local.toml`, which counts over the team's value and which git never tracks (`colony config local` makes it). When the team's file is missing on a computer that sets no value of its own, that computer's own checks, such as `colony fast-check`, `colony merge` and a batch's rounds, run without it. Colony prints one note naming the setting and the local file. A value in `colony.local.toml` that names a missing file still stops with an error, since that is a typo on this computer. A host never runs another computer's batch checks that need the file without it: it answers "can't run here", naming the area that needs it, and the batch moves on to a computer that has it, because the file can carry the private test database settings. Which checks need it is `check_env_areas`: with `check_env_areas = ["backend"]`, a host without the file still runs a round that checks only `web`. With no `check_env_areas`, every check needs it.
 
 ## `[accounts.<name>]`
