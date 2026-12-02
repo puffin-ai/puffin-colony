@@ -137,7 +137,7 @@ A second computer becomes a host with one command, pasted once: `colony host`. I
 - the computer's name and system, its cores, its load and its free memory;
 - its helper cap and how many more may open now, by the rules of [This computer](#this-computer), and whether it is busy and why;
 - the helpers running there;
-- its free test slots: how many check runs it can start now, the fewest free slots among its own `colony lock` locks a check run holds (`tests` and each `[checks] locks` lock), which a batch with no free slot of its own asks for ([checks.md](checks.md#checks-on-another-computer));
+- its free test slots: how many check runs it can start now, the fewest free slots among its own `colony lock` locks a check run holds (`tests`, the one-slot `batch-checks` and each `[checks] locks` lock), which a batch with no free slot of its own asks for ([checks.md](checks.md#checks-on-another-computer));
 - each of the person's accounts signed in there, with its live usage, reset times and how old that reading is.
 
 `colony who`, `colony capacity` and `colony accounts` list each live host with its room, beside this computer's. A host whose comment is older than 15 minutes counts as gone. Only a comment one of the host person's own logins wrote counts, `[people.<person>] login` or `[people] logins`: a teammate's or an outsider's is ignored, so no one else can make a host look free. `colony host --status` says whether it runs, and `colony host --stop` removes it. A host only reads and reports.

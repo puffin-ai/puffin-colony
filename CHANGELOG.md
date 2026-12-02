@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- One batch's checks run on a computer at a time: a batch round's checks hold the one slot of a new `batch-checks` lock beside their `tests` slot, so two batches' checks never share the computer however many test slots are free. The next batch waits its turn in the lock's queue, or runs its checks on a host with a free slot. `[locks.batch-checks] slots` raises the number.
 - A new helper's first wait delivers every line posted for it since its session opened: its first read starts a minute before the opening time in the session's file, in place of a read time an earlier session under the same name left behind. A wait behind the computer's shared read of the board now reads its own gap and leaves the shared read alone. Before, one wait hours behind started the shared read afresh from there, and every wait on the computer, the new helpers' included, got no line for about ten minutes while it read forward again.
 - `colony batch` merges the commits of a fixer it stopped as silent, such as one that committed and then waited on a background check, so the next round reviews the fix instead of an unchanged head.
 - A changed path no `[checks] areas` entry names, and no test of its own covers, runs every area's check (`[checks] all`), as the config says, instead of ending `not run` with no check at all. A path a test names still runs only that test.

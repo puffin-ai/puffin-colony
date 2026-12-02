@@ -1266,8 +1266,8 @@ def run_checks(b: Batch, r: int, cmd: str, proc: subprocess.Popen, log: Path, st
 
 
 def hold_slots(b: Batch, what: str, stack: contextlib.ExitStack) -> dict:
-    """Take a slot of each lock a check run holds (checks.run_locks), `tests` and each `[checks] locks` lock, into
-    `stack`, which frees them when it closes; return the environment that names the slots (capacity.slot_env). With
+    """Take a slot of each lock a batch's checks hold (checks.batch_locks), `tests`, `batch-checks` and each
+    `[checks] locks` lock, into `stack`, which frees them when it closes; return the environment that names the slots (capacity.slot_env). With
     no slot free, the batch waits in each lock's queue in arrival order and never times out while it keeps its place
     (capacity.hold). First the check waits its turn while this computer is past its load limit
     (capacity.wait_for_room)."""
@@ -1280,7 +1280,7 @@ def hold_slots(b: Batch, what: str, stack: contextlib.ExitStack) -> dict:
     except cli.ColonyError as e:
         raise Stop(f"{what} did not start: {e}") from None
     try:
-        held = stack.enter_context(capacity.hold_all(checks.run_locks(b.config), None, note))
+        held = stack.enter_context(capacity.hold_all(checks.batch_locks(b.config), None, note))
     except cli.ColonyError as e:
         raise Stop(f"{what} found no free slot: {e}") from None
     return capacity.slot_env(held)

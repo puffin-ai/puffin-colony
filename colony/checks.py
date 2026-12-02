@@ -19,7 +19,8 @@ output, which `colony check status` and `colony check watch` read at any time.
 Slots. A background run holds one slot of the `tests` lock while its check runs, and the lock has as many slots as
 test runs this computer runs at once (capacity.limits), so a busy computer runs fewer checks at a time. It holds one
 slot of each `[checks] locks` lock too, such as a shared test database, the same locks `colony lock` takes. A run
-that finds no free slot waits in the background, and its state says so (run_locks).
+that finds no free slot waits in the background, and its state says so (run_locks). A batch round's checks also
+hold the one slot of the `batch-checks` lock, so one batch's checks run on a computer at a time (batch_locks).
 
 Live. A run marks its first failure the moment a line shows one (failure_sign), and every command that follows it
 prints that line at once; `--until-failure` returns right there, so fixing starts while the rest runs. A batch round
@@ -689,6 +690,17 @@ def run_locks(config: dict) -> list[list]:
     from colony import capacity
 
     return [[name, capacity.slots(config, name)] for name in sorted({"tests", *settings(config)["locks"]})]
+
+
+BATCH_LOCK = "batch-checks"  # one batch's round checks at a time on a computer, `[locks.batch-checks] slots` (1)
+
+
+def batch_locks(config: dict) -> list[list]:
+    """The locks a batch round's checks hold: the run's own (run_locks) and one slot of BATCH_LOCK, so two batches'
+    checks never share the computer, however many test slots it has free."""
+    from colony import capacity
+
+    return sorted([*run_locks(config), [BATCH_LOCK, capacity.slots(config, BATCH_LOCK)]])
 
 
 def start(config: dict, root: Path, *, kind: str, label: str, command: str, key: str, commit: str, tree: str,
