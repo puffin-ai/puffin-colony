@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from colony import cli, merge
+from colony import batch, cli, merge
 
 GH_STUB = """#!{python}
 import json, pathlib, sys
@@ -473,11 +473,12 @@ def test_a_merge_from_a_helpers_worktree_reads_the_env_file_of_the_main_checkout
     assert world.on_origin_main("a.txt") == "good"
 
 
-def test_an_env_file_nowhere_says_where_it_looked(world, monkeypatch):
+def test_an_env_file_nowhere_says_where_it_looked_and_the_checks_run_without_it(world, capsys):
     world.branch("ana/login", {"a.txt": "good\n"})
+    batch.noted.clear()
     config = world.config(template=ENV_HACK)
-    with pytest.raises(cli.ColonyError, match=r"check_env_file names \.env\.local, which is in neither"):
-        land(config, "ana/login")
+    assert land(config, "ana/login") == 0
+    assert "check_env_file names .env.local, which is in neither" in capsys.readouterr().err
 
 
 def test_a_landed_merge_removes_the_clean_worktrees_of_merged_branches(world, capsys, monkeypatch):

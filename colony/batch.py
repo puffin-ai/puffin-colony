@@ -59,7 +59,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import NamedTuple
 
-from colony import cli, folders, portable, remote_checks
+from colony import cli, configs, folders, portable, remote_checks
 
 REPORTS = f"{cli.DIR}/reports"  # each batch's reports folder, inside its worktree
 RISKS_PLACE = "- the batch's risk list, from `colony tier` at each round's head"  # a dry run's stand-in
@@ -256,10 +256,14 @@ def main_checkout(root: Path) -> Path | None:
     return common.parent if common.name == ".git" else None
 
 
-def env_file(config: dict, root: Path) -> Path | None:
+def env_file(config: dict, root: Path, strict: bool = False) -> Path | None:
     """[project] check_env_file: an absolute path, else the file in `root`, else in the repo's main checkout, since
     a worktree, such as a helper's or the merge's, has no copy of an untracked file such as .env.local. None when
-    the setting is empty; a ColonyError when no such file is found."""
+    the setting is empty. A computer sets its own in .colony/colony.local.toml, over the team's. When the team's file
+    is missing here, this computer's own checks run without it and say so once (env_note), since the path may name
+    another computer's folder. A missing file is a ColonyError when this computer's own value names it, a typo here,
+    or when `strict`: a host declines another computer's checks without it (remote_checks.run_here), since the file
+    can carry private test database settings that a run without them would miss."""
     named = config["project"].get("check_env_file")
     if not named:
         return None
@@ -268,10 +272,36 @@ def env_file(config: dict, root: Path) -> Path | None:
     places = [path] if path.is_absolute() else list(dict.fromkeys([root / path, *([main / path] if main else [])]))
     found = next((place for place in places if place.is_file()), None)
     if found is None:
-        raise cli.ColonyError(f"[project] check_env_file names {named}, which is in neither "
-                              f"{' nor '.join(str(place.parent) for place in places)}: put it there, or clear the "
-                              "setting")
+        where = ' nor '.join(str(place.parent) for place in places)
+        if not strict and not set_here():
+            env_note(f"[project] check_env_file names {named}, which is in neither {where}, so the checks run "
+                     f"without it; set this computer's own under [project] in {cli.DIR}/{configs.LOCAL}")
+            return None
+        if strict and not set_here():
+            raise cli.ColonyError(f"[project] check_env_file names {named}, which is in neither {where}: put it "
+                                  f"there, or set this computer's own under [project] in {cli.DIR}/{configs.LOCAL}")
+        raise cli.ColonyError(f"[project] check_env_file in {cli.DIR}/{configs.LOCAL} names {named}, which is in "
+                              f"neither {where}: put it there, or fix the path")
     return found
+
+
+def set_here() -> bool:
+    """Whether this computer's own .colony/colony.local.toml sets [project] check_env_file."""
+    try:
+        layers = configs.local_layers(cli.config_path())
+        return any("check_env_file" in configs.read(layer).get("project", {}) for layer in layers)
+    except (cli.ColonyError, OSError):
+        return False
+
+
+noted: set[str] = set()  # the notes env_note printed in this process
+
+
+def env_note(text: str) -> None:
+    """Print one note on stderr, once per process: a check run reads the env file more than once."""
+    if text not in noted:
+        noted.add(text)
+        print(f"{cli.NAME}: note: {text}.", file=sys.stderr, flush=True)
 
 
 def checks_env(config: dict, root: Path) -> dict:

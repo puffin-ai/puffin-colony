@@ -212,6 +212,7 @@ def run_here(config: dict, data: dict, root: Path | None = None) -> dict:
     if not re.fullmatch(r"[0-9a-f]{7,40}", commit) or not cmd or not re.fullmatch(r"[\w./-]+", branch):
         return {"cant": "the request names no commit, branch or command"}
     root = root or Path(cli.repo_root())
+    batch.env_file(config, root, strict=True)  # another computer's checks never run here without the env file
 
     def git(*args: str) -> subprocess.CompletedProcess:
         return subprocess.run(["git", *args], cwd=root, capture_output=True, text=True)
