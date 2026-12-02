@@ -502,14 +502,18 @@ def gh(*args: str) -> str:
 def coordination_issue(repo: str, project: str, moved: int | None = None) -> int:
     """The number of the repo's open `Colony: coordination` issue: remembered, else found by title (the newest), else
     created. The issue rotates at its comment limit (tidy.rotate), so a number remembered over 10 minutes ago is
-    checked again, and dropped once its issue is closed. `moved` remembers the issue a rotation just opened."""
+    checked again, and dropped once its issue is closed. `moved` remembers the issue a rotation just opened, and a
+    wait or a host that reads its moved note follows it at once (follow_move). The old number stays readable for
+    PREVIOUS_READ seconds (previous_coordination)."""
     path = state_path(project, f"{cli.LEAD}-coordination")
     checked = path.with_name(f"{cli.LEAD}-coordination-checked.json")
+    known = read_json(path, None)
     if moved is not None:
+        if isinstance(known, int) and known != moved:
+            write_json(previous_path(project), {"number": known, "at": time.time()})
         write_json(path, moved)
         write_json(checked, time.time())
         return moved
-    known = read_json(path, None)
     if isinstance(known, int):
         at = read_json(checked, None)
         if not isinstance(at, (int, float)):  # remembered before rotations: start its 10 minutes now
@@ -531,9 +535,48 @@ def coordination_issue(repo: str, project: str, moved: int | None = None) -> int
         body = f'Leads post lines for each other here: `{cli.NAME} say <lead-name> "<sentence>"`.'
         url = gh("issue", "create", "--repo", repo, "--title", COORDINATION, "--body", body)
         numbers = [int(url.strip().rstrip("/").rsplit("/", 1)[-1])]
+    if isinstance(known, int) and known != numbers[-1]:
+        write_json(previous_path(project), {"number": known, "at": time.time()})
     write_json(path, numbers[-1])
     write_json(checked, time.time())
     return numbers[-1]
+
+
+PREVIOUS_READ = 10 * 60  # seconds a moved coordination issue's old one is still read (previous_coordination)
+
+
+def previous_path(project: str) -> Path:
+    return state_path(project, f"{cli.LEAD}-coordination-previous")
+
+
+def previous_coordination(project: str, now: float | None = None) -> int | None:
+    """The coordination issue this computer followed until a move under PREVIOUS_READ seconds ago, else None. Another
+    computer may still post there for a short while, such as a host's reply to a request it read before the move, so
+    a reader reads both until then."""
+    held = read_json(previous_path(project), None)
+    now = time.time() if now is None else now
+    if isinstance(held, dict) and isinstance(held.get("number"), int) and not isinstance(held["number"], bool) \
+            and isinstance(held.get("at"), (int, float)) and now - held["at"] < PREVIOUS_READ:
+        return held["number"]
+    return None
+
+
+def follow_move(repo: str, project: str, comments: list[dict]) -> int | None:
+    """Follow the coordination issue's move at once: when one of `comments`, which the caller has already limited to
+    the team's own, is the moved note on the issue this computer remembers ("Closed at N comments; this thread goes
+    on in #M", tidy.rotate), remember #M (coordination_issue). Returns the new number, or None. Without it, a computer
+    that didn't rotate the issue kept posting on the closed one until its 10-minute check, so its status and its
+    replies reached no other computer."""
+    from colony import tidy
+
+    known = read_json(state_path(project, f"{cli.LEAD}-coordination"), None)
+    if not isinstance(known, int) or isinstance(known, bool):
+        return None
+    for comment in comments:
+        note = tidy.MOVED.match(comment.get("body") or "")
+        if note and int(note[1]) > known and str(comment.get("issue_url", "")).rsplit("/", 1)[-1] == str(known):
+            return coordination_issue(repo, project, moved=int(note[1]))
+    return None
 
 
 def unread_entry(repo: str, comment: dict, card: str, line: str) -> dict:
@@ -548,7 +591,7 @@ def unread_text(entry: dict) -> str:
     return f"#{entry.get('card')} {entry.get('body')}"
 
 
-def poll(repo: str, state: dict, me: Session) -> bool:
+def poll(repo: str, state: dict, me: Session, project: str = "") -> bool:
     """Read the comments changed since state["since"] once, add the new lines `me` takes to state["pending"] and to
     the unread cache (state["unread"], with their texts in state["listed"]), and say whether a full page came. The
     read time moves to the newest comment, so the next poll asks only after it. A start sent again also goes in
@@ -556,13 +599,17 @@ def poll(repo: str, state: dict, me: Session) -> bool:
 
     A line is redirected once (redirected_once): a helper sends another lead's line back once, and the lead takes a
     line for its helper as `redirected:` once, however often it is sent again. A helper's redirect back to the lead
-    puts its helper and card in state["unsent"], so the lead's wait stops sending that start (messages.unsend)."""
+    puts its helper and card in state["unsent"], so the lead's wait stops sending that start (messages.unsend). With
+    `project`, the team's moved note on the coordination issue moves this computer to its successor (follow_move)."""
     if SHARED_POLL:
         comments, full = shared_comments(repo, state["since"])
     else:
         path = f"repos/{repo}/issues/comments?since={state['since']}&sort=updated&direction=asc&per_page={PAGE}"
         _, state["etag"], comments = gh_get(path, state.get("etag"))
         full = len(comments) >= PAGE
+    if project:
+        follow_move(repo, project, [comment for comment in comments
+                                    if str((comment.get("user") or {}).get("login") or "").lower() in me.people])
     if me.name == cli.LEAD:
         learn_helpers(state, comments, me.people)
         me = with_helpers(me, state)
@@ -1067,7 +1114,7 @@ def _wait(repo, project, me, digest, clock, stale, heartbeat, status, outbox, si
     while True:
         listed = set(state["listed"])  # what the file's cache holds since the last write, unless the hook took it
         try:
-            more = poll(repo, state, me)
+            more = poll(repo, state, me, project)
             settle_resent(path, state)
             failures = 0
             if lost:

@@ -284,20 +284,41 @@ def where(config: dict) -> int:
     return wait.coordination_issue(config["project"]["repo"], config["project"]["name"])
 
 
-def read_comments(config: dict) -> list[dict]:
-    """Every comment on the statuses' issue, oldest first. gh prints one comment per line (`--jq '.[]'`), each a whole
-    JSON object, so no text inside a comment, such as a board post's "[Ana's Claude] [merged]", can cut the reading."""
+def issue_comments(repo: str, number: int) -> list[dict]:
+    """Every comment on one issue, oldest first. gh prints one comment per line (`--jq '.[]'`), each a whole JSON
+    object, so no text inside a comment, such as a board post's "[Ana's Claude] [merged]", can cut the reading."""
     from colony import wait
 
-    repo, number = config["project"]["repo"], where(config)
     out = wait.gh("api", "--paginate", f"repos/{repo}/issues/{number}/comments?per_page=100", "--jq", ".[]")
     return [json.loads(line) for line in out.splitlines() if line.strip()]
 
 
-def read(config: dict) -> list[Status]:
-    """Every status comment on the statuses' issue that one of the team's logins wrote, newest copy per name."""
+def read_comments(config: dict) -> list[dict]:
+    """Every comment on the statuses' issue, oldest first. Outside hack mode, the team's moved note there moves this
+    computer to the coordination issue's successor at once, which is read too (wait.follow_move), and the issue it
+    followed until a move under wait.PREVIOUS_READ ago is read first, since another computer may post there a little
+    longer, such as a host's reply to a request it read before the move."""
+    from colony import wait
+
+    repo, number = config["project"]["repo"], where(config)
+    comments = issue_comments(repo, number)
+    if wait.hack(config):
+        return comments
     logins = frozenset(str(login).lower() for login in config.get("people", {}).get("logins", []))
-    comments = [comment for comment in read_comments(config) if by_team(comment, logins)]
+    if (moved := wait.follow_move(repo, config["project"]["name"],
+                                  [comment for comment in comments if by_team(comment, logins)])) is not None:
+        comments += issue_comments(repo, moved)
+    if (old := wait.previous_coordination(config["project"]["name"])) not in (None, number, moved):
+        comments = issue_comments(repo, old) + comments
+    return comments
+
+
+def read(config: dict, comments: list[dict] | None = None) -> list[Status]:
+    """Every status comment on the statuses' issue (read_comments), or among `comments`, that one of the team's logins
+    wrote, newest copy per name."""
+    logins = frozenset(str(login).lower() for login in config.get("people", {}).get("logins", []))
+    comments = [comment for comment in (read_comments(config) if comments is None else comments)
+                if by_team(comment, logins)]
     found: dict[str, Status] = {}
     for comment in comments:
         status = parse(comment.get("body", ""), comment.get("id"))
@@ -468,21 +489,28 @@ def mine(config: dict, args, name: str, kind: str, lead: str = "") -> Status:
     return status
 
 
+def moved(config: dict, state: dict) -> bool:
+    """Whether the statuses' issue moved since this session's status comment went on it, as `state` remembers it."""
+    return state.get("status_issue", where(config)) != where(config)
+
+
 def keep(config: dict, status: Status, state: dict, now: float | None = None) -> bool:
-    """Edit this session's status comment in place, or post it the first time, at most every STATUS_EVERY seconds.
-    `state` remembers the comment's id and the last edit. Returns whether it wrote."""
+    """Edit this session's status comment in place, or post it the first time, at most every STATUS_EVERY seconds,
+    and at once on the fresh issue when the statuses' issue moved (moved). `state` remembers the comment's id and the
+    last edit. Returns whether it wrote."""
     from colony import wait
 
     now = time.time() if now is None else now
-    if now - float(state.get("status_at", 0)) < STATUS_EVERY:
+    if now - float(state.get("status_at", 0)) < STATUS_EVERY and not moved(config, state):
         return False
     repo, text = config["project"]["repo"], body(status)
     comment = state.get("status_id")
-    if state.get("status_issue", where(config)) != where(config):
+    if moved(config, state):
         comment = None  # the board moved: post the status on the fresh one, where `read` looks
-    if comment is None:  # find the comment a past session of this name left, before ever adding one
+    if comment is None:  # find the comment a past session of this name left there, before ever adding one
         try:
-            comment = next((s.comment for s in read(config) if s.name == status.name and s.comment), None)
+            comment = next((s.comment for s in read(config, issue_comments(repo, where(config)))
+                            if s.name == status.name and s.comment), None)
         except (cli.ColonyError, ValueError):
             comment = None  # the old comments can't be read now: a fresh one beats no status at all
     if comment is not None:

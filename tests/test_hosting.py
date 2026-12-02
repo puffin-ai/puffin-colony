@@ -9,6 +9,7 @@ from colony import capacity, hosting, messages, portable, presence, stop, transp
 CONFIG = {"project": {"name": "demo", "repo": "ana/demo"}, "accounts": {"a": {}, "b": {}},
           "people": {"ana": {"login": "ana-gh"}}}
 HERE = "this-mac"
+READ_COMMENTS = presence.read_comments  # the fixture stubs it; the coordination move's tests read through it
 
 
 def host(computer, open_now, load=0.0, cores=8, accounts=("a", "b")):
@@ -82,11 +83,65 @@ def test_an_untaken_request_falls_back_to_the_wave_queue(monkeypatch, setting):
     monkeypatch.setattr(hosting.time, "time", lambda: 1000.0)
     hosting.request_open(CONFIG, args(lead_name="ana-main-lead"), host("win", 3), "builder-3", "builder", "t", "p")
     assert hosting.check_pending(CONFIG, comments=[], now=1060.0) == []  # still within the host's minutes
-    lines = hosting.check_pending(CONFIG, comments=[], now=1000.0 + hosting.PATIENCE + 1)
-    assert lines == [f"win did not take builder-3 within {hosting.PATIENCE // 60} minutes, so one helper waits in "
-                     "this computer's wave queue instead"]
+    assert hosting.check_pending(CONFIG, comments=[], now=1000.0 + hosting.PATIENCE + 1) == []  # it may still reply
+    lines = hosting.check_pending(CONFIG, comments=[], now=1000.0 + hosting.REPLY_WAIT + 1)
+    assert lines == [f"win did not reply on builder-3 within {hosting.REPLY_WAIT // 60} minutes, so one helper "
+                     "waits in this computer's wave queue instead"]
     assert spawned and spawned[0][3:6] == ["open-later", "1", "--lead"] and "ana-main-lead" in spawned[0]
     assert hosting.check_pending(CONFIG, comments=[], now=5000.0) == []  # heard once
+
+
+def test_a_reply_after_the_hosts_minutes_opens_no_second_helper(monkeypatch, setting):
+    spawned = []
+    monkeypatch.setattr(capacity, "spawn", lambda argv, log: spawned.append(argv))
+    monkeypatch.setattr(hosting.time, "time", lambda: 1000.0)
+    hosting.request_open(CONFIG, args(lead_name="ana-main-lead"), host("win", 3), "builder-3", "builder", "t", "p")
+    rid = hosting.parse(setting[0])[1]["id"]
+    # the host took it just inside PATIENCE, then waited for the helper to register before it replied
+    late = 1000.0 + hosting.PATIENCE - hosting.SERVE_EVERY + hosting.REGISTER_WAIT
+    assert late > 1000.0 + hosting.PATIENCE
+    assert hosting.check_pending(CONFIG, comments=[], now=late - 1) == []
+    reply = comment("ana-gh", "reply", id=rid, text="opened builder-3 on win, account a")
+    assert hosting.check_pending(CONFIG, comments=[reply], now=late) == ["opened builder-3 on win, account a"]
+    assert spawned == []  # the wave queue never opens it a second time
+    assert hosting.check_pending(CONFIG, comments=[], now=late + hosting.REPLY_WAIT) == []
+
+
+def moved_from(old, new, issues, monkeypatch):
+    """A computer that just followed the coordination issue from #old to #new, whose issues hold `issues`."""
+    monkeypatch.setattr(presence, "read_comments", READ_COMMENTS)
+    monkeypatch.setattr(presence, "issue_comments", lambda repo, number: list(issues.get(number, [])))
+    wait.write_json(wait.state_path("demo", "lead-coordination"), old)
+    wait.write_json(wait.state_path("demo", "lead-coordination-checked"), 9e9)
+    wait.coordination_issue("ana/demo", "demo", moved=new)
+
+
+def test_right_after_the_coordination_issue_moves_a_reply_and_a_status_on_the_old_one_still_count(monkeypatch,
+                                                                                                    setting):
+    spawned = []
+    monkeypatch.setattr(capacity, "spawn", lambda argv, log: spawned.append(argv))
+    monkeypatch.setattr(hosting.time, "time", lambda: 1000.0)
+    hosting.request_open(CONFIG, args(lead_name="ana-main-lead"), host("win", 3), "builder-3", "builder", "t", "p")
+    rid = hosting.parse(setting[0])[1]["id"]
+    # The host read the request on #5 before the move and replied there; its status is still on #5 too.
+    status = presence.Status("host-win", "host", person="ana", computer="win", at=1000.0, host={"open_now": 2})
+    old = [comment("ana-gh", "reply", id=rid, text="opened builder-3 on win, account a"),
+           {"id": 70, "user": {"login": "ana-gh"}, "author_association": "OWNER", "body": presence.body(status)}]
+    moved_from(5, 31, {5: old, 31: []}, monkeypatch)
+    assert hosting.check_pending(CONFIG, now=1000.0 + hosting.REPLY_WAIT + 1) == ["opened builder-3 on win, account a"]
+    assert spawned == []  # its helper opens once
+    assert [s.name for s in presence.read(CONFIG)] == ["host-win"]
+
+
+def test_a_status_goes_on_the_moved_coordination_issue_at_once(monkeypatch, setting):
+    moved_from(5, 31, {5: [], 31: []}, monkeypatch)
+    calls = []
+    monkeypatch.setattr(wait, "gh", lambda *given: calls.append(given) or json.dumps({"id": 99}))
+    state = {"status_id": 70, "status_at": 1000.0, "status_issue": 5}  # edited a minute ago, on the old issue
+    status = presence.Status("host-win", "host", person="ana", computer="win", at=1060.0)
+    assert presence.keep(CONFIG, status, state, now=1060.0)
+    assert calls[-1][1] == "repos/ana/demo/issues/31/comments" and state["status_issue"] == 31
+    assert not presence.keep(CONFIG, status, state, now=1090.0)  # then every STATUS_EVERY as before
 
 
 def test_a_reply_reaches_the_lead_and_ends_the_wait(monkeypatch, setting):

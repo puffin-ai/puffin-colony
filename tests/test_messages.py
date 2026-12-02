@@ -104,7 +104,7 @@ def test_a_following_leads_wait_keeps_its_digest_and_its_heartbeat(gh, capsys):
 def test_a_following_wait_keeps_trying_past_lasting_failures_and_says_so_once(gh, capsys, monkeypatch):
     calls = []
 
-    def poll(repo, state, me):
+    def poll(repo, state, me, *_):
         calls.append(1)
         if len(calls) <= 3:
             raise wait.GhError("GitHub answered 502")
@@ -176,7 +176,7 @@ def test_a_terminate_signal_ends_the_wait_cleanly(gh, capsys, monkeypatch):
                 time.sleep(0.01)
     assert signal.getsignal(signal.SIGTERM) is not wait._stopped  # the old handler is back
 
-    def stopped(repo, state, me):
+    def stopped(repo, state, me, *_):
         raise wait.Stopped()
     monkeypatch.setattr(wait, "poll", stopped)
     me = wait.Session("builder-1", frozenset({"builder-1"}))

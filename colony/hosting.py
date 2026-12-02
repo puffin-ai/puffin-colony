@@ -21,8 +21,9 @@ Only a live `colony open`, `colony helpers --open` or group lead's open posts an
 which it finds by the session's status, else by the host's "opened" reply (remote). For a session a host hasn't
 opened yet, it cancels the open request instead (cancel_open), so the host skips it and the fallback never opens it.
 
-The lead's wait reads the replies (`check_pending`): a request no host took within PATIENCE falls back to this
-computer's wave queue (capacity.open_later), and the lead hears it. `colony open --on <host>` waits for its own reply
+The lead's wait reads the replies (`check_pending`): a request with no reply within REPLY_WAIT, the longest a host
+that took it within PATIENCE may take to reply, falls back to this computer's wave queue (capacity.open_later), and the
+lead hears it. `colony open --on <host>` waits for its own reply
 (await_reply) and fails unless the host opened the session. A "not opened" reply to a helper's request for a card goes
 on that card in the helper's name (not_opened), so its start line stays with that name.
 """
@@ -42,7 +43,7 @@ from pathlib import Path
 from colony import cli, portable, wait
 
 SERVE_EVERY = 30  # seconds between a host's passes over the requests
-PATIENCE = 3 * 60  # seconds a host has to take a request; after that the lead's own wave queue opens it
+PATIENCE = 3 * 60  # seconds a host has to take a request; one taken later is skipped
 MARK = {"open": f"{cli.NAME}-host-open", "stop": f"{cli.NAME}-host-stop", "check": f"{cli.NAME}-host-check",
         "reply": f"{cli.NAME}-host-reply"}
 HIDDEN = re.compile(rf"<!--\s*({'|'.join(MARK.values())})\s+(\{{.*?\}})\s*-->", re.S)
@@ -184,7 +185,7 @@ def request_open(config: dict, args, host, session: str, role: str, title: str, 
               f"{REPLY_WAIT // 60} minutes for its reply.", flush=True)
         return await_reply(config, data)
     print(f"{title} opens on {host.computer}, account {args.account}: an open request is posted, and the host "
-          f"replies within {PATIENCE // 60} minutes, else it opens here from the wave queue.", flush=True)
+          f"replies within {REPLY_WAIT // 60} minutes, else it opens here from the wave queue.", flush=True)
     return 0
 
 
@@ -583,8 +584,10 @@ def stop_here(config: dict, data: dict, person: str) -> str:
 
 
 def check_pending(config: dict, comments: list[dict] | None = None, now: float | None = None) -> list[str]:
-    """For the lead's wait: each request a host answered is dropped, with its reply as a line, and each one no host
-    took within PATIENCE falls back to this computer's wave queue, and the lead hears it."""
+    """For the lead's wait: each request a host answered is dropped, with its reply as a line, and each one with no
+    reply within REPLY_WAIT falls back to this computer's wave queue, and the lead hears it. A host takes a request
+    within PATIENCE and may then wait REGISTER_WAIT for the helper, so a fallback at PATIENCE opened a helper whose
+    host's "opened" came a little later a second time."""
     from colony import capacity, presence
 
     held = wait.read_json(pending_path(config), {})
@@ -603,17 +606,17 @@ def check_pending(config: dict, comments: list[dict] | None = None, now: float |
             lines.append(replies[key])
             del held[key]
             not_opened(config, data, replies[key])
-        elif now - float(data.get("at") or 0) > PATIENCE:
+        elif now - float(data.get("at") or 0) > REPLY_WAIT:
             del held[key]
             if data.get("role") == "lead":
-                lines.append(f"{data['to']} did not take {data['name']} within {PATIENCE // 60} minutes: open it "
-                             "again here")
+                lines.append(f"{data['to']} did not reply on {data['name']} within {REPLY_WAIT // 60} minutes: open "
+                             "it again here")
                 continue
             log = capacity.state(config["project"]["name"], "helpers-waves").with_suffix(".log")
             capacity.spawn([sys.executable, "-m", cli.NAME, "open-later", "1", "--lead", data.get("lead") or "",
                             "--taken", data["name"], *(["--person", data["person"]] if data.get("person") else [])],
                            log)
-            lines.append(f"{data['to']} did not take {data['name']} within {PATIENCE // 60} minutes, so one helper "
-                         "waits in this computer's wave queue instead")
+            lines.append(f"{data['to']} did not reply on {data['name']} within {REPLY_WAIT // 60} minutes, so one "
+                         "helper waits in this computer's wave queue instead")
     wait.write_json(pending_path(config), held)
     return lines

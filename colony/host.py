@@ -190,9 +190,19 @@ def report(config: dict, args) -> bool:
     return wrote
 
 
+def moved(config: dict) -> bool:
+    """Whether the coordination issue moved since this host's status went on it (presence.moved): a pass that read
+    the moved note (hosting.serve, wait.follow_move) then reports on the fresh issue at once."""
+    from colony import wait
+
+    held = wait.read_json(state_path(config), {})
+    return isinstance(held, dict) and presence.moved(config, held)
+
+
 def run(config: dict, args) -> int:
-    """`colony host --run`: report this computer's room every RUN_EVERY seconds, and act on the open and stop requests
-    for it every hosting.SERVE_EVERY seconds (hosting.serve), until stopped. Each line goes to host.log (log): a
+    """`colony host --run`: report this computer's room every RUN_EVERY seconds, and at once after the coordination
+    issue moved (moved), and act on the open and stop requests for it every hosting.SERVE_EVERY seconds
+    (hosting.serve), until stopped. Each line goes to host.log (log): a
     failed pass says why there and tries again next time, and a crash leaves its traceback there. It never prints a
     token."""
     from colony import hosting
@@ -202,7 +212,7 @@ def run(config: dict, args) -> int:
     try:
         while True:
             try:
-                if time.time() - reported >= RUN_EVERY:
+                if time.time() - reported >= RUN_EVERY or moved(config):
                     reported = time.time()
                     if report(config, args):
                         log(config, f"reported {presence.computer()}'s room")
