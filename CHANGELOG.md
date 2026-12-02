@@ -2,11 +2,30 @@
 
 ## Unreleased
 
-- `colony host` makes a second computer a host, pasted once: it names what the computer lacks, installs itself to start at every login (a Task Scheduler task on Windows, a launchd agent on macOS, a systemd user unit on Linux), and keeps a status comment with the computer's room and each signed-in account's usage. `colony who`, `colony capacity` and `colony accounts` list each live host; an account's helpers on every computer count against its one cap. A session opened on another computer starts in the permission mode its lead published, so a helper on Windows no longer waits on a permission prompt. `--stop` removes the host and `--status` says whether it runs.
-- Leads open helpers on a host: `colony helpers --open`, `colony open` and an orchestrator's group lead send each session to the live computer with the most room, through an open request on the coordination issue that the host answers within 3 minutes, else the session waits in this computer's wave queue. On Windows the host opens a Windows Terminal tab, or a console window. `colony stop` reaches a session a host runs, and `--on <computer>` names the host for `colony open` and `colony stop`.
 - `colony batch` installs before it regenerates: on a conflict only in generated files, the batch worktree's `install` runs first, then each package folder the `regen` command runs in, such as `tools/api-generator`, so regen no longer fails with ERR_MODULE_NOT_FOUND in a fresh worktree.
-- `colony join` posts its helper's status comment before the session starts, so a second computer's join no longer takes the same builder name, and `colony open` refuses a name live on another computer or for another lead.
-- On Windows with no real `python3` on PATH, a command Colony runs, such as `colony lock colony-tests -- python3 tools/agent_checks.py web --fast`, now runs `python3` and `python` as the Python that runs Colony, instead of the Store's alias.
+
+## 0.7.3, 2026-12-01
+
+The launch release: a second computer joins as a host, the README and the repo are ready for strangers, and the fixes from the stranger trial and the long runs.
+
+- `colony host` makes a second computer a host, pasted once (#97): it names what the computer lacks, installs itself to start at every login (a Task Scheduler task on Windows, a launchd agent on macOS, a systemd user unit on Linux), and keeps a status comment with the computer's room and each signed-in account's usage. `colony who`, `colony capacity` and `colony accounts` list each live host; an account's helpers on every computer count against its one cap. A session opened on another computer starts in the permission mode its lead published, so a helper on Windows no longer waits on a permission prompt. `--stop` removes the host and `--status` says whether it runs.
+- Leads open helpers on a host (#102): `colony helpers --open`, `colony open` and an orchestrator's group lead send each session to the live computer with the most room, through an open request on the coordination issue that the host answers within 3 minutes, else the session waits in this computer's wave queue. On Windows the host opens a Windows Terminal tab, or a console window. `colony stop` reaches a session a host runs, and `--on <computer>` names the host for `colony open` and `colony stop`.
+- `colony join` posts its helper's status comment before the session starts, so a second computer's join no longer takes the same builder name, and `colony open` refuses a name live on another computer or for another lead (#104). On Windows with no real `python3` on PATH, a command Colony runs now runs `python3` and `python` as the Python that runs Colony, instead of the Store's alias.
+- A README that says what Colony is in 10 seconds, with a 27-second demo of real Colony output and the speed baseline's real numbers (#84).
+- A social preview image for the repo's link cards (#76).
+- Stronger issue and pull request templates (#76).
+- An `examples/` folder with four ready setups, a solo Next.js app, a Python service, a hackathon team and a startup with a knowledge vault, each a `colony.toml` and a README, which a test loads with Colony's own config reader (#76).
+- Examples, comments and tests use placeholder people, `ana`, `ben` and `pat`, in place of the founders' names, machines and logins (#75).
+- The stranger trial's docs fixes (#86): the install page lists only the routes that work today, says a helper may first wait on Claude Code's folder-trust question, and says setup runs inside Claude Code.
+- The stranger trial's code fixes (#91): Colony tells the lead when a helper will wait on Claude Code's folder-trust question and how to answer it, setup checks its work with `colony --dry-run`, a lead whose session ended counts as gone at once, and `colony help [command]` prints the command's help.
+- Accounts: a helper opens only on a subscription account, and an API-billed one takes none until `[accounts.<name>] api_billing = true` (#72). An account with no usage reading, or a stale one, takes no helper, and an account named with `--account` keeps its cap (#87). `colony accounts login <name>` signs an account in, in a folder named after it (#98).
+- Capacity: a freed helper slot goes to the queued waves in order, each lead taking its fair share (#83), and past `[machine] busy_load` no new helper or batch check starts until the computer's load falls, each waiting its turn (#101).
+- Lines: a lead's stop, a card's move or close, or `colony stop` ends a start's resends (#90); a redirect goes back once, and `colony post --withdraw` takes a line back (#95); a card that names a builder holds that name for its lead (#99).
+- Batches: `colony batch --tiny` gives a TINY card the fast check and one cheap reviewer, then its own pull request (#96); a silent fixer stops after 5 minutes and its round goes on (#100); a round that changes no `[gate] walk_paths` skips the walk and says why (#103).
+- Checks: a path no check area names runs its own tests or ends `not run`, never a silent pass (#92), and the tests read a fixed load and memory, not the computer's (#85, #94).
+- `colony stop` checks only a helper's own worktrees for unsaved work (#88), and `colony idea` writes only to the register the repo has committed, or refuses and names the setting (#89).
+
+Upgrading: `colony upgrade` moves the pin to v0.7.3 and refreshes the launcher, the wait guard, the hooks and the role skills. To add a second computer, paste `colony host` there once. An account billed at API prices now takes no helper until you set `[accounts.<name>] api_billing = true` for it. When `colony idea` refuses, name your register with `[knowledge] future_work`.
 
 ## 0.7.2, 2026-12-01
 
