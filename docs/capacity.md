@@ -137,6 +137,7 @@ A second computer becomes a host with one command, pasted once: `colony host`. I
 - the computer's name and system, its cores, its load and its free memory;
 - its helper cap and how many more may open now, by the rules of [This computer](#this-computer), and whether it is busy and why;
 - the helpers running there;
+- its free test slots: how many check runs it can start now, the fewest free slots among its own `colony lock` locks a check run holds (`tests` and each `[checks] locks` lock), which a batch with no free slot of its own asks for ([checks.md](checks.md#checks-on-another-computer));
 - each of the person's accounts signed in there, with its live usage, reset times and how old that reading is.
 
 `colony who`, `colony capacity` and `colony accounts` list each live host with its room, beside this computer's. A host whose comment is older than 15 minutes counts as gone. Only a comment one of the host person's own logins wrote counts, `[people.<person>] login` or `[people] logins`: a teammate's or an outsider's is ignored, so no one else can make a host look free. `colony host --status` says whether it runs, and `colony host --stop` removes it. A host only reads and reports.
@@ -152,6 +153,8 @@ When a `colony host` runs on another computer, the lead's opens, `colony helpers
 For a host, the lead posts an open request on the coordination issue: the session's name, its lead, the role, the card and the account. The host reads the requests every 30 seconds and acts on one only when it names this computer, one of the person's own logins wrote it, it is under 3 minutes old, no reply answers it yet, and the lead it names is live. It opens the session with `colony open`'s own rules: the account's cap, the trust-prompt check, the lead's published standing orders, and the launchers' permission mode and allow list. On Windows it opens a new Windows Terminal tab, or a new console window when `wt` is missing, never cmux; on macOS a cmux workspace, else a background session. It answers no Claude Code prompt. It replies "opened <name> on <computer>, account <a>", or exactly why not.
 
 The lead's wait reads the replies once a minute and passes each on. A request no host took within 3 minutes falls back to this computer's wave queue, one helper for each, and the lead hears it. `colony stop <name>` posts a stop request for a session a host runs, and that host stops it the same way. `colony who` names the computer each session runs on.
+
+A host also runs a batch round's checks when the batch's computer has no free test slot: see [checks.md](checks.md#checks-on-another-computer).
 
 ## Locks
 

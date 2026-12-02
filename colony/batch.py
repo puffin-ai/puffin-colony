@@ -55,7 +55,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import NamedTuple
 
-from colony import cli, folders, portable
+from colony import cli, folders, portable, remote_checks
 
 REPORTS = f"{cli.DIR}/reports"  # each batch's reports folder, inside its worktree
 RISKS_PLACE = "- the batch's risk list, from `colony tier` at each round's head"  # a dry run's stand-in
@@ -634,6 +634,7 @@ class Batch:
     tiny: bool = False  # `colony batch --tiny` on a TINY card: the fast check and one cheap reviewer, no walk or fixers
     sender: str = ""  # the demo review's signature on its board line, the lead's `<login>-main-lead`
     person: str = ""  # whose accounts a rate-limited step moves to (switch_account)
+    lead: str = ""  # the lead that runs the batch, which a host checks is live before it runs a round's checks
     limited: set = field(default_factory=set)  # the accounts that hit their rate limit in this batch
     lock: threading.RLock = field(default_factory=threading.RLock)
     procs: set = field(default_factory=set)  # the agents, checks and reruns running now, each in its own group
@@ -680,9 +681,11 @@ class Batch:
         b = cls(config, name, cards, start, _root(config, args), account,
                 bool(getattr(args, "dry_run", False)), review, checks_only, bool(getattr(args, "full", False)),
                 person=_person(config, args, account[0]), tiny=tiny)
-        if demo:
-            from colony import wait
+        from colony import wait
 
+        with contextlib.suppress(cli.ColonyError):
+            b.lead = wait.lead_name(config, args)
+        if demo:
             b.sender = wait.lead_name(config, args)
         return b
 
@@ -1357,14 +1360,14 @@ def gate(b: Batch, r: int, last: bool = False) -> list[Finding]:
         key = scoped.commit_key(b, "HEAD", cmd)
         reused = scoped.reusable_pass(b.config, key[0])
     slots = contextlib.ExitStack()  # the round's checks hold their slots until run_checks returns (hold_slots)
-    if planned.cmd is not None and not reused:
-        b.running(f"checks-r{r}", True)
+
+    def start_here() -> tuple[subprocess.Popen, threading.Thread]:
         slot_env = hold_slots(b, f"round {r}'s checks", slots)
         with log.open("wb") as out:
             command, shell, env = portable.shell(cmd, {**b.check_env(), **slot_env})
-            proc = subprocess.Popen(command, shell=shell, cwd=b.wt, env=env, stdout=out, stderr=subprocess.STDOUT,
-                                    **portable.own_group())
-            b.track(proc)
+            started_proc = subprocess.Popen(command, shell=shell, cwd=b.wt, env=env, stdout=out,
+                                            stderr=subprocess.STDOUT, **portable.own_group())
+            b.track(started_proc)
 
         def first_failure(line: str) -> None:
             with b.lock:
@@ -1373,14 +1376,37 @@ def gate(b: Batch, r: int, last: bool = False) -> list[Finding]:
             print(f"colony batch {b.name}: round {r}'s checks: first failure at {time.strftime('%H:%M')}: {line}",
                   flush=True)
 
-        watcher = scoped.watch_log(log, proc, first_failure, scoped.settings(b.config)["failure"])
+        return started_proc, scoped.watch_log(log, started_proc, first_failure, scoped.settings(b.config)["failure"])
+
+    remote, remote_reply = None, None  # with no free test slot here, a host with one may run them (remote_checks)
+    if planned.cmd is not None and not reused:
+        b.running(f"checks-r{r}", True)
+        if not b.dry and remote_checks.free_slots(b.config) <= 0:
+            remote = futures.ThreadPoolExecutor(max_workers=1)
+            remote_reply = remote.submit(remote_checks.run_round, b, r, cmd, areas, head)
+        else:
+            proc, watcher = start_here()
     review_report, walk_report = b.reports / f"review-{r}.md", b.reports / f"walk-{r}.md"
     with slots, futures.ThreadPoolExecutor(max_workers=2) as pool:
         review = pool.submit(run_agent, b, "reviewer", reviewer_prompt(b, r, head, prev, risk_list(b, head)), b.wt,
                              f"review-r{r}", review_report, parse_open) if b.review else None
         walking = pool.submit(walk_round, b, r, head, changed) if walk else None
-        on_start, start_sha = [], ""
-        if reused:
+        on_start, start_sha, reply = [], "", None
+        if remote is not None:
+            reply = remote_reply.result()
+            remote.shutdown()
+            if reply is None:
+                proc, watcher = start_here()  # no host took them: wait for a slot here, as before
+        if reply is not None:
+            b.running(f"checks-r{r}", False)
+            b.minute(f"checks-r{r}", float(reply.get("seconds") or 0) / 60, clock=clock)
+            passed, line, check_findings, check_minutes = remote_checks.result(b, r, cmd, reply)
+            if passed and not line.startswith(ONLY_NOT_RUN):
+                scoped.keep(b, key[0], key[1], key[2], cmd, "pass", line, check_minutes)
+            elif not passed:
+                scoped.keep(b, key[0], key[1], key[2], cmd, "fail", line, check_minutes,
+                            {failure_key(f) for f in check_findings})
+        elif reused:
             line = (f"reused: passed on this same code at {scoped.clock(reused.get('at', 0))}: "
                     f"{reused.get('line', '')}")
             passed, check_findings, check_minutes = True, [], 0.0
@@ -1423,7 +1449,7 @@ def gate(b: Batch, r: int, last: bool = False) -> list[Finding]:
     walk_text = walk_report.read_text() if walk else ""
     walk_result = parse_walk(walk_text) if walk else "skipped"
     signature = sorted(DURATION.sub("", f.text) for f in check_findings)
-    ran = proc is not None or bool(reused) or bool(planned.unchecked)
+    ran = proc is not None or reply is not None or bool(reused) or bool(planned.unchecked)
     checks = "skipped" if not ran else "fail" if not passed else "not run" if line.startswith(ONLY_NOT_RUN) \
         else "pass"
     b.state["rounds"].append({"round": r, "head": head, "open": open_count if b.review else "skipped", "walk": walk_result,

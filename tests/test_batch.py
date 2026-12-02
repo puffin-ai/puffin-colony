@@ -1238,3 +1238,25 @@ def test_ctrl_c_stops_every_running_agent_and_ends_the_batch_without_waiting_on_
     while time.monotonic() < deadline and not all(gone(pid) for pid in every):
         time.sleep(0.1)
     assert all(gone(pid) for pid in every), every
+
+
+def test_a_round_with_no_free_test_slot_here_takes_a_hosts_checks_as_its_result(repo, config, stubs, monkeypatch,
+                                                                                tmp_path):
+    from colony import remote_checks
+
+    config["project"]["checks"] = f"touch {(tmp_path / 'ran-here').as_posix()}"
+    asked = []
+    monkeypatch.setattr(remote_checks, "free_slots", lambda config: 0)
+    monkeypatch.setattr(remote_checks, "run_round", lambda b, r, cmd, areas, head: asked.append(r) or {
+        "computer": "win", "passed": True, "code": 0, "seconds": 60, "last": "9 passed"})
+    assert batch.run_batch(config, batch_args(repo, "11=card/a")) == 0
+    reports = Path(config["project"]["worktrees"]) / "demo-batch-b1" / ".colony" / "reports" / "b1"
+    assert asked[0] == 1 and not (tmp_path / "ran-here").exists()  # the host ran them, not this computer
+    assert "ran on win" in (reports / "checks-1.md").read_text()
+    # no host took them: the round runs here as before (another command, so the ledger's kept pass is not reused)
+    config["project"]["checks"] = f"touch {(tmp_path / 'ran-here').as_posix()} && true"
+    monkeypatch.setattr(remote_checks, "run_round", lambda b, r, cmd, areas, head: None)
+    args = batch_args(repo, "11=card/a")
+    args.name = "b2"
+    assert batch.run_batch(config, args) == 0
+    assert (tmp_path / "ran-here").exists()

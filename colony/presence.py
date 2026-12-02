@@ -153,7 +153,7 @@ def clean_host(given) -> dict:
     if not isinstance(given, dict):
         return {}
     found: dict = {"os": value if (value := clean_text(given.get("os"))) in OS_NAMES else ""}
-    for key in ("cores", "max_helpers", "open_now"):
+    for key in ("cores", "max_helpers", "open_now", "tests_free"):
         value = given.get(key)
         found[key] = value if isinstance(value, int) and not isinstance(value, bool) and 0 <= value < 10_000 else 0
     for key in ("load", "free_memory_gb"):
