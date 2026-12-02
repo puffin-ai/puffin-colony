@@ -936,6 +936,47 @@ def test_a_start_that_died_frees_its_place_in_the_load_queue(host):
     assert capacity.load_queue() == [] and not capacity.must_wait(6.0, load=0.0)
 
 
+def test_a_dead_starts_ticket_goes_on_windows_where_an_open_file_cannot_be_deleted(host, monkeypatch):
+    """Windows deletes no open file, and load_queue once deleted a stale ticket's lock file while it still held it
+    open, so the delete failed there and the ticket stayed. Here a delete fails as on Windows while the file is open:
+    the stale ticket goes once its lock file is closed, and while another reader still holds it open the ticket
+    leaves the queue all the same and its lock file waits for a later look."""
+    folder = capacity.queue_dir()
+    folder.mkdir(parents=True)
+    held, others, real_open, real_unlink = set(), set(), open, Path.unlink
+
+    class Tracked:
+        def __init__(self, path, *args, **kwargs):
+            self.name, self.file = str(path), real_open(path, *args, **kwargs)
+            held.add(self.name)
+
+        def __getattr__(self, attr):
+            return getattr(self.file, attr)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            held.discard(self.name)
+            self.file.close()
+
+    def unlink(path, missing_ok=False):
+        if str(path) in held | others:
+            raise PermissionError(f"the file is open: {path}")
+        real_unlink(path, missing_ok=missing_ok)
+
+    monkeypatch.setattr(capacity, "open", Tracked, raising=False)
+    monkeypatch.setattr(Path, "unlink", unlink)
+    gone, kept = folder / "0000000001.000000-9", folder / "0000000002.000000-9"
+    for ticket in (gone, kept):
+        wait.write_json(ticket.with_suffix(".json"), {"session": "gone", "since": 1})
+        ticket.with_suffix(".lock").write_text("")
+    others.add(str(kept.with_suffix(".lock")))  # another reader has this one open
+    assert capacity.load_queue() == []
+    assert not gone.with_suffix(".json").exists() and not gone.with_suffix(".lock").exists()
+    assert not kept.with_suffix(".json").exists() and kept.with_suffix(".lock").exists()
+
+
 # 12. Locks
 
 
