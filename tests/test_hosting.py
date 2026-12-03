@@ -537,11 +537,57 @@ def test_the_host_session_starts_claude_with_its_env_and_says_how_the_start_went
     for runs, state in ((True, "ended"), (False, "failed")):  # a session that ran says "ended" once it ends
         Session.runs = runs
         monkeypatch.setattr(hosting.subprocess, "Popen", Session)
+        hosting.claim_path(status).unlink(missing_ok=True)  # a fresh launch, as launch_file writes one
         hosting.host_session(CONFIG, argparse.Namespace(file=str(path)))
         assert json.loads(status.read_text())["state"] == state
     argv, env = started_with[0]
     assert argv[1:] == ["a; b"] and env["COLONY_SESSION"] == "builder-10" and "ANTHROPIC_API_KEY" not in env
     assert "within 20 s" in json.loads(status.read_text())["error"]
+    assert hosting.host_session(CONFIG, argparse.Namespace(file=str(path))) == 0  # a second window for that launch
+    assert len(started_with) == 2  # starts no second session
+
+
+def test_a_window_slow_to_run_the_launcher_gets_a_second_one_and_a_late_one_starts_nothing(monkeypatch, tmp_path):
+    """Regression: on 2026-12-02 Zerzar replied "not opened builder-12 on Zerzar: no session started within 60 s: the
+    Windows Terminal tab never ran `colony host-session`" at 23:19:24 UTC, 63 s after it wrote the launch file, with free
+    slots, and builder-13 the same at 23:05. Each tab did run the launcher, late on a loaded computer: builder-12's
+    session started at 23:19:38 and ran with no host waiting for it, while the lead opened the card elsewhere. The host
+    now waits OPEN_WAIT for a window to run the launcher, opens a second one after RETRY_AFTER, starts the session in
+    whichever runs it first, and on giving up takes the launch, so a window that runs the launcher later starts
+    nothing, and its reply names the command it ran."""
+    clock, opened, events = [0.0], [], {}
+    monkeypatch.setattr(hosting.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(portable, "window_kind", lambda: "Windows Terminal tab")
+    monkeypatch.setattr(portable, "new_window", lambda argv, title, cwd, env: opened.append(argv) or Window())
+
+    def tick(seconds):
+        clock[0] += seconds
+        if action := events.get(clock[0]):
+            action()
+    monkeypatch.setattr(hosting, "SLEEP", tick)
+    sessions = []
+    monkeypatch.setattr(hosting.subprocess, "Popen", lambda argv, env: sessions.append(argv))
+    argv, env = ["claude", "go"], {"COLONY_SESSION": "builder-12"}
+    status = hosting.launch_file(CONFIG, "demo-builder-12", argv, env, [])[1]
+
+    def launcher_runs():  # what host_session does first in the window that gets there
+        assert hosting.claim(status, "launcher 1")
+        hosting.wait.write_json(status, {"state": "launched", "pid": 1})
+    events.update({75.0: launcher_runs, 95.0: lambda: hosting.wait.write_json(status, {"state": "running", "pid": 2})
+                   or polled(CONFIG, "builder-12")})
+    assert hosting.open_window(CONFIG, "demo-builder-12", argv, env, [], str(tmp_path)) == 0
+    assert len(opened) == 2 and opened[0] == opened[1]  # the second window, opened at RETRY_AFTER, runs the same
+    launch = opened[0][-1]
+    assert hosting.host_session(CONFIG, argparse.Namespace(file=launch)) == 0 and sessions == []  # the other window
+
+    clock[0], events = 0.0, {}  # no window ever runs the launcher
+    opened.clear()
+    with pytest.raises(hosting.cli.ColonyError) as raised:
+        hosting.open_window(CONFIG, "demo-builder-12", argv, env, [], str(tmp_path))
+    assert str(raised.value).startswith("no session started within 90 s: either of two Windows Terminal tabs, the "
+                                        "second opened after 45 s, never ran `colony host-session`; the host ran ")
+    assert "host-session" in str(raised.value).split("; the host ran ")[1] and len(opened) == 2
+    assert hosting.host_session(CONFIG, argparse.Namespace(file=launch)) == 0 and sessions == []  # a late window
 
 
 def reply(rid, text):
