@@ -932,12 +932,22 @@ def retro_prompt(config: dict, name: str, reports: Path, checkout: Path, branch:
 
 def retro(config: dict, args) -> int:
     """`colony retro --name <batch>`: run the retro agent in its own worktree, and open its pull request when it
-    finds a lesson. It prints each decision for the lead to post with `colony needs`."""
+    finds a lesson. It prints each decision for the lead to post with `colony needs`. Once the agent has written its
+    report, the batch's state.json says the retro ran, so `colony tidy` may remove the batch's reports; `--skip` marks
+    the batch as needing none, and runs nothing."""
     from colony import batch as runner
 
     reports = runner._find_reports(config, args.name, args)
     if reports is None:
         raise cli.ColonyError(f"no reports for batch {args.name!r}: run it with `{cli.NAME} batch` first")
+    if getattr(args, "skip", False):
+        if args.dry_run:
+            print(f"{cli.NAME} retro {args.name}: dry run, nothing changes. It would mark the batch as needing no retro.")
+            return 0
+        marked = tidy.mark_retro(reports, "none")
+        print(f"retro {args.name}: marked as needing none, so tidy may remove its reports" if marked else
+              f"retro {args.name}: {reports} has no state.json, so tidy keeps nothing for it")
+        return 0
     project, root = config["project"], cli.repo_root()
     branch, checkout = retro_names(config, args.name)
     gate = runner.Batch(config, args.name, {}, f"origin/{project['base']}", root, runner._account(config, args))
@@ -962,6 +972,7 @@ def retro(config: dict, args) -> int:
         raise cli.ColonyError(f"the retro agent ended without {report} (exit {run.returncode}); its worktree stays "
                               f"at {checkout}")
     text = report.read_text()
+    tidy.mark_retro(reports, "ran")
     lessons = int(found[1]) if (found := LESSONS.search(text.split("\n", 1)[0])) else 0
     if lessons == 0:
         _git(root, "worktree", "remove", "--force", str(checkout))
@@ -1078,5 +1089,7 @@ def add_commands(sub) -> None:
     p = sub.add_parser("retro", help="after a batch: an agent turns its lessons into rules and checks, in a PR")
     p.add_argument("--name", required=True, help="the batch name")
     p.add_argument("--person", help="whose accounts the agent uses")
+    p.add_argument("--skip", action="store_true", help="mark the batch as needing no retro, so tidy may remove its "
+                                                       "reports, and run nothing")
     p.add_argument("--dry-run", action="store_true", help="print the plan and the prompt, and run nothing")
     p.set_defaults(run=retro)
