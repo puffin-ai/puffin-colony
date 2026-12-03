@@ -1853,6 +1853,69 @@ def _resolve(b: Batch, path: str) -> str:
     return hits[0] if hits else path
 
 
+def stop_cases(config: dict, changed) -> dict[str, list[str]]:
+    """The checks `[gate] stop_cases` names that the changed paths touch, each with its stop cases: the tests, or
+    test ids, holding the cases the check exists to stop. A key is a check's path, a prefix or a glob (matches)."""
+    table = (config.get("gate") or {}).get("stop_cases") or {}
+    return {check: list(cases) for check, cases in table.items() if _touches(list(changed), [check])}
+
+
+def stop_cases_text(named: dict[str, list[str]]) -> str:
+    """The checks and their stop cases as one line for a prompt or a report."""
+    return "; ".join(f"`{check}`: " + ", ".join(f"`{case}`" for case in cases) for check, cases in named.items())
+
+
+def hold_to_stop_cases(b: Batch, r: int, card: str, head: str, path: Path) -> dict | None:
+    """Hold a fix that changes a check `[gate] stop_cases` names to that check's stop cases, not only to its findings:
+    run the cases as they stood at the round's `head`, before the fixer could loosen or drop one, against the fixed
+    check, with `[checks] related` and no guards. Returns None when the fix touches no such check or every case still
+    holds; otherwise the hold, with the checks, the cases and the log, and the fix must not merge. A run past the
+    round's cap tells nothing, so it holds too."""
+    from colony import checks
+
+    changed = _git(path, "diff", "--name-only", f"{head}..HEAD", check=False).splitlines()
+    named = stop_cases(b.config, changed)
+    if not named:
+        return None
+    cases = list(dict.fromkeys(case for group in named.values() for case in group))
+    files = list(dict.fromkeys(case.split("::")[0] for case in cases))
+    at_head = [f for f in files if not _run(["git", "cat-file", "-e", f"{head}:{f}"], path, check=False).returncode]
+    at_fix = [f for f in files if not _run(["git", "cat-file", "-e", f"HEAD:{f}"], path, check=False).returncode]
+    log = b.reports / f"stop-cases-r{r}-{card}.log"
+    step, started, clock = f"stop-cases-r{r}-{card}", time.time(), time.strftime("%H:%M")
+    b.running(step, True)
+    try:
+        if at_head:
+            _git(path, "checkout", head, "--", *at_head)
+        no_guards = {**b.config, "checks": {**(b.config.get("checks") or {}), "guards": []}}
+        steps = checks.related_steps(no_guards, path, [], extra=cases)[0]
+        if not steps:
+            code = 1
+            log.write_text(f"none of the stop cases {', '.join(cases)} is at {head[:9]}, so none could run\n")
+        else:
+            with log.open("wb") as out:
+                command, shell, env = portable.shell(checks.compose(steps), b.check_env())
+                proc = b.spawn(command, shell=shell, cwd=path, env=env, stdin=subprocess.DEVNULL, stdout=out,
+                               stderr=subprocess.STDOUT)
+                try:
+                    code = checks.wait_capped(proc, round_cap(b))
+                finally:
+                    b.ended(proc)
+    finally:
+        # Put the fix's own case files back, so its branch merges as the fixer committed it.
+        if at_fix:
+            _git(path, "checkout", "HEAD", "--", *at_fix, check=False)
+        for f in set(at_head) - set(at_fix):
+            _git(path, "rm", "-q", "--cached", "--", f, check=False)
+            (path / f).unlink(missing_ok=True)
+        b.running(step, False)
+        b.minute(step, (time.time() - started) / 60, clock=clock)
+    if code == 0:
+        return None
+    return {"card": card, "checks": named, "log": str(log.relative_to(b.wt)),
+            "why": "its stop cases ran past the round's cap" if code is None else "a stop case slips through now"}
+
+
 def fix_card(b: Batch, r: int, card: str, items: list[Finding], head: str) -> tuple[str, Path]:
     """Cut one card's fix branch from the batch head, run its fixer there, and return the branch once it holds a commit.
     A fixer with no output and no new commit for FIXER_SILENT_SECONDS is stopped. One stopped so before its first
@@ -1913,7 +1976,7 @@ def fix_round(b: Batch, r: int, findings: list[Finding]) -> None:
     fixed = []
     for card, job in jobs.items():
         try:
-            fixed.append(job.result())
+            fixed.append((card, *job.result()))
         except Silent as e:
             branch, path = b.fix_names(card, r)
             keep_edits(b, path, card, r)
@@ -1922,15 +1985,24 @@ def fix_round(b: Batch, r: int, findings: list[Finding]) -> None:
             b.state["rounds"][-1].setdefault("stopped_fixers", []).append(stopped)
             b.save()
             if commits:  # it committed, then waited, such as on a background check: its commits still count
-                fixed.append((branch, path))
+                fixed.append((card, branch, path))
                 print(f"colony batch {b.name}: the fixer for #{card} in round {r} was stopped: {e}. Its {commits} "
                       "commit(s) merge into the batch, and the next round reviews them.", flush=True)
                 continue
             _git(b.root, "worktree", "remove", "--force", str(path), check=False)
             print(f"colony batch {b.name}: the fixer for #{card} in round {r} was stopped: {e}. The round goes on, and "
                   f"its {len(groups[card])} findings stay open.", flush=True)
-    for branch, path in fixed:
-        merge_into_batch(b, branch)
+    for card, branch, path in fixed:
+        held = hold_to_stop_cases(b, r, card, head, path)
+        if held:
+            held["findings"] = [f.text for f in groups[card]]
+            b.state["rounds"][-1].setdefault("held_fixers", []).append(held)
+            b.save()
+            print(f"colony batch {b.name}: the fix for #{card} in round {r} changes a check, and {held['why']}: "
+                  f"{stop_cases_text(held['checks'])}. It is not merged, and its {len(groups[card])} findings stay "
+                  f"open; the log is {held['log']}.", flush=True)
+        else:
+            merge_into_batch(b, branch)
         _git(b.root, "worktree", "remove", "--force", str(path))
 
 
