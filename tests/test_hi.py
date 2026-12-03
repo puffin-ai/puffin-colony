@@ -594,6 +594,33 @@ def test_the_status_keeper_warns_once_per_error_not_at_every_poll(home, config, 
     assert "HTTP 401" in capsys.readouterr().err
 
 
+REAL_WHERE = presence.where  # before the github fixture stands in for it
+
+
+def test_a_note_the_wait_cannot_write_never_skips_the_status(home, config, github, monkeypatch, capsys):
+    """Bench run 2026-12-02-6: on Windows, two waits replacing lead-coordination-checked.json at once got WinError 5,
+    and the status edit that wrote it was skipped, so the host vanished from the other computers."""
+    monkeypatch.setattr(presence, "where", REAL_WHERE)
+    project, repo = config["project"]["name"], config["project"]["repo"]
+    wait.remember_issue(wait.state_path(project, f"{cli.LEAD}-coordination"), repo, 5)
+    real = os.replace
+
+    def refused(src, dst):
+        if str(dst).endswith("coordination-checked.json"):
+            raise PermissionError(13, "Access is denied")  # WinError 5, as Windows gives it
+        return real(src, dst)
+
+    monkeypatch.setattr(os, "replace", refused)
+    monkeypatch.setattr(wait.time, "sleep", lambda seconds: None)
+    run = presence.keeper(config, argparse.Namespace(person=None), "ana-main-lead", "lead")
+    run()
+    err = capsys.readouterr().err
+    assert "the status comment was not kept" not in err
+    assert err.count("lead-coordination-checked.json was not written") == 1
+    assert [s.name for s in presence.read(config)] == ["ana-main-lead"]
+    assert not list(wait.state_folder(project).glob(".lead-coordination-checked.json.*"))
+
+
 def test_who_lists_every_live_lead_and_helper_across_computers(home, config, github, capsys):
     github.add(lead(folders=["apps/api/"], person="sam", name="sam-engine-lead", computer="Sam-PC"))
     github.add(presence.Status("builder-2", "helper", person="sam", lead="sam-engine-lead", computer="Sam-PC",

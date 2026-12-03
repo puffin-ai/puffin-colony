@@ -925,3 +925,72 @@ def test_a_wait_follows_the_coordination_issues_move_at_its_next_poll(tmp_path, 
     assert wait.coordination_issue("acme/demo", "demo") == 31
     assert wait.previous_coordination("demo") == 5
     assert wait.previous_coordination("demo", now=time.time() + wait.PREVIOUS_READ) is None
+
+
+# JSON writes on Windows
+
+
+def test_two_writers_of_one_file_both_succeed_though_windows_refuses_a_replace_under_way(tmp_path, monkeypatch):
+    """Card 2860: on Windows, two waits replacing one file at once got WinError 5, and their shared temp file name
+    let one write take the other's. Here a replace onto a file another replace holds is refused, as Windows does."""
+    import os
+    import threading
+
+    real, busy, lock = os.replace, set(), threading.Lock()
+
+    def racy(src, dst):
+        with lock:
+            if str(dst) in busy:
+                raise PermissionError(13, "Access is denied")
+            busy.add(str(dst))
+        try:
+            time.sleep(0.002)
+            return real(src, dst)
+        finally:
+            with lock:
+                busy.discard(str(dst))
+
+    monkeypatch.setattr(os, "replace", racy)
+    path, errors = tmp_path / "lead-coordination-checked.json", []
+
+    def writer(n):
+        try:
+            for i in range(40):
+                wait.write_json(path, {"writer": n, "i": i})
+        except Exception as e:  # noqa: BLE001, the test reports every failed write
+            errors.append(repr(e))
+
+    threads = [threading.Thread(target=writer, args=(n,)) for n in (1, 2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert errors == []
+    assert json.loads(path.read_text())["i"] == 39
+    assert [p.name for p in tmp_path.iterdir()] == [path.name]  # no temp file left behind
+
+
+def test_a_write_refused_every_time_fails_and_leaves_no_temp_file(tmp_path, monkeypatch):
+    import os
+
+    def refused(src, dst):
+        raise PermissionError(13, "Access is denied")
+
+    monkeypatch.setattr(os, "replace", refused)
+    monkeypatch.setattr(wait.time, "sleep", lambda seconds: None)
+    with pytest.raises(PermissionError):
+        wait.write_json(tmp_path / "x.json", 1)
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_a_write_clears_the_temp_files_failed_writes_left_and_spares_one_under_way(tmp_path):
+    import os
+
+    path = tmp_path / "lead-coordination-checked.json"
+    old, fresh = tmp_path / f".{path.name}.4242", tmp_path / f".{path.name}.4343.abcdef12"
+    old.write_text("1")
+    fresh.write_text("2")
+    then = time.time() - 2 * wait.LEFTOVER_AGE
+    os.utime(old, (then, then))
+    wait.write_json(path, 3)
+    assert not old.exists() and fresh.exists() and json.loads(path.read_text()) == 3
