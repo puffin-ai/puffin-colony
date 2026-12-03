@@ -969,7 +969,8 @@ def _person(config: dict, args, account: str) -> str:
 
 def check_settings(config: dict) -> None:
     """Refuse a colony.toml whose checks or walk settings this version can't run: `{areas}` in a check command with no
-    areas named, a `[checks]` or `[ci]` key checks.validate refuses, and an unknown `[walk] browser`. A setting an
+    areas named, a `[gate] stop_cases` that is not a table of checks and their tests or has no `[checks] related` to
+    run them, a `[checks]` or `[ci]` key checks.validate refuses, and an unknown `[walk] browser`. A setting an
     upgrade removed, such as `[project] web_checks`, never gets here: loading skips it with a note
     (configs.MIGRATIONS)."""
     from colony import checks
@@ -981,6 +982,14 @@ def check_settings(config: dict) -> None:
     if not isinstance(named, list) or any(name not in check_areas(config) for name in named):
         raise SystemExit("[project] check_env_areas is a list of [checks] areas names, the areas whose checks need "
                          "[project] check_env_file")
+    table = config["gate"].get("stop_cases", {})
+    if not isinstance(table, dict) or not all(
+            isinstance(check, str) and check and isinstance(cases, list) and cases
+            and all(isinstance(case, str) and case for case in cases) for check, cases in table.items()):
+        raise SystemExit('[gate] stop_cases is a table of checks and their stop-case tests, such as '
+                         '{ "tools/guards/secrets.py" = ["tests/test_secrets.py"] }, each with one test or more')
+    if table and not checks.settings(config)["related"]:
+        raise SystemExit("[gate] stop_cases needs [checks] related, the command that runs the stop-case tests")
     try:
         checks.validate(config)
         walk_browser(config)
@@ -1019,9 +1028,25 @@ def risk_list(b: Batch, head: str) -> str:
         return f"- the risk list could not be read ({str(e).splitlines()[0][:200]}): read every changed path with care"
 
 
+def stop_cases_brief(b: Batch, diff_range: str) -> str:
+    """The reviewer's line for a round whose diff changes a check `[gate] stop_cases` names: the check and its stop
+    cases, to judge the change against. Empty when the round changes none, or before the batch's checkout exists, as
+    in a dry run."""
+    if not b.config["gate"].get("stop_cases") or not Path(b.wt).is_dir():
+        return ""
+    named = stop_cases(b.config, _git(b.wt, "diff", "--name-only", diff_range, check=False).splitlines())
+    if not named:
+        return ""
+    return (f"This round changes checks that hold stop cases, the cases each check exists to stop: "
+            f"{stop_cases_text(named)}. Judge each change to such a check, such as a loosened pattern, list or "
+            "threshold, against its stop cases as well as the finding it answers. A change that lets any stop case "
+            "through is an open problem: count it in N.")
+
+
 def reviewer_prompt(b: Batch, r: int, head: str, prev: dict | None, risks: str) -> str:
     """Fill the reviewer template for round r, reviewing from the base, or from the previous round's head, with the
-    batch's risk list (risk_list) as its attention list."""
+    batch's risk list (risk_list) as its attention list, and the stop cases of each check the round changes
+    (stop_cases_brief)."""
     gate = b.config["gate"]
     earlier = b.reports / f"review-{r - 1}.md"
     previous = "" if prev is None else f"This is round {r}. The previous report is {earlier}: mark each of its findings fixed or open."
@@ -1034,7 +1059,7 @@ def reviewer_prompt(b: Batch, r: int, head: str, prev: dict | None, risks: str) 
     return fill(cli.package_file("prompts", "reviewer.md"), project=b.tag, checkout=b.wt, branch=b.branch, head=head,
                 diff_range=diff_range,
                 generated=", ".join(f"`{g}`" for g in b.project.get("generated", [])), cards=cards,
-                previous=previous, risks=risks,
+                previous=previous, risks=risks, stop_cases=stop_cases_brief(b, diff_range),
                 rubric="\n".join(f"{i}. {item}" for i, item in enumerate(review_rubric(gate), 1)),
                 rules=", ".join(f"`{rule}`" for rule in gate.get("rules", [])), report=b.reports / f"review-{r}.md")
 
@@ -1964,8 +1989,10 @@ def fix_round(b: Batch, r: int, findings: list[Finding]) -> None:
     """Route the findings to their cards, run one fixer per card in parallel, and merge every fix branch into the batch.
     A fixer stopped as silent (fix_card) has the edits it left uncommitted committed on its branch (keep_edits), and
     its commits merge, such as one that committed and then waited on a background check, and the next round reviews
-    them. One with no commit and no edit merges nothing: the round goes on with its findings still open. The round's
-    record names each stopped fixer for the reports (stopped_lines)."""
+    them. One with no commit and no edit merges nothing: the round goes on with its findings still open. A fix that
+    changes a check `[gate] stop_cases` names merges only once that check's stop cases still hold (hold_to_stop_cases);
+    a held one merges nothing, and its findings stay open. The round's record names each stopped fixer and each held
+    fix for the reports (stopped_lines, held_lines)."""
     head = b.git("rev-parse", "HEAD")
     groups: dict[str, list[Finding]] = {}
     for f in findings:
@@ -2020,6 +2047,18 @@ def stopped_lines(b: Batch) -> list[str]:
     return lines
 
 
+def held_lines(b: Batch) -> list[str]:
+    """The reports' lines for each fix held to its check's stop cases (hold_to_stop_cases): its round, card, why, the
+    checks and their cases, and the log, then each finding it left open."""
+    lines = []
+    for x in b.state["rounds"]:
+        for h in x.get("held_fixers", []):
+            lines.append(f"- Round {x['round']}, the fix for #{h['card']} changes a check, and {h['why']}: "
+                         f"{stop_cases_text(h['checks'])}; not merged, log `{h['log']}`")
+            lines += [f"  - left open: {text}" for text in h.get("findings", [])]
+    return lines
+
+
 def carry_over(b: Batch, r: int, findings: list[Finding]) -> list[str]:
     """Make each finding the last round leaves open into a card of its own (tidy.make_card), uncapped and sized S,
     for the batch's lead, and return the pull request's lines for them: the new card, the open issue it duplicates,
@@ -2065,6 +2104,8 @@ def commit_reports(b: Batch, result: str) -> None:
     carried, stopped = b.state.get("carried", []), stopped_lines(b)
     rounds += ["", "Left open, now cards:", *carried] if carried else []
     rounds += ["", "Fixers stopped as silent:", *stopped] if stopped else []
+    held = held_lines(b)
+    rounds += ["", "Fixes held to their stop cases:", *held] if held else []
     (b.reports / "result.md").write_text("\n".join([f"result: {result}", "", *rounds]) + "\n")
     b.git("add", "--", *sorted(str(p.relative_to(b.wt)) for p in b.reports.glob("*.md")))
     if _run(["git", "diff", "--cached", "--quiet"], b.wt, check=False).returncode:
@@ -2117,6 +2158,7 @@ def pr_body(b: Batch) -> str:
         *(["## Account switches", *[f"- {s['at']} {s['step']} hit the rate limit on {s['from']}, and ran again on "
                                     f"{s['to']}" for s in switches], ""] if switches else []),
         *(["## Fixers stopped as silent", *stopped_lines(b), ""] if stopped_lines(b) else []),
+        *(["## Fixes held to their stop cases", *held_lines(b), ""] if held_lines(b) else []),
         "## Removed tests", *([f"- `{p}`" for p in removed_tests(b)] or ["None."]), "",
         "## Minutes", minutes_table(minutes), "", priced_use_line(b), "",
         "## Card stats", card_stats(b), "",

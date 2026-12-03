@@ -7,6 +7,7 @@ Cards in this batch, each with its done-when list (`gh issue view <n>`): {cards}
 
 Read these places first. They are the batch's risk list, from `colony tier`: the changed paths that touch sign-in, payments, migrations, secrets, deletion, a public API, dependencies, config, or a check. Each one needs a closer look, and none is a finding by itself:
 {risks}
+{stop_cases}
 
 Check the batch against each item of this checklist:
 {rubric}
