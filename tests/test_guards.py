@@ -1532,8 +1532,8 @@ def test_merging_the_hooks_keeps_the_hooks_and_settings_already_there(tmp_path):
               "Notification": [{"matcher": "", "hooks": [{"type": "command", "command": "notify-me"}]}],
               "PostToolUse": [{"matcher": "Edit", "hooks": [{"type": "command", "command": "fmt"}]}]}
     path.write_text(json.dumps({"permissions": {"deny": ["Read(**/.env)"]}, "hooks": json.loads(json.dumps(theirs))}))
-    assert guards.merge_hooks(path) == (["PreToolUse", "Notification", "StopFailure", "UserPromptSubmit",
-                                         "SessionStart", "SessionEnd", "Stop", "PreCompact"], [])
+    assert guards.merge_hooks(path) == (["PreToolUse", "PermissionRequest", "Notification", "StopFailure",
+                                         "UserPromptSubmit", "SessionStart", "SessionEnd", "Stop", "PreCompact"], [])
     data = json.loads(path.read_text())
     assert data["permissions"] == {"deny": ["Read(**/.env)"]}
     for event, groups in theirs.items():
@@ -1543,6 +1543,10 @@ def test_merging_the_hooks_keeps_the_hooks_and_settings_already_there(tmp_path):
     asking = data["hooks"]["Notification"][1]
     assert asking["matcher"] == "permission_prompt" and asking["hooks"][0]["async"] is True
     assert '.colony/bin/colony" hooks asking' in asking["hooks"][0]["command"]
+    # PermissionRequest runs as a prompt opens, for every tool, and an async hook decides nothing
+    prompted = data["hooks"]["PermissionRequest"][0]
+    assert "matcher" not in prompted and prompted["hooks"][0]["async"] is True
+    assert '.colony/bin/colony" hooks prompted' in prompted["hooks"][0]["command"]
     assert "matcher" not in data["hooks"]["StopFailure"][0]
     assert '.colony/bin/colony" hooks stopped' in commands(data, "StopFailure")[0]
     assert "CLAUDE_ENV_FILE" in commands(data, "SessionStart")[1]
@@ -1603,7 +1607,8 @@ def test_install_copies_the_guard_and_the_settings_command_runs_it(repo, capsys)
     copied = repo / ".colony" / "hooks" / "wait_guard.py"
     assert copied.read_text() == GUARD.read_text()
     data = json.loads((repo / ".claude" / "settings.json").read_text())
-    assert set(data["hooks"]) == {"PreToolUse", "Notification", "StopFailure", "UserPromptSubmit", "SessionStart",
+    assert set(data["hooks"]) == {"PreToolUse", "PermissionRequest", "Notification", "StopFailure", "UserPromptSubmit",
+                                  "SessionStart",
                                   "SessionEnd", "Stop", "PreCompact"}  # SessionEnd and Stop: the ledger and boot.py's handover
     env = {"PATH": os.environ["PATH"], "CLAUDE_PROJECT_DIR": str(repo)}
     command = commands(data, "PreToolUse")[0]
@@ -1611,11 +1616,13 @@ def test_install_copies_the_guard_and_the_settings_command_runs_it(repo, capsys)
         run = subprocess.run(["sh", "-c", command], input=json.dumps({"tool_input": {"command": call}}),
                              capture_output=True, text=True, env=env)
         assert run.returncode == code, (call, run.stderr)
-    for event in ("Notification", "StopFailure", "UserPromptSubmit", "SessionStart", "SessionEnd", "Stop"):
+    for event in ("PermissionRequest", "Notification", "StopFailure", "UserPromptSubmit", "SessionStart", "SessionEnd",
+                  "Stop"):
         # a session not Colony's runs nothing
         run = subprocess.run(["sh", "-c", commands(data, event)[0]], capture_output=True, text=True, env=env)
         assert (run.returncode, run.stdout, run.stderr) == (0, "", ""), event
-    assert "wrote .claude/settings.json: added PreToolUse, Notification, StopFailure" in capsys.readouterr().out
+    assert ("wrote .claude/settings.json: added PreToolUse, PermissionRequest, Notification, StopFailure"
+            in capsys.readouterr().out)
 
 
 def test_install_dry_run_writes_nothing(repo, capsys):
@@ -1631,6 +1638,7 @@ def posted(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv(cli.PERSON_ENV, "ana")
     monkeypatch.delenv(cli.SESSION_ENV, raising=False)
+    monkeypatch.delenv(wait.LEAD_ENV, raising=False)
     monkeypatch.setattr(wait, "coordination_issue", lambda repo, project: 7)
     monkeypatch.setattr(wait, "gh", lambda *args: calls.append(args) or "")
     return calls
@@ -1655,6 +1663,32 @@ def test_a_builders_pop_up_posts_one_urgent_line_for_its_lead_every_10_minutes(p
     assert "sk-12345" not in body
     lead = wait.Session("lead", frozenset({"lead", "ana-lead"}))
     assert wait.taken(body, lead, "7") == [(body, True)]  # the lead's wait prints it at once
+
+
+def test_a_prompt_posts_its_line_as_it_opens_and_the_later_notification_adds_none(posted, monkeypatch):
+    # The Notification for permission_prompt waits for about six seconds without a keystroke; PermissionRequest runs
+    # as the prompt opens, so the lead hears at once, and one prompt posts one line.
+    opened = {"hook_event_name": "PermissionRequest", "tool_name": "Bash",
+              "tool_input": {"command": "cd x && git status"}}
+    assert hook(monkeypatch, guards.asking, opened, "builder-2") == 0
+    assert hook(monkeypatch, guards.asking, {"hook_event_name": "Notification"}, "builder-2") == 0
+    assert [call[-1] for call in posted] == [
+        f"for ana-lead: urgent: builder-2 waits for a person's approval on {platform.node()[:60]} (from builder-2)"]
+    assert "git status" not in posted[0][-1]
+
+
+def test_a_named_leads_helper_sends_its_pop_up_and_error_lines_to_that_lead_by_name(posted, monkeypatch):
+    # On 2026-12-02 builder-1 of serdar-later-list-lead sat on a prompt on Windows: its line went to serdar-lead,
+    # a name a named lead's wait never answers to.
+    monkeypatch.setenv(wait.LEAD_ENV, "ana-engine-lead")
+    assert hook(monkeypatch, guards.asking, {}, "builder-2") == 0
+    assert hook(monkeypatch, guards.stopped, {"error": "rate_limit"}, "builder-2") == 0
+    asked, stopped = (call[-1] for call in posted)
+    assert asked == (f"for ana-engine-lead: urgent: builder-2 waits for a person's approval on {platform.node()[:60]} "
+                     "(from builder-2)")
+    assert stopped.startswith("for ana-engine-lead: builder-2 stopped on an error (rate_limit)")
+    lead = wait.Session("lead", frozenset({"ana-engine-lead"}))  # lead_session's names for a named lead
+    assert wait.taken(asked, lead, "7") == [(asked, True)]
 
 
 def test_the_lead_and_a_session_outside_colony_post_no_pop_up_line(posted, monkeypatch):
@@ -1837,6 +1871,7 @@ def test_add_commands_routes_suppressions_and_the_hooks_actions():
     args = parser.parse_args(["hooks", "install", "--dry-run"])
     assert args.run is guards.install and args.dry_run
     assert parser.parse_args(["hooks", "asking"]).run is guards.asking
+    assert parser.parse_args(["hooks", "prompted"]).run is guards.asking
     assert parser.parse_args(["hooks", "stopped"]).run is guards.stopped
     with pytest.raises(SystemExit):
         parser.parse_args(["hooks"])

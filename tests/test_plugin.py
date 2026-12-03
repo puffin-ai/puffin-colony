@@ -42,7 +42,7 @@ def test_the_plugin_carries_colonys_version():
 
 def test_the_plugins_hooks_run_the_plugins_own_colony():
     hooks = json.loads((ROOT / "colony" / guards.PLUGIN_HOOKS).read_text())["hooks"]
-    for event in ("Notification", "StopFailure", "UserPromptSubmit"):
+    for event in ("PermissionRequest", "Notification", "StopFailure", "UserPromptSubmit"):
         command = hooks[event][0]["hooks"][0]["command"]
         assert '"${CLAUDE_PLUGIN_ROOT}/bin/colony" hooks' in command and " colony hooks" not in command
 
@@ -166,13 +166,13 @@ def run_plugin_hook(tmp_path, event: str, repo_hooks: bool, launcher: bool):
 
 
 def test_the_plugins_hooks_step_aside_where_the_repos_own_hooks_run(tmp_path):
-    for event in ("Notification", "StopFailure", "UserPromptSubmit", "SessionStart"):
+    for event in ("PermissionRequest", "Notification", "StopFailure", "UserPromptSubmit", "SessionStart"):
         assert run_plugin_hook(tmp_path / event, event, repo_hooks=True, launcher=True) == []
     assert run_plugin_hook(tmp_path / "guard", "PreToolUse", repo_hooks=True, launcher=False) == []
 
 
 def test_the_plugins_hooks_run_where_the_repos_own_hooks_cannot(tmp_path):
-    for event in ("Notification", "StopFailure", "UserPromptSubmit", "SessionStart"):
+    for event in ("PermissionRequest", "Notification", "StopFailure", "UserPromptSubmit", "SessionStart"):
         assert run_plugin_hook(tmp_path / f"{event}-no-launcher", event, repo_hooks=True, launcher=False) == ["plugin"]
         assert run_plugin_hook(tmp_path / f"{event}-no-repo", event, repo_hooks=False, launcher=True) == ["plugin"]
     assert run_plugin_hook(tmp_path / "guard", "PreToolUse", repo_hooks=False, launcher=True) == ["plugin"]
