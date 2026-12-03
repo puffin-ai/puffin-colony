@@ -12,7 +12,8 @@ the person's own logins, it is younger than PATIENCE, no reply answers it yet, a
 the session with `colony open`'s own rules (cli.launch: the account's cap, the trust-prompt check, the lead's
 published standing orders, the launchers' permission mode and allow list), in a new window: Windows Terminal or a
 console window on Windows, cmux on macOS. The window (open_window) or the cmux workspace (open_cmux) runs
-`colony host-session`, which says when the session has run STARTUP seconds. It answers no Claude Code prompt. It replies "opened <name> on
+`colony host-session`, which takes the launch once (claim) and says when the session has run STARTUP seconds; a
+window that has not run it after RETRY_AFTER gets a second one. It answers no Claude Code prompt. It replies "opened <name> on
 <computer>, account <a>" only once the session runs and, for a helper, its wait has polled here (registration), or
 exactly why not, the launcher's error included, and opens nothing on an account not signed in here. A stop request
 stops a session it runs the same way. A check request runs a batch round's checks here (remote_checks).
@@ -534,11 +535,14 @@ def open_window(config: dict, title: str, argv: list[str], env: dict[str, str], 
     path, status = launch_file(config, title, argv, env, drop)
     launcher = [portable.console_python(), "-X", "utf8", "-m", cli.NAME, "host-session", str(path)]
     kind, registered = portable.window_kind(), registration(config, env)  # from before the window opens
-    try:
-        window = portable.new_window(launcher, title, root, {**os.environ, **env})
-    except OSError as e:
-        raise cli.ColonyError(f"the {kind} did not open: {e}")
-    return started(window, status, kind, registered)
+    shown = subprocess.list2cmdline(portable.window_line(launcher, title, root)[0])
+
+    def open_one():
+        try:
+            return portable.new_window(launcher, title, root, {**os.environ, **env})
+        except OSError as e:
+            raise cli.ColonyError(f"the {kind} did not open: {e}; the host ran {shown}")
+    return started(open_one(), status, kind, registered, again=open_one, shown=shown)
 
 
 # What a host's cmux workspace runs: host_session from this Colony's own package, which the workspace's shell, started
@@ -564,7 +568,8 @@ def open_cmux(config: dict, title: str, argv: list[str], env: dict[str, str], dr
         raise cli.ColonyError(f"the cmux workspace did not open: {e}")
     if code:
         raise cli.ColonyError(f"cmux ended with {code} before the session started")
-    return started(None, status, "cmux workspace", registered)
+    shown = shlex.join(cmd[:cmd.index("--env")] if "--env" in cmd else cmd)  # never the session's env
+    return started(None, status, "cmux workspace", registered, shown=shown)
 
 
 def launch_file(config: dict, title: str, argv: list[str], env: dict[str, str], drop: list[str]) -> tuple[Path, Path]:
@@ -572,12 +577,33 @@ def launch_file(config: dict, title: str, argv: list[str], env: dict[str, str], 
     path = cli.launch_path(config, title, ".json")
     status = path.with_suffix(".status.json")
     status.unlink(missing_ok=True)
+    claim_path(status).unlink(missing_ok=True)
     path.write_text(json.dumps({"argv": argv, "env": env, "drop": drop, "status": str(status)}))
     return path, status
 
 
+def claim_path(status: Path) -> Path:
+    return status.with_suffix(".claim")
+
+
+def claim(status: Path, who: str) -> bool:
+    """Take a launch once, for the first window whose host_session gets to it or for the host that gave up on it, so
+    a second window, or a late one, starts no second session. True for the one that took it."""
+    try:
+        fd = os.open(claim_path(status), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+    except FileExistsError:
+        return False
+    with os.fdopen(fd, "w") as f:
+        f.write(who)
+    return True
+
+
 STARTUP = 20  # seconds a host-opened session runs before its launcher says it started
-OPEN_WAIT = STARTUP + 40  # seconds the host waits for that word before it replies that the session did not start
+# Seconds a host waits for a window to run `colony host-session`, which says so at once ("launched"), and after which
+# a second window opens, whichever of the two runs it first starting the session. On 2026-12-02 a Windows Terminal tab
+# on a loaded Zerzar took about 75 s to run it, past the 60 s the host then waited for the session itself.
+OPEN_WAIT = 90
+RETRY_AFTER = 45
 # seconds a host waits for a helper it opened to register (its wait polls), counted from the open: a helper may need
 # well over OPEN_WAIT to start its wait, and taken within SERVE_EVERY of the request, the host still replies before
 # the requester's PATIENCE runs out and its fallback opens the helper elsewhere
@@ -603,12 +629,14 @@ def registration(config: dict, env: dict[str, str]):
     return registered
 
 
-def started(window, status, kind: str, registered=None) -> int:
+def started(window, status, kind: str, registered=None, again=None, shown: str = "") -> int:
     """Wait until the launcher's status says the session runs and, for a helper (`registered`, registration), until
-    its wait has polled here (0), or raise why not: the launcher's error, the window's process or the session ending
-    first, with its exit code, no word within OPEN_WAIT, or no poll within REGISTER_WAIT. A cmux workspace has no
-    process of its own to watch (window None)."""
-    begun = time.monotonic()
+    its wait has polled here (0), or raise why not: the launcher's error, a window's process or the session ending
+    first, with its exit code, no window running the launcher within OPEN_WAIT, or no poll within REGISTER_WAIT. When
+    no window has run the launcher after RETRY_AFTER, `again` opens a second one. On giving up the host takes the
+    launch (claim), so a window that runs the launcher later starts nothing, and the reply names the command it ran
+    (`shown`). A cmux workspace has no process of its own to watch (window None) and opens once."""
+    begun, windows = time.monotonic(), [window]
     while True:
         found = wait.read_json(status, {})
         if found.get("state") == "running" and (registered is None or registered()):
@@ -619,25 +647,35 @@ def started(window, status, kind: str, registered=None) -> int:
             raise cli.ColonyError(f"the session ended with {found.get('code')} before it registered with "
                                   f"{cli.NAME}: its wait never polled")
         # `wt` ends 0 once the tab opens; a console window's process is the launcher
-        if window is not None and (code := window.poll()):
-            raise cli.ColonyError(f"the {kind} ended with {code} before the session started")
+        for one in windows:
+            if one is not None and (code := one.poll()):
+                raise cli.ColonyError(f"the {kind} ended with {code} before the session started")
         waited = time.monotonic() - begun
-        if found.get("state") == "running":
+        if found.get("state") in ("launched", "running"):
             if waited >= REGISTER_WAIT:
                 raise cli.ColonyError(f"the session runs (process {found.get('pid')}) but did not register with "
                                       f"{cli.NAME} within {REGISTER_WAIT} s: its `{cli.NAME} wait` never polled")
-        elif waited >= OPEN_WAIT:
-            raise cli.ColonyError(f"no session started within {OPEN_WAIT} s: the {kind} never ran "
-                                  f"`{cli.NAME} host-session`")
+        elif waited >= OPEN_WAIT and claim(status, "host"):
+            tries = f"either of two {kind}s, the second opened after {RETRY_AFTER} s," if len(windows) > 1 else \
+                f"the {kind}"
+            raise cli.ColonyError(f"no session started within {OPEN_WAIT} s: {tries} never ran "
+                                  f"`{cli.NAME} host-session`" + (f"; the host ran {shown}" if shown else ""))
+        elif again is not None and len(windows) == 1 and waited >= RETRY_AFTER:
+            windows.append(again())
         SLEEP(1)
 
 
 def host_session(config: dict, args) -> int:
-    """`colony host-session <file>`, what a host's window runs (open_window): start the session's command with its
-    environment, write "running" to the status file once it has run STARTUP seconds, else "failed" with why, and
-    return the session's exit code."""
+    """`colony host-session <file>`, what a host's window runs (open_window): take the launch (claim), else end at
+    once, since another window started its session or the host gave up on it; write "launched", start the session's
+    command with its environment, write "running" to the status file once it has run STARTUP seconds, else "failed"
+    with why, and return the session's exit code."""
     data = json.loads(Path(args.file).read_text())
     status, argv = Path(data["status"]), [str(part) for part in data["argv"]]
+    if not claim(status, f"launcher {os.getpid()}"):
+        print(f"{cli.NAME}: this launch was already taken, by another window or by the host that gave up on it")
+        return 0
+    wait.write_json(status, {"state": "launched", "pid": os.getpid()})
     env = {**{key: value for key, value in os.environ.items() if key not in data.get("drop", [])}, **data["env"]}
     try:
         session = subprocess.Popen([portable.program(argv[0]), *argv[1:]], env=env)
