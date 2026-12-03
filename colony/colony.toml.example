@@ -50,6 +50,9 @@ check = "fast"                     # a batch runs [project] fast_check for the a
                                    # whole [project] checks, which CI and release time run anyway
 walk = true                        # walk the changed screens in a browser
 walk_paths = []                    # a round that changes none of these skips the walk; empty walks every round
+# stop_cases = { "tools/guards/secrets.py" = ["tests/test_secrets.py"] }   # a check, a path, prefix or glob, and the
+                                   # tests of the cases it exists to stop: a fix that changes the check merges only
+                                   # while they pass as they stood before it; needs [checks] related
 
 # Optional: check only the areas a change touches. Each area names its paths, a prefix or a glob; a changed path no
 # area names runs every area, and one under skip runs none. Put {areas} in [project] checks, such as

@@ -3,8 +3,10 @@
 import json
 import os
 import re
+import shlex
 import signal
 import subprocess
+import sys
 import time
 from argparse import Namespace
 from pathlib import Path
@@ -469,6 +471,73 @@ def test_a_silent_fixers_uncommitted_edits_are_committed_and_merged_never_droppe
     log = git(wt / "demo-batch-b1", "log", "--format=%B")
     assert "the stopped fixer's uncommitted edits for #12, round 1" in log and batch.trailer(config) in log
     assert not (wt / "demo-fix-b1-12-r1").exists()
+
+
+def with_stop_cases(repo, config, case: str) -> None:
+    """Make b.txt a check whose stop case, tests/test_stop_b.py on main, fails when b.txt holds `case`, and name it in
+    `[gate] stop_cases`, with `[checks] related` running the case with this Python."""
+    commit(repo, {"tests/test_stop_b.py": f"import sys\nsys.exit({case!r} in open('b.txt').read())\n"}, "stop case")
+    git(repo, "push", "-q", "origin", "main")
+    config["gate"]["stop_cases"] = {"b.txt": ["tests/test_stop_b.py"]}
+    config["checks"] = {**config.get("checks", {}), "scope": "areas",
+                        "related": f"{shlex.quote(Path(sys.executable).as_posix())} {{tests}}"}
+    batch.check_settings(config)
+
+
+# Card 2883: on 2026-12-02 a batch fixer loosened a safety check's pattern to clear the reviewer's last finding, and
+# the round passed, judged only against that finding. The stub fixer's change to b.txt here is that loosening.
+def test_a_fix_that_lets_its_checks_stop_case_through_is_held_and_its_findings_stay_open(repo, config, stubs, capsys):
+    with_stop_cases(repo, config, "fixed")
+    assert batch.run_batch(config, batch_args(repo, "11=card/a", "12=card/b")) == 0
+    out = capsys.readouterr().out
+    assert "the fix for #12 in round 1 changes a check, and a stop case slips through now: `b.txt`: " \
+           "`tests/test_stop_b.py`. It is not merged, and its 3 findings stay open" in out
+    wt = Path(config["project"]["worktrees"])
+    assert "fixed" not in (wt / "demo-batch-b1" / "b.txt").read_text()
+    assert "fix b" not in git(wt / "demo-batch-b1", "log", "--format=%s").splitlines()
+    assert (wt / "demo-batch-b1" / "tests" / "test_stop_b.py").exists()
+    reports = wt / "demo-batch-b1" / ".colony" / "reports" / "b1"
+    assert (reports / "stop-cases-r1-12.log").exists()
+    for text in ((reports / "pr.md").read_text(), (reports / "result.md").read_text()):
+        assert "- Round 1, the fix for #12 changes a check, and a stop case slips through now" in text
+        assert "  - left open: line 2 is wrong" in text
+    assert "## Fixes held to their stop cases" in (reports / "pr.md").read_text()
+
+
+def test_a_fix_whose_checks_stop_cases_still_hold_merges(repo, config, stubs, capsys):
+    with_stop_cases(repo, config, "loosened")
+    assert batch.run_batch(config, batch_args(repo, "11=card/a", "12=card/b")) == 0
+    assert "not merged" not in capsys.readouterr().out
+    wt = Path(config["project"]["worktrees"])
+    assert (wt / "demo-batch-b1" / "b.txt").read_text().endswith("fixed\n")
+    assert "## Fixes held" not in (wt / "demo-batch-b1" / ".colony" / "reports" / "b1" / "pr.md").read_text()
+
+
+def test_the_reviewer_of_a_round_that_changes_a_check_gets_its_stop_cases(repo, config):
+    config["gate"]["stop_cases"] = {"b.txt": ["tests/test_stop_b.py"], "guards/": ["tests/test_guards.py::test_a"]}
+    config["checks"] = {**config.get("checks", {}), "related": "pytest {tests}"}
+    b =batch.Batch.from_args(config, batch_args(repo, "12=card/b"))
+    b.wt = repo
+    git(repo, "checkout", "-q", "card/b")  # round 2 reviews main..card/b, which changes b.txt
+    prompt = batch.reviewer_prompt(b, 2, "card/b", {"head": "main"}, "- none found")
+    line = "This round changes checks that hold stop cases, the cases each check exists to stop: `b.txt`: " \
+           "`tests/test_stop_b.py`. Judge each change to such a check"
+    assert line in prompt and "guards/" not in prompt and "count it in N" in prompt
+    assert re.search(r"\{\w+\}", prompt) is None
+    git(repo, "checkout", "-q", "card/a")
+    assert "stop cases" not in batch.reviewer_prompt(b, 2, "card/a", {"head": "card/a"}, "- none found")
+
+
+@pytest.mark.parametrize("table, related, says", [
+    ({"b.txt": "tests/test_b.py"}, "pytest {tests}", "is a table of checks and their stop-case tests"),
+    ({"b.txt": []}, "pytest {tests}", "each with one test or more"),
+    ({"b.txt": ["tests/test_b.py"]}, "", "needs [checks] related"),
+])
+def test_stop_cases_that_cant_run_are_refused_naming_the_key(config, table, related, says):
+    config["gate"]["stop_cases"] = table
+    config["checks"] = {**config.get("checks", {}), "related": related}
+    with pytest.raises(SystemExit, match=re.escape(says)):
+        batch.check_settings(config)
 
 
 def test_a_fixers_own_running_command_counts_as_work_until_it_ends(tmp_path):
