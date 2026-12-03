@@ -19,7 +19,7 @@
   whatever branch it merged into, or whose Status is Done (finished_steps); closes a card with no update in
   `[limits] stale_days`, or moves it to future-work when its work never started; rotates the long issues; archives Done items after `[limits] archive_days`; reads the repo's
   `delete_branch_on_merge` for its report and never changes a repo setting; and removes each finished worktree that is clean (`finished`), keeping and naming a dirty
-  one, with the space it freed; and deletes each branch whose work is on origin's integration branch or base, on
+  one, and keeping an ended batch's until its retro has run (`retro_owed`), with the space it freed; and deletes each branch whose work is on origin's integration branch or base, on
   origin and here (branch_steps), and each local fix branch of a batch whose worktree is gone, with its own worktree
   (fix_steps), unless `[tidy] delete_branches` is false. `--dry-run` also lists the worktrees it
   leaves, with each one's size and last commit date. It prints the counts before and after. `colony batch` runs it
@@ -546,6 +546,7 @@ class Tally:
     removed: int = 0
     freed: int = 0
     kept: list[str] = field(default_factory=list)
+    retros: list[str] = field(default_factory=list)
     others: list[str] = field(default_factory=list)
     removing: list[str] = field(default_factory=list)
     dropping: list[str] = field(default_factory=list)
@@ -776,6 +777,36 @@ def finished(config: dict, root: Path, tree: dict, open_numbers: set, closing: s
     return None
 
 
+RETRO = "retro"  # a batch's state.json key: "ran" once `colony retro` has run on its reports, "none" when marked as needing none
+
+
+def retro_owed(config: dict, tree: dict) -> str:
+    """The batch whose reports this worktree holds and whose retro hasn't run, or "": its state.json says neither
+    that the retro ran nor that the batch needs none. A repo with the retro off owes none, and a worktree with no
+    reports folder holds nothing a retro could read. A state.json that can't be read still owes one, so tidy keeps
+    what it can't judge."""
+    found = re.fullmatch(rf"{re.escape(config['project']['name'])}/batch-(.+)", tree["branch"])
+    if not found or not config.get("features", {}).get("retro", True):
+        return ""
+    reports = Path(tree["path"]) / cli.DIR / "reports" / found[1]
+    if not reports.is_dir():
+        return ""
+    state = wait.read_json(reports / "state.json", {})
+    return "" if isinstance(state, dict) and state.get(RETRO) in ("ran", "none") else found[1]
+
+
+def mark_retro(reports: Path, how: str) -> bool:
+    """Record in a batch's state.json that its retro ran ("ran") or that it needs none ("none"), so tidy may remove
+    its reports. Returns False when the folder has no state.json, as a batch's committed reports in the main checkout."""
+    path = reports / "state.json"
+    state = wait.read_json(path, None)
+    if not isinstance(state, dict):
+        return False
+    state[RETRO] = how
+    path.write_text(json.dumps(state, indent=2))
+    return True
+
+
 def colony_owned(config: dict, tree: dict) -> bool:
     """Whether Colony made this worktree for a batch, fix, retro or walk, whose untracked round reports never keep it."""
     tag = re.escape(config["project"]["name"])
@@ -853,6 +884,10 @@ def worktree_steps(config: dict, root: Path, issues: list[dict], closing: set, b
         if tree["main"] or tree["bare"] or Path(tree["path"]).resolve() == root.resolve():
             continue
         why = finished(config, root, tree, open_numbers, closing, pulls)
+        if why and (owed := retro_owed(config, tree)):
+            before.retros.append(owed)
+            before.others.append(tree["path"])
+            continue
         own = colony_owned(config, tree)
         kept = ("locked" if tree["locked"] else dirt_beyond_reports(tree["path"]) if own else dirt(tree["path"])) \
             if why else ""
@@ -1093,6 +1128,8 @@ def report(before: Tally, after: Tally, dry: bool) -> list[str]:
              f"rotations: {after.rotated}", f"board items archived: {after.archived}",
              f"worktrees: {after.removed} removed, {human(after.freed)} freed, {len(after.kept)} kept" +
              (f": {'; '.join(after.kept)}" if after.kept else ""),
+             *(f"batch {name}: its reports stay until its retro runs, `{cli.NAME} retro --name {name}`, or "
+               f"`{cli.NAME} retro --name {name} --skip` marks it as needing none" for name in before.retros),
              f"branches: {before.branches}" if before.branches else
              f"branches: {after.deleted} deleted, {before.unmerged} kept with work on no target",
              f"delete_branch_on_merge: {before.setting}"]

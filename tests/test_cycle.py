@@ -633,6 +633,19 @@ def test_retro_dry_run_finds_the_reports_and_prints_the_plan_and_prompt(repo, tm
     assert "--add-dir" in out and "--- retro prompt" in out
 
 
+def test_retro_skip_marks_the_batch_as_needing_none_and_runs_nothing(repo, tmp_path, capsys):
+    root, _ = repo
+    reports = tmp_path / "trees" / "demo-batch-b1" / ".colony" / "reports" / "b1"
+    reports.mkdir(parents=True)
+    (reports / "state.json").write_text(json.dumps({"result": "done"}))
+    config = {**CONFIG, "project": {**CONFIG["project"], "worktrees": str(tmp_path / "trees")}}
+    args = parse("retro", "--name", "b1", "--skip")
+    assert args.run(config, args) == 0
+    assert json.loads((reports / "state.json").read_text()) == {"result": "done", "retro": "none"}
+    assert "retro b1: marked as needing none" in capsys.readouterr().out
+    assert not (tmp_path / "trees" / "demo-retro-b1").exists()
+
+
 def test_retro_without_reports_says_to_run_the_batch(repo):
     args = parse("retro", "--name", "nope", "--dry-run")
     with pytest.raises(cli.ColonyError, match="no reports for batch 'nope'"):

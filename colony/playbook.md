@@ -174,7 +174,7 @@ Set fields with `colony board set <n> Field=value ...`, such as `colony board se
 - closes a card with no update for 7 days, or moves it to future-work when its work never started, with one line on the card that says why;
 - archives an item Done for 7 days;
 - rotates the coordination issue and each Needs issue at 200 comments;
-- removes a finished worktree when it is clean, a closed or merged card's or an ended batch's, merge's or retro's, names a dirty one it keeps, and prints the space freed;
+- removes a finished worktree when it is clean, a closed or merged card's or an ended batch's, merge's or retro's, names a dirty one it keeps, keeps an ended batch's reports until its retro has run, and prints the space freed;
 - deletes each branch whose work is on the integration branch or base, on origin and here, and keeps one that is protected, has an open pull request, is checked out, or belongs to an open card.
 
 Tidy changes no repo setting on GitHub: it deletes merged branches itself, so the repo's delete-branch-on-merge setting stays as the person left it.
@@ -206,7 +206,7 @@ At the start of a session, the startup routine's briefing comes by itself (see S
    - It prints `stopped: <why>`: give the cause to the builder who owns it as a card, then, once its fix is pushed, go on with the same batch: the same `colony batch` line with `--resume`. It keeps the rounds that passed and checks only the new commits and what failed. Run a new batch under the next name only when the cards change.
 6. After each batch, two things, both as background commands:
    - `colony stats --card <n>=<branch> ...`, with the batch's cards, prints each card's predicted and actual minutes and tokens. The batch's pull request body carries the same table. Use it to predict the next cards better.
-   - `colony retro --name <batch>` runs the retro agent on the batch's reports. It writes each lesson as a rule line plus a check, or as a decision, and opens one pull request with them. Post each decision it prints with `colony needs`.
+   - `colony retro --name <batch>` runs the retro agent on the batch's reports. It writes each lesson as a rule line plus a check, or as a decision, and opens one pull request with them. Post each decision it prints with `colony needs`. For a batch that needs no retro, `colony retro --name <batch> --skip` lets tidy remove its reports.
 7. Tell the person the pull request links, under Talking with the person. Ask only what you can't decide, on the Needs issue (see Needs you), and keep the other cards moving. Answer everything else yourself, including builders' questions, on their cards, with `colony post <n> <builder> "answer: <your answer>"`. When the person merges a pull request, set its cards to `Status=Done`.
 8. A `redirected:` line is one someone wrote to your builder directly, not through you, which the builder ignores. Read it as written to you: pass on what the builder needs with `colony post`, or answer the writer.
 9. A `stale:` line names a card whose builder shows no update in 2.5 hours. Look at that builder's session, in its cmux workspace or with `claude attach <project>-<builder>`. When it waits on a usage limit, let it wait. When the line says it waits on a prompt, attach with the command it names and answer the prompt, or ask the person when the answer is theirs. When it has stopped, tell the person in one line.

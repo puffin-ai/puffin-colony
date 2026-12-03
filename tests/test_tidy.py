@@ -664,7 +664,8 @@ def test_tidy_removes_the_worktrees_of_merged_cards_and_ended_batches_merges_and
     running, fresh = worktree(repo, "demo/batch-b2"), worktree(repo, "demo/batch-b3")
     reports = batch / ".colony" / "reports" / "b1"
     reports.mkdir(parents=True)
-    (reports / "state.json").write_text("{}")  # a batch's own untracked state never keeps its worktree
+    # A batch's own untracked state never keeps its worktree once its retro has run (card 2884: until then it does).
+    (reports / "state.json").write_text(json.dumps({tidy.RETRO: "ran"}))
     quiet(gh, issues=[{"number": 12, "title": "builder-1: card 12"}])
     gh.answer("pr list", [{"number": 80, "headRefName": "builder-1/12", "baseRefName": "dev", "state": "MERGED"},
                           {"headRefName": "demo/batch-b1", "state": "MERGED"},
@@ -681,6 +682,38 @@ def test_tidy_removes_the_worktrees_of_merged_cards_and_ended_batches_merges_and
     assert "#12: closed: #80 merged into dev" in out and "card #12 is closed" in out
     assert "demo/retro-b1's pull request closed" in out
     assert re.search(r"worktrees: 7 removed, [\d.]+ (bytes|KB|MB) freed, 0 kept", out)
+
+
+def ended_batch(gh, repo, state):
+    """An ended batch's worktree, demo/batch-b1 with its pull request merged, whose reports hold `state`."""
+    git(repo, "update-ref", "refs/remotes/origin/dev", "HEAD")
+    batch = worktree(repo, "demo/batch-b1")
+    reports = batch / ".colony" / "reports" / "b1"
+    reports.mkdir(parents=True)
+    (reports / "review-1.md").write_text("open: 0\n")
+    (reports / "state.json").write_text(json.dumps(state))
+    quiet(gh)
+    gh.answer("pr list", [{"headRefName": "demo/batch-b1", "state": "MERGED"}])
+    return batch, reports
+
+
+def test_tidy_keeps_an_ended_batchs_reports_until_its_retro_has_run_or_it_needs_none(gh, repo, capsys):
+    """Card 2884: on 2026-12-02 tidy removed the fitness-cards-fix batch's reports before its retro ran, so the
+    retro had nothing to read."""
+    batch, reports = ended_batch(gh, repo, {"result": "done"})
+    assert tidy.run_tidy(CONFIG, repo) == 0
+    assert (reports / "review-1.md").exists()
+    assert tidy.mark_retro(reports, "none")
+    assert tidy.run_tidy(CONFIG, repo) == 0
+    assert not batch.exists()
+
+
+def test_tidy_names_a_batch_whose_reports_it_keeps_for_its_retro(gh, repo, capsys):
+    ended_batch(gh, repo, {"result": "done"})
+    assert tidy.run_tidy(CONFIG, repo) == 0
+    lines = [line for line in capsys.readouterr().out.splitlines() if "b1" in line]
+    assert lines == ["  batch b1: its reports stay until its retro runs, `colony retro --name b1`, or "
+                     "`colony retro --name b1 --skip` marks it as needing none"]
 
 
 def test_tidy_keeps_a_merge_worktree_whose_head_is_not_in_the_base(gh, repo, capsys):  # noqa: F811
