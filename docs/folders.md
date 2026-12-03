@@ -33,13 +33,15 @@ colony lend ben-web-lead apps/api/schema.py --card 41
 
 Ben's helpers may now take card 41, though it touches `apps/api/schema.py`, and no other card. Ben's lead hears it in a line, and every computer sees the loan in the status comment. `colony lend ben-web-lead --end` takes it back.
 
+A loan is real where the lending lead's registry holds it, on its own computer, and every other computer sees it in that lead's status comment. `colony lend` edits that comment at once, so another computer sees a loan at its next read of the statuses. The comment carries the newest 100 loans and the newest 100 borrows, the newest first, so a lead with many older loans never hides a new one. A second `colony lend` of the same paths to the same lead adds its cards to that loan instead of a new one.
+
 The lead that needs the file asks for it instead:
 
 ```sh
 colony borrow apps/api/schema.py --card 41
 ```
 
-That posts a line to the lead that holds the path, naming the exact `colony lend` command that says yes. The ask stays open until that lead lends the path, or goes silent.
+That posts a line to the lead that holds the path, naming the exact `colony lend` command that says yes. The ask stays open until that lead lends the path, or goes silent. `colony borrow` reads the holder's status first: when the holder already lends the path for the card, as when its lend crossed the ask, it says so and opens no ask. `colony borrow --check` reads the statuses afresh, so an ask the holder has answered with a lend closes at once and never waits for the holder to go silent.
 
 ## Silent and gone leads
 

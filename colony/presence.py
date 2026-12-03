@@ -101,18 +101,19 @@ def body(status: Status) -> str:
         return host_body(status)
     when = datetime.fromtimestamp(status.at, timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     held = held_text(status)
+    lent, borrowed = status.lent[:GRANT_MAX], status.borrowed[:GRANT_MAX]  # what every reader keeps
     lines = [f"**{status.name}** ({status.kind}" + (f" of {status.lead}" if status.lead else "") + ") status",
              f"- person {status.person}, computer {status.computer}, account {status.account}",
              f"- folders: {held}",
-             *[f"- lends {', '.join(g['paths'])} to {g.get('to')} for {cards(g)}" for g in status.lent],
-             *[f"- borrowed {', '.join(g['paths'])} from {g.get('from')} for {cards(g)}" for g in status.borrowed],
+             *[f"- lends {', '.join(g['paths'])} to {g.get('to')} for {cards(g)}" for g in lent],
+             *[f"- borrowed {', '.join(g['paths'])} from {g.get('from')} for {cards(g)}" for g in borrowed],
              f"- room: {'; '.join(status.room) or 'no reading'}",
              f"- updated {when}, edited in place every {STATUS_EVERY // 60} minutes"]
     from colony import watch
 
     if doing := watch.readable(status.watch, status.at):
         lines.insert(4, f"- doing: {doing}")
-    data = {key: value for key, value in vars(status).items() if key != "comment"}
+    data = {key: value for key, value in vars(status).items() if key != "comment"} | {"lent": lent, "borrowed": borrowed}
     return "\n".join(lines) + f"\n\n<!-- {MARK} {json.dumps(data, separators=(',', ':'))} -->"
 
 
@@ -309,6 +310,7 @@ def host_name(name: str) -> str:
 TOOL = re.compile(r"[A-Za-z0-9_.:-]{1,64}")  # a tool's name, such as Bash or mcp__x__y
 HOST = re.compile(r"[A-Za-z0-9_.-]{1,60}")  # a computer's short name
 TEXT_MAX, LIST_MAX = 200, 30
+GRANT_MAX = 100  # a status's loans or borrows, newest first (folders.mine): the newest always reach every computer
 
 
 def clean_text(value, pattern: re.Pattern | None = None) -> str:
@@ -364,9 +366,9 @@ def parse(text: str, comment: int | None = None) -> Status | None:
 
 def clean_grants(given, who: str) -> list[dict]:
     """A status's loans or borrows, from a comment anyone could write: each names a session, its paths as short lines,
-    and its cards as whole numbers; any other entry drops."""
+    and its cards as whole numbers; any other entry drops. The newest GRANT_MAX count, which come first."""
     found = []
-    for item in (given if isinstance(given, list) else [])[:LIST_MAX]:
+    for item in (given if isinstance(given, list) else [])[:GRANT_MAX]:
         if not isinstance(item, dict):
             continue
         name = clean_text(item.get(who)).lower()
