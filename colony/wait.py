@@ -46,6 +46,7 @@ from __future__ import annotations
 
 import argparse
 import functools
+import glob
 import importlib
 import json
 import os
@@ -200,13 +201,60 @@ def read_json(path: Path, default):
         return default
 
 
+REPLACE_TRIES = 20  # Windows refuses a replace while another process replaces or reads the file (WinError 5)
+LEFTOVER_AGE = 60.0  # seconds after which a temp file no write is still using is a failed write's leftover
+
+
 def write_json(path: Path, value) -> None:
     """Write a value as JSON, making its folder first. The file is replaced whole, so a reader such as the prompt
-    hook never sees half of it."""
+    hook never sees half of it. Each write has its own temp file, so two waits that write one file at once never
+    share one. On Windows a replace refused for access, as while another wait replaces the same file, tries again
+    for about a second. The temp file goes on every path, and so do the ones failed writes left over a minute ago."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    part = path.with_name(f".{path.name}.{os.getpid()}")
-    part.write_text(json.dumps(value))
-    os.replace(part, path)
+    clear_leftovers(path)
+    part = path.with_name(f".{path.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}")
+    try:
+        part.write_text(json.dumps(value))
+        for attempt in range(REPLACE_TRIES):
+            try:
+                os.replace(part, path)
+                return
+            except PermissionError:
+                if attempt == REPLACE_TRIES - 1:
+                    raise
+                time.sleep(0.01 * (attempt + 1))
+    finally:
+        part.unlink(missing_ok=True)
+
+
+def clear_leftovers(path: Path) -> None:
+    """Remove the temp files of `path` that failed writes left, over LEFTOVER_AGE seconds old; a newer one is a write
+    still under way."""
+    now = time.time()
+    for old in path.parent.glob(f".{glob.escape(path.name)}.*"):
+        try:
+            if now - old.stat().st_mtime > LEFTOVER_AGE:
+                old.unlink()
+        except OSError:
+            pass  # another wait removed it, or still holds it: the next write tries again
+
+
+NOTES_FAILING: set[str] = set()  # the notes whose last write failed, each said once until a write succeeds
+
+
+def note_json(path: Path, value) -> bool:
+    """Write a note a later run only reads to save a call, such as when the coordination issue was last checked: a
+    failed write prints one line, once until a write of it succeeds, and the caller carries on, so it never costs a
+    status. Returns whether it wrote."""
+    try:
+        write_json(path, value)
+    except OSError as e:
+        if str(path) not in NOTES_FAILING:
+            print(f"{cli.NAME}: {path.name} was not written, so it is read again next time: {e}", file=sys.stderr)
+        NOTES_FAILING.add(str(path))
+        return False
+    NOTES_FAILING.discard(str(path))
+    return True
 
 
 class LeadTaken(cli.ColonyError):
@@ -561,7 +609,7 @@ def remembered_issue(path: Path, repo: str) -> int | None:
 
 
 def remember_issue(path: Path, repo: str, number: int) -> None:
-    write_json(path, {"repo": repo, "number": number})
+    note_json(path, {"repo": repo, "number": number})  # found again by title when it was not written
 
 
 def coordination_issue(repo: str, project: str, moved: int | None = None, within: float = 600) -> int:
@@ -576,14 +624,14 @@ def coordination_issue(repo: str, project: str, moved: int | None = None, within
     known = remembered_issue(path, repo)
     if moved is not None:
         if known is not None and known != moved:
-            write_json(previous_path(project), {"number": known, "at": time.time()})
+            note_json(previous_path(project), {"number": known, "at": time.time()})
         remember_issue(path, repo, moved)
-        write_json(checked, time.time())
+        note_json(checked, time.time())
         return moved
     if known is not None:
         at = read_json(checked, None)
         if not isinstance(at, (int, float)):  # remembered before rotations: start its 10 minutes now
-            write_json(checked, time.time())
+            note_json(checked, time.time())
             return known
         if time.time() - at < within:
             return known
@@ -592,7 +640,7 @@ def coordination_issue(repo: str, project: str, moved: int | None = None, within
         except GhError:
             return known  # GitHub can't say now: keep the number, and ask again next time
         if state != "closed":
-            write_json(checked, time.time())
+            note_json(checked, time.time())
             return known
         try:
             target = moved_to(repo, known)
@@ -608,9 +656,9 @@ def coordination_issue(repo: str, project: str, moved: int | None = None, within
         url = gh("issue", "create", "--repo", repo, "--title", COORDINATION, "--body", body)
         numbers = [int(url.strip().rstrip("/").rsplit("/", 1)[-1])]
     if known is not None and known != numbers[-1]:
-        write_json(previous_path(project), {"number": known, "at": time.time()})
+        note_json(previous_path(project), {"number": known, "at": time.time()})
     remember_issue(path, repo, numbers[-1])
-    write_json(checked, time.time())
+    note_json(checked, time.time())
     return numbers[-1]
 
 
