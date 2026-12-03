@@ -3,7 +3,8 @@
 `colony suppressions` holds each file's count of lint and type suppressions to `.colony/suppressions.json`, a record
 that only shrinks. `colony hooks install` merges Colony's hooks into `.claude/settings.json`, keeping the hooks already
 there: the wait guard (hooks/wait_guard.py, copied into `.colony/hooks/`), which also holds the push, merge and kill
-guards; two that post a line on the coordination issue, `asking` when a builder waits on a permission pop-up and
+guards; three that post a line on the coordination issue, `prompted` and `asking` when a builder waits on a
+permission pop-up, and
 `stopped` when a turn ends on an error; the prompt hook, `unread`, which shows a session the lines addressed to it
 that it hasn't read, when it starts and before each prompt; `ended`, when a session ends; and `tasks`, at the end of
 each turn, which tells a session when one of its background tasks stopped. The last two, `stopped` and `unread` also
@@ -255,6 +256,8 @@ def hook_entries(plugin: bool = False) -> list[tuple[str, str | None, dict, str]
         ("PreToolUse", GUARD_MATCHER, {"type": "command", "command": python_command(guard, root=root),
                                         "timeout": GUARD_TIMEOUT}, guard),
         ("PreToolUse", AGENT_MATCHER, {"type": "command", "command": python_command(agents, root=root)}, agents),
+        ("PermissionRequest", None,
+         {"type": "command", "command": colony_command("prompted", program), "async": True}, "hooks prompted"),
         ("Notification", "permission_prompt",
          {"type": "command", "command": colony_command("asking", program), "async": True}, "hooks asking"),
         ("StopFailure", None, {"type": "command", "command": colony_command("stopped", program), "async": True},
@@ -637,18 +640,25 @@ def post(config: dict, to: str, sentence: str, sender: str) -> int:
 
 
 def session_names(config: dict, args) -> tuple[str, str, str]:
-    """This session's name, its person, and its lead's name on the coordination issue, such as ana-lead."""
+    """This session's name, its person, and its lead's name on the coordination issue: $COLONY_LEAD, such as
+    ana-engine-lead, whose wait answers to that name alone, else ana-lead."""
+    from colony import wait
+
     me = os.environ.get(cli.SESSION_ENV, "").lower()
+    named = os.environ.get(wait.LEAD_ENV, "").lower()
     try:
         person = cli.person_of(config, args).lower()
     except cli.ColonyError:
-        return me, "", cli.LEAD  # several people and no COLONY_PERSON: every lead takes a line for `lead`
-    return me, person, f"{person}-{cli.LEAD}"
+        return me, "", named or cli.LEAD  # several people and no COLONY_PERSON: every lead takes a line for `lead`
+    return me, person, named or f"{person}-{cli.LEAD}"
 
 
 def asking(config: dict, args) -> int:
-    """`colony hooks asking`, the Notification hook for permission_prompt: an urgent line for the builder's lead, at
-    most once per 10 minutes. The lead posts none, because its own pop-up is in front of its person."""
+    """`colony hooks prompted`, the PermissionRequest hook, which runs as a permission prompt opens, and `colony hooks
+    asking`, the Notification hook for permission_prompt, which runs once a prompt has gone about six seconds without
+    a keystroke and covers a Claude Code without PermissionRequest: an urgent line for the builder's lead, at most
+    once per 10 minutes, so one prompt posts one line. It decides nothing, so the prompt stays for a person to answer.
+    The lead posts none, because its own pop-up is in front of its person."""
     from colony import wait
 
     hook_event()  # read and dropped: a prompt can quote a command, a path or a token, so it stays in the window
@@ -860,6 +870,9 @@ def add_commands(sub) -> None:
     p.add_argument("--refresh", action="store_true", help="run by upgrade under the new pin: rewrite the copied files")
     p.add_argument("--dry-run", action="store_true", help="print what it would do, and run nothing")
     p.set_defaults(run=upgrade)
+    p = actions.add_parser("prompted", help="the PermissionRequest hook: an urgent line for the lead as a permission "
+                                            "prompt opens (Claude Code runs it)")
+    p.set_defaults(run=asking)
     p = actions.add_parser("asking", help="the Notification hook: an urgent line for the lead (Claude Code runs it)")
     p.set_defaults(run=asking)
     p = actions.add_parser("stopped", help="the StopFailure hook: a line for the lead (Claude Code runs it)")
