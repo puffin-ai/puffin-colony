@@ -1321,6 +1321,22 @@ def test_a_fast_check_that_only_says_not_run_is_not_run_and_a_failing_one_failed
     assert code == 1 and out.splitlines()[-1] == "fast check: failed, exit 1: FAIL web lint (3s)"
 
 
+def test_a_change_outside_every_area_whose_check_says_not_run_is_taken_by_the_batch(fast_card, config, capsys):
+    """Card 2895: on 2026-12-03 card #2861 changed only tools/docs_checks.py and its test. Every area's fast check
+    ran and said NOT RUN, its line didn't say the change touches no check area, and the batch refused it three
+    times."""
+    config["project"]["fast_check"] = "printf '%s' '" + NOTHING_RAN + "'; : {areas}"
+    code, out = fast_card({"tools/docs_checks.py": "x\n", "tools/test_docs_checks.py": "t\n"}, capsys)
+    last = out.splitlines()[-1]
+    assert code == batch.NOT_RUN_EXIT
+    assert last == ("fast check: not run for web api, the change touches no check area, and its output only says "
+                    "NOT RUN: FAST web passed in 0s.")
+    assert batch.unchecked(f"done, builder-1/7 pushed, {last}") == ""
+    # A change that touches an area and checks nothing still keeps its card out.
+    code, out = fast_card({"api/routes.py": "x\n"}, capsys)
+    assert batch.unchecked(f"done, builder-1/7 pushed, {out.splitlines()[-1]}") == "did not run"
+
+
 def test_a_batch_round_whose_checks_only_say_not_run_reports_not_run_not_pass(repo, config, stubs, tmp_path):
     (tmp_path / "nothing.log").write_text(NOTHING_RAN)
     config["project"]["checks"] = f"cat {(tmp_path / 'nothing.log').as_posix()}"

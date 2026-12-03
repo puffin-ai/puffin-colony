@@ -172,6 +172,24 @@ def test_a_path_no_area_names_runs_its_own_tests_or_else_every_areas_check(card,
     assert lines(tmp_path / "quick.txt") == ["quick web py", "quick web py"]
 
 
+def test_the_own_command_runs_each_test_of_a_path_no_area_names_without_the_related_scope(card, config, capsys,
+                                                                                          tmp_path):
+    """Card 2895: a change to a check's own code, such as tools/docs_checks.py, runs that checker's tests through
+    `[checks] own`, once per test file with {test}, while the areas keep the areas scope."""
+    config["checks"] = {"areas": {"web": ["web/"], "py": ["src/", "tests/"]}, "skip": ["docs/"],
+                        "own": "echo own {test} >> ../own.txt"}
+    checks.validate(config)
+    commit(card, {"tools/docs_checks.py": "x\n", "tools/test_docs_checks.py": "t\n", "tools/lint.py": "l\n",
+                  "tools/test_lint.py": "t\n"}, "two checkers and their tests")
+    assert checks.run_fast_check(config, fast_args()) == 0
+    assert capsys.readouterr().out.splitlines()[-1].startswith("fast check: passed")
+    assert sorted(lines(tmp_path / "own.txt")) == ["own tools/test_docs_checks.py", "own tools/test_lint.py"]
+    assert lines(tmp_path / "quick.txt") == []  # no area's check runs for them
+    config["checks"]["own"] = "python3 -I tools/x.py"
+    with pytest.raises(cli.ColonyError, match=r"\[checks\] own is a command with \{test\}"):
+        checks.validate(config)
+
+
 def test_a_batch_in_the_related_scope_checks_the_tests_for_its_cards_and_then_the_tests_that_failed(repo, config,
                                                                                                   stubs, tmp_path,
                                                                                                   capsys):
