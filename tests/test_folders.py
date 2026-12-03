@@ -208,6 +208,66 @@ def test_an_ask_the_holder_lent_drops(home, config, github, monkeypatch):
     assert not folders.mine("ana-web-lead")["asks"] and not folders.mine("ana-web-lead")["borrowed"]
 
 
+def lend_after_many(config, github, monkeypatch, older=presence.LIST_MAX + 5):
+    """ana-api-lead, with `older` loans to sam-ops-lead from before, lends apps/api/db/ to ana-web-lead for #12; its
+    status comment then reads as posted from Buraks-MacBook-Pro, and this computer's registry knows only ana-web-lead,
+    as on any computer but the lender's."""
+    presence.write_registry({"ana-api-lead": {"person": "ana", "folders": ["apps/api/"]},
+                             "ana-web-lead": {"person": "ana", "folders": ["apps/web/"]},
+                             "sam-ops-lead": {"person": "sam", "folders": ["ops/"]}})
+    then = time.time() - 600
+    with folders.changing() as data:
+        data["lent"] += [{"from": "ana-api-lead", "to": "sam-ops-lead", "paths": [f"apps/api/m{n}.py"],
+                          "cards": [100 + n], "at": then + n} for n in range(older)]
+    as_lead(monkeypatch, "ana-api-lead")
+    assert folders.lend(config, argparse.Namespace(to="ana-web-lead", paths=["apps/api/db"], card=[12],
+                                                   end=False)) == 0
+    comment = next(c for c in github.comments if (s := presence.parse(c["body"])) and s.name == "ana-api-lead")
+    status = presence.parse(comment["body"])
+    status.computer = "Buraks-MacBook-Pro"
+    comment["body"] = presence.body(status)
+    presence.write_registry({"ana-web-lead": {"person": "ana", "folders": ["apps/web/"]}})
+    return status
+
+
+def test_a_lend_from_a_lead_with_many_loans_reaches_every_computer(home, config, github, board, monkeypatch):
+    lend_after_many(config, github, monkeypatch)  # before, a status kept its first 30 loans, the oldest, so the new
+    as_helper(monkeypatch, "builder-2", "ana-web-lead")  # lend reached no other computer (bench #2845, #2878)
+    card_says(monkeypatch, github, "Folders: apps/api/db/")
+    assert take(config, 12) == 0
+    alive, _, _ = presence.everyone(config)
+    assert folders.lent_to(alive, "ana-web-lead", 12) == ["apps/api/db/"]
+
+
+def test_a_repeated_lend_for_the_same_paths_adds_its_cards_to_the_one_loan(home, config, github, monkeypatch):
+    lend_after_many(config, github, monkeypatch, older=0)
+    presence.write_registry({"ana-api-lead": {"person": "ana", "folders": ["apps/api/"]},
+                             "ana-web-lead": {"person": "ana", "folders": ["apps/web/"]}})
+    for card in (12, 14):
+        assert folders.lend(config, argparse.Namespace(to="ana-web-lead", paths=["apps/api/db/"], card=[card],
+                                                       end=False)) == 0
+    assert [(g["to"], g["paths"], g["cards"]) for g in folders.mine("ana-api-lead")["lent"]] == \
+        [("ana-web-lead", ["apps/api/db/"], [12, 14])]
+
+
+def test_borrow_reads_a_lend_already_made_and_never_waits_for_it(home, config, github, monkeypatch, capsys):
+    lend_after_many(config, github, monkeypatch)
+    as_lead(monkeypatch, "ana-web-lead")
+    with folders.changing() as data:  # an ask from before the lend, as when the lend crossed the ask
+        data["asks"].append({"by": "ana-web-lead", "from": "ana-api-lead", "paths": ["apps/api/db/"], "cards": [12],
+                             "at": time.time() - 60})
+    capsys.readouterr()
+    assert folders.borrow(config, argparse.Namespace(paths=[], card=[], check=True, give_back=False)) == 0
+    assert "ana-api-lead lent apps/api/db/ for #12" in capsys.readouterr().out
+    assert not folders.mine("ana-web-lead")["asks"]
+    github.calls.clear()
+    assert folders.borrow(config, argparse.Namespace(paths=["apps/api/db/x.py"], card=[12], check=False,
+                                                     give_back=False)) == 0
+    out = capsys.readouterr().out
+    assert "ana-api-lead already lends apps/api/db/x.py for #12" in out and "Asked" not in out
+    assert not folders.mine("ana-web-lead")["asks"] and not posted(github)  # no ask, and no line to the holder
+
+
 def test_a_status_comment_keeps_only_well_formed_loans():
     status = lead(name="ana-api-lead")
     status.lent = [{"to": "ana-web-lead", "paths": ["apps/api/"], "cards": [3]}]

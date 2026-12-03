@@ -220,13 +220,18 @@ def write_leads(given: dict[str, dict]) -> None:
 
 
 def mine(name: str, data: dict | None = None) -> dict:
-    """What the registry says of one lead: its folders, whether it holds the rest, since when, and its grants."""
+    """What the registry says of one lead: its folders, whether it holds the rest, since when, and its grants, the
+    newest first, so a status comment, which carries only the newest (presence.GRANT_MAX), never drops a new one."""
     data = data or load()
     lead = data["leads"].get(name, {})
+
+    def newest(grants):
+        return sorted(grants, key=lambda g: -(g.get("at") or 0.0))
+
     return {"folders": list(lead.get("folders", [])), "rest": name in data["rest"],
             "since": data["since"].get(name, 0.0),
-            "lent": [strip(g) for g in data["lent"] if g.get("from") == name],
-            "borrowed": [strip(g) for g in data["borrowed"] if g.get("by") == name],
+            "lent": [strip(g) for g in newest(data["lent"]) if g.get("from") == name],
+            "borrowed": [strip(g) for g in newest(data["borrowed"]) if g.get("by") == name],
             "asks": [strip(g) for g in data["asks"] if g.get("by") == name]}
 
 
@@ -467,9 +472,7 @@ def settle(config: dict, name: str, alive: list, now: float | None = None) -> li
                 keep.append(ask)
                 continue
             holder = next((s for s in alive if s.kind == "lead" and s.name == ask.get("from")), None)
-            if holder is not None and all(any(grant.get("to") == name and card in grant.get("cards", [])
-                                              and covered(path, grant.get("paths", [])) for grant in holder.lent)
-                                          for path in ask["paths"] for card in ask["cards"]):
+            if holder is not None and lends_all(holder, name, ask["paths"], ask["cards"]):
                 changes.append(f"{ask['from']} lent {paths_text(ask['paths'])} for {cards_text(ask['cards'])}")
                 continue
             if holder is not None and not silent(config, holder, now):
@@ -488,6 +491,14 @@ def settle(config: dict, name: str, alive: list, now: float | None = None) -> li
     for to, sentence in told:
         tell(config, to, sentence, name)
     return changes
+
+
+def lends_all(holder, name: str, paths: list[str], cards: list[int]) -> bool:
+    """Whether a holder's live status lends `name` every path for every card: the lend as the holder's own registry,
+    the source of truth, last wrote it to that status."""
+    return all(any(grant.get("to") == name and card in grant.get("cards", []) and covered(path, grant.get("paths", []))
+                   for grant in holder.lent)
+               for path in paths for card in cards)
 
 
 def settle_quietly(config: dict, name: str) -> None:
@@ -632,8 +643,11 @@ def lend(config: dict, args) -> int:
         not_mine = paths
     if not_mine:
         raise cli.ColonyError(f"{me} doesn't hold {paths_text(not_mine)}: lend only what it holds")
-    with changing() as data:
-        data["lent"].append({"from": me, "to": to, "paths": paths, "cards": cards, "at": time.time()})
+    with changing() as data:  # a lend of the same paths to the same lead adds its cards to that loan, now the newest
+        same = [g for g in data["lent"] if g.get("from") == me and g.get("to") == to and g.get("paths") == paths]
+        merged = sorted(set(cards).union(*(g.get("cards", []) for g in same)))
+        data["lent"] = [g for g in data["lent"] if g not in same]
+        data["lent"].append({"from": me, "to": to, "paths": paths, "cards": merged, "at": time.time()})
     print(f"{me} lends {paths_text(paths)} to {to} for {cards_text(cards)}.")
     show_now(config, args, me)
     tell(config, to, f"lent: {me} lends {paths_text(paths)} for {cards_text(cards)}, so your helpers may take "
@@ -680,7 +694,10 @@ def borrow(config: dict, args) -> int:
             raise cli.ColonyError(f"{me} is not in this computer's registry: run `{cli.NAME} claim` again here")
         for holder, held in found.items():
             status = next(s for s in alive if s.name == holder and s.kind == "lead")
-            if silent(config, status, now):
+            if lends_all(status, me, held, cards):  # lent already, as when the lend crossed the ask: never wait on it
+                lines.append(f"{holder} already lends {paths_text(held)} for {cards_text(cards)}, so your helpers may "
+                             "take the card.")
+            elif silent(config, status, now):
                 why = f"{holder} has been silent for {int(silent_for(status, now) // 60)} minutes"
                 data["borrowed"].append({"by": me, "from": holder, "paths": held, "cards": cards, "at": now,
                                          "why": why})
@@ -702,7 +719,7 @@ def borrow(config: dict, args) -> int:
               f"`{cli.NAME} claim --add {' '.join(free)}`.")
     for to, sentence in told:
         tell(config, to, sentence, me)
-    if found:
+    if told:  # a borrow or an ask changed the registry; a lend already made changed nothing
         show_now(config, args, me)
     return 0
 
