@@ -222,3 +222,52 @@ def test_a_repo_that_names_no_env_areas_declines_every_check_without_the_env_fil
 def test_a_command_this_computer_has_not_got_replies_cant_run_here():
     assert "not found here" in remote_checks.reply_fields(127, "sh: make: command not found", 0.1)["cant"]
     assert "not found here" in remote_checks.reply_fields(9009, "'make' is not recognized", 0.1)["cant"]
+
+
+def roomy(computer, tests_free, load, cores):
+    return presence.Status(f"host-{computer}", "host", computer=computer,
+                           host={"tests_free": tests_free, "load": load, "cores": cores})
+
+
+def test_a_batch_on_a_computer_past_its_load_limit_sends_its_checks_to_the_roomiest_live_host_else_runs_them_here(
+        setting, monkeypatch, tmp_path):
+    """Bench 2026-12-02: the lead's Mac ran at load 40 to 98 on 18 cores while Zerzar sat at load 9 on 32."""
+    monkeypatch.setattr(capacity, "machine", lambda config: capacity.Machine(18, 64, 40, 500, 60.0))
+    free, busy, _ = remote_checks.local_room(CONFIG)
+    assert free == 1 and busy  # a test slot is free here, but the computer is past its load limit
+    b, (now, sleep) = batch(tmp_path), clock()
+    alive = [lead(), roomy("box", 1, 6.0, 4), roomy("zerzar", 1, 9.0, 32), roomy("full", 0, 0.0, 8)]
+    monkeypatch.setattr(presence, "everyone", lambda config, now=None: (list(alive), [], ""))
+    seen, hosts, why = remote_checks.placed(b)
+    assert [host.computer for host in hosts] == ["zerzar", "box"]  # the lower load per core first, on a tie of slots
+    assert why == "this computer is past its load limit"
+    passed = {"passed": True, "code": 0, "seconds": 60.0, "last": "9 passed", "lines": []}
+    reply = remote_checks.run_round(b, 1, "pytest -q", None, HEAD, alive=seen, hosts=hosts, why=why,
+                                    comments=Replies(setting, {"zerzar": passed}), sleep=sleep, now=now)
+    assert asked(setting) == ["zerzar"] and reply["computer"] == "zerzar" and reply["passed"]
+    alive[1:] = []  # no host is live: the round's checks run here
+    assert remote_checks.placed(b)[1:] == ([], "")
+
+
+def test_an_idle_computer_keeps_its_checks_unless_a_host_has_more_room_and_on_and_here_choose_for_it(monkeypatch):
+    alive = [lead(), roomy("zerzar", 2, 9.0, 32), roomy("box", 1, 4.0, 4)]
+
+    def placed(**kwargs):
+        hosts, why = remote_checks.place(CONFIG, alive, **kwargs)
+        return [host.computer for host in hosts], why
+
+    idle = (1, False, 0.5)  # one free test slot here, at load 0.5 a core
+    assert placed(local=idle) == (["zerzar"], "it has more room than this computer")  # box has less: load 1.0 a core
+    assert placed(local=(1, False, 2.0)) == (["zerzar", "box"], "it has more room than this computer")
+    assert placed(local=(3, False, 0.0)) == ([], "")  # no host has more room
+    assert placed(local=(0, False, 0.0)) == (["zerzar", "box"], "no free test slot here")
+    assert placed(here=True, local=idle) == ([], "")  # --here: as before, a host only with no free slot here
+    assert placed(here=True, local=(0, False, 0.0)) == (["zerzar", "box"], "no free test slot here")
+    assert placed(on="box", local=idle) == (["box"], "--on names box")
+    assert placed(on=HERE, local=(0, True, 9.0)) == ([], "")
+    from colony import batch as batches
+
+    batches.live_host(CONFIG, "box", alive)
+    batches.live_host(CONFIG, HERE, alive)
+    with pytest.raises(SystemExit, match="no live host has that name"):
+        batches.live_host(CONFIG, "gone", alive)

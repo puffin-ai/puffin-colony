@@ -108,7 +108,15 @@ A batch reuses a pass for its head's code, and the answer of its start-commit ch
 
 ## Checks on another computer
 
-A batch's full checks may run on any computer with a free slot. When a batch round's checks find no free slot of a check lock on this computer, every slot held or owed to the runs already in its queue, `colony batch` asks a [host](capacity.md#hosts) instead of waiting. A host's free test slots count its queue the same way. It picks the live host with the most free test slots, from the host's status comment, and only for a live lead's batch:
+A batch round's checks, the fast check and the full checks alike, run on the live computer with the most room, as a new helper does ([hosts](capacity.md#hosts)). Each [host](capacity.md#hosts)'s status comment gives its free test slots and its load per core. A free test slot counts the runs already in its queue: a slot held or owed to one is not free.
+
+- While this computer has no free test slot, or is past its load limit (`[machine] busy_load`), every live host with a free slot is asked at once.
+- Otherwise a host is asked only when it has more room than this computer: more free test slots, the lower load per core breaking a tie.
+- The hosts are asked in turn, the most free slots first, the lower load per core breaking a tie.
+- `colony batch --on <computer>` names the host for every round. The batch refuses at its start a name that is neither a live host nor this computer.
+- `colony batch --here` keeps the checks here, and asks a host only when no test slot is free here, as a batch did before.
+
+The reviewer, the walk and the fixers run on this computer. A host runs only a live lead's checks, and a round asks one like this:
 
 1. It pushes the round's commit to a branch of its own, `<project>/check-<batch>-r<round>-<short sha>`, as `git push -u origin HEAD:refs/heads/<branch>`, the push guard's one allowed form.
 2. It posts a check request on the coordination issue: the commit, the branch, the areas and the check command.
@@ -116,7 +124,7 @@ A batch's full checks may run on any computer with a free slot. When a batch rou
 4. It replies with pass or fail, the exit code, the duration and the first failing lines, and removes its worktree. The reply carries no environment value: each value of the check env file, and of every variable whose name says key, token, secret or password, is hidden.
 5. The batch takes that reply as the round's result, writes it to `checks-<round>.md` as a run here would, and says in one line which computer ran it. It deletes the round's branch, while it still holds the round's commit.
 
-A host acts only on a request one of the person's own logins wrote, for a live lead, and the batch counts only a reply from those logins. When the host can't run the command, because the program or a service is missing there, or the round checks an area `[project] check_env_areas` lists and the host has no `check_env_file`, it replies "can't run here: <why>", and the batch tries the next host. A host that doesn't take the request within 3 minutes is passed over the same way. With no host, or no host with a free slot, the round waits in this computer's queue for a slot, in arrival order and with no time-out. Approvals stay per computer: a request approves nothing on the host.
+A host acts only on a request one of the person's own logins wrote, for a live lead, and the batch counts only a reply from those logins. When the host can't run the command, because the program or a service is missing there, or the round checks an area `[project] check_env_areas` lists and the host has no `check_env_file`, it replies "can't run here: <why>", and the batch tries the next host. A host that doesn't take the request within 3 minutes is passed over the same way. With no live host, or none left to ask, the round runs here, waiting in this computer's queue for a slot, in arrival order and with no time-out. Approvals stay per computer: a request approves nothing on the host.
 
 ## CI on any commit
 

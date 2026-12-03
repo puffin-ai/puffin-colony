@@ -1,8 +1,13 @@
-"""A batch round's checks run on a `colony host` computer when this one has no free test slot.
+"""A batch round's checks run on the `colony host` computer with the most room.
 
-Each host's status comment says how many check runs it can start now (`tests_free`, free_slots). When a round finds
-no free slot of a check lock here, each one held or owed to a run already in its queue, `colony batch` picks the live
-host with the most free slots (pick), pushes the round's commit to a branch of its own, and posts a check request on
+Each host's status comment says how many check runs it can start now (`tests_free`, free_slots) and its load per core.
+A round's checks go where they have the most room (place), as hosting.choose places a new helper: while this computer
+is past its load limit (capacity.limits) or has no free slot of a check lock, each one held or owed to a run already in
+its queue, the live hosts with a free slot take them at once; otherwise a host takes them only when it has more free
+slots than this computer, the lower load per core breaking a tie. `colony batch --on <computer>` names the host, and
+`--here` keeps them here unless no slot is free. With no live host they run here. The batch asks the picked hosts in
+turn (pick: the most free slots first, the lower load per core breaking a tie), pushes the round's commit to a branch
+of its own, and posts a check request on
 the coordination issue (hosting's comments): the commit, the branch, the areas and the check command. The host takes it on its next pass: it fetches the commit into a
 worktree of its own and runs the command there under its own locks, with the project's install first. It replies
 with pass or fail, the exit code, the duration and the first failing lines, never an environment value (scrub). The
@@ -39,22 +44,86 @@ def free_slots(config: dict) -> int:
                 for name, count in checks.batch_locks(config)), default=0)
 
 
+def room(status) -> tuple[int, float]:
+    """A host's free test slots and its load per core, from its status comment's host part."""
+    host = getattr(status, "host", None) or {}
+    return int(host.get("tests_free") or 0), float(host.get("load") or 0.0) / max(1, int(host.get("cores") or 1))
+
+
 def pick(alive: list, tried: set[str]) -> list:
-    """The live hosts with a free test slot, not yet tried, the most free slots first."""
+    """The live hosts with a free test slot, not yet tried, the most free slots first, the lower load per core breaking
+    a tie."""
     from colony import hosting
 
-    found = [status for status in hosting.hosts(alive) if status.computer not in tried
-             and int((getattr(status, "host", None) or {}).get("tests_free") or 0) > 0]
-    return sorted(found, key=lambda status: -int(status.host.get("tests_free") or 0))
+    found = [status for status in hosting.hosts(alive) if status.computer not in tried and room(status)[0] > 0]
+    return sorted(found, key=lambda status: (-room(status)[0], room(status)[1]))
+
+
+def local_room(config: dict) -> tuple[int, bool, float]:
+    """This computer's free test slots (free_slots), whether it is past its load limit (capacity.limits) and its load
+    per core."""
+    from colony import capacity
+
+    machine = capacity.machine(config)
+    found = capacity.limits(config, machine)
+    return free_slots(config), bool(found["busy"]), (machine.load or 0.0) / max(1, machine.cores)
+
+
+def place(config: dict, alive: list, on: str = "", here: bool = False,
+          local: tuple[int, bool, float] | None = None) -> tuple[list, str]:
+    """Where a batch round's checks run: the live hosts to ask, in turn, and why; ([], "") runs them here. `on` names
+    a host outright (`colony batch --on`), and this computer's own name keeps them here. `here` (`--here`) sends them
+    to a host only when no test slot is free here. Otherwise, while this computer has no free slot or is past its load
+    limit, every live host with a free slot is asked, the roomiest first; else only those with more room than this
+    computer: more free slots, the lower load per core breaking a tie. `local` is this computer's (local_room)."""
+    from colony import hosting
+
+    if on:
+        if on == presence_computer():
+            return [], ""
+        found = [status for status in hosting.hosts(alive) if status.computer == on]
+        return found, f"--on names {on}" if found else ""
+    found = pick(alive, set())
+    if not found:
+        return [], ""
+    free, busy, load = local or local_room(config)
+    if free <= 0:
+        return found, "no free test slot here"
+    if here:
+        return [], ""
+    if busy:
+        return found, "this computer is past its load limit"
+    roomier = [status for status in found if (room(status)[0], -room(status)[1]) > (free, -load)]
+    return roomier, "it has more room than this computer" if roomier else ""
 
 
 # The batch's side
 
 
+def placed(b) -> tuple[list, list, str]:
+    """For a batch round: the live statuses, and the hosts its checks go to with why (place), from `colony batch`'s
+    --on and --here; nothing but here when the statuses can't be read or the batch's lead is not live, since a host
+    runs only a live lead's checks."""
+    from colony import presence
+
+    lead = (b.lead or "").lower()
+    if not lead:
+        return [], [], ""
+    try:
+        alive = presence.everyone(b.config)[0]
+    except (cli.ColonyError, OSError, ValueError, KeyError):
+        return [], [], ""
+    if lead not in {status.name for status in alive if status.kind == "lead"}:
+        return alive, [], ""
+    return alive, *place(b.config, alive, getattr(b, "on", ""), getattr(b, "here", False))
+
+
 def run_round(b, r: int, cmd: str, areas, head: str, *, alive: list | None = None, comments=None,
-              sleep=time.sleep, now=time.time) -> dict | None:
-    """Run round r's checks on a host: each picked host in turn, until one replies with a result. Returns the reply,
-    with the host's computer, or None when no host took it, so the round runs here."""
+              sleep=time.sleep, now=time.time, hosts: list | None = None, why: str = "no free test slot here") \
+        -> dict | None:
+    """Run round r's checks on a host: each of `hosts` in turn (place), or each picked host when none are given, until
+    one replies with a result. Returns the reply, with the host's computer, or None when no host took it, so the round
+    runs here. `why` says why the hosts are asked."""
     from colony import presence
 
     if alive is None:
@@ -67,8 +136,9 @@ def run_round(b, r: int, cmd: str, areas, head: str, *, alive: list | None = Non
         return None  # only a live lead's batch asks a host
     read = comments or (lambda: presence.read_comments(b.config))
     branch, sent = f"{b.tag}/check-{b.name}-r{r}-{head[:9]}", []
+    hosts = pick(alive, set()) if hosts is None else hosts
     try:
-        return ask_hosts(b, r, cmd, areas, head, alive, read, branch, lead, sent, sleep, now)
+        return ask_hosts(b, r, cmd, areas, head, hosts, read, branch, lead, sent, sleep, now, why)
     finally:
         if sent:
             drop_branch(b, branch, head)
@@ -81,14 +151,13 @@ def drop_branch(b, branch: str, head: str) -> None:
     checks.delete_ci_branch(b.root, branch, head)
 
 
-def ask_hosts(b, r, cmd, areas, head, alive, read, branch, lead, sent, sleep, now) -> dict | None:
-    """Ask each picked host in turn, sending the round's commit to `branch` once, before the first request, and
-    noting it in `sent`."""
+def ask_hosts(b, r, cmd, areas, head, hosts, read, branch, lead, sent, sleep, now, why) -> dict | None:
+    """Ask each host in turn, sending the round's commit to `branch` once, before the first request, and noting it in
+    `sent`."""
     from colony import hosting
 
-    config, tried, pushed = b.config, set(), False
-    for host in pick(alive, tried):
-        tried.add(host.computer)
+    config, pushed = b.config, False
+    for host in hosts:
         if not pushed:
             b.git("push", "-u", "origin", f"HEAD:refs/heads/{branch}")
             pushed = True
@@ -97,8 +166,7 @@ def ask_hosts(b, r, cmd, areas, head, alive, read, branch, lead, sent, sleep, no
                 "branch": branch, "commit": head, "areas": list(areas or []), "cmd": cmd,
                 "person": b.person, "at": now()}
         hosting.post(config, hosting.body("check", data))
-        print(f"colony batch {b.name}: round {r}'s checks: no free test slot here, so {host.computer} is asked to run "
-              "them", flush=True)
+        print(f"colony batch {b.name}: round {r}'s checks: {why}, so {host.computer} is asked to run them", flush=True)
         reply = await_reply(config, data, read, b.person, round_limit(b), sleep, now)
         if reply is None:
             print(f"colony batch {b.name}: {host.computer} did not take round {r}'s checks within "
