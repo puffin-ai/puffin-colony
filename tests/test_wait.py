@@ -957,7 +957,7 @@ def test_two_writers_of_one_file_both_succeed_though_windows_refuses_a_replace_u
         try:
             for i in range(40):
                 wait.write_json(path, {"writer": n, "i": i})
-        except Exception as e:  # noqa: BLE001, the test reports every failed write
+        except OSError as e:  # the PermissionError a refused replace raises
             errors.append(repr(e))
 
     threads = [threading.Thread(target=writer, args=(n,)) for n in (1, 2)]
