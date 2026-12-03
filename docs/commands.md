@@ -106,6 +106,8 @@ How each one works, and why, is in [checks.md](checks.md). Each command exits 0 
 | `colony check cancel <run>\|--all` | Stops a run on this computer, or every running one, and prints `cancelled <run>` once its runner has recorded the end, waiting up to 10 seconds for it ([checks.md](checks.md#watch-runs-live)). |
 | `colony ci [<ref>] [--again] [--no-start] [--no-watch] [--until-failure] [--no-post] [--issue N]` | Starts the project's CI on a commit, HEAD by default, unless it already ran or passed there: with `[ci] start`, or a push of the commit to a branch of its own. It cancels the runs on older commits of the same branch, watches the code host's checks live and prints the first failure at once, and posts the result on the commit's pull request, else on the commit, or on card `N`. |
 | `colony batch --full --name <n> --card N=BRANCH …` | Every round runs the full suite, whatever `[checks] scope` says, as the person asked. |
+| `colony batch --on <computer> --name <n> --card N=BRANCH …` | Every round's checks run on that live host, through a check request. By default they run on the live computer with the most room, this one included ([checks.md](checks.md#checks-on-another-computer)). It refuses a name that is neither a live host nor this computer. The reviewer, the walk and the fixers run here, and the reports and the pull request come out the same. |
+| `colony batch --here --name <n> --card N=BRANCH …` | Every round's checks run on this computer, and on a host only when no test slot is free here, as a batch did before it placed them by room. It takes no `--on`. |
 
 ## Hack
 

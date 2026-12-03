@@ -147,7 +147,8 @@ provider_dollars = 0
 def stubs(tmp_path, monkeypatch):
     """Put stub claude and gh commands first on PATH; return the files they log their calls to. The tidy every batch
     ends with (batch.tidy_at_end) only logs the batch's name here, so the gh log holds the batch's own calls; tidy has
-    its own tests in test_tidy.py."""
+    its own tests in test_tidy.py. No host is live, so each round's checks run here without reading the statuses
+    (remote_checks.placed, tested in test_remote_checks.py)."""
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     for name, text in (("claude", CLAUDE_STUB), ("gh", GH_STUB)):
@@ -158,6 +159,7 @@ def stubs(tmp_path, monkeypatch):
     monkeypatch.setenv("COLONY_STUB_LOG", str(logs["claude"]))
     monkeypatch.setenv("COLONY_GH_LOG", str(logs["gh"]))
     monkeypatch.setattr(batch, "tidy_at_end", lambda b: logs["tidy"].open("a").write(f"{b.name}\n"))
+    monkeypatch.setattr(batch.remote_checks, "placed", lambda b: ([], [], ""))
     return logs
 
 
@@ -1899,8 +1901,8 @@ def test_a_hosts_wait_for_its_check_slot_is_written_apart_from_its_check_minutes
     from colony import remote_checks
 
     assert remote_checks.reply_fields(0, "9 passed", 60.0, 90.0)["queued"] == 90.0
-    monkeypatch.setattr(remote_checks, "free_slots", lambda config: 0)
-    monkeypatch.setattr(remote_checks, "run_round", lambda b, r, cmd, areas, head: {
+    monkeypatch.setattr(remote_checks, "placed", lambda b: ([], ["win"], "no free test slot here"))
+    monkeypatch.setattr(remote_checks, "run_round", lambda b, r, cmd, areas, head, **placing: {
         "computer": "win", "passed": True, "code": 0, "seconds": 60, "queued": 90, "last": "9 passed"})
     assert batch.run_batch(config, batch_args(repo, "11=card/a")) == 0
     lines = minute_lines(config)
@@ -1913,8 +1915,8 @@ def test_a_round_with_no_free_test_slot_here_takes_a_hosts_checks_as_its_result(
 
     config["project"]["checks"] = f"touch {(tmp_path / 'ran-here').as_posix()}"
     asked = []
-    monkeypatch.setattr(remote_checks, "free_slots", lambda config: 0)
-    monkeypatch.setattr(remote_checks, "run_round", lambda b, r, cmd, areas, head: asked.append(r) or {
+    monkeypatch.setattr(remote_checks, "placed", lambda b: ([], ["win"], "no free test slot here"))
+    monkeypatch.setattr(remote_checks, "run_round", lambda b, r, cmd, areas, head, **placing: asked.append(r) or {
         "computer": "win", "passed": True, "code": 0, "seconds": 60, "last": "9 passed"})
     assert batch.run_batch(config, batch_args(repo, "11=card/a")) == 0
     reports = Path(config["project"]["worktrees"]) / "demo-batch-b1" / ".colony" / "reports" / "b1"
@@ -1922,7 +1924,7 @@ def test_a_round_with_no_free_test_slot_here_takes_a_hosts_checks_as_its_result(
     assert "ran on win" in (reports / "checks-1.md").read_text()
     # no host took them: the round runs here as before (another command, so the ledger's kept pass is not reused)
     config["project"]["checks"] = f"touch {(tmp_path / 'ran-here').as_posix()} && true"
-    monkeypatch.setattr(remote_checks, "run_round", lambda b, r, cmd, areas, head: None)
+    monkeypatch.setattr(remote_checks, "run_round", lambda b, r, cmd, areas, head, **placing: None)
     args = batch_args(repo, "11=card/a")
     args.name = "b2"
     assert batch.run_batch(config, args) == 0

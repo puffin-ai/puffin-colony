@@ -744,6 +744,8 @@ class Batch:
     sender: str = ""  # the demo review's signature on its board line, the lead's `<login>-main-lead`
     person: str = ""  # whose accounts a rate-limited step moves to (switch_account)
     lead: str = ""  # the lead that runs the batch, which a host checks is live before it runs a round's checks
+    on: str = ""  # `colony batch --on <computer>`: the host its rounds' checks run on (remote_checks.place)
+    here: bool = False  # `colony batch --here`: its checks run here unless no test slot is free
     limited: set = field(default_factory=set)  # the accounts that hit their rate limit in this batch
     lock: threading.RLock = field(default_factory=threading.RLock)
     procs: set = field(default_factory=set)  # the agents, checks and reruns running now, each in its own group
@@ -797,6 +799,11 @@ class Batch:
 
         with contextlib.suppress(cli.ColonyError):
             b.lead = wait.lead_name(config, args)
+        b.on, b.here = str(getattr(args, "on", None) or ""), bool(getattr(args, "here", False))
+        if b.on and b.here:
+            raise SystemExit("colony batch takes --on <computer> or --here, not both")
+        if b.on:
+            live_host(config, b.on)
         if demo:
             b.sender = wait.lead_name(config, args)
         return b
@@ -956,6 +963,21 @@ def regen_folders(root: Path, cmd: str) -> list[str]:
 def _root(config: dict, args=None) -> Path:
     """The host repository: --repo when given, else the checkout the command runs in."""
     return Path(getattr(args, "repo", None) or cli.repo_root()).expanduser()
+
+
+def live_host(config: dict, computer: str, alive: list | None = None) -> None:
+    """Refuse `colony batch --on <computer>` unless the computer is this one or a live host."""
+    from colony import hosting, presence
+
+    if computer == presence.computer():
+        return
+    if alive is None:
+        try:
+            alive = presence.everyone(config)[0]
+        except (cli.ColonyError, OSError, ValueError, KeyError) as e:
+            raise SystemExit(f"colony batch --on {computer}: the live hosts can't be read: {e}") from None
+    if not any(status.computer == computer for status in hosting.hosts(alive)):
+        raise SystemExit(f"colony batch --on {computer}: no live host has that name; `{cli.NAME} who` lists them")
 
 
 def _person(config: dict, args, account: str) -> str:
@@ -1710,12 +1732,14 @@ def gate(b: Batch, r: int, last: bool = False) -> list[Finding]:
 
         return started_proc, scoped.watch_log(log, started_proc, first_failure, scoped.settings(b.config)["failure"])
 
-    remote, remote_reply = None, None  # with no free test slot here, a host with one may run them (remote_checks)
+    remote, remote_reply = None, None  # the live host with the most room may run them (remote_checks.place)
     if planned.cmd is not None and not reused:
         b.running(f"checks-r{r}", True)
-        if not b.dry and remote_checks.free_slots(b.config) <= 0:
+        alive, hosts, why = ([], [], "") if b.dry else remote_checks.placed(b)
+        if hosts:
             remote = futures.ThreadPoolExecutor(max_workers=1)
-            remote_reply = remote.submit(remote_checks.run_round, b, r, cmd, areas, head)
+            remote_reply = remote.submit(remote_checks.run_round, b, r, cmd, areas, head, alive=alive, hosts=hosts,
+                                         why=why)
         else:
             proc, watcher = start_here()
     review_report, walk_report = b.reports / f"review-{r}.md", b.reports / f"walk-{r}.md"

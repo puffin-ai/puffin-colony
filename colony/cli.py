@@ -2351,6 +2351,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--resume", action="store_true",
                    help="go on with the stopped batch of this name in its own worktree: keep its rounds, merge what "
                         "the cards' branches gained since, and run the next round on that and on what failed")
+    place = p.add_mutually_exclusive_group()
+    place.add_argument("--on", metavar="COMPUTER",
+                       help="run each round's checks on this live host; by default they run on the live host with "
+                            "the most room, this computer included")
+    place.add_argument("--here", action="store_true",
+                       help="run each round's checks on this computer, on a host only when no test slot is free here")
     p.add_argument("--dry-run", action="store_true", help="print the plan and run nothing")
     p.set_defaults(run=batch)
 
