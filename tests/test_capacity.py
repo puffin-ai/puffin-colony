@@ -452,6 +452,61 @@ def test_the_fallback_for_an_unanswered_request_opens_here_alone_and_posts_no_re
     assert went == [("builder-1", "here")]
 
 
+def test_a_queued_open_for_a_full_computer_opens_there_once_a_slot_frees_and_never_on_another_host(host, monkeypatch):
+    """Card #2925 needed the Mac, which sat at its 4-helper cap, and `colony helpers --open` queued it on Zerzar, the
+    host with the most room. A wave pinned with `--on <computer>` counts that computer's slots alone: it waits while
+    the computer is full, opens there once one of its helpers stops, and never sends the helper to another host."""
+    from colony import hosting
+
+    config = load()
+    went = host_world(monkeypatch, here_room=0, host_free=4)  # the Mac is full, Zerzar has room
+    monkeypatch.setattr(hosting, "await_reply", lambda config, data: 0)
+    mac = argparse.Namespace(person="ana", account=None, dry_run=False, wave_key="7", on="Macs-Laptop", queue=True,
+                             names=["wbench-17"])
+    assert capacity.open_wave(config, mac, 1, set()) == (0, "this computer runs its most helpers, 4")
+    assert went == []  # never Zerzar
+    went = host_world(monkeypatch, here_room=1, host_free=4)  # one of the Mac's helpers stopped
+    assert capacity.open_wave(config, mac, 1, set()) == (1, "")
+    assert went == [("wbench-17", "here")] and hosting.planned == {}  # under its own name, with no host request
+
+    went = host_world(monkeypatch, here_room=4, host_free=0)  # now pinned to Zerzar, which is full
+    zerzar = presence.everyone(config)[0][0]
+    monkeypatch.setattr(hosting, "await_reply", lambda config, data: 0)
+    pinned = argparse.Namespace(person="ana", account=None, dry_run=False, wave_key="8", on="Zerzar", queue=True)
+    assert capacity.open_wave(config, pinned, 1, set()) == (0, "Zerzar runs its most helpers")
+    assert went == []  # never here, though this computer has room
+    zerzar.host["open_now"] = 1  # one of Zerzar's helpers stopped
+    assert capacity.open_wave(config, pinned, 1, set()) == (1, "") and went == [("builder-1", "Zerzar")]
+
+
+def test_colony_open_queue_leaves_a_full_computers_helper_to_a_pinned_queue_that_waits_on(host, monkeypatch, capsys):
+    """`colony open <name> --on <computer> --queue` on a full computer no longer refuses: it starts a background
+    open-later run that keeps the name and the computer, and that run never gives up while its lead lives."""
+    config = load()
+    host_world(monkeypatch, here_room=0, host_free=4)
+    spawned = []
+    monkeypatch.setattr(capacity, "spawn", lambda argv, log: spawned.append(argv))
+    monkeypatch.setattr(capacity, "refuse_past_room", lambda *a: (_ for _ in ()).throw(cli.ColonyError("full")))
+    monkeypatch.setenv(wait.LEAD_ENV, "ana-web-lead")
+    args = cli.build_parser().parse_args(["open", "wbench-17", "--on", "Macs-Laptop", "--queue", "--person", "ana"])
+    assert cli.open_builder(config, args) == 0
+    assert spawned[0][2:] == [cli.NAME, "open-later", "1", "--name", "wbench-17", "--lead", "ana-web-lead", "--queue",
+                              "--on", "Macs-Laptop", "--person", "ana"]
+    assert "wbench-17 waits for Macs-Laptop's free slot" in capsys.readouterr().out
+    later = cli.build_parser().parse_args(spawned[0][3:])
+    assert (later.name, later.on, later.queue) == ("wbench-17", "Macs-Laptop", True)
+    helpers = cli.build_parser().parse_args(["helpers", "2", "--open", "--on", "Macs-Laptop", "--queue"])
+    assert (helpers.on, helpers.queue) == ("Macs-Laptop", True)
+    rounds, clock, posted = [0, 0, 0, 1], [1000.0], []  # full for two hours, then a slot frees
+    monkeypatch.setattr(capacity, "SLEEP", lambda seconds: clock.__setitem__(0, clock[0] + capacity.WAVE_PATIENCE))
+    monkeypatch.setattr(capacity.time, "time", lambda: clock[0])
+    monkeypatch.setattr(capacity, "wave_ended", lambda config, lead: "")
+    monkeypatch.setattr(capacity, "open_wave", lambda config, args, count, taken: (
+        rounds.pop(0), "" if not rounds else "this computer runs its most helpers, 4"))
+    monkeypatch.setattr(guards, "post", lambda config, to, sentence, sender: posted.append(sentence) or 0)
+    assert capacity.open_later(config, later) == 0 and rounds == [] and posted == []
+
+
 def test_the_later_waves_open_the_rest_and_give_up_with_a_line_when_no_room_comes(host, monkeypatch):
     config = load("[pool]\nwave = 2\n")
     waves, posted, clock = [2, 1], [], [1000.0]
