@@ -111,10 +111,14 @@ def test_a_line_whose_quoting_cant_be_read_is_refused_only_for_a_long_sleep():
     assert run.returncode == 2 and "`sleep 600` waits 600 seconds in the foreground" in run.stderr
 
 
-def push_guard(command: str, root: Path, path: str = "", **call) -> subprocess.CompletedProcess:
+def push_guard(command: str, root: Path, path: str = "", session: str = "", **call) -> subprocess.CompletedProcess:
     """Run the guard on one command from a repo whose colony.toml names the base, as Claude Code runs it, with `path`
-    first on PATH when given, such as a folder holding a stub gh."""
+    first on PATH when given, such as a folder holding a stub gh, and as the Colony session `session` when given,
+    else as none, whatever session runs the tests."""
     env = {**os.environ, "CLAUDE_PROJECT_DIR": str(root)}
+    env.pop("COLONY_SESSION", None)
+    if session:
+        env["COLONY_SESSION"] = session
     if path:
         env["PATH"] = os.pathsep.join([path, env["PATH"]])
     return subprocess.run([sys.executable, str(GUARD)], input=json.dumps({"cwd": str(root), "tool_input": {
@@ -422,6 +426,40 @@ def test_a_listed_sibling_repos_push_to_dev_main_or_another_form_stays_refused(p
     (sibling / ".colony" / "colony.toml").write_text('[project]\nbase = "main"\n\n[safety]\nprotect = ["staging"]\n')
     run = push_guard(push.format(sibling=sibling.as_posix()), on_feature)
     assert push_refused(run, reason), (push, run.stderr)
+
+
+def test_a_helper_sends_only_its_own_branch_from_a_sibling_the_person_listed_at_their_terminal(on_feature, sibling,
+                                                                                               monkeypatch, capsys):
+    """Bench card #2939: on Zerzar, wbench-21 committed #2883's puffin-colony fix in a worktree and could not send it,
+    since no `[safety] push_from` was set and setting it is the person's, so it handed the work over as a patch. The
+    person lists the sibling once with `colony safety push-from <path>` at their own terminal, never an agent; a
+    helper then sends its own <name>/<card> branch from it, and a branch not its own, dev or main stays refused."""
+    from colony import accounts, decisions, guards
+
+    local = on_feature / ".colony" / "colony.local.toml"
+    local.write_text("")
+    monkeypatch.setattr(accounts, "local_file", lambda: local)
+    args = argparse.Namespace(paths=[sibling.as_posix()], remove=False)
+    monkeypatch.setattr(decisions, "at_own_terminal", lambda: False)
+    with pytest.raises(cli.ColonyError, match="only the person lists a repository"):
+        guards.push_from({}, args)
+    assert local.read_text() == ""  # an agent's session changes nothing
+    monkeypatch.setattr(decisions, "at_own_terminal", lambda: True)
+    monkeypatch.setattr("builtins.input", lambda prompt: "y")
+    assert guards.push_from({}, args) == 0
+    assert "push_from" in local.read_text()
+
+    git_in(sibling, "checkout", "-q", "-b", "wbench-21/2883")
+    send = f"git -C {sibling.as_posix()} push -u origin HEAD:refs/heads/"
+    assert push_guard(f"{send}wbench-21/2883", on_feature, session="wbench-21").returncode == 0
+    for branch in ("ana/tools", "dev", "main", "wbench-2/2883"):
+        run = push_guard(f"{send}{branch}", on_feature, session="wbench-21")
+        assert push_refused(run, "wbench-21 pushes only its own branches"), (branch, run.stderr)
+    assert push_refused(push_guard(f"{send}dev", on_feature), "dev is protected")  # and for a lead, as before
+    assert guards.push_from({}, argparse.Namespace(paths=[sibling.as_posix()], remove=True)) == 0
+    run = push_guard(f"{send}wbench-21/2883", on_feature, session="wbench-21")
+    assert push_refused(run, "`git -C` on this line can change where git pushes"), run.stderr
+    assert "`colony safety push-from <that repository>` once at their own terminal" in run.stderr
 
 
 def test_a_sibling_repo_checked_out_on_a_protected_branch_stays_refused(on_feature, sibling):
