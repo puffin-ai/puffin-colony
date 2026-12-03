@@ -712,7 +712,14 @@ def open_wave(config: dict, args, count: int, taken: set[str]) -> tuple[int, str
 
     asks = not getattr(args, "here_only", False)  # a host's no-reply fallback opens here alone (check_pending)
     here_left = room["open_now"]  # this computer's own slots, which each helper the wave opens here takes one of
-    if asks:
+    pinned = pinned_host(args, alive)  # `--on <computer>`: that computer's slots alone, never another's
+    if pinned is not None:
+        room["open_now"] = max(0, hosting.room(pinned)[0])
+        if room["open_now"] <= 0:
+            return 0, f"{pinned.computer} runs its most helpers"
+    elif getattr(args, "on", None):  # this computer, named outright: its own slots, and no host is asked
+        asks = False
+    elif asks:
         room["open_now"] += sum(max(0, hosting.room(host)[0]) for host in hosting.hosts(alive))
     if room["open_now"] <= 0:
         return 0, room_reason(room)
@@ -743,7 +750,9 @@ def open_wave(config: dict, args, count: int, taken: set[str]) -> tuple[int, str
         if why.startswith(SHARED) and account not in warned:
             warned.add(account)
             print(shared_warning(config, account, kept[account], policy(config)), flush=True)
-        name = cli.free_helper(config, [*alive, *(presence.Status(t, "helper") for t in taken)], here, gone, held)
+        names = getattr(args, "names", None) or []  # a queued `colony open <name>` keeps its name
+        name = names[0] if names else cli.free_helper(config, [*alive, *(presence.Status(t, "helper") for t in taken)],
+                                                      here, gone, held)
         taken.add(name)
         counts.setdefault(account, set()).add(name)
         if lead and not args.dry_run:
@@ -755,12 +764,64 @@ def open_wave(config: dict, args, count: int, taken: set[str]) -> tuple[int, str
                                         "account_why": why})
         sent = sum(map(len, hosting.planned.values()))
         code = cli.launch(config, opening, name, "builder", cli.builder_prompt(name, config, orders))
+        if code and pinned is not None and getattr(args, "queue", False):  # the host said no: wait for its next slot
+            return opened, f"{pinned.computer} did not open {name}"
         if code:
             raise cli.ColonyError(f"{name} did not open: claude ended with {code}")
+        if names:
+            names.pop(0)
         if sum(map(len, hosting.planned.values())) == sent:  # it opened here, before this computer's reading shows it
             here_left -= 1
         opened += 1
     return opened, "" if opened >= count else room_reason(room)
+
+
+def pinned_host(args, alive: list):
+    """The live host `--on <computer>` names, or None when it names none or names this computer. It raises when no
+    live host has that name, as `colony open --on` does (hosting.choose)."""
+    from colony import hosting
+
+    named = getattr(args, "on", None)
+    if not named or named == hosting.presence_computer():
+        return None
+    if (found := next((status for status in hosting.hosts(alive) if status.computer == named), None)) is None:
+        raise cli.ColonyError(f"no live host named {named}: `{cli.NAME} who` lists the live hosts")
+    return found
+
+
+def room_now(config: dict, args) -> bool:
+    """For `colony open --queue`: whether the helper can open now, on the computer `--on` names, else on this one or a
+    live host with room (refuse_past_room)."""
+    from colony import hosting, presence
+
+    if getattr(args, "on", None) and args.on != hosting.presence_computer():
+        try:
+            alive = presence.everyone(config)[0]
+        except (cli.ColonyError, OSError, ValueError, KeyError):
+            alive = []
+        return hosting.room(pinned_host(args, alive))[0] > 0
+    try:
+        refuse_past_room(config, args, args.name)
+    except cli.ColonyError:
+        return False
+    return True
+
+
+def queue_open(config: dict, args, name: str, lead: str, account: str | None) -> int:
+    """`colony open <name> --queue`: leave the helper to a background run (open_later) that opens it under its name at
+    the next free slot of the computer `--on` names, else of any computer with room, and never gives up while its lead
+    lives."""
+    where = f"{args.on}'s" if getattr(args, "on", None) else "the next"
+    if args.dry_run:
+        print(f"dry run: {name} would wait for {where} free slot.")
+        return 0
+    log = state(config["project"]["name"], "helpers-waves").with_suffix(".log")
+    spawn([sys.executable, "-m", cli.NAME, "open-later", "1", "--name", name, "--lead", lead, "--queue",
+           *(["--on", args.on] if getattr(args, "on", None) else []),
+           *(["--person", args.person] if getattr(args, "person", None) else []),
+           *(["--account", account] if account else [])], log)
+    print(f"{name} waits for {where} free slot and opens there then. The queue logs to {log}.")
+    return 0
 
 
 def refuse_past_room(config: dict, args, name: str):
@@ -816,6 +877,8 @@ def open_helpers(config: dict, args, lead: str) -> int:
             log = state(config["project"]["name"], "helpers-waves").with_suffix(".log")
             spawn([sys.executable, "-m", cli.NAME, "open-later", str(rest), "--taken", ",".join(sorted(taken)),
                    "--lead", lead, "--asked", str(args.count),
+                   *(["--on", args.on] if getattr(args, "on", None) else []),
+                   *(["--queue"] if getattr(args, "queue", False) else []),
                    *(["--person", args.person] if getattr(args, "person", None) else []),
                    *(["--account", args.account] if getattr(args, "account", None) else [])], log)
             print(f"{plan.capitalize()}. The waves log to {log}.")
@@ -842,7 +905,9 @@ def open_later(config: dict, args) -> int:
     (wave_ended), so no helper opens for a lead that no longer needs it. Each helper goes to the live computer with
     the most room (hosting.choose), a host through an open request, so a busy computer's queue drains to a host with
     room. Run with --here-only, as the fallback for a request no host answered (hosting.check_pending), it opens on
-    this computer alone and posts no request, so a fallback never loops."""
+    this computer alone and posts no request, so a fallback never loops. With --on, every wave counts that computer's
+    slots alone and opens there, never on another host (pinned_host); with --name its helper keeps that name; and with
+    --queue it never gives up while its lead lives (queue_open)."""
     from colony import forecast
 
     pool, left = policy(config), args.count
@@ -851,6 +916,7 @@ def open_later(config: dict, args) -> int:
     lead = (getattr(args, "lead", None) or os.environ.get(wait.LEAD_ENV, "") or cli.LEAD).lower()
     args.lead_name = lead  # each helper it opens belongs to this lead
     args.wave_key = str(os.getpid())  # its place in the queue (share)
+    args.names = [args.name] if getattr(args, "name", None) else []  # `colony open <name> --queue` keeps its name
     note_wave(config, lead, left, asked=getattr(args, "asked", 0) or 0)
     try:
         while left > 0:
@@ -873,7 +939,7 @@ def open_later(config: dict, args) -> int:
                 last = max(last, resets + LIMIT_GRACE)
                 print(f"{time.strftime('%H:%M:%S')} the next wave waits for the reset at {forecast.clock(resets)}",
                       flush=True)
-            elif time.time() - last > WAVE_PATIENCE:
+            elif time.time() - last > WAVE_PATIENCE and not getattr(args, "queue", False):  # --queue waits on
                 from colony import guards
 
                 guards.post(config, lead, f"urgent: {left} helper{'s' if left != 1 else ''} did not open in "
@@ -2417,6 +2483,9 @@ def register(sub) -> None:
     p.add_argument("--account")
     p.add_argument("--here-only", action="store_true", help="open on this computer alone, never through a host's "
                                                             "open request: the fallback for a request no host answered")
+    p.add_argument("--on", metavar="COMPUTER", help="open on this computer alone, by its name, at its next free slot")
+    p.add_argument("--name", help="the helper's name, which `colony open <name> --queue` keeps")
+    p.add_argument("--queue", action="store_true", help="wait for a free slot however long, while the lead lives")
     p.set_defaults(run=open_later, dry_run=False, here=False)
     p = sub.add_parser("waves", help="list this lead's queued `colony helpers --open` waves on this computer, and "
                                      "cancel them with --cancel")

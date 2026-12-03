@@ -26,7 +26,7 @@ opened yet, it cancels the open request instead (cancel_open), so the host skips
 
 The lead's wait reads the replies (`check_pending`): a request with no reply within REPLY_WAIT, the longest a host
 that took it within PATIENCE may take to reply, falls back to this computer's wave queue (capacity.open_later), and the
-lead hears it. `colony open`, with or without --on, waits for its own reply
+lead hears it; a request a `--on <computer> --queue` run posted has no fallback, since that run asks its computer again. `colony open`, with or without --on, waits for its own reply
 (await_reply) and fails unless the host opened the session, and for a helper, unless the helper's own status then
 shows from that host, since a host before 0.7.7 replies "opened" before its helper registers. `colony helpers --open`
 and a group lead's open return at once, saying the session is not opened yet. A "not opened" reply to a helper's request for a card goes
@@ -197,6 +197,7 @@ def request_open(config: dict, args, host, session: str, role: str, title: str, 
     lead = "" if role == "lead" else (getattr(args, "lead_name", "") or os.environ.get(wait.LEAD_ENV, ""))
     data = {"id": uuid.uuid4().hex[:12], "to": host.computer, "name": session, "title": title, "lead": lead.lower(),
             "role": role, "card": str(getattr(args, "card", "") or ""), "account": args.account,
+            "queued": bool(getattr(args, "queue", False) and getattr(args, "on", None)),  # its queue asks again
             "person": cli.person_of(config, args), "at": time.time()}
     if role == "lead":  # a group lead's brief comes from the plan this computer holds
         data["prompt"] = prompt
@@ -740,6 +741,10 @@ def check_pending(config: dict, comments: list[dict] | None = None, now: float |
             if data.get("role") == "lead":
                 lines.append(f"{data['to']} did not reply on {data['name']} within {REPLY_WAIT // 60} minutes: open "
                              "it again here")
+                continue
+            if data.get("queued"):  # `--on <computer> --queue`: its own queue asks that computer again, never here
+                lines.append(f"{data['to']} did not reply on {data['name']} within {REPLY_WAIT // 60} minutes, so its "
+                             f"queue asks {data['to']} again at its next free slot")
                 continue
             log = capacity.state(config["project"]["name"], "helpers-waves").with_suffix(".log")
             capacity.spawn([sys.executable, "-m", cli.NAME, "open-later", "1", "--lead", data.get("lead") or "",

@@ -1492,9 +1492,12 @@ def open_builder(config: dict, args) -> int:
     if (held := holder(config, args.name, lead)) is not None:
         raise ColonyError(f"{args.name} is live on {held.computer or 'another computer'} for "
                           f"{held.lead or 'another lead'}: name a free one, or let `{NAME} helpers <n> --open` pick it")
+    named_account = getattr(args, "account", None)  # a queued open picks its account once its slot frees
     capacity.choose_helper_account(config, args)  # an account under its cap of busy helpers, unless --account
     args.hosts = True  # a host with more room may open it (hosting.choose)
     args.await_host = True  # and then it returns only on the host's word that the helper registered (await_reply)
+    if getattr(args, "queue", False) and not capacity.room_now(config, args):  # wait for that computer's next slot
+        return capacity.queue_open(config, args, args.name, lead, named_account)
     # never past this computer's slots unless a host takes it; an open here, never a host's, waits past the load limit
     if not args.dry_run and capacity.refuse_past_room(config, args, args.name) is None:
         capacity.wait_for_room(capacity.load_limit(config), {"pid": os.getpid(), "session": args.name, "lead": lead,
@@ -2241,6 +2244,8 @@ def builder_name(value: str) -> str:
 
 ACCOUNT_HELP = ("the account to open on, instead of the pick: [people.<person>] accounts with room, the soonest weekly "
                 "reset first, then last_resort")
+QUEUE_HELP = ("when the computer has no free slot, wait in the background for its next one, however long, while the lead "
+              "lives; with --on, only that computer's")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -2271,6 +2276,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--person", help="whose accounts to use")
     p.add_argument("--account", metavar="NAME", help=ACCOUNT_HELP)
     p.add_argument("--on", metavar="COMPUTER", help="open it on this live host, or on this computer by its name")
+    p.add_argument("--queue", action="store_true", help=QUEUE_HELP)
     p.add_argument("--dry-run", action="store_true", help="print the command and the env names, and run nothing")
     p.set_defaults(run=open_builder)
     p = sub.add_parser("helpers", help="the lead needs n helpers: ask open-or-paste with the last answer as the "
@@ -2281,6 +2287,9 @@ def build_parser() -> argparse.ArgumentParser:
     answer.add_argument("--paste", action="store_true", help="print one `colony join <lead>` per helper to paste")
     p.add_argument("--person", help="whose accounts to use")
     p.add_argument("--account", metavar="NAME", help=ACCOUNT_HELP)
+    p.add_argument("--on", metavar="COMPUTER", help="open every wave on this live host, or on this computer by its "
+                                                    "name, never on another")
+    p.add_argument("--queue", action="store_true", help=QUEUE_HELP)
     p.add_argument("--dry-run", action="store_true", help="print the commands and the env names, and run nothing")
     p.set_defaults(run=helpers)
     p = sub.add_parser("view", help="open a cmux workspace for every running Colony session on this computer")
