@@ -300,10 +300,10 @@ def strip_extras(body: str) -> str:
 
 
 def note_of(body: str) -> dict:
-    """The sender's note a comment carries, as {from, session, computer, claim, ack, resent}, or {} when it has none or
-    a broken one. The note counts only as the comment's very end, where transport.sender_note puts it, so a note
-    inside an attached file or among the lines is never read. On a public repo anyone can write one, so a reader uses
-    it only to warn or to acknowledge."""
+    """The sender's note a comment carries, as {from, session, computer, claim, ack, resent, on}, or {} when it has
+    none or a broken one. The note counts only as the comment's very end, where transport.sender_note puts it, so a
+    note inside an attached file or among the lines is never read. On a public repo anyone can write one, so a reader
+    uses it only to warn, to acknowledge, or to skip the comment's own lines (elsewhere)."""
     body = body or ""
     found = None
     for found in NOTE_TEXT.finditer(body):
@@ -675,6 +675,15 @@ def unread_text(entry: dict) -> str:
     return f"#{entry.get('card')} {entry.get('body')}"
 
 
+def elsewhere(note: dict, me: Session) -> bool:
+    """Whether a comment's note sends its lines to a helper on another computer (post --on), which `me`, a helper on
+    this one, never takes: two live helpers share a name there (presence.clashes). A lead's wait reads every line."""
+    from colony import presence
+
+    on = note.get("on")
+    return me.name != cli.LEAD and isinstance(on, str) and bool(on) and on.lower() != presence.computer().lower()
+
+
 def poll(repo: str, state: dict, me: Session, project: str = "") -> bool:
     """Read the comments changed since state["since"] once, add the new lines `me` takes to state["pending"] and to
     the unread cache (state["unread"], with their texts in state["listed"]), and say whether a full page came. The
@@ -703,6 +712,8 @@ def poll(repo: str, state: dict, me: Session, project: str = "") -> bool:
         note = note_of(body)
         hint = attached_hint(repo, comment) if ATTACHMENT.search(body) else ""
         author = str((comment.get("user") or {}).get("login") or "").lower()
+        if elsewhere(note, me):
+            continue  # `post --on` another computer: that computer's helper of this name takes it, never this one
         # A stranger on a public repo could sign a line as any lead: only the team's own comments are sent back.
         for sender, line in strays(body, me) if author in me.people else []:
             redirects = state.setdefault("redirects", [])
@@ -1472,8 +1483,9 @@ def run(config: dict, args, clock=None) -> int:
 
         rhythm = watch.helper_watch(config, me, lead_name(config, args) if named() else cli.LEAD)
         redirect = functools.partial(send_redirects, config, me, lead_name(config, args)) if named() else None
+        twin = presence.clash_check(config, me)  # another live helper with this one's name
         return wait(repo, project, session(config, args, me), clock=clock, status=status, outbox=outbox,
-                    silent=lambda state: orders(state) + lookout(state) + rhythm(state), follow=follow,
+                    silent=lambda state: orders(state) + lookout(state) + rhythm(state) + twin(state), follow=follow,
                     redirect=redirect)
     waiting_path = state_path(project, f"{state_name(me)}-waiting")
     if cards is not None:
@@ -1492,11 +1504,12 @@ def run(config: dict, args, clock=None) -> int:
     from colony import watch  # the team watch: helpers idle without a reason, missed reports, late cards
 
     team = watch.lead_watch(config, name)
-    silent = lambda state: lookout(state) + orders(state) + team(state)  # noqa: E731
+    twins = presence.clash_check(config, cli.LEAD)  # two live helpers with one name, on any computer
+    silent = lambda state: lookout(state) + orders(state) + team(state) + twins(state)  # noqa: E731
     if named():  # only a named lead's helpers post a status
         quiet, stuck = silent_check(project, name), watch.stuck_check(name)
         silent = lambda state: quiet(state) + stuck(state, time.time()) + lookout(state) + orders(state) + \
-            team(state)  # noqa: E731
+            team(state) + twins(state)  # noqa: E731
         watch.keep_awake(project, os.environ.get("CLAUDE_PID", ""))
     freeze = None
     if hack(config):
@@ -1656,6 +1669,12 @@ def post(config: dict, args) -> int:
     for sentence in said:
         tidy.check_kind(me == cli.LEAD, to, sentence)
     messages.check_lines(config, args, me, sender, to, said, own_lead=own_lead)
+    on = getattr(args, "on", None)
+    if not to.startswith("@"):  # two live helpers with one name: never guess which one the line is for
+        from colony import presence
+
+        presence.check_unique(config, [to], f'{cli.NAME} post {"" if card is None else f"{card} "}<name> "…"', on,
+                              known=True)
     about = f" (#{card})" if on_board and card is not None else ""
     lines = [compose(to, sentence + about, sender) for sentence in said]
     if getattr(args, "dry_run", False):
@@ -1675,7 +1694,7 @@ def post(config: dict, args) -> int:
         from colony import cards  # a helper's done line carries its branch's changed files, read from its diff
 
         text = cards.done_files(config, card, text)
-    body = messages.body(config, args, text, sender, starts=starts)
+    body = messages.body(config, args, text, sender, starts=starts, on=on)
     # One comment: every line goes out, or none does.
     number = transport.send(config, to, body, card=None if on_board else card)
     for line in lines:
@@ -1845,6 +1864,9 @@ def add_commands(sub, wait_parser) -> None:
     p.add_argument("--withdraw", type=int, metavar="COMMENT",
                    help="take back the lines you signed in this comment, by its number, so no wait takes them and a "
                         "start in it goes again no more")
+    p.add_argument("--on", metavar="COMPUTER",
+                   help="the computer of the helper the line is for, when two live helpers share its name: only that "
+                        "one's wait takes it")
     line_options(p)
     p.set_defaults(run=post)
 

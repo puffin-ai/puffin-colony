@@ -557,6 +557,18 @@ def test_helper_names_never_clash_across_people_and_computers_while_a_stale_stat
     assert cli.free_helper(config, alive, [], gone) == "builder-3"
 
 
+def test_a_helper_name_a_live_host_on_another_computer_lists_is_never_named_again(host):
+    """Puffin's bench run 6: Zerzar's builder-2 had no status this computer could read, though Zerzar's host status
+    listed it running there, and a new helper here was named builder-2 too. The pick reads every live host's helpers."""
+    config, now = load(), time.time()
+    zerzar = presence.Status("host-zerzar", "host", "serdar", computer="Zerzar", at=now,
+                             host={"helpers": ["builder-1", "builder-2"], "max_helpers": 8})
+    assert cli.free_helper(config, [zerzar], []) == "builder-3"
+    stale = presence.Status("host-zerzar", "host", "serdar", computer="Zerzar", at=now - 40 * 60,
+                            host={"helpers": ["builder-1", "builder-2"]})
+    assert cli.free_helper(config, [], [], [stale]) == "builder-1"  # a gone host's list holds no name
+
+
 def test_cancel_waves_counts_only_that_leads_queued_helpers_and_a_gone_lead_ends_its_wave(host, monkeypatch):
     config = load()
     capacity.note_wave(config, "ana-web-lead", 3, pid=101)

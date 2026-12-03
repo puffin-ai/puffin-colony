@@ -263,6 +263,81 @@ def test_stop_reaches_a_session_a_host_runs(monkeypatch, setting):
     assert closed == ["builder-3"]
 
 
+def test_two_live_helpers_with_one_name_are_found_from_statuses_hosts_and_this_computers_waits(monkeypatch, setting):
+    """A status comment holds one session per name, so two live builder-2s show as one status and the other's host
+    status or wait. Each of those counts; one computer's own status and host listing are one helper."""
+    mine = presence.Status("builder-2", "helper", computer=HERE, at=hosting.time.time())
+    assert presence.clashes([zerzar(), mine]) == {"builder-2": [HERE, "Zerzar"]}
+    assert presence.clashes([zerzar(), presence.Status("builder-2", "helper", computer="Zerzar")]) == {}
+    assert presence.clashes([zerzar()]) == {}
+    wait.write_json(wait.state_path("demo", "builder-2"), {"polled_at": hosting.time.time()})  # its wait, here
+    wait.write_json(wait.state_path("demo", "builder-5"), {"polled_at": hosting.time.time() - 3600})  # long stopped
+    assert presence.clashes_now(CONFIG, [zerzar()]) == {"builder-2": [HERE, "Zerzar"]}
+
+
+def test_lines_and_stops_for_a_name_two_live_helpers_share_refuse_to_guess_and_ask_for_the_computer(monkeypatch,
+                                                                                                   setting):
+    alive = [zerzar(), presence.Status("builder-2", "helper", lead="ana-main-lead", computer=HERE,
+                                       at=hosting.time.time())]
+    monkeypatch.setattr(presence, "everyone", lambda config, now=None: (alive, [], ""))
+    closed = []
+    monkeypatch.setattr(stop, "close", lambda config, names, force=False: (closed.extend(names) or names, []))
+    monkeypatch.setattr(stop, "tell_stopped", lambda config, stopped, kept: None)
+    with pytest.raises(hosting.cli.ColonyError, match=r"two live helpers are named builder-2, on this-mac and Zerzar, "
+                                                      r"so colony won't guess .*`colony stop builder-2 --on <computer>`"):
+        stop.stop(CONFIG, argparse.Namespace(names=["builder-2"], force=False))
+    with pytest.raises(hosting.cli.ColonyError, match="--on box is neither"):
+        stop.stop(CONFIG, argparse.Namespace(names=["builder-2"], force=False, on="box"))
+    assert setting == [] and closed == []
+    assert stop.stop(CONFIG, argparse.Namespace(names=["builder-2"], force=False, on="Zerzar")) == 0
+    assert hosting.parse(setting[0])[1]["to"] == "Zerzar" and closed == []
+    assert stop.stop(CONFIG, argparse.Namespace(names=["builder-2"], force=False, on=HERE)) == 0
+    assert closed == ["builder-2"] and len(setting) == 1  # this computer's own stop, no request to itself
+    assert stop.stop(CONFIG, argparse.Namespace(names=["builder-5"], force=False)) == 0  # one live builder-5: as before
+
+    sent = []
+    monkeypatch.setattr(transport, "send", lambda config, to, line, card=None: sent.append(line) or 41)
+    monkeypatch.setattr(messages, "check_lines", lambda *given, **named: None)
+    monkeypatch.setenv(hosting.cli.SESSION_ENV, "lead")
+    # A post reads no status: it goes by what this computer's waits, `colony who` and the stops above found last.
+    assert presence.known_clashes(CONFIG) == {"builder-2": [HERE, "Zerzar"]}
+    line = dict(person=None, card=41, to="builder-2", sentence="answer: keep the Mac one", urgent=False)
+    with pytest.raises(hosting.cli.ColonyError, match=r'`colony post 41 builder-2 "…" --on <computer>`, one of '
+                                                      r"this-mac, Zerzar"):
+        wait.post(CONFIG, argparse.Namespace(**line))
+    assert sent == []
+    assert wait.post(CONFIG, argparse.Namespace(**line, on="Zerzar")) == 0
+    assert wait.note_of(sent[0])["on"] == "Zerzar"
+
+    def page(body):
+        return [{"id": 9, "issue_url": "https://api.github.com/repos/ana/demo/issues/41", "body": body,
+                 "updated_at": "2026-12-02T10:00:00Z", "user": {"login": "ana-gh"}}]
+    monkeypatch.setattr(wait, "SHARED_POLL", False)
+    for on, takes in (("Zerzar", False), (HERE, True)):
+        monkeypatch.setattr(wait, "gh_get", lambda path, etag, on=on: (200, None, page(messages.body(
+            CONFIG, argparse.Namespace(), "for builder-2: answer: keep the Mac one (from lead)", "lead", False, on=on))))
+        state = {"since": "2026-12-02T09:00:00Z", "pending": []}
+        wait.poll("ana/demo", state, wait.Session("builder-2", frozenset({"builder-2"})))
+        assert bool(state["pending"]) is takes  # only the helper on the computer --on names takes the line
+
+
+def test_the_wait_and_who_flag_two_live_helpers_with_one_name(monkeypatch, setting):
+    alive = [zerzar(), presence.Status("builder-2", "helper", computer=HERE, at=hosting.time.time())]
+    monkeypatch.setattr(presence, "everyone", lambda config, now=None: (alive, [], ""))
+    lead, mine, other = (presence.clash_check(CONFIG, name) for name in ("ana-main-lead", "builder-2", "builder-5"))
+    states = [{}, {}, {}]
+    assert [check(state) for check, state in zip((lead, mine, other), states)] == [[], [], []]  # the first poll
+    for state in states:
+        state["clashes"]["at"] -= presence.CLASH_EVERY
+    flagged = [check(state) for check, state in zip((lead, mine, other), states)]
+    assert flagged[0] == flagged[1] == ["urgent: two live helpers are named builder-2, on this-mac and Zerzar: lines and "
+                                        "stops for builder-2 need --on <computer> now; keep one and stop the other "
+                                        "with `colony stop builder-2 --on <computer>`"]
+    assert flagged[2] == []  # a helper hears of its own name alone
+    states[0]["clashes"]["at"] -= presence.CLASH_EVERY
+    assert lead(states[0]) == []  # once, until the computers sharing it change
+
+
 def test_the_windows_open_line_uses_wt_and_falls_back_to_a_console_window(monkeypatch):
     monkeypatch.setattr(portable.shutil, "which", lambda name, *_, **__: "C:/wt.exe" if name == "wt" else None)
     line, flags = portable.window_line(["claude", "--permission-mode", "x"], "demo-builder-3", "C:/repo")
