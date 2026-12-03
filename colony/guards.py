@@ -894,6 +894,53 @@ def add_commands(sub) -> None:
                    help="approvals each pull request needs from someone other than its author; 0 by default")
     p.add_argument("--dry-run", action="store_true", help="print the ruleset it would set, and run nothing")
     p.set_defaults(run=protect)
+    p = steps.add_parser("push-from", help="the person, at their own terminal: list a sibling repository on this "
+                                           "computer that sessions here may push their own branches from")
+    p.add_argument("paths", nargs="*", metavar="path", help="the repository's folder, such as ~/code/puffin-colony; "
+                                                            "none lists the ones in force")
+    p.add_argument("--remove", action="store_true", help="take these repositories off the list")
+    p.set_defaults(run=push_from)
+
+
+def push_from(config: dict, args) -> int:
+    """`colony safety push-from [<path> …] [--remove]`: the person lists, once, the sibling repositories on this
+    computer a session here may push its own branch from, `[safety] push_from` in this computer's
+    .colony/colony.local.toml, which the push guard reads (sibling_refusal): a helper then sends its own
+    `<name>/<card>` branch there in the one form `git -C <path> push -u origin HEAD:refs/heads/<branch>`. Only the
+    person adds or removes one, at their own terminal and after a yes, never an agent's session; anyone may list."""
+    from colony import accounts, configs, decisions
+
+    target = accounts.local_file()
+    current = configs.read(target)
+    listed = [str(item) for item in ((current.get("safety") or {}).get("push_from") or []) if isinstance(item, str)]
+    if not args.paths:
+        print("\n".join(f"  {item}" for item in listed) if listed else "No sibling repository is listed: "
+              f"`{cli.NAME} safety push-from <path>` at your own terminal lists one.")
+        return 0
+    if not decisions.at_own_terminal():
+        raise cli.ColonyError("only the person lists a repository sessions may push from, at their own terminal: run "
+                              f"`{cli.NAME} safety push-from {' '.join(args.paths)}` there yourself. An agent's "
+                              "session can't change the list")
+    folders = []
+    for path in args.paths:
+        found = subprocess.run(["git", "-C", os.path.expanduser(path), "rev-parse", "--show-toplevel"],
+                               capture_output=True, text=True, timeout=30)
+        if found.returncode or not found.stdout.strip():
+            raise cli.ColonyError(f"{path} is in no git repository on this computer")
+        folders.append(accounts.short_path(Path(found.stdout.strip())))
+    if args.remove:
+        kept = [item for item in listed if item not in folders]
+        verb = "Remove"
+    else:
+        kept = [*listed, *(folder for folder in folders if folder not in listed)]
+        verb = "Let sessions here push their own branches, never dev, main or a protected one, from"
+    answer = input(f"{verb} {', '.join(folders)}, in this computer's {cli.DIR}/colony.local.toml? [y/N] ")
+    if answer.strip().lower() not in ("y", "yes"):
+        print("Nothing changed.")
+        return 1
+    target.write_text(configs.dump(cli.merge_tables(current, {"safety": {"push_from": kept}}), configs.LOCAL_HEADER))
+    print(f"[safety] push_from: {', '.join(kept) or 'none'}. Git never tracks this file.")
+    return 0
 
 
 RULESET = f"{cli.DISPLAY}: protected branches"  # the ruleset's name on GitHub, which `colony safety protect` keeps

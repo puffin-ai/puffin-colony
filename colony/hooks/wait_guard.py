@@ -35,7 +35,8 @@ remote's default branch (tag_refusal); with none, every tag push is refused. A l
 holds `git` and `push`: run such a push on its own. One push from another folder runs: `git -C <path> push -u
 origin HEAD:refs/heads/<branch>` alone on its line, when <path> is in a repository `[safety] push_from` in this
 computer's .colony/colony.local.toml lists, or a worktree of one, checked in that repository, and never into
-dev, main or a branch either repository protects.
+dev, main or a branch either repository protects. The person lists one at their own terminal with `colony safety
+push-from <path>`, and a helper, whose $COLONY_SESSION is its name, sends only its own <name>/<card> branch there.
 
 The kill guard refuses, in every mode and even in the background, a kill by pattern or by name: pkill, killall,
 skill, `fuser -k`, `taskkill /IM` and PowerShell's `Stop-Process -Name`, and a `kill` whose process ids come from a
@@ -162,6 +163,7 @@ REMOTE_NAME = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]*$")  # a remote's plain n
 # A push from a sibling repository the person lists, `[safety] push_from` in this computer's colony.local.toml, takes
 # this one form alone (sibling_refusal), and never reaches these branches, whatever that repository protects.
 LOCAL_TOML = "colony.local.toml"
+SESSION_ENV = "COLONY_SESSION"  # set in every session Colony opens; a helper sends only its own <name>/<card>
 SIBLING_FORM = "`git -C <path> push -u origin HEAD:refs/heads/<branch>`"
 ALWAYS_PROTECTED = ("dev", "main")
 # A plain branch name, as git check-ref-format allows one, without globs, refs/, HEAD or a leading dash.
@@ -1274,11 +1276,17 @@ def sibling_refusal(folder: str, arguments: list[str], cwd: str) -> str:
         return f"{moved}, and {folder} is no folder"
     home = main_checkout(str(target))
     if home is None or home not in sibling_repos(cwd):
-        return (f"{moved}, and {folder} is in no repository `[safety] push_from` lists in .colony/{LOCAL_TOML}, so "
-                "push from that repository's own session")
+        return (f"{moved}, and {folder} is in no repository `[safety] push_from` lists in .colony/{LOCAL_TOML}: ask "
+                f"your person to run `colony safety push-from <that repository>` once at their own terminal, or push "
+                "from that repository's own session")
     if len(arguments) != 3 or arguments[0] not in ("-u", "--set-upstream") or arguments[1] != "origin" \
             or not arguments[2].startswith("HEAD:refs/heads/"):
         return f"a push from another repository takes one form alone: {SIBLING_FORM}"
+    session = os.environ.get(SESSION_ENV, "").strip().lower()  # a helper's name, which Colony opens it under
+    branch = arguments[2].removeprefix("HEAD:refs/heads/")
+    if session and session != "lead" and not branch.lower().startswith(f"{session}/"):
+        return (f"{session} pushes only its own branches from another repository, {session}/<card>, never "
+                f"{branch}")
     top = git_line(str(target), "rev-parse", "--show-toplevel")
     try:
         text = (Path(top) / ".colony" / "colony.toml").read_text() if top else ""
