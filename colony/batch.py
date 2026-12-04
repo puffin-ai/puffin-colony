@@ -94,7 +94,7 @@ DETAIL = re.compile(r"^\s*(E\s|→|\w*Error\b)")  # a failure's detail line: pyt
 FAILURE_SIGNAL = re.compile(r"^\S*make(\[\d+\])?: \*\*\*|\berror(\[\w+\])?:|\berror TS\d+|\bError \d+\b|npm ERR!|"
                             r"Traceback \(most recent call last\)", re.I)
 # A type checker's error on a file: pyright's `path:9:24 - error:`, mypy's `path:9: error:`, tsc's `path(9,24): error`.
-TYPE_ERROR = re.compile(r"^\s*(?P<path>[^\s:()]+\.\w+)(?::\d+(?::\d+)?|\(\d+,\d+\))(?: -|:) error\b")
+TYPE_ERROR = re.compile(r"^\s*(?P<path>(?:[A-Za-z]:)?[^\s:()]+\.\w+)(?::\d+(?::\d+)?|\(\d+,\d+\))(?: -|:) error\b")
 DURATION = re.compile(r"\d+(\.\d+)?m?s\b")  # a duration in a check's line, such as 3s or 120ms, which varies by run
 RERUN_MAX = 10  # a run with more failing tests than this reruns none of them
 RERUN_SECONDS = 600  # one test's rerun past this counts as failed again
@@ -1503,8 +1503,9 @@ def stray_type_errors(output: str, changed: list[str], wt: Path) -> list[str]:
     """The files a failed run's type errors name (TYPE_ERROR), when they are its only failures and the batch changes
     none of those files, as a type checker starved for time under load reports on code no card touched. Empty when a
     test failed, another failure shows (FAILURE_SIGNAL), a `FAIL <step>` line holds no type error below it, or an
-    error names a changed file, by its path from the checkout or from a folder in it."""
-    prefixes = tuple(dict.fromkeys(f"{path.as_posix()}/" for path in (wt, wt.resolve())))
+    error names a changed file, by its path from the checkout or from a folder in it. A Windows path, such as
+    pyright's `c:\\repo\\src\\a.py`, is read with forward slashes and its checkout matched in any case."""
+    prefixes = tuple(dict.fromkeys(f"{path.as_posix()}/".lower() for path in (wt, wt.resolve())))
     places, typed = [], True  # typed: the `FAIL <step>` being read has a type error below it
     for line in output.splitlines():
         if PYTEST_FAILED.search(line) or JS_FAILED.search(line) or PYTEST_ERROR.match(line):
@@ -1514,7 +1515,8 @@ def stray_type_errors(output: str, changed: list[str], wt: Path) -> list[str]:
                 return []
             typed = False
         if error := TYPE_ERROR.match(line):
-            path = next((error["path"].removeprefix(p) for p in prefixes if error["path"].startswith(p)), error["path"])
+            path = error["path"].replace("\\", "/")
+            path = next((path[len(p):] for p in prefixes if path.lower().startswith(p)), path)
             if any(name == path or name.endswith(f"/{path}") for name in changed):
                 return []
             places.append(path)

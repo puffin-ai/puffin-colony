@@ -1357,6 +1357,10 @@ def test_a_type_error_counts_as_stray_only_when_type_errors_are_the_runs_only_fa
     assert batch.stray_type_errors(f"{tmp_path}/src/puffin/app.py:3:5 - error: x\n", ["src/puffin/app.py"],
                                    tmp_path) == []
     assert batch.stray_type_errors("src/puffin/app.py:3:5 - error: x\n", changed, tmp_path) == []  # from a folder
+    windows = Path("C:/repo")  # pyright on Windows names a file with a lower-case drive and backslashes
+    assert batch.stray_type_errors("  c:\\repo\\apps\\a.py:9:24 - error: x\n", changed, windows) == ["apps/a.py"]
+    assert batch.stray_type_errors("  c:\\repo\\apps\\backend\\src\\puffin\\app.py:9:24 - error: x\n", changed,
+                                   windows) == []
     assert batch.stray_type_errors("src/a.py:3: error: x\nmake: *** [types] Error 1\n", changed, tmp_path) == []
     assert batch.stray_type_errors("FAIL lint (1s), exit 1\n  bad\n" + pyright_log("src/a.py"), changed,
                                    tmp_path) == []
