@@ -1,5 +1,8 @@
-"""Tests for `colony dashboard`: the page's five sections from a fixture team and plan, no usage fetch and no model
-call while it runs, GitHub read at most once a minute, and an idle server that costs nothing."""
+"""Tests for `colony dashboard`: the page's sections from a fixture team and plan, what needs the person first with a
+stuck prompt on top, helpers gone past GONE_AFTER folded into one Gone line, a lead with nothing live as one grey line,
+the page refreshing in place, no usage fetch and no model call while it runs, GitHub read at most once a minute, and
+an idle server that costs nothing."""
+import re
 import subprocess
 import sys
 import threading
@@ -30,15 +33,28 @@ def noon() -> float:
 
 
 def fixture_team(monkeypatch, now: float) -> dict:
-    """A lead with a working helper and a host on another computer as GitHub shows them, a board card, a merged pull
-    request, and the orchestrator's plan: one group running, one done today, one queued and one drafted. Returns the
-    GitHub readings, each as (the reader's time, the source)."""
+    """A lead with a working helper, a helper stuck on a Bash prompt, a helper gone 20 minutes and one gone 2 hours, a
+    live lead with nothing live, and a host on another computer as GitHub shows them; board cards, a merged pull
+    request, and the orchestrator's plan: one group running, one done today, one queued and one drafted; two pending
+    decisions and one answered. Returns the GitHub readings, each as (the reader's time, the source)."""
     statuses = [
-        presence.Status("serdar-web-lead", "lead", person="serdar", computer="pc-2", at=now - 60,
-                        watch={"intent": "waiting", "why": "its helpers", "since": now - 600}),
-        presence.Status("builder-1", "helper", lead="serdar-web-lead", computer="pc-2", at=now - 60,
+        presence.Status("serdar-web-lead", "lead", person="serdar", computer="pc-2", account="team", at=now - 60,
+                        watch={"intent": "waiting", "why": "its helpers", "since": now - 600,
+                               "agents": [{"what": "plan", "started": now - 60, "last": now - 10},
+                                          {"what": "review", "started": now - 60, "last": now - 10}]}),
+        presence.Status("builder-1", "helper", lead="serdar-web-lead", computer="pc-2", account="team", at=now - 60,
                         watch={"intent": "working", "why": "#41", "since": now - 900,
-                               "report": "the login form passes its tests", "reported_at": now - 120}),
+                               "report": "the login form passes its tests", "reported_at": now - 120,
+                               "agents": [{"what": "read the docs", "started": now - 300, "last": now - 30}]}),
+        presence.Status("builder-5", "helper", lead="serdar-web-lead", computer="pc-2", at=now - 60,
+                        waiting="Bash", waiting_since=now - 600, watch={"intent": "working", "why": "#42"}),
+        presence.Status("builder-8", "helper", lead="serdar-web-lead", computer="pc-2", at=now - 20 * 60,
+                        watch={"intent": "working", "why": "#43"}),
+        presence.Status("builder-9", "helper", lead="serdar-web-lead", computer="pc-2", at=now - 2 * 3600,
+                        watch={"intent": "working", "why": "#44", "report": "an old report",
+                               "reported_at": now - 2 * 3600}),
+        presence.Status("serdar-idle-lead", "lead", person="serdar", computer="pc-2", at=now - 60,
+                        watch={"intent": "waiting", "why": "the person", "since": now - 600}),
         presence.Status("host-pc-2", "host", person="serdar", computer="pc-2", at=now - 60,
                         host={"os": "linux", "cores": 8, "load": 12.0, "free_memory_gb": 3.5, "max_helpers": 2,
                               "open_now": 0, "busy": True, "why": ["load 12.0 on 8 cores"],
@@ -52,7 +68,11 @@ def fixture_team(monkeypatch, now: float) -> dict:
 
     def cards_or_note(config):
         reads.append((CLOCK[0], "cards"))
-        return [progress.Card(41, "login form on phones", "In progress", "builder-1", "serdar-web-lead")], None
+        return [progress.Card(41, "login form on phones", "In progress", "builder-1", "serdar-web-lead",
+                              predicted=30, started=now - 900),
+                progress.Card(42, "password reset mail", "In progress", "builder-5", "serdar-web-lead"),
+                progress.Card(40, "login form", "Done", "builder-1", "serdar-web-lead"),
+                progress.Card(45, "remember me", "To do", "", "serdar-web-lead")], None
 
     def merged_today(config, at):
         reads.append((CLOCK[0], "merged"))
@@ -69,7 +89,11 @@ def fixture_team(monkeypatch, now: float) -> dict:
             {"name": "docs", "folders": ["docs/"], "done": ["it says so"], "helpers": 1, "queued": now - 3600},
             {"name": "mobile", "folders": ["mobile/"], "done": ["it fits"], "helpers": 1, "draft": True}]})
     decisions.record(CONFIG, kind="ask", question="spend $5 on a test run", default="no", status=decisions.PENDING,
+                     lead="serdar-web-lead", options=["yes", "no"], issue=99)
+    decisions.record(CONFIG, kind="stop", question="merge dev into main", default="wait", status=decisions.PENDING,
                      lead="serdar-web-lead")
+    decisions.record(CONFIG, kind="scope", question="keep the old login page", default="no",
+                     status=decisions.ANSWERED, lead="serdar-web-lead", answer="no, drop it")
     return reads
 
 
@@ -86,24 +110,111 @@ def built(reader: dashboard.Reader, start: float, minutes: int) -> str:
     return page
 
 
-def test_the_page_shows_the_five_sections_from_the_team_and_the_plan(home, monkeypatch):
+def part(page: str, ident: str) -> str:
+    """The section of the page with this id, up to the next section."""
+    start = page.index(f'id="{ident}"')
+    end = page.find("<section", start)
+    return page[start:end if end > 0 else len(page)]
+
+
+def test_the_page_shows_needs_first_then_leads_tiles_plan_and_lists(home, monkeypatch):
     now = noon()
     fixture_team(monkeypatch, now)
     page = built(dashboard.Reader(CONFIG, clock=lambda: now), now, 3)
-    sections = ["<h2>Power</h2>", "<h2>Building now</h2>", "<h2>Waits on you</h2>", "<h2>Done today</h2>",
-                "<h2>Queued</h2>"]
-    assert [page.index(title) for title in sections] == sorted(page.index(title) for title in sections)
-    power, building, waits, done, queued = (page[page.index(a):page.index(b)] for a, b in
-                                            zip(sections, [*sections[1:], "<details>"]))
-    assert "Computer pc-2: linux, 8 cores, load 12.0" in power and "helpers 3 of 2" in power
-    assert "<li class=over>Computer pc-2" in power  # busy, and past its helper cap
-    assert "web, lead serdar-web-lead" in building and "builder-1: working on #41 login form on phones" in building
-    assert "Last report 5 min ago: the login form passes its tests" in building  # 2 min before, read 3 min on
-    assert "spend $5 on a test run (default: no" in waits and "The draft of group mobile" in waits
-    assert "#7 dark mode switch, into dev" in done and "Group api of serdar-orchestrator&#x27;s plan, done" in done
-    assert "Group docs of serdar-orchestrator&#x27;s plan, place 1 of 1: it waits for a lead slot" in queued
-    assert "<summary>The status page</summary>" in page and "## Helpers" in page
+    order = ['class="counts"', 'id="needs"', 'id="building"', 'id="power"', 'id="plan"', 'id="done"', 'id="queued"',
+             'id="decided"', 'id="status-text"']
+    assert [page.index(mark) for mark in order] == sorted(page.index(mark) for mark in order)
+    assert f"Colony {dashboard.__version__}" in page and "acme/demo" in page
+    assert '<b>3</b><span>Leads live' not in page and '<b>2</b><span>Leads live</span>' in page  # web and idle
+    assert '<b>2</b><span>Cards in flight</span>' in page and '<b>1</b><span>Cards to do</span>' in page
+    power = part(page, "power")
+    assert "pc-2" in power and "12.0 on 8 cores" in power and "3 of 2" in power
+    assert '<span class="flag">busy</span>' in power  # busy, and past its helper cap
+    assert "<li>builder-1 · team</li>" in power  # which session runs on that computer, on which account
+    building = part(page, "building")
+    assert "serdar-web-lead" in building and '<div class="group">web</div>' in building
+    assert "builder-1" in building and "#41 login form on phones" in building
+    assert 'href="https://github.com/acme/demo/issues/41"' in building
+    assert '<span class="state working">working</span>' in building
+    assert "1 done · 2 in flight · 1 left" in building and "<li>it works</li>" in building
+    assert "pc-2 · team · 1 agent" in building and "of 30 min predicted" in building
+    assert '<div class="small">3 helpers · 2 agents · started' in building  # builder-9, gone 2 h, is not counted
+    assert 'title="Last report 5 min ago: the login form passes its tests"' in building  # 2 min before, read 3 on
+    plan = part(page, "plan")
+    assert "ship the login form" in plan and '<span class="state queued">queued</span>' in plan
+    assert '<span class="state draft">draft</span>' in plan and '<span class="state done">done</span>' in plan
+    done, queued = part(page, "done"), part(page, "queued")
+    assert 'href="https://github.com/acme/demo/pull/7"' in done and "#7 dark mode switch" in done
+    assert done.index("Group api done") < done.index("#7 dark mode switch")  # newest first
+    assert "Group docs" in queued and "place 1 of 1: waits for a lead slot" in queued
+    assert "keep the old login page" in part(page, "decided") and "no, drop it" in part(page, "decided")
     assert str(home) not in page  # no path on this computer
+
+
+def test_needs_you_puts_a_stuck_prompt_first_then_the_rest_oldest_first(home, monkeypatch):
+    now = noon()
+    fixture_team(monkeypatch, now)
+    page = built(dashboard.Reader(CONFIG, clock=lambda: now), now, 3)
+    needs = part(page, "needs")
+    assert '<section class="needs on" id="needs">' in page and '<span class="n">4</span>' in needs
+    lines = re.findall(r'<li class="need[^"]*">.*?</li>', needs)
+    assert [re.search(r'class="tag[^"]*">(\w+)', line)[1] for line in lines] == ["Stuck", "Question", "Merge", "Draft"]
+    stuck = lines[0]
+    assert 'class="need stuck"' in stuck and "builder-5 waits on a Bash prompt" in stuck
+    assert "#42 password reset mail" in stuck and "Answer it in builder-5&#x27;s window on pc-2" in stuck
+    assert "spend $5 on a test run" in lines[1] and 'href="https://github.com/acme/demo/issues/99"' in lines[1]
+    assert "Options: yes · no" in lines[1] and "<code>colony answer D1 &quot;&lt;your words&gt;&quot;</code>" in lines[1]
+    assert "<code>colony plan approve mobile" in lines[3]
+    assert '<span class="state stuck">stuck</span>' in part(page, "building")  # stuck on its lead's card too
+    assert '<div class="count act"><b>4</b><span>Needs you</span>' in page
+
+
+def test_nothing_waits_says_so_in_neutral_colours(home, monkeypatch):
+    now = noon()
+    view = dashboard.View("demo", "acme/demo", now)
+    page = dashboard.render(view)
+    assert 'class="needs" id="needs"' in page and "Nothing waits on you." in page and "act" not in part(page, "needs")
+
+
+def test_a_helper_gone_past_30_minutes_shows_only_in_the_folded_gone_line(home, monkeypatch):
+    now = noon()
+    fixture_team(monkeypatch, now)
+    page = built(dashboard.Reader(CONFIG, clock=lambda: now), now, 3)
+    building = part(page, "building")
+    gone = building[building.index('<details class="fold" id="gone">'):]
+    cards = building[:building.index('<details class="fold" id="gone">')]
+    assert "<summary>Gone (1)</summary>" in gone and "builder-9" in gone and "no sign for 2 h 3 min" in gone
+    assert page.count("builder-9") == page.count("builder-9", page.index('id="gone"'), page.index('id="power"')) + \
+        page[page.index('id="status-text"'):].count("builder-9")  # nowhere else but the folded status text
+    assert "builder-9" not in cards and "an old report" not in cards
+    assert "builder-8" in cards and '<span class="state gone">gone</span>' in cards  # gone 23 min: still on the card
+
+
+def test_a_lead_with_nothing_live_is_one_grey_line(home, monkeypatch):
+    now = noon()
+    fixture_team(monkeypatch, now)
+    page = built(dashboard.Reader(CONFIG, clock=lambda: now), now, 3)
+    building = part(page, "building")
+    assert '<ul class="quiet"><li>serdar-idle-lead · no live helper, no card</li></ul>' in building
+    assert '<span class="name">serdar-idle-lead</span>' not in building
+
+
+def test_the_page_refreshes_in_place_and_shows_times_in_the_viewers_zone(home, monkeypatch):
+    now = noon()
+    fixture_team(monkeypatch, now)
+    page = built(dashboard.Reader(CONFIG, clock=lambda: now), now, 3)
+    assert 'http-equiv="refresh"' not in page  # no full-page reload
+    assert f"setInterval(refresh,{dashboard.REFRESH * 1000})" in page and "replaceWith" in page
+    assert "prefers-color-scheme:dark" in page and 'name="viewport"' in page
+    assert re.search(r'<time datetime="[^"]+Z" data-at="\d+" data-f="clock">\d\d:\d\d</time>', page)
+
+
+def test_an_accounts_reset_shows_in_the_viewers_zone(home, monkeypatch):
+    now = noon()
+    tile = dashboard.Tile("account", "main", "Read 2 min ago", [dashboard.Bar("5h", 34, "34%", reset=now + 3600)])
+    page = dashboard.render(dashboard.View("demo", "acme/demo", now, tiles=[tile]))
+    assert 'style="width:34%"' in page and "<b>34%</b>" in page
+    assert re.search(r'resets <time datetime="[^"]+" data-at="\d+" data-f="zone">\d\d:\d\d UTC</time>', page)
 
 
 def test_it_fetches_no_usage_runs_no_model_and_reads_github_once_a_minute_at_most(home, monkeypatch):
@@ -131,7 +242,7 @@ def test_it_fetches_no_usage_runs_no_model_and_reads_github_once_a_minute_at_mos
     monkeypatch.setattr(subprocess, "Popen", Popen)
     monkeypatch.setattr(cli, "refresh_usage", lambda folders: pytest.fail("a usage reading was fetched"))
     page = built(dashboard.Reader(config, clock=lambda: now), now, 10)
-    assert "Account main: no reading" in page
+    assert '<span class="name">main</span>' in page and "No reading" in page
     assert not marker.exists(), "the usage_command ran"
     assert not [args for args in ran if "claude" in " ".join(map(str, args if isinstance(args, list) else [args]))]
     at = [when for when, _ in reads]
@@ -149,7 +260,8 @@ def test_the_server_answers_on_127_0_0_1_alone_and_costs_nothing_while_idle(home
     try:
         assert httpd.server_address[0] == "127.0.0.1"
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=10) as answer:
-            assert answer.status == 200 and b"<h2>Queued</h2>" in answer.read()
+            assert answer.status == 200 and b'id="queued"' in answer.read()
+            assert "connect-src 'self'" in answer.headers["Content-Security-Policy"]
         forged = urllib.request.Request(f"http://127.0.0.1:{port}/", headers={"Host": f"evil.example:{port}"})
         with pytest.raises(urllib.error.HTTPError) as refused:
             urllib.request.urlopen(forged, timeout=10)
