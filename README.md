@@ -55,6 +55,8 @@ Prefer to install by hand? `uv tool install git+https://github.com/puffin-ai/puf
 4. The **gate** runs your tests, a fresh **reviewer** that reads the change, and, for a web app, a **walker** that clicks through it in a browser. Each problem goes back to its card, for up to 3 rounds.
 5. You get **one pull request**. You read it and merge.
 
+While they work, `colony dashboard` shows on one local page, at `http://127.0.0.1:7777`, which accounts and computers have room, what each lead and helper builds, what waits on you, what landed today and what is queued. It reads only what Colony already keeps, and Ctrl+C stops it. [Watch](docs/watch.md#the-dashboard) says more.
+
 What the agents learn stays in your repo as pages, not in a chat that ends. [Explained simply](docs/explained-simply.md) says more about each part, and [How it works](docs/how-it-works.md) goes step by step.
 
 ## Why Colony
@@ -63,7 +65,7 @@ What the agents learn stays in your repo as pages, not in a chat that ends. [Exp
 - **You make the decisions, not the chores.** The lead asks only what it can't decide, with a default.
 - **Quality is enforced.** A failing test always blocks, and a finding still open after the last round becomes a card.
 - **Knowledge stays.** Research, specs and decisions live as pages in your repo.
-- **Nothing new to run.** No servers. Standard-library Python on your own computer, with your own Claude account.
+- **Nothing new to run.** No servers, but the optional local dashboard. Standard-library Python on your own computer, with your own Claude account.
 
 ## Three setups
 

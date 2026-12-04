@@ -854,16 +854,21 @@ def report_command(config: dict, args) -> int:
     return 0
 
 
-def team_now(config: dict, now: float) -> tuple[dict[str, Member], str]:
-    """Every session the watch can see: the status comments on GitHub and the pulses on this computer, with a note
-    when GitHub couldn't be read."""
+def statuses_now(config: dict, now: float) -> tuple[list, str]:
+    """Every status comment on GitHub, live and gone, with a note when GitHub couldn't be read."""
     from colony import presence
 
     try:
         alive, gone, note = presence.everyone(config, now)
-        statuses = [*alive, *gone]
+        return [*alive, *gone], note
     except (cli.ColonyError, OSError, ValueError, KeyError) as e:
-        statuses, note = [], f"GitHub was not read, so only this computer's sessions show: {e}"
+        return [], f"GitHub was not read, so only this computer's sessions show: {e}"
+
+
+def team_now(config: dict, now: float, read: tuple[list, str] | None = None) -> tuple[dict[str, Member], str]:
+    """Every session the watch can see: the status comments on GitHub (statuses_now, or `read`, statuses read
+    earlier, as the dashboard keeps them) and the pulses on this computer, with a note when GitHub couldn't be read."""
+    statuses, note = read if read is not None else statuses_now(config, now)
     return merged(from_statuses(statuses), local_members(config)), note
 
 
@@ -921,8 +926,8 @@ def member_line(member: Member, s: Settings, now: float, team: dict[str, Member]
 
 
 def register(sub) -> None:
-    """cli.py's route to the watch: `intent`, `report`, `watch`, `progress` and `watchdog`."""
-    from colony import progress, watchdog
+    """cli.py's route to the watch: `intent`, `report`, `watch`, `progress`, `watchdog` and `dashboard`."""
+    from colony import dashboard, progress, watchdog
 
     p = sub.add_parser("intent", help="say what this session does and why: working, waiting, holding or done, so the "
                                       "watch flags it only when idle without a reason")
@@ -946,3 +951,4 @@ def register(sub) -> None:
     p.set_defaults(run=watch_command)
     progress.register(sub)
     watchdog.register(sub)
+    dashboard.register(sub)

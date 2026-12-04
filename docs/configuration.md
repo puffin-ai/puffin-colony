@@ -486,6 +486,14 @@ report_minutes = 45
 page = false
 ```
 
+## `[dashboard]`
+
+Optional. Where `colony dashboard` serves its page. See [watch.md](watch.md#the-dashboard).
+
+| Key | Default | What it does |
+| --- | --- | --- |
+| `port` | `7777` | The port on 127.0.0.1, a whole number from 1024 to 65535. `colony dashboard --port <n>` overrides it for one run. |
+
 ## Layers
 
 Colony reads three layers, each over the one before, and a table merges key by key:

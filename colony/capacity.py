@@ -205,17 +205,18 @@ def billing_text(config: dict, name: str) -> str:
 
 
 _readings: dict[str, tuple[float, dict]] = {}  # each usage_command's last output in this process, and when
+HELD_ONLY = False  # True in a process that must fetch no usage, the dashboard's: a usage_command never runs
 
 
 def command_reading(command: str, folder: str, now: float | None = None) -> dict:
     """What an account's usage_command printed: Claude Code's shape, `{"five_hour": {"utilization": 40, "resets_at":
     "<ISO time>"}, "seven_day": {...}}`, run at most once per cli.USAGE_STALE seconds. It runs with the account's folder
     as $COLONY_ACCOUNT_DIR, so one command serves several accounts. A failure, or output in another shape, is no
-    reading."""
+    reading. With HELD_ONLY, as in the dashboard, it runs nothing and gives the reading it holds."""
     now = time.time() if now is None else now
     held = _readings.get(f"{command}\n{folder}")
-    if held and now - held[0] < cli.USAGE_STALE:
-        return held[1]
+    if held and now - held[0] < cli.USAGE_STALE or HELD_ONLY:
+        return held[1] if held else {}
     args, use_shell, env = portable.shell(command, {**os.environ, f"{ACCOUNT_ENV}_DIR": folder})
     try:
         run = subprocess.run(args, shell=use_shell, env=env, capture_output=True, text=True, timeout=SERVICE_TIMEOUT)
