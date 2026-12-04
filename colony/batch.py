@@ -32,6 +32,9 @@ account with room (run_agent). Ctrl-C or SIGTERM stops every agent, check and re
 own process group, and ends the batch at once (stop_on_signal). However a batch ends, no step stays marked running
 in its state.json. `colony batch --resume` goes on with a stopped batch in its own worktree: it keeps the rounds it
 recorded, merges what the cards' branches gained since, and runs the next round on that change (resume).
+Checks that fail with every card merged, in round 1 or a resumed batch's first round, stop the batch and send each
+failing line back to its card's builder, never to a fixer (send_back). Colony runs each fixer's own check on its
+commits, and a fix that fails it goes back to its fixer once, then is held (check_fix).
 
 `colony batch --tiny` takes one TINY card (cards.tiny_reasons: predicted size S and a TINY diff) straight through:
 the fast check once and one cheap reviewer, the reviewer's model at low effort, with no walk or fixers, and opens
@@ -102,6 +105,7 @@ TYPE_ERROR = re.compile(r"^\s*(?P<path>(?:[A-Za-z]:)?[^\s:()]+\.\w+)(?::\d+(?::\
 DURATION = re.compile(r"\d+(\.\d+)?m?s\b")  # a duration in a check's line, such as 3s or 120ms, which varies by run
 RERUN_MAX = 10  # a run with more failing tests than this reruns none of them
 RERUN_SECONDS = 600  # one test's rerun past this counts as failed again
+FIX_LINES = 5  # the failing lines of a fixer's check that go back to it, and to the reports
 QUEUE_SECONDS = 3  # a shorter wait for a check slot shows as 0.0 minutes, so minutes.md writes no queue line
 STEP_KIND = re.compile(r"^(.+?)(?:-r\d+\b.*)?$")  # a minutes.md step's kind: its name before its round
 RATE_LIMIT = re.compile(r"rate_limit_error|exceed your account's rate limit|\brate[ _]limit(ed)?\b", re.I)
@@ -1108,27 +1112,32 @@ def walker_prompt(b: Batch, r: int, head: str, changed: list[str]) -> str:
                 browser=browser_text(b.config, b.reports, b.name), report=b.reports / f"walk-{r}.md")
 
 
-def fixer_prompt(b: Batch, r: int, items: list[Finding], checkout: Path, branch: str) -> str:
-    """Fill the fixer template with one card's findings, and its check: the fast check, whatever the gate runs, for
-    the check areas its findings' files are in (areas_of), or every area only when none of them names one. The gate's
-    own round checks the whole change after. In the related scope of a fast gate it is the round's check for the
-    findings' files and failing tests (checks.round_plan)."""
+def fixer_check(b: Batch, items: list[Finding]) -> str:
+    """A fixer's check for one card's findings: the fast check, whatever the gate runs, for the check areas its
+    findings' files are in (areas_of), or every area only when none of them names one. The gate's own round checks
+    the whole change after. In the related scope of a fast gate it is the round's check for the findings' files and
+    failing tests (checks.round_plan)."""
     from colony import checks as scoped
 
+    paths = [f.path for f in items]
+    named = [p for p in paths if p]
+    areas = areas_of(b.config, named, checked=True) or areas_of(b.config, named) or list(check_areas(b.config))
+    checks = check_command(b.config, fast_check(b.project), areas)
+    if paths and all(paths) and fast_gate(b.config) and not b.full and scoped.settings(b.config)["scope"] != "areas":
+        planned = scoped.round_plan(b, paths, areas, [test_id(f) for f in items if test_id(f)])
+        checks = planned.cmd or checks
+    return checks
+
+
+def fixer_prompt(b: Batch, r: int, items: list[Finding], checkout: Path, branch: str) -> str:
+    """Fill the fixer template with one card's findings and its check (fixer_check)."""
     lines = []
     for f in items:
         place = f"{f.path}:{f.line} — " if f.path and f.line else f"{f.path} — " if f.path else ""
         lines.append(f"- {place}{f.text}")
-    cmd = fast_check(b.project)
-    paths = [f.path for f in items]
-    named = [p for p in paths if p]
-    areas = areas_of(b.config, named, checked=True) or areas_of(b.config, named) or list(check_areas(b.config))
-    checks = check_command(b.config, cmd, areas)
-    if paths and all(paths) and fast_gate(b.config) and not b.full and scoped.settings(b.config)["scope"] != "areas":
-        planned = scoped.round_plan(b, paths, areas, [test_id(f) for f in items if test_id(f)])
-        checks = planned.cmd or checks
     return fill(cli.package_file("prompts", "fixer.md"), project=b.tag, checkout=checkout, branch=branch, round=r,
-                batch=b.name, reports=b.reports, findings="\n".join(lines), checks=checks, trailer=b.trailer)
+                batch=b.name, reports=b.reports, findings="\n".join(lines), checks=fixer_check(b, items),
+                trailer=b.trailer)
 
 
 # The run
@@ -1408,6 +1417,30 @@ def resume(b: Batch) -> None:
     print(f"colony batch {b.name}: goes on after its {len(b.state['rounds'])} recorded rounds, "
           + (f"with the cards' new commits, {before[:9]}..{head[:9]}" if head != before else "with no new commit"),
           flush=True)
+
+
+def send_back(b: Batch, r: int, findings: list[Finding]) -> None:
+    """Stop the batch when round r's checks fail with every card merged before any fixer touched the branch: round 1,
+    or the first round of a resumed batch, whose cards their builders fixed. A card's done line holds only once the
+    cards pass the checks together, so each failing line goes back to the builder of the card that last changed its
+    file (owner_of), or of every card when none did, never to a fixer. gate has already left out the failures the
+    start commit shows alone (split_on_start)."""
+    blamed: dict[str, list[str]] = {}
+    for f in findings:
+        if f.source != "checks":
+            continue
+        path = _resolve(b, f.path) if f.path else ""
+        touched = path and any(b.git("log", "-1", "--format=%h", f"{b.start}..{ref}", "--", path, check=False)
+                               for ref in b.cards.values())
+        card = f"#{owner_of(path, b.cards, b.wt, b.start)}" if touched else "every card"
+        blamed.setdefault(card, []).append(f.text)
+    if not blamed:
+        return
+    named = "; ".join(f"{card}: {', '.join(texts[:FIX_LINES])}" for card, texts in blamed.items())
+    raise Stop(f"round {r}'s checks fail on {b.branch} with every card merged ({named}), so no fixer runs and each "
+               f"card goes back to its builder with these lines. Once its builder has fixed it on the card's branch with "
+               f"every other card of the batch merged in, and its fast check passes, run the batch again with "
+               f"--resume. checks-{r}.md has the whole result")
 
 
 def walk_after(config: dict) -> float:
@@ -2125,11 +2158,47 @@ def hold_to_stop_cases(b: Batch, r: int, card: str, head: str, path: Path) -> di
             "why": "its stop cases ran past the round's cap" if code is None else "a stop case slips through now"}
 
 
-def fix_card(b: Batch, r: int, card: str, items: list[Finding], head: str) -> tuple[str, Path]:
-    """Cut one card's fix branch from the batch head, run its fixer there, and return the branch once it holds a commit.
-    A fixer with no output and no new commit for FIXER_SILENT_SECONDS is stopped. One stopped so before its first
-    commit starts again at once in the same worktree, with its edits, once; stopped so again, or after a commit, it
-    raises Silent."""
+def check_fix(b: Batch, r: int, card: str, cmd: str, path: Path) -> str:
+    """Run a fixer's check, `cmd` (fixer_check), in its worktree on the slots a round's checks take (hold_slots),
+    appending to `fix-check-r<r>-<card>.log` in the reports; return "" when it passes, else its failing lines
+    (parse_check_failures). A run past the round's cap fails."""
+    from colony import checks
+
+    log = b.reports / f"fix-check-r{r}-{card}.log"
+    step, started, clock = f"fix-check-r{r}-{card}", time.time(), time.strftime("%H:%M")
+    with contextlib.ExitStack() as slots:
+        slot_env = hold_slots(b, f"the check of round {r}'s fix for #{card}", slots)
+        b.running(step, True)
+        with log.open("ab") as out:
+            start = out.tell()
+            out.write(f"=== colony: {cmd} ===\n".encode())
+            out.flush()
+            command, shell, env = portable.shell(cmd, {**b.check_env(), **slot_env})
+            proc = b.spawn(command, shell=shell, cwd=path, env=env, stdin=subprocess.DEVNULL, stdout=out,
+                           stderr=subprocess.STDOUT)
+            try:
+                code = checks.wait_capped(proc, round_cap(b))
+            finally:
+                b.ended(proc)
+        b.running(step, False)
+        b.minute(step, (time.time() - started) / 60, clock=clock)
+    if code == 0:
+        return ""
+    if code is None:
+        return f"it ran past the round's cap of {checks.span(round_cap(b))}"
+    output = log.read_bytes()[start:].decode(errors="replace")
+    return "; ".join(f.text for f in parse_check_failures(output)[:FIX_LINES])
+
+
+def fix_card(b: Batch, r: int, card: str, items: list[Finding], head: str) -> tuple[str, Path, str]:
+    """Cut one card's fix branch from the batch head, run its fixer there, and return the branch once it holds a commit,
+    with its worktree and what still fails its check. A fixer with no output and no new commit for
+    FIXER_SILENT_SECONDS is stopped. One stopped so before its first commit starts again at once in the same worktree,
+    with its edits, once; stopped so again, or after a commit, it raises Silent. Colony then runs the fixer's own check
+    (check_fix), unless the fix touches no check area, and a fix that fails it goes straight back to its fixer with the
+    failing lines, once; the third value is what fails the check after that, or "" once it passes."""
+    from colony import checks
+
     branch, path = b.fix_names(card, r)
     _git(b.root, *folders.worktree_arguments(b.root, path, "-b", branch, start=head))
     b.install(path)
@@ -2155,7 +2224,20 @@ def fix_card(b: Batch, r: int, card: str, items: list[Finding], head: str) -> tu
                   label=f"{step}-restart")
     if _git(path, "rev-list", "--count", f"{head}..HEAD") == "0":
         raise Stop(f"the fixer for #{card} in round {r} committed nothing")
-    return branch, path
+    touched = _git(path, "diff", "--name-only", f"{head}..HEAD").splitlines()
+    if checks.round_plan(b, touched, round_areas(b, None, touched)).cmd is None:
+        return branch, path, ""  # the fix touches no check area, so a round would run no check on it either
+    cmd = fixer_check(b, items)
+    failing = check_fix(b, r, card, cmd, path)
+    if failing:
+        print(f"colony batch {b.name}: the fix for #{card} in round {r} fails its check, so it goes back to its fixer: "
+              f"{failing}", flush=True)
+        run_agent(b, "fixer", f"{prompt}\n\nColony ran `{cmd}` on your commits, and it failed: {failing}. Fix that, "
+                              "commit, and run the check again until it passes.", path, step, add_dirs=[b.reports],
+                  silent=FIXER_SILENT_SECONDS, moved=moved, label=f"{step}-back")
+        keep_edits(b, path, card, r)
+        failing = check_fix(b, r, card, cmd, path)
+    return branch, path, failing
 
 
 def keep_edits(b: Batch, path: Path, card: str, r: int) -> bool:
@@ -2174,8 +2256,9 @@ def fix_round(b: Batch, r: int, findings: list[Finding]) -> None:
     A fixer stopped as silent (fix_card) has the edits it left uncommitted committed on its branch (keep_edits), and
     its commits merge, such as one that committed and then waited on a background check, and the next round reviews
     them. One with no commit and no edit merges nothing: the round goes on with its findings still open. A fix that
-    changes a check `[gate] stop_cases` names merges only once that check's stop cases still hold (hold_to_stop_cases);
-    a held one merges nothing, and its findings stay open. The round's record names each stopped fixer and each held
+    still fails its own check after it went back to its fixer once (fix_card) merges nothing, and its findings stay
+    open. A fix that changes a check `[gate] stop_cases` names merges only once that check's stop cases still hold
+    (hold_to_stop_cases); a held one merges nothing, and its findings stay open. The round's record names each stopped fixer and each held
     fix for the reports (stopped_lines, held_lines)."""
     head = b.git("rev-parse", "HEAD")
     groups: dict[str, list[Finding]] = {}
@@ -2196,14 +2279,25 @@ def fix_round(b: Batch, r: int, findings: list[Finding]) -> None:
             b.state["rounds"][-1].setdefault("stopped_fixers", []).append(stopped)
             b.save()
             if commits:  # it committed, then waited, such as on a background check: its commits still count
-                fixed.append((card, branch, path))
+                fixed.append((card, branch, path, ""))
                 print(f"colony batch {b.name}: the fixer for #{card} in round {r} was stopped: {e}. Its {commits} "
                       "commit(s) merge into the batch, and the next round reviews them.", flush=True)
                 continue
             _git(b.root, "worktree", "remove", "--force", str(path), check=False)
             print(f"colony batch {b.name}: the fixer for #{card} in round {r} was stopped: {e}. The round goes on, and "
                   f"its {len(groups[card])} findings stay open.", flush=True)
-    for card, branch, path in fixed:
+    for card, branch, path, failing in fixed:
+        if failing:
+            log = b.reports / f"fix-check-r{r}-{card}.log"
+            b.state["rounds"][-1].setdefault("held_fixers", []).append(
+                {"card": card, "why": f"it still fails its own check after one more try: {failing}",
+                 "log": str(log.relative_to(b.wt)), "findings": [f.text for f in groups[card]]})
+            b.save()
+            print(f"colony batch {b.name}: the fix for #{card} in round {r} still fails its own check after one more "
+                  f"try ({failing}). It is not merged, and its {len(groups[card])} findings stay open; the log is "
+                  f"{log}.", flush=True)
+            _git(b.root, "worktree", "remove", "--force", str(path))
+            continue
         held = hold_to_stop_cases(b, r, card, head, path)
         if held:
             held["findings"] = [f.text for f in groups[card]]
@@ -2237,8 +2331,12 @@ def held_lines(b: Batch) -> list[str]:
     lines = []
     for x in b.state["rounds"]:
         for h in x.get("held_fixers", []):
-            lines.append(f"- Round {x['round']}, the fix for #{h['card']} changes a check, and {h['why']}: "
-                         f"{stop_cases_text(h['checks'])}; not merged, log `{h['log']}`")
+            if h.get("checks"):
+                lines.append(f"- Round {x['round']}, the fix for #{h['card']} changes a check, and {h['why']}: "
+                             f"{stop_cases_text(h['checks'])}; not merged, log `{h['log']}`")
+            else:  # its own check still failed (fix_card)
+                lines.append(f"- Round {x['round']}, the fix for #{h['card']}: {h['why']}; not merged, "
+                             f"log `{h['log']}`")
             lines += [f"  - left open: {text}" for text in h.get("findings", [])]
     return lines
 
@@ -2289,7 +2387,7 @@ def commit_reports(b: Batch, result: str) -> None:
     rounds += ["", "Left open, now cards:", *carried] if carried else []
     rounds += ["", "Fixers stopped as silent:", *stopped] if stopped else []
     held = held_lines(b)
-    rounds += ["", "Fixes held to their stop cases:", *held] if held else []
+    rounds += ["", "Fixes held back:", *held] if held else []
     (b.reports / "result.md").write_text("\n".join([f"result: {result}", "", *rounds]) + "\n")
     b.git("add", "--", *sorted(str(p.relative_to(b.wt)) for p in b.reports.glob("*.md")))
     if _run(["git", "diff", "--cached", "--quiet"], b.wt, check=False).returncode:
@@ -2342,7 +2440,7 @@ def pr_body(b: Batch) -> str:
         *(["## Account switches", *[f"- {s['at']} {s['step']} hit the rate limit on {s['from']}, and ran again on "
                                     f"{s['to']}" for s in switches], ""] if switches else []),
         *(["## Fixers stopped as silent", *stopped_lines(b), ""] if stopped_lines(b) else []),
-        *(["## Fixes held to their stop cases", *held_lines(b), ""] if held_lines(b) else []),
+        *(["## Fixes held back", *held_lines(b), ""] if held_lines(b) else []),
         "## Removed tests", *([f"- `{p}`" for p in removed_tests(b)] or ["None."]), "",
         "## Minutes", minutes_table(minutes), "", priced_use_line(b), "",
         "## Card stats", card_stats(b), "",
@@ -2623,6 +2721,8 @@ def run_rounds(b: Batch) -> int:
             if b.tiny:
                 raise Stop(f"the TINY path runs no fixers, and round 1 left {len(findings)} open: {findings[0].text}; "
                            "fix it on the card's branch, or run the ordinary `colony batch` for it")
+            if r == 1 or (b.resume and r == first):
+                send_back(b, r, findings)
             if r == rounds:
                 failing = [f for f in findings if f.source == "checks"]
                 if failing:
