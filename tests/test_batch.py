@@ -503,7 +503,7 @@ def test_a_fix_that_lets_its_checks_stop_case_through_is_held_and_its_findings_s
     for text in ((reports / "pr.md").read_text(), (reports / "result.md").read_text()):
         assert "- Round 1, the fix for #12 changes a check, and a stop case slips through now" in text
         assert "  - left open: line 2 is wrong" in text
-    assert "## Fixes held to their stop cases" in (reports / "pr.md").read_text()
+    assert "## Fixes held back" in (reports / "pr.md").read_text()
 
 
 def test_a_fix_whose_checks_stop_cases_still_hold_merges(repo, config, stubs, capsys):
@@ -1487,7 +1487,8 @@ def test_a_batch_round_runs_every_areas_check_for_paths_no_area_names_never_skip
     assert batch.outside_areas(config, ["tools/build.sh", "gen/api.json"]) == ["tools/build.sh"]
     assert batch.run_batch(config, batch_args(repo, "11=card/a", "12=card/b")) == 0
     wt = Path(config["project"]["worktrees"])
-    assert (wt / "areas.txt").read_text() == "all\nall\n"  # a.txt and b.txt, then the fix to b.txt: every area
+    # a.txt and b.txt, then the fix to b.txt, by colony's run of the fixer's own check and by round 2: every area
+    assert (wt / "areas.txt").read_text() == "all\nall\nall\n"
     body = (wt / "demo-batch-b1" / ".colony" / "reports" / "b1" / "pr.md").read_text()
     assert "- Round 1: `echo all >> ../areas.txt` pass" in body
     assert "- Round 2: `echo all >> ../areas.txt` pass" in body
@@ -1671,11 +1672,31 @@ def test_after_the_last_round_each_open_finding_becomes_a_card_and_the_pr_lists_
 
 
 def test_a_check_that_still_fails_in_the_last_round_stops_the_batch(repo, config, stubs, capsys):
-    config["project"]["checks"] = 'echo "FAILED tests/test_x.py::test_$(git rev-parse --short HEAD)"; exit 1'
+    # Round 1 passes, so its findings go to fixers, whose own checks pass; from round 2 on, the batch's check fails.
+    config["project"]["checks"] = ('[ "${PWD##*/}" = demo-batch-b1 ] || exit 0; [ -f ../ran ] || '
+                                   '{ touch ../ran; exit 0; }; '
+                                   'echo "FAILED tests/test_x.py::test_$(git rev-parse --short HEAD)"; exit 1')
     assert batch.run_batch(config, batch_args(repo, "11=card/a", "12=card/b")) == 1
     assert "round 3 of 3 still fails its checks (failing test tests/test_x.py::test_" in capsys.readouterr().out
     assert gh_beyond_done_lines(stubs) == ""
     assert git(repo.parent / "origin.git", "branch", "--list", "demo/*") == ""
+
+
+def test_a_fix_that_fails_its_own_check_goes_back_to_its_fixer_once_and_then_is_held(repo, config, stubs, capsys):
+    """Regression (#207): a fixer handed in a fix whose own check had failed, and the next round's checks failed
+    on it."""
+    config["project"]["checks"] = ("grep -q fixed b.txt && { echo 'FAILED tests/test_fixed.py::test_fixed'; exit 1; }; "
+                                   "true")
+    assert batch.run_batch(config, batch_args(repo, "11=card/a", "12=card/b")) == 0
+    out = capsys.readouterr().out
+    assert ("the fix for #12 in round 1 fails its check, so it goes back to its fixer: failing test "
+            "tests/test_fixed.py::test_fixed") in out
+    assert stubs["claude"].read_text().count("You are a fast builder") == 2  # its first run, then once more
+    wt = Path(config["project"]["worktrees"])
+    assert "fixed" not in (wt / "demo-batch-b1" / "b.txt").read_text()  # held, never merged
+    body = (wt / "demo-batch-b1" / ".colony" / "reports" / "b1" / "pr.md").read_text()
+    assert "## Fixes held back" in body
+    assert "it still fails its own check after one more try: failing test tests/test_fixed.py::test_fixed" in body
 
 
 
@@ -1694,23 +1715,27 @@ def test_a_check_that_fails_on_the_start_point_alone_stops_the_batch_with_no_fix
     assert not (Path(config["project"]["worktrees"]) / "demo-batch-b1-start").exists()
 
 
-def test_a_fixer_gets_only_the_cards_own_failures_and_the_start_points_stop_the_next_round(repo, config, stubs,
-                                                                                           capsys):
-    # test_db fails on main already; test_b fails only with card/b's change, until its fixer appends "fixed".
-    config["project"]["checks"] = ("echo 'FAILED tests/test_db.py::test_connects'; grep -q fixed b.txt || "
-                                   "{ grep -qx b1 b.txt && echo 'FAILED tests/test_b.py::test_b'; }; exit 1")
+def test_cards_that_fail_the_checks_together_go_back_to_their_builders_with_their_own_lines_and_no_fixer(
+        repo, config, stubs, capsys):
+    # test_db fails on main already; card/b's test_b fails beside card/a's change; test_x is in a file no card touched.
+    git(repo, "checkout", "-q", "card/b")
+    commit(repo, {"tests/test_b.py": "def test_b(): ...\n"}, "card b's test")
+    git(repo, "push", "-q", "origin", "card/b")
+    git(repo, "checkout", "-q", "main")
+    config["project"]["checks"] = ("echo 'FAILED tests/test_db.py::test_connects'; [ -f tests/test_b.py ] && "
+                                   "echo 'FAILED tests/test_b.py::test_b' && echo 'FAILED tests/test_x.py::test_x'; "
+                                   "exit 1")
     config["gate"].update(review=False, walk=False)
-    assert batch.run_batch(config, batch_args(repo, "12=card/b")) == 1
+    assert batch.run_batch(config, batch_args(repo, "11=card/a", "12=card/b")) == 1
     out = capsys.readouterr().out
-    assert stubs["claude"].read_text().count("You are a fast builder") == 1
-    # Each round prints its checks' first failure as it streams; apart from those lines, nothing before the stop
-    # line speaks of round 2.
-    before = [line for line in out.split("stopped")[0].splitlines() if "checks: first failure at" not in line]
-    assert "every failing check also fails on origin/main alone" in out and "round 2" not in "\n".join(before)
-    assert "round 1's checks: first failure at" in out
+    assert not stubs["claude"].exists()  # no fixer chases what a card's builder hands back
+    assert ("round 1's checks fail on demo/batch-b1 with every card merged (#12: failing test "
+            "tests/test_b.py::test_b; every card: failing test tests/test_x.py::test_x), so no fixer runs and each "
+            "card goes back to its builder with these lines") in out
+    assert "round 1's checks: first failure at" in out and "round 2" not in out
     reports = Path(config["project"]["worktrees"]) / "demo-batch-b1" / ".colony" / "reports" / "b1"
     state = json.loads((reports / "state.json").read_text())
-    assert [x["on_start"] for x in state["rounds"]] == [["failing test tests/test_db.py::test_connects"]] * 2
+    assert [x["on_start"] for x in state["rounds"]] == [["failing test tests/test_db.py::test_connects"]]
     assert list(state["start_checks"].values()) == [["tests/test_db.py::test_connects"]]  # run once, then kept
 
 
@@ -2077,6 +2102,7 @@ def test_a_round_with_no_free_test_slot_here_takes_a_hosts_checks_as_its_result(
     from colony import remote_checks
 
     config["project"]["checks"] = f"touch {(tmp_path / 'ran-here').as_posix()}"
+    config["gate"]["review"] = False  # no fixer, whose own check colony runs on this computer
     asked = []
     monkeypatch.setattr(remote_checks, "placed", lambda b: ([], ["win"], "no free test slot here"))
     monkeypatch.setattr(remote_checks, "run_round", lambda b, r, cmd, areas, head, **placing: asked.append(r) or {
