@@ -20,6 +20,8 @@ round runs the tests for its change and the guards instead, beside the fast chec
 (checks.round_plan). A pass on the same code with the same command is reused from the ledger, and the first failing
 line shows in state.json the moment it streams (checks.py). A failing test whose output names a timeout
 or a time limit runs once more by itself with `[checks] rerun`, and counts only when it fails again (rerun_timeouts).
+Checks that failed only on type errors in files the batch does not change, on a computer at or past its load limit,
+run once more, and the second run's result counts (rerun_stray_type_errors).
 The walk runs only when the change touches `[gate] walk_paths`, and a round that skips it says why (walk_skip). It
 walks only the screens the changed files feed (`[walk] screens`), with the browser `[walk] browser` names. minutes.md records the minutes each skip saved.
 The person walks first: the round asks the lead and waits `[gate] walk_after_minutes` for `colony walked`, whose
@@ -95,6 +97,8 @@ DETAIL = re.compile(r"^\s*(E\s|→|\w*Error\b)")  # a failure's detail line: pyt
 # `npm ERR!`, or a Python traceback.
 FAILURE_SIGNAL = re.compile(r"^\S*make(\[\d+\])?: \*\*\*|\berror(\[\w+\])?:|\berror TS\d+|\bError \d+\b|npm ERR!|"
                             r"Traceback \(most recent call last\)", re.I)
+# A type checker's error on a file: pyright's `path:9:24 - error:`, mypy's `path:9: error:`, tsc's `path(9,24): error`.
+TYPE_ERROR = re.compile(r"^\s*(?P<path>(?:[A-Za-z]:)?[^\s:()]+\.\w+)(?::\d+(?::\d+)?|\(\d+,\d+\))(?: -|:) error\b")
 DURATION = re.compile(r"\d+(\.\d+)?m?s\b")  # a duration in a check's line, such as 3s or 120ms, which varies by run
 RERUN_MAX = 10  # a run with more failing tests than this reruns none of them
 RERUN_SECONDS = 600  # one test's rerun past this counts as failed again
@@ -1565,10 +1569,88 @@ def rerun_timeouts(b: Batch, r: int, output: str, failures: list[Finding], log: 
     return [f for f in failures if test_id(f) not in cleared], cleared
 
 
+def stray_type_errors(output: str, changed: list[str], wt: Path) -> list[str]:
+    """The files a failed run's type errors name (TYPE_ERROR), when they are its only failures and the batch changes
+    none of those files, as a type checker starved for time under load reports on code no card touched. Empty when a
+    test failed, another failure shows (FAILURE_SIGNAL), a `FAIL <step>` line holds no type error below it, or an
+    error names a changed file, by its path from the checkout or from a folder in it. A Windows path, such as
+    pyright's `c:\\repo\\src\\a.py`, is read with forward slashes and its checkout matched in any case."""
+    prefixes = tuple(dict.fromkeys(f"{path.as_posix()}/".lower() for path in (wt, wt.resolve())))
+    places, typed = [], True  # typed: the `FAIL <step>` being read has a type error below it
+    for line in output.splitlines():
+        if PYTEST_FAILED.search(line) or JS_FAILED.search(line) or PYTEST_ERROR.match(line):
+            return []
+        if line.startswith("FAIL"):
+            if not typed:
+                return []
+            typed = False
+        if error := TYPE_ERROR.match(line):
+            path = error["path"].replace("\\", "/")
+            path = next((path[len(p):] for p in prefixes if path.lower().startswith(p)), path)
+            if any(name == path or name.endswith(f"/{path}") for name in changed):
+                return []
+            places.append(path)
+            typed = True
+        elif FAILURE_SIGNAL.search(line):
+            return []
+    return sorted(set(places)) if typed else []
+
+
+def busy_load(config: dict) -> str:
+    """This computer's load as `a load of 18.0 on 18 cores` when it is at or past its load limit
+    (capacity.load_limit), else an empty string."""
+    from colony import capacity
+
+    count = capacity.cores()
+    load = capacity.read_load(count)
+    return f"a load of {load:.1f} on {count} cores" if load is not None and load >= capacity.load_limit(config, count) \
+        else ""
+
+
+def rerun_stray_type_errors(b: Batch, r: int, cmd: str, output: str, log: Path, cap: float,
+                            env: dict | None) -> tuple[int | None, str, str]:
+    """Run a failed round's checks once more, appending the run to the round's log, when its only failures are type
+    errors on files the batch does not change (stray_type_errors) and this computer is busy (busy_load). Returns the
+    rerun's exit code and output with the line checks-<r>.md gets, or None, `output` and "" when nothing reran. The
+    rerun runs on the slots the first run holds, with `env` naming them, and stops past `cap` seconds."""
+    from colony import checks
+
+    places = stray_type_errors(output, b.git("diff", "--name-only", f"origin/{b.project['base']}...HEAD").splitlines(),
+                               b.wt)
+    load = busy_load(b.config) if places else ""
+    if not load:
+        return None, output, ""
+    step, started, clock = f"rerun-r{r}", time.time(), time.strftime("%H:%M")
+    marker = f"\n=== colony: the checks once more, since their only errors are type errors in files no card " \
+             f"changes, at {load} ===\n"
+    b.running(step, True)
+    with log.open("a") as out:
+        out.write(marker)
+        out.flush()
+        command, shell, env = portable.shell(cmd, {**b.check_env(), **(env or {})})
+        proc = b.spawn(command, shell=shell, cwd=b.wt, env=env, stdin=subprocess.DEVNULL, stdout=out,
+                       stderr=subprocess.STDOUT)
+        try:
+            code = checks.wait_capped(proc, cap)
+        finally:
+            b.ended(proc)
+    b.running(step, False)
+    b.minute(step, (time.time() - started) / 60, clock=clock)
+    if code is None:
+        raise Stop(f"round {r}'s checks ran past their cap of {checks.span(cap)} once more and were stopped; their "
+                   f"log is {log}")
+    named = ", ".join(places[:3]) + (f" and {len(places) - 3} more" if len(places) > 3 else "")
+    line = f"- the first run failed only on type errors in files no card changes ({named}), at {load}, so the " \
+           f"checks ran once more and {'passed' if code == 0 else 'failed again'}"
+    return code, log.read_text(errors="replace").split(marker, 1)[1], line
+
+
 def run_checks(b: Batch, r: int, cmd: str, proc: subprocess.Popen, log: Path, started: float, clock: str,
-               watcher: threading.Thread | None = None, cap: float = 0):
-    """Wait for the round's background checks, rerun the tests a timeout may have failed (rerun_timeouts), and write
-    checks-<r>.md; return (passed, result line, failures, the run's minutes before any rerun). The checks pass after
+               watcher: threading.Thread | None = None, cap: float = 0, env: dict | None = None):
+    """Wait for the round's background checks, run them once more when they failed only on type errors outside the
+    batch's change on a busy computer (rerun_stray_type_errors), rerun the tests a timeout may have failed
+    (rerun_timeouts), and write checks-<r>.md; return (passed, result line, failures, the run's minutes before any
+    rerun). `env` names the slots the run holds, which a rerun runs on too. The checks pass after
     a failed run when every failing test passed alone and the output shows no other failure (other_failures). A run
     that exits 0 but only says NOT RUN (ran_nothing) blocks nothing, and its line starts ONLY_NOT_RUN, so the round
     and the pull request say the checks did not run. A run past `cap` seconds, `[checks] caps`, is stopped, and stops
@@ -1586,7 +1668,10 @@ def run_checks(b: Batch, r: int, cmd: str, proc: subprocess.Popen, log: Path, st
     minutes = (time.time() - started) / 60
     b.running(f"checks-r{r}", False)
     b.minute(f"checks-r{r}", minutes, clock=clock)
-    output = log.read_text(errors="replace")
+    output, again = log.read_text(errors="replace"), ""
+    if code:
+        rerun, output, again = rerun_stray_type_errors(b, r, cmd, output, log, cap, env)
+        code = code if rerun is None else rerun
     last = next((line.strip() for line in reversed(output.splitlines()) if line.strip()), "no output")
     failures, cleared = ([], []) if code == 0 else rerun_timeouts(b, r, output, parse_check_failures(output), log)
     passed = code == 0
@@ -1598,7 +1683,7 @@ def run_checks(b: Batch, r: int, cmd: str, proc: subprocess.Popen, log: Path, st
         last = f"{ONLY_NOT_RUN}{last}"
     status = ("not run" if last.startswith(ONLY_NOT_RUN) else "pass") if passed else "fail"
     summary = [f"checks: {status}", "", f"`{cmd}` exited {code}: {last}", ""]
-    alone = [f"- passed alone on a rerun, so not counted: {test}" for test in cleared]
+    alone = ([again] if again else []) + [f"- passed alone on a rerun, so not counted: {test}" for test in cleared]
     (b.reports / f"checks-{r}.md").write_text("\n".join(summary + alone + [f"- {f.text}" for f in failures]) + "\n")
     return passed, last, failures, minutes
 
@@ -1784,9 +1869,10 @@ def gate(b: Batch, r: int, last: bool = False) -> list[Finding]:
         key = scoped.commit_key(b, "HEAD", cmd)
         reused = scoped.reusable_pass(b.config, key[0])
     slots = contextlib.ExitStack()  # the round's checks hold their slots until run_checks returns (hold_slots)
+    slot_env: dict = {}
 
     def start_here() -> tuple[subprocess.Popen, threading.Thread]:
-        nonlocal started, clock
+        nonlocal started, clock, slot_env
         slot_env = hold_slots(b, f"round {r}'s checks", slots)
         started, clock = queued(b, r, started, clock)  # the wait for a slot, or for a host, is no check time
         from colony import recover
@@ -1848,7 +1934,7 @@ def gate(b: Batch, r: int, last: bool = False) -> list[Finding]:
             (b.reports / f"checks-{r}.md").write_text(f"checks: skipped\n\n{line}\n")
         else:
             passed, line, check_findings, check_minutes = run_checks(b, r, cmd, proc, log, started, clock, watcher,
-                                                                     cap)
+                                                                     cap, slot_env)
             slots.close()  # free the slots now: the start commit's checks below take their own
             if proc.returncode == 0 and passed and not line.startswith(ONLY_NOT_RUN):
                 scoped.keep(b, key[0], key[1], key[2], cmd, "pass", line, check_minutes)
