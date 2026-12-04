@@ -1372,6 +1372,31 @@ def test_after_a_sleep_the_leads_and_helpers_that_stopped_start_again(host, monk
     assert set(capacity.read("demo", "seen")) == {"builder-3"}
 
 
+def test_after_a_restart_a_helper_whose_name_another_computer_took_stays_stopped(host, monkeypatch):
+    """Regression (puffin-colony#201): after restarts, Macs-Laptop's builder-8, a helper of a lead that had stopped,
+    came back while Zerzar's live builder-8 held the name, so two sessions took builder-8's lines."""
+    config = load()
+    log = stub(host.parent, "claude", 'echo "$*" >> "$LOG"')
+    team = host.parent / "team"
+    capacity.remember_seen(config, [running("builder-8", team, session="sid-8", cwd=str(host)),
+                                    running("builder-9", team, session="sid-9", cwd=str(host)),
+                                    running("builder-7", team, session="sid-7", cwd=str(host))])
+    for name in ("builder-8", "builder-9", "builder-7"):  # each posted its status before the restart, an hour ago
+        wait.write_json(wait.state_path("demo", f"{name}-status"), {"status_at": time.time() - 3600})
+    twins = [presence.Status(name, "helper", person="ana", lead="ana-main-lead", computer="Zerzar", at=time.time())
+             for name in ("builder-8", "builder-7")]
+    monkeypatch.setattr(presence, "everyone", lambda config: (twins, [], ""))
+    monkeypatch.setattr(presence, "computer", lambda: "Macs-Laptop")
+    monkeypatch.setattr(cli, "running_sessions", lambda config: [running("builder-7", team, session="sid-7",
+                                                                         cwd=str(host))])
+    lines = capacity.restart(config, capacity.SLEPT_PROMPT, reopen=True)
+    assert lines == ["builder-8: left stopped, since builder-8 is live on Zerzar for ana-main-lead now",
+                     "builder-9: no longer ran; started again under its own id",
+                     "builder-7: left stopped, since builder-7 is live on Zerzar for ana-main-lead now"]
+    calls = log.read_text()
+    assert "--resume sid-9" in calls and "sid-8" not in calls and "sid-7" not in calls and "stop 7" not in calls
+
+
 def test_after_a_sleep_a_session_that_said_it_is_done_stays_closed(host, monkeypatch):
     """A person who ends a session with `colony intent done` stopped it on purpose, as `colony stop` does, so a
     restart after a sleep never opens it again."""
