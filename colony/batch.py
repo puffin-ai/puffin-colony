@@ -21,9 +21,10 @@ round runs the tests for its change and the guards instead, beside the fast chec
 line shows in state.json the moment it streams (checks.py). A failing test whose output names a timeout
 or a time limit runs once more by itself with `[checks] rerun`, and counts only when it fails again (rerun_timeouts).
 The walk runs only when the change touches `[gate] walk_paths`, and a round that skips it says why (walk_skip). It
-walks only the screens the changed files feed (`[walk] screens`), with the browser `[walk] browser` names. minutes.md records the minutes each skip saved. A batch
-runs at most MAX_ROUNDS rounds: after the last, each finding still open becomes a card the pull request lists, while
-failing checks still stop it (carry_over). An agent that hits its account's rate limit, a 429 that lasts
+walks only the screens the changed files feed (`[walk] screens`), with the browser `[walk] browser` names. minutes.md records the minutes each skip saved.
+The person walks first: the round asks the lead and waits `[gate] walk_after_minutes` for `colony walked`, whose
+answer stands in for the walker's (person_walk). A batch runs at most MAX_ROUNDS rounds: after the last, each finding
+still open becomes a card the pull request lists, while failing checks still stop it (carry_over). An agent that hits its account's rate limit, a 429 that lasts
 RATE_LIMIT_GRACE seconds or a message that gives up on it, is stopped and its step runs again on the person's next
 account with room (run_agent). Ctrl-C or SIGTERM stops every agent, check and rerun the batch has running, each in its
 own process group, and ends the batch at once (stop_on_signal). However a batch ends, no step stays marked running
@@ -72,6 +73,9 @@ ITEM_COUNT = re.compile(r"^\s*(?:\d+[.)]|[-*])?\s*[A-Za-z][^:]{0,60}:\s*\**(\d+)
 # since no item of its rubric held them, and the batch ended with them still untrue.
 DOCS_ITEM = "docs"
 WALK = re.compile(r"walk:\s*(pass|fail)\b", re.I)
+WALK_AFTER = 30  # [gate] walk_after_minutes: how long the person has to walk a changed screen before the walker does
+WALK_POLL = 10  # seconds between looks for the person's answer (colony walked)
+WALKED = "walked.md"  # where `colony walked` leaves the person's answer for the round waiting on it (person_walk)
 FINDING = re.compile(r"^\s*(?:[-*]|\d+[.)])?\s*`?(?P<path>[^\s`:]+):(?P<line>\d+)(?:[-–:]\d+)*`?\s*(?:—|–|--?)\s*(?P<text>\S.*)$")
 FIXED = re.compile(r"^\W*fixed\b|\bfixed\W*$", re.I)
 IMAGE = re.compile(r"\.(png|jpe?g|webp|gif)\b", re.I)
@@ -992,9 +996,9 @@ def _person(config: dict, args, account: str) -> str:
 def check_settings(config: dict) -> None:
     """Refuse a colony.toml whose checks or walk settings this version can't run: `{areas}` in a check command with no
     areas named, a `[gate] stop_cases` that is not a table of checks and their tests or has no `[checks] related` to
-    run them, a `[checks]` or `[ci]` key checks.validate refuses, and an unknown `[walk] browser`. A setting an
-    upgrade removed, such as `[project] web_checks`, never gets here: loading skips it with a note
-    (configs.MIGRATIONS)."""
+    run them, a `[gate] walk_after_minutes` that is not a number of minutes, 0 or more, a `[checks]` or `[ci]` key
+    checks.validate refuses, and an unknown `[walk] browser`. A setting an upgrade removed, such as `[project]
+    web_checks`, never gets here: loading skips it with a note (configs.MIGRATIONS)."""
     from colony import checks
 
     project = config["project"]
@@ -1012,6 +1016,10 @@ def check_settings(config: dict) -> None:
                          '{ "tools/guards/secrets.py" = ["tests/test_secrets.py"] }, each with one test or more')
     if table and not checks.settings(config)["related"]:
         raise SystemExit("[gate] stop_cases needs [checks] related, the command that runs the stop-case tests")
+    after = config["gate"].get("walk_after_minutes", WALK_AFTER)
+    if isinstance(after, bool) or not isinstance(after, (int, float)) or after < 0:
+        raise SystemExit("[gate] walk_after_minutes is the minutes the person has to walk a changed screen before the "
+                         "walker does, such as 30, or 0 to walk at once")
     try:
         checks.validate(config)
         walk_browser(config)
@@ -1398,9 +1406,71 @@ def resume(b: Batch) -> None:
           flush=True)
 
 
-def walk_round(b: Batch, r: int, head: str, changed: list[str]) -> dict:
-    """Move the walk worktree to the round's head, making it the first time, and run the walker there on the screens
-    the round's `changed` files feed; return its run's result (run_agent)."""
+def walk_after(config: dict) -> float:
+    """[gate] walk_after_minutes: the minutes the person has to walk a round's changed screens before the walker
+    does, WALK_AFTER by default; 0 walks at once."""
+    return float(config["gate"].get("walk_after_minutes", WALK_AFTER))
+
+
+def walked(config: dict, args) -> int:
+    """Run `colony walked <name> pass|fail [what]`: leave the person's walk for the batch round waiting on it, as a walk
+    report (parse_walk) that stands in for the walker's."""
+    folder = _find_reports(config, args.name, args)
+    if folder is None:
+        print(f"colony walked: no batch named {args.name} on this computer")
+        return 1
+    what = " ".join(args.what).strip()
+    if args.result == "fail" and not what:
+        print('colony walked: a fail says what failed, such as: colony walked <name> fail "the save does nothing"')
+        return 1
+    note = f"\n- {what}\n" if what else ""
+    (folder / WALKED).write_text(f"walk: {args.result}\n\nThe person walked the screens.\n{note}")
+    print(f"colony walked: batch {args.name} has the person's walk: {args.result}")
+    return 0
+
+
+def person_walk(b: Batch, r: int, changed: list[str]) -> str:
+    """Give the person `[gate] walk_after_minutes` to walk round r's changed screens first: post one line for the
+    lead, who asks them, and wait for the answer `colony walked` leaves. Returns the answer, a walk report starting
+    `walk: pass` or `walk: fail`, kept as walked-<r>.md; or "" when none came in time, or when there is no wait: 0
+    minutes, a dry run, or a batch with no lead to ask."""
+    minutes = walk_after(b.config)
+    if minutes <= 0 or b.dry or not b.lead:
+        return ""
+    from colony import transport, wait
+
+    (b.reports / WALKED).unlink(missing_ok=True)  # an answer left before this round asked is not this round's
+    fed, loose = walk_screens(b.config, changed)
+    screens = fed or loose
+    what = ", ".join(screens[:3]) + (f" and {len(screens) - 3} more" if len(screens) > 3 else "")
+    what = (what if len(what) <= 100 else what[:99] + "…") or "no screen, so the flows the last walk failed"
+    sentence = (f"walk: round {r} changed {what}; ask the person to try them, then run `{cli.NAME} walked {b.name} "
+                f"pass` or `fail \"<what>\"`, or the walker walks in {minutes:g} min")
+    try:
+        transport.send(b.config, b.lead, wait.checked(wait.compose(b.lead, sentence, f"batch-{b.name}"), sentence))
+    except (cli.ColonyError, OSError) as e:
+        print(f"colony batch {b.name}: the walk line was not posted, so the walker walks now: {e}", flush=True)
+        return ""
+    print(f"colony batch {b.name}: round {r} waits up to {minutes:g} min for the person's walk", flush=True)
+    path, end = b.reports / WALKED, time.time() + minutes * 60
+    while True:
+        if path.exists():
+            answer = path.read_text()
+            path.rename(b.reports / f"walked-{r}.md")
+            return answer
+        if time.time() >= end:
+            print(f"colony batch {b.name}: no walk from the person in {minutes:g} min, so the walker walks", flush=True)
+            return ""
+        time.sleep(WALK_POLL)
+
+
+def walk_round(b: Batch, r: int, head: str, changed: list[str]) -> dict | None:
+    """Give the person their time to walk first (person_walk): their answer becomes the round's walk report, and no
+    walker runs. Otherwise move the walk worktree to the round's head, making it the first time, and run the walker
+    there on the screens the round's `changed` files feed; return its run's result (run_agent)."""
+    if answer := person_walk(b, r, changed):
+        (b.reports / f"walk-{r}.md").write_text(answer)
+        return None
     if b.walk_wt.exists():
         _git(b.walk_wt, "checkout", "--detach", head)
     else:
