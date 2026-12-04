@@ -1299,6 +1299,70 @@ def test_a_timeout_that_passes_alone_never_clears_a_round_whose_other_steps_fail
     assert batch.other_failures(" FAIL  src/a.test.ts > b\nError: Test timed out in 5000ms.\n", {"src/a.test.ts"}) == []
 
 
+def pyright_log(path: str) -> str:
+    """A repo check script's output whose only failure is pyright's error on `path`, as Puffin's prints it."""
+    return (f"PASS pytest (234s): 173 tests passed\nFAIL pyright (273s), exit 1. Full log: /tmp/pyright.log\n"
+            f"    {path}:9:24 - error: Type of \"select\" is partially unknown\n  1 error, 0 warnings, 0 informations\n"
+            "FAST all failed in 279s.\n")
+
+
+def test_checks_that_failed_only_on_type_errors_in_untouched_files_on_a_busy_computer_run_once_more(
+        repo, config, tmp_path, monkeypatch):
+    from colony import capacity
+
+    git(repo, "checkout", "-q", "card/a")  # the batch changes a.txt and gen/api.json
+    b = batch.Batch.from_args(config, batch_args(repo, "11=card/a"))
+    b.wt, b.reports = repo, tmp_path / "reports"
+    b.reports.mkdir()
+    load = {"value": 18.0}
+    monkeypatch.setattr(capacity, "cores", lambda: 18)
+    monkeypatch.setattr(capacity, "read_load", lambda count: load["value"])
+    log = tmp_path / "log.txt"
+
+    def run(r: int, text: str, passes_again: bool = True):
+        log.write_text(text)
+        again = "echo FAST all passed; exit 0" if passes_again else f"cat {log.as_posix()}; exit 1"
+        return check_run(b, r, f"echo run >> ../runs-{r}.txt; if [ -f ../ran-{r} ]; then {again}; fi; "
+                               f"touch ../ran-{r}; cat {log.as_posix()}; exit 1")
+
+    passed, line, failures, _ = run(1, pyright_log(f"{repo.resolve()}/apps/backend/tests/support/student_runs.py"))
+    assert passed and failures == [] and line == "FAST all passed"
+    assert (tmp_path / "runs-1.txt").read_text() == "run\nrun\n"
+    report = (b.reports / "checks-1.md").read_text()
+    assert report.startswith("checks: pass")
+    assert ("- the first run failed only on type errors in files no card changes "
+            "(apps/backend/tests/support/student_runs.py), at a load of 18.0 on 18 cores, so the checks ran once "
+            "more and passed") in report
+    assert "=== colony: the checks once more" in (b.reports / "checks-1.log").read_text()
+    assert "| rerun | 1 |" in batch.minutes_table((b.reports / "minutes.md").read_text())
+
+    passed, _, failures, _ = run(2, pyright_log("src/other.py"), passes_again=False)
+    assert not passed and (tmp_path / "runs-2.txt").read_text() == "run\nrun\n"
+    assert failures == [Finding("", 0, "checks failed: FAIL pyright (273s), exit 1. Full log: /tmp/pyright.log")]
+    assert "so the checks ran once more and failed again" in (b.reports / "checks-2.md").read_text()
+
+    # No rerun: an error in a file the batch changes, a failed test beside it, or a computer under its load limit.
+    for r, text in [(3, pyright_log(f"{repo}/a.txt")), (4, pyright_log("src/other.py") + "FAIL pytest (3s), exit 1\n"),
+                    (5, pyright_log("src/other.py") + "FAILED tests/test_x.py::test_y - AssertionError\n")]:
+        assert not run(r, text)[0] and (tmp_path / f"runs-{r}.txt").read_text() == "run\n"
+    load["value"] = 17.9
+    assert not run(6, pyright_log("src/other.py"))[0] and (tmp_path / "runs-6.txt").read_text() == "run\n"
+    assert "once more" not in (b.reports / "checks-6.md").read_text()
+
+
+def test_a_type_error_counts_as_stray_only_when_type_errors_are_the_runs_only_failures(tmp_path):
+    changed = ["apps/backend/src/puffin/app.py"]
+    assert batch.stray_type_errors("src/a.py:3: error: Name \"x\" is not defined\nsrc/b.ts(3,5): error TS2322: no\n",
+                                   changed, tmp_path) == ["src/a.py", "src/b.ts"]
+    assert batch.stray_type_errors(f"{tmp_path}/src/puffin/app.py:3:5 - error: x\n", ["src/puffin/app.py"],
+                                   tmp_path) == []
+    assert batch.stray_type_errors("src/puffin/app.py:3:5 - error: x\n", changed, tmp_path) == []  # from a folder
+    assert batch.stray_type_errors("src/a.py:3: error: x\nmake: *** [types] Error 1\n", changed, tmp_path) == []
+    assert batch.stray_type_errors("FAIL lint (1s), exit 1\n  bad\n" + pyright_log("src/a.py"), changed,
+                                   tmp_path) == []
+    assert batch.stray_type_errors("FAIL pyright (1s), exit 1\n", changed, tmp_path) == []
+
+
 def test_a_batch_checks_only_the_areas_its_change_touched_and_minutes_md_shows_what_that_saved(repo, config, stubs):
     with_areas(config, skip=["*.txt"], minutes=41)
     config["project"]["checks"] = "echo {areas} >> ../areas.txt"
