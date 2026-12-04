@@ -109,7 +109,7 @@ Once the reset time has passed and the account has room again, Colony wakes the 
 
 Work stops when a sign-in expires or a limit runs out on any service the team relies on. Each service gets a check: a command and a pass condition. By default it passes when the command ends with 0. A check can also ask for text in the output, `expect`, or for its first number to be at least or at most a value, such as requests left on an API.
 
-Colony always checks each account whose folder is on this computer (signed in, and with room) and GitHub's `gh auth status`. Add your own in `[services.<name>]`, such as a cloud CLI, a package registry, another AI provider or a local test database. Your own checks run in the repo's top folder. A local service's table can add `restart`, the command that starts it again, which `colony resume` runs when its check fails ([safety.md](safety.md#recovery)). `colony services` runs them all now. The lead's wait runs each one every `every_minutes` (30), and raises one `urgent:` line when a check starts to fail, with its `fix`, and one line when it passes again. Colony never prints a check's output, since a sign-in command can print a token.
+Colony always checks each account whose folder is on this computer (signed in, and with room) and GitHub's `gh auth status`. Add your own in `[services.<name>]`, such as a cloud CLI, a package registry, another AI provider or a local test database. Your own checks run in the repo's top folder. A local service's table can add `restart`, the command that starts it again, which `colony resume` runs when its check fails ([safety.md](safety.md#recovery)). With `for_checks`, the checks need it: before `colony fast-check`, `colony check`, a batch round's checks or a merge's fast check run on this computer, Colony runs its check, and when it fails, its `restart` and the check again, so a test database a restart of the computer left stopped comes back on the first check. One session at a time restarts a service, and the line the check prints says what happened. `colony services` runs them all now. The lead's wait runs each one every `every_minutes` (30), and raises one `urgent:` line when a check starts to fail, with its `fix`, and one line when it passes again. Colony never prints a check's output, since a sign-in command can print a token.
 
 ## The right account
 
@@ -194,6 +194,7 @@ After a sleep, a restart of the computer or a restart of Claude Code, they start
 - each lead, and each background helper, Colony saw running before (it notes them every 5 minutes) that no longer runs opens again under its own id, as `colony resume` opens one;
 - each idle helper whose wait stopped is woken, as for a reset limit, and after a sleep or a restart each idle lead too;
 - a helper in a window that closed is named, with `colony open <name>` to open it again.
+- a local service the checks need, such as the test database, comes back on the first check that needs it (`for_checks` in [`[services]`](configuration.md#services)).
 
 The lead's wait and the watchdog then post one line on the coordination issue, for the leads, naming what they started again, such as `this computer slept for 31 minutes; builder-1: no longer ran; started again under its own id`.
 

@@ -391,6 +391,10 @@ def land(config: dict, root: Path, wt: Path, branches: str | list[str]) -> Lande
             note_once(config, "database", f"the fast check's env names a database on {', '.join(hosts)}, which isn't "
                       "on this computer: every check writes to it, and a shared one slows as checks pile up; give the "
                       "checks a database of their own")
+        from colony import recover
+
+        for line in recover.bring_back(config, plan.areas if plan.cmd else None):
+            print(f"{cli.NAME} merge: {line}", flush=True)
         first = run_check(command, wt, env, log_path(config, branch if len(branches) == 1 else "together", "check"),
                           cap)
         if first.seconds > SLOW_CHECK_SECONDS:

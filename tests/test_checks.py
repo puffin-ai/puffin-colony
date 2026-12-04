@@ -140,6 +140,19 @@ def test_a_builders_fast_check_runs_the_tests_for_its_change_and_the_guards_besi
     assert lines(tmp_path / "full.txt") == ["full web py"] and len(lines(tmp_path / "ran.txt")) == 1
 
 
+def test_a_fast_check_first_brings_back_a_service_its_areas_need(card, config, capsys, tmp_path, monkeypatch):
+    """Regression (puffin-colony#200): after a restart of the computer the test database stayed down, and the fast
+    check failed until someone started it by hand."""
+    monkeypatch.setattr(capacity, "locks_dir", lambda: tmp_path / "locks")
+    up = tmp_path / "db-up"
+    config["services"] = {"db": {"check": f"test -f '{up}'", "restart": f"touch '{up}'", "for_checks": ["py"]}}
+    commit(card, {"src/board.py": "b2\n"}, "the card")
+    assert checks.run_fast_check(config, fast_args()) == 0
+    out = capsys.readouterr().out
+    assert f"fast check: db, which the checks need, was down: `touch '{up}'` started it again" in out
+    assert up.exists() and out.splitlines()[-1].startswith("fast check: passed for py: ")
+
+
 def test_a_change_no_test_names_says_so_and_a_docs_only_change_runs_nothing(card, config, capsys, tmp_path):
     commit(card, {"src/setup.cfg": "x\n"}, "config")
     assert checks.run_fast_check(config, fast_args()) == 0
