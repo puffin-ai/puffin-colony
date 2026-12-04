@@ -96,6 +96,22 @@ The watchdog writes it at most every `page_minutes` (5), only when something cha
 
 The page holds what the status comments already hold, plus card numbers and titles: never a path on a computer, a command's output, or a secret. On a public repo, anyone can read it, as they can the status comments.
 
+## The dashboard
+
+`colony dashboard` serves a local, read-only page at `http://127.0.0.1:7777` and opens it in the browser. It is for the person who runs many leads and helpers and wants one view of what is done, what is being built, and on which account and computer. Nothing runs unless you start it: it runs in the foreground of your terminal, Ctrl+C stops it, and stopping it changes nothing. `--port <n>` or `[dashboard] port` picks another port ([configuration.md](configuration.md#dashboard)), and `--no-open` leaves the browser closed.
+
+The page reloads itself every 30 seconds, and shows:
+
+1. **Power:** each account on this computer with its last saved reading, how old it is and its forecast, as `colony watch` shows them, and each computer, this one and every live host, with its load, cores, free memory and helpers against its cap. An account at `[pool] out_at` or with a stale reading, and a computer that is busy or past its helper cap, is marked.
+2. **Building now:** each running plan group with its lead and that lead's helpers, each helper's card number and title and its last report, then each lead outside a plan with its helpers.
+3. **Waits on you:** the decisions that wait on you, from `colony ask`, and the drafted plan groups that wait for your yes.
+4. **Done today:** the pull requests merged since 00:00 on this computer's clock into a branch `[safety] merge_into` names, or into any branch when it names none, and the plan groups marked done.
+5. **Queued:** the plan groups queued for a lead slot, with their place and the `team.max_leads` they wait on.
+
+At the bottom, folded, is the status page's own text, so the dashboard and the pinned issue never say different things.
+
+It costs almost nothing. It makes no model call and never fetches a usage reading: it shows the readings Colony already saved, with their age. It reads only what Colony already keeps: the state folder on this computer, and on GitHub the status comments, the board and the merged pull requests. It reads GitHub at most once a minute, one of the three each time, the oldest first, so none is more than three minutes old. A reload builds the page again at most every 30 seconds, and with no browser open it reads nothing. The server binds 127.0.0.1 alone, answers only a request addressed to `127.0.0.1` or `localhost`, and, like the status page, shows no path on a computer, no command output and no secret.
+
 ## Helper chatter
 
 A helper that has nothing to do, or a wave of helpers joining, can send many lines that say little. The lead's wait folds them, so real results and questions reach the lead:
