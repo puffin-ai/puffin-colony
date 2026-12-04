@@ -1525,6 +1525,7 @@ def run(config: dict, args, clock=None) -> int:
     if me != cli.LEAD:
         if cards is not None:
             raise cli.ColonyError("--waiting-on is for the lead's wait")
+        cli.refuse_taken(config, me, lead_name(config, args) if named() else "")  # a twin took the name meanwhile
         status = presence.keeper(config, args, me, "helper", lead_name(config, args)) if named() else None
         lookout = capacity.helper_check(config, me, lead_name(config, args) if named() else cli.LEAD)
         from colony import watch  # its pulse, its reporting rhythm and its helper agents' time limit

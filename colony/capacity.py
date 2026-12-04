@@ -1374,8 +1374,9 @@ def restart(config: dict, prompt: str = STOPPED_PROMPT, reopen: bool = False, dr
     and with `reopen`, after a sleep or a restart of the computer, each lead and background helper Colony saw running
     before (remember_seen) that no longer runs opens again under its own id, as `colony resume` opens it, and an idle
     lead whose wait stopped is woken too. A session a person stopped on purpose, by `colony stop` (forget_seen) or
-    `colony intent done`, and the session that runs this are left alone. Returns one line per session it touched,
-    and keeps what runs now, this session too, for the next time."""
+    `colony intent done`, and the session that runs this are left alone, and so is a helper whose name another live
+    session took while it was away (taken_line). Returns one line per session it touched, and keeps what runs now,
+    this session too, for the next time."""
     from colony import watch
 
     project = config["project"]["name"]
@@ -1387,6 +1388,9 @@ def restart(config: dict, prompt: str = STOPPED_PROMPT, reopen: bool = False, dr
     for name, agent in seen.items() if reopen else ():
         if name in here or not isinstance(agent, dict) or watch.read_intent(project, name).get("intent") == "done":
             continue
+        if taken := taken_line(config, name):
+            lines.append(taken)
+            continue
         if agent.get("sessionId") and (agent.get("kind") == "background" or is_lead(name)):
             lines.append(f"{name}: no longer ran; {reopen_session(config, name, agent, prompt, dry_run)}")
         else:
@@ -1394,12 +1398,31 @@ def restart(config: dict, prompt: str = STOPPED_PROMPT, reopen: bool = False, dr
     for name, agent in here.items():
         if (is_lead(name) and not reopen) or wait_running(project, name):
             continue
+        if taken := taken_line(config, name):
+            lines.append(taken)
+            continue
         how = wake(config, name, agent, prompt, dry_run)
         if "left alone" not in how:
             lines.append(f"{name}: its wait had stopped; {how}")
     if not dry_run:
         remember_seen(config, found)
     return lines
+
+
+def taken_line(config: dict, name: str) -> str:
+    """For a helper another live session took the name of while it was stopped, such as one on another computer
+    (cli.holder), the restart's line that leaves it stopped; else "". A lead, a helper that never went away (cli.away)
+    and a name whose holders can't be read give ""."""
+    if is_lead(name) or not cli.away(config, name):
+        return ""
+    try:
+        held = cli.holder(config, name, lead_of(config, name))
+    except (cli.ColonyError, OSError, ValueError, KeyError):
+        return ""
+    if held is None:
+        return ""
+    return (f"{name}: left stopped, since {name} is live on {held.computer or 'another computer'} for "
+            f"{held.lead or 'another lead'} now")
 
 
 def post_restart(config: dict, what: str, lines: list[str]) -> None:

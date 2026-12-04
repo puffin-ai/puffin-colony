@@ -139,6 +139,27 @@ def test_a_builder_takes_only_lines_for_it_that_the_lead_signed(gh, capsys, monk
     assert gh.calls() == gh.catchups() + gh.polls()  # a builder never looks for the coordination issue
 
 
+def test_a_helper_that_comes_back_to_a_name_another_live_session_took_is_refused(gh, capsys, monkeypatch):
+    """Regression (puffin-colony#201): after restarts, Macs-Laptop's builder-8 came back and waited for builder-8's
+    lines while Zerzar's live builder-8 held the name, so two sessions took the same lines."""
+    from colony import presence
+
+    twin = presence.Status("builder-8", "helper", person="ana", lead="ana-main-lead", computer="Zerzar", at=time.time())
+    monkeypatch.setattr(presence, "everyone", lambda config: ([twin], [], ""))
+    monkeypatch.setattr(presence, "computer", lambda: "Macs-Laptop")
+    monkeypatch.setenv("COLONY_LEAD", "ana-items-lead")
+    status = wait.state_path("demo", "builder-8-status")
+    wait.write_json(status, {"status_at": time.time() - 3600})  # its status went stale while it was away
+    with pytest.raises(cli.ColonyError, match="builder-8 is live on Zerzar for ana-main-lead, which took the name "
+                                              "while this session was away.*colony join ana-items-lead"):
+        run_as("builder-8", capsys, monkeypatch)
+    assert capsys.readouterr().out == ""  # it took none of builder-8's lines
+    # A helper whose status is fresh never went away, so a wait that only restarts reads no statuses.
+    wait.write_json(status, {"status_at": time.time() - 60})
+    monkeypatch.setattr(presence, "everyone", lambda config: pytest.fail("the statuses were read"))
+    cli.refuse_taken(CONFIG, "builder-8", "ana-items-lead")
+
+
 def test_the_lead_takes_every_line_for_it_but_its_own(gh, capsys, monkeypatch):
     gh.answer(ok(comment(1, "- **for lead: done, builder-1/7 pushed, 12 passed (from builder-1)**"),
                  comment(2, "For Lead: yes, merge it"),

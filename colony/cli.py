@@ -1940,6 +1940,35 @@ def holder(config: dict, name: str, lead: str):
                  and (s.computer not in (here, "") or (lead and s.lead and s.lead != lead))), None)
 
 
+def away(config: dict, name: str) -> bool:
+    """Whether the helper `name` on this computer comes back after being away long enough that every computer counted
+    it gone: its status comment, edited while its wait runs, is stale. Only then could another session have taken
+    its name (free_helper), so only then is it worth reading every status to see (holder). A helper with no status
+    yet is new, and `colony open` and `colony join` already gave it a free name."""
+    from colony import presence, wait
+
+    state = wait.read_json(wait.state_path(config["project"]["name"], f"{name}-status"), {})
+    at = state.get("status_at") if isinstance(state, dict) else None
+    return isinstance(at, (int, float)) and time.time() - at >= presence.STATUS_STALE
+
+
+def refuse_taken(config: dict, name: str, lead: str) -> None:
+    """Refuse a helper's wait under `name` when another live session took the name while this one was away, such as
+    across a restart of the computer (holder): one name is one session, so the session that comes back gives it up and
+    keeps its own lead, never the other's lines. A helper that never went away (away) is not looked up, so a wait
+    that only restarts reads no extra statuses."""
+    if not away(config, name):
+        return
+    try:
+        held = holder(config, name, lead)
+    except (ColonyError, OSError, ValueError, KeyError):
+        return  # the statuses can't be read: the wait's clash check (presence.clash_check) flags a twin later
+    if held is not None:
+        raise ColonyError(f"{name} is live on {held.computer or 'another computer'} for {held.lead or 'another lead'}, "
+                          f"which took the name while this session was away, so this session is no longer {name}: "
+                          f"commit and push what it has, then run `{NAME} join {lead or '<lead>'}` for a free name")
+
+
 def tell_lead_joined(config: dict, lead: str, name: str) -> None:
     """Post `for <lead>: joined: <name> (from <name>)` on the coordination issue, so the lead's wait wakes on it. The
     helper has joined either way, so a post that fails says so on stderr alone."""
