@@ -1,41 +1,50 @@
-"""The dashboard: `colony dashboard` serves a local, read-only hub of what needs the person, what the plan is, who
-builds what on which computer and account, and what is done and left, at http://127.0.0.1:7777 ([dashboard] port),
-and opens it in the browser. It runs only while the person keeps it running, in the foreground until Ctrl+C, and
-stopping it changes nothing.
+"""The dashboard: `colony dashboard` serves a local hub of the team at http://127.0.0.1:7777 ([dashboard] port) and
+opens it in the browser. It runs only while the person keeps it running, in the foreground until Ctrl+C.
 
-The page reads at a glance, most urgent first:
-1. The header: the project, its repo and branch, the Colony version, and when the page was read.
-2. Counts: what needs you, the leads and helpers live, the cards in flight and left, merged today, and queued.
-3. Needs you: each stuck prompt, each decision that waits on the person (a question, a walk, a merge, with its
-   options and default) and each drafted group that waits for their yes, one line each with its link and the command
-   that answers it: stuck prompts first, then the rest oldest first (needs).
-4. Leads: a card per lead with a live helper: its plan group and goal, its cards done, in flight and left, how long
-   it has run, where it runs and how to open it, and each helper with its card, a short state (working, waiting,
-   stuck, done, idle or gone), how long, its computer and account, and its helper agents. One grey line per lead with
-   nothing live, and every helper gone more than GONE_AFTER folded into one "Gone (n)" line (building).
-5. Computers and accounts as tiles: each computer's load and helpers against its cap as bars with the sessions it
-   runs, and each account's 5h and week windows as bars with their reset in the viewer's own time and zone.
-6. The plan: each plan's request and its groups with their state, lead and done-whens.
-7. Decisions answered in the last DECIDED_HOURS, Done today and Queued: compact lists, newest first, with links.
+The page shows rather than tells, top to bottom:
+1. The header: the Puffin logo, the repo and branch, the Colony version, a live clock, and a ring per account on
+   this computer, filled to its weekly use, red when an account is full (rings).
+2. Needs you: a card for each thing that waits on the person (needs): a session stuck on a prompt first, then each
+   pending decision and each drafted group, oldest first. Each card's buttons act: an option answers the decision
+   through decisions.answer, as `colony answer` does, the solid one being the lead's default; Approve records the yes
+   through boot.plan_approve, as `colony plan approve` does; a stuck session's button brings its terminal up.
+3. Right now: a panel per computer with its load and helpers against its cap, and in it a tile per lead with a ring of
+   its cards done, in flight and left, and its live helpers inside, each with a bar of its time against its card's
+   prediction, orange when over (floor). A lead that is gone shows grey, never as building. A lead with nothing live
+   shrinks to a grey pill, and every gone helper folds into one count pill.
+4. Today: a lane per lead from 00:00, its session or group as a bar, orange while it runs, green once its group is
+   done and grey once it stopped, a white tick for each pull request of its merged today, and a line at now (lanes).
+   A lane Colony can't place is left out, never guessed.
+5. The plan as stacked bars of each group's cards, the pull requests merged today, and the decisions of the last
+   DECIDED_HOURS.
 
-What Colony keeps nothing for yet shows as "not tracked yet" (NOT_TRACKED), never a guess. Colour marks only what
-needs action: one accent for "needs you" and "stuck", everything else neutral. The page follows the system's light or
-dark theme, fits a phone without scrolling sideways, and every REFRESH seconds its script fetches the page again and
-swaps the body in place, so nothing flashes.
+Clicking a lead or a helper whose session saved its cmux ids (watch.cmux_of) brings its terminal to the front with
+`cmux select-workspace` and `cmux focus-panel`, with no model call. A session on another computer shows, and can't be
+clicked: no channel reaches its terminal yet.
+
+GET only reads. A press is a POST to /act, which must carry the token minted when the server started and embedded in
+the page, and come from the page itself (its Origin and Host name 127.0.0.1 or localhost on this port); anything else
+is refused. The page follows the system's light or dark mode, fits a phone without scrolling sideways, and every
+REFRESH seconds its script fetches the page again and swaps the body in place. Its colours and logo are Puffin's own,
+copied from the Puffin glass tokens and logo, and it loads no font, script or image from anywhere.
 
 It reads only what Colony already writes: the state folder (~/.colony/<project>/: pulses, intents, plans, the
 decisions ledger, saved usage readings) and the team's status comments, the board and the merged pull requests on
 GitHub. It makes no model call and fetches no usage reading (cli.NO_REFRESH_ENV), and reads GitHub at most once per
-GITHUB_EVERY: one source per read, the stalest first, so each is at most len(SOURCES) minutes old. The team comes
-from watch.team_now and the status page's own text from statuspage.render, folded at the bottom. Like the status
+GITHUB_EVERY: one source per read, the stalest first, so each is at most len(SOURCES) minutes old. Like the status
 page, it shows no path on a computer, no command output and no secret.
 """
 from __future__ import annotations
 
+import argparse
+import contextlib
+import hmac
 import html
+import io
 import json
 import os
 import re
+import secrets
 import subprocess
 import sys
 import time
@@ -52,14 +61,21 @@ SOURCES = {"statuses": "status comments", "cards": "board cards", "merged": "mer
 # from GitHub, one per reading, the stalest first
 IDLE_POLL = 5.0  # seconds the server sleeps between looks at a shutdown request: an idle server costs nothing
 MERGED_MAX = 50
-GONE_AFTER = 30 * 60  # seconds: a helper gone longer than this leaves its lead's card for the folded Gone line
-DONE_SHOWN = 8  # the newest done items shown; the rest fold under "n more"
+MERGES_SHOWN = 6  # the newest merges listed; the rest fold under "n more"
 DECIDED_HOURS = 24  # the answered decisions shown are this recent
+DECIDED_SHOWN = 6
+LANES_MAX = 12  # the most lanes on the timeline, the ones that started first
+WARN_AT = 80  # percent of a week's use at which an account's ring turns amber
 CARD = re.compile(r"#(\d+)")
 SHORT = {"working": "working", "waiting": "waiting", "holding": "waiting", "limited": "waiting", "prompt": "stuck",
          "done": "done", "idle": "idle", "gone": "gone"}  # watch.standing's word, as the page says it
 FLIGHT = ("In progress", "In review")  # the board's columns of cards being built
-NOT_TRACKED = "not tracked yet"
+HELPER_BRANCH = re.compile(r"[A-Za-z0-9_.-]+/(\d+)")  # a helper's branch, <helper>/<card>
+BATCH_BRANCH = re.compile(r"[A-Za-z0-9_.-]+/(?:batch|retro)-\d{4}-\d\d-\d\d-([a-z0-9-]+)")  # a lead's batch
+DECISION = re.compile(r"D\d{1,6}")
+BODY_MAX = 4096  # bytes of a POST's body
+WORDS_MAX = 500  # characters of an answer typed on the page
+STATE_ORDER = {"stuck": 0, "working": 1, "waiting": 2, "idle": 3, "done": 4}
 
 
 def port_of(config: dict, given: int | None = None) -> int:
@@ -78,11 +94,12 @@ def midnight(now: float) -> float:
 
 def merged_today(config: dict, now: float) -> list[dict]:
     """The pull requests merged since 00:00 here into a branch `[safety] merge_into` names, else into any branch, in
-    one GitHub call: {number, title, base, at}."""
+    one GitHub call: {number, title, base, head, at}."""
     since = midnight(now)
     day = datetime.fromtimestamp(since, timezone.utc).strftime("%Y-%m-%d")
     out = wait.gh("pr", "list", "--repo", config["project"]["repo"], "--state", "merged", "--search",
-                  f"merged:>={day}", "--json", "number,title,baseRefName,mergedAt", "--limit", str(MERGED_MAX))
+                  f"merged:>={day}", "--json", "number,title,baseRefName,headRefName,mergedAt", "--limit",
+                  str(MERGED_MAX))
     names = [str(b) for b in (config.get("safety") or {}).get("merge_into") or [] if not re.search(r"[*?\[]", str(b))]
     found = []
     for item in json.loads(out or "[]"):
@@ -92,7 +109,8 @@ def merged_today(config: dict, now: float) -> list[dict]:
             continue
         if at >= since and (not names or item.get("baseRefName") in names):
             found.append({"number": item.get("number"), "title": str(item.get("title") or ""),
-                          "base": str(item.get("baseRefName") or ""), "at": at})
+                          "base": str(item.get("baseRefName") or ""), "head": str(item.get("headRefName") or ""),
+                          "at": at})
     return sorted(found, key=lambda pr: -pr["at"])
 
 
@@ -121,106 +139,117 @@ def branch() -> str:
 
 
 @dataclass
-class Need:
-    """One thing that waits on the person: what kind, its words, a link, and how to answer it."""
+class Choice:
+    """One button: its words, what pressing it posts to /act, and whether it is the default."""
 
-    tag: str  # Stuck, Question, Walk, Merge, Approve or Draft
-    title: str
-    detail: str = ""
-    link: str = ""
-    how: str = ""  # what the person does, in words
-    command: str = ""  # the command that answers it, shown as code
-    at: float = 0.0  # when it began to wait
-    stuck: bool = False
-    options: list[str] = field(default_factory=list)
+    label: str
+    act: dict
+    default: bool = False
 
 
 @dataclass
-class Bar:
-    """One bar: its label, how full in percent, the words beside it, and a reset time."""
+class Need:
+    """One thing that waits on the person, as a card with its buttons."""
 
-    label: str
+    kind: str  # STUCK, QUESTION, MERGE, WALK, APPROVE or DRAFT
+    ref: str  # a decision's id, a group's name, or a session's name
+    title: str
+    at: float = 0.0  # when it began to wait
+    who: str = ""
+    link: str = ""
+    link_text: str = ""
+    choices: list[Choice] = field(default_factory=list)
+    note: str = ""  # what to do where no button can act
+    stuck: bool = False
+
+
+@dataclass
+class Ring:
+    """An account's ring: its week's use, how it reads (ok, warn, full, stale or none), and its windows in words."""
+
+    name: str
     percent: float | None
-    value: str
-    full: bool = False
-    reset: float | None = None
+    level: str
+    tip: str = ""
+
+
+@dataclass
+class Row:
+    """One live helper inside its lead's tile."""
+
+    name: str
+    state: str  # a SHORT word
+    card: int | None = None
+    title: str = ""
+    predicted: float | None = None  # its card's prediction, minutes
+    taken: float | None = None  # its card's minutes so far
+    focus: bool = False  # its terminal can be brought up from here
+    agents: int = 0
 
 
 @dataclass
 class Tile:
-    """A computer or an account, with its bars, a flag when it is past a limit, and the sessions it runs."""
+    """A lead on one computer: its state, its cards, and its live helpers there."""
 
-    kind: str  # computer or account
-    name: str
-    sub: str = ""
-    bars: list[Bar] = field(default_factory=list)
-    flag: str = ""  # busy, full, stale, or ""
-    out: float | None = None  # when its 5h window runs out before its reset, if it does
-    sessions: list[str] = field(default_factory=list)
-
-
-@dataclass
-class Helper:
-    """One helper as a line on a lead's card or in the Gone list."""
-
-    name: str
     lead: str
-    state: str  # a SHORT word
-    age: str = ""  # how long in that state, such as 12 min
-    card: int | None = None
-    title: str = ""
-    report: str = ""
-    computer: str = ""
-    account: str = ""
-    agents: int = 0
-    predicted: float | None = None  # its card's prediction, minutes
-    taken: float | None = None  # its card's minutes so far
-
-
-@dataclass
-class Lead:
-    """One live lead's card: its group, goal, cards, where it runs, and its helpers."""
-
-    name: str
-    group: str
-    state: str
-    helpers: list[Helper] = field(default_factory=list)
-    goal: list[str] = field(default_factory=list)
-    started: float | None = None
+    label: str
+    state: str  # a SHORT word, or away (the lead runs on another computer), or unseen
+    words: str = ""
     done: int = 0
     flight: int = 0
     todo: int = 0
-    computer: str = ""
-    account: str = ""
-    local: bool = False  # it runs on this computer, so `colony view` opens it
-    board: bool = False  # the board was read, so no card on it means none
-    agents: int = 0
+    rows: list[Row] = field(default_factory=list)
+    focus: bool = False
 
 
 @dataclass
-class Item:
-    """One line of a compact list."""
+class Machine:
+    """A computer: its room, and the leads and helpers on it."""
 
-    text: str
-    link: str = ""
-    at: float | None = None
-    detail: str = ""
-
-
-@dataclass
-class PlanGroup:
     name: str
-    state: str  # draft, queued, running, done or planned
-    lead: str = ""
-    helpers: int = 0
-    goal: list[str] = field(default_factory=list)
+    sub: str = ""
+    load: float | None = None  # percent of its cores
+    busy: bool = False
+    used: int = 0
+    cap: int = 0
+    tiles: list[Tile] = field(default_factory=list)
 
 
 @dataclass
-class Plan:
-    owner: str
-    request: str
-    groups: list[PlanGroup] = field(default_factory=list)
+class Lane:
+    """One lead's row on today's timeline: bars as (start, end, kind), kind work, done or stop, and merge ticks."""
+
+    lead: str
+    label: str
+    bars: list[tuple[float, float, str]] = field(default_factory=list)
+    ticks: list[tuple[float, str]] = field(default_factory=list)
+
+
+@dataclass
+class Group:
+    """A plan group as a stacked bar."""
+
+    name: str
+    state: str  # running, draft, queued, planned or done
+    done: int = 0
+    flight: int = 0
+    todo: int = 0
+
+
+@dataclass
+class Merge:
+    number: int
+    title: str
+    at: float
+    link: str = ""
+
+
+@dataclass
+class Decided:
+    ref: str
+    words: str
+    question: str
+    at: float
 
 
 @dataclass
@@ -230,20 +259,19 @@ class View:
     project: str
     repo: str
     now: float
-    needs: list[Need] = field(default_factory=list)
-    tiles: list[Tile] = field(default_factory=list)
-    leads: list[Lead] = field(default_factory=list)
-    quiet: list[str] = field(default_factory=list)
-    gone: list[Helper] = field(default_factory=list)
-    done: list[Item] = field(default_factory=list)
-    queued: list[Item] = field(default_factory=list)
-    notes: list[str] = field(default_factory=list)
-    status_page: str = ""
-    decided: list[Item] = field(default_factory=list)
-    plans: list[Plan] = field(default_factory=list)
-    counts: list[tuple[str, str]] = field(default_factory=list)
     branch: str = ""
     version: str = __version__
+    rings: list[Ring] = field(default_factory=list)
+    needs: list[Need] = field(default_factory=list)
+    machines: list[Machine] = field(default_factory=list)
+    pills: list[tuple[str, str]] = field(default_factory=list)  # (words, the lead's full name)
+    gone: list[str] = field(default_factory=list)
+    lanes: list[Lane] = field(default_factory=list)
+    groups: list[Group] = field(default_factory=list)
+    merges: list[Merge] = field(default_factory=list)
+    decided: list[Decided] = field(default_factory=list)
+    notes: list[str] = field(default_factory=list)
+    token: str = ""
 
 
 def issue_url(repo: str, number) -> str:
@@ -259,21 +287,55 @@ def card_of(member, cards: dict) -> tuple[int | None, str]:
     return number, cards[number].title if number in cards else ""
 
 
-def since_of(member, word: str) -> float:
-    """When a member's state began: its prompt, its last sign when gone, else its intent, report or start."""
-    if word == "prompt":
-        return member.waiting_since
-    if word == "gone":
-        return member.seen
-    return member.since or member.reported_at or member.started
-
-
 def live_agents(member, now: float) -> int:
     """The helper agents a session runs now: unfinished, and moved within watch.AGENT_FRESH."""
     from colony import watch
 
     return len([a for a in member.agents if isinstance(a, dict)
                 and now - float(a.get("last") or a.get("started") or 0) < watch.AGENT_FRESH])
+
+
+def focusable(member, now: float) -> bool:
+    """Whether a session's terminal can be brought up from here: its fresh pulse on this computer saved its cmux
+    ids."""
+    from colony import watch
+
+    return bool(member and member.cmux and member.pulse and now - member.pulse < watch.PULSE_FRESH)
+
+
+def label_of(lead: str, group: dict | None, people: set[str]) -> str:
+    """A lead's short name: its plan group's, else its name without its person and without -lead."""
+    if group and group.get("name"):
+        return str(group["name"])
+    name = lead.removesuffix("-lead")
+    person, _, rest = name.partition("-")
+    return rest if rest and person in people else name
+
+
+def ledger(config: dict) -> list[dict]:
+    from colony import decisions
+
+    try:
+        return decisions.read_ledger(config)["items"]
+    except (OSError, ValueError, KeyError):
+        return []
+
+
+def choices_of(item: dict) -> list[Choice]:
+    """A pending decision's buttons: its options with the default solid, else yes and the default for a question
+    that needs a yes, else the default alone; and "Other…" for the person's own words."""
+    from colony import decisions
+
+    default = " ".join(str(item.get("default") or "").split())
+    options = [" ".join(str(o).split()) for o in item.get("options") or [] if str(o).strip()]
+    if not options:
+        needs_yes = item.get("kind") in ("stop", "gate") and not decisions.reads_yes(default)
+        options = (["yes"] if needs_yes else []) + ([default] if default else [])
+    elif default and default.lower() not in (o.lower() for o in options):
+        options = [default, *options]
+    ref = str(item.get("id") or "")
+    found = [Choice(o, {"do": "answer", "id": ref, "words": o}, o.lower() == default.lower()) for o in options[:6]]
+    return found + [Choice("Other…", {"do": "answer", "id": ref, "words": ""})]
 
 
 def needs(config: dict, team: dict, held_plans: list[dict], cards: dict, s, now: float) -> list[Need]:
@@ -287,44 +349,38 @@ def needs(config: dict, team: dict, held_plans: list[dict], cards: dict, s, now:
         if member.kind not in ("lead", "helper") or watch.standing(member, s, now, team)[0] != "prompt":
             continue
         number, title = card_of(member, cards)
-        where = f" on {member.computer}" if member.computer and member.computer != here else ""
-        found.append(Need("Stuck", f"{member.name} waits on a {member.waiting or 'permission'} prompt",
-                          f"#{number} {title}".strip() if number else "", issue_url(repo, number),
-                          f"Answer it in {member.name}'s window{where}", "" if where else f"{cli.NAME} view",
-                          member.waiting_since, stuck=True))
+        where = member.computer if member.computer and member.computer != here else ""
+        need = Need("STUCK", member.name, f"{member.name} waits on a {member.waiting or 'permission'} prompt",
+                    member.waiting_since, f"for {member.lead}" if member.lead else "", issue_url(repo, number),
+                    f"#{number} {title}".strip() if number else "", stuck=True)
+        if focusable(member, now):
+            need.choices = [Choice("Bring up its window", {"do": "focus", "name": member.name}, True)]
+        else:
+            need.note = f"Answer it in its window on {where or here}"
+        found.append(need)
     for item in ledger(config):
         if item.get("status") != decisions.PENDING:
             continue
-        question, lead = str(item.get("question") or ""), str(item.get("lead") or "your lead")
-        tag = ("Approve" if item.get("kind") == "gate" else "Merge" if re.search(r"\bmerg", question, re.I)
-               else "Walk" if re.search(r"\bwalk", question, re.I) else "Question")
+        question = str(item.get("question") or "")
+        kind = ("APPROVE" if item.get("kind") == "gate" else "MERGE" if re.search(r"\bmerg", question, re.I)
+                else "WALK" if re.search(r"\bwalk", question, re.I) else "QUESTION")
         issue = item.get("issue") if isinstance(item.get("issue"), int) else None
-        found.append(Need(tag, question, f"Default: {item.get('default') or '-'} · asked by {lead} "
-                          f"{decisions.age(item)}", issue_url(repo, issue),
-                          f"Tell {lead}{' or answer on the issue' if issue else ''}; it records",
-                          f"{cli.NAME} answer {item.get('id')} \"<your words>\"", float(item.get("at") or 0),
-                          options=[str(o) for o in item.get("options") or [] if str(o).strip()]))
+        found.append(Need(kind, str(item.get("id") or ""), question, float(item.get("at") or 0),
+                          f"asked by {item.get('lead') or 'a lead'}", issue_url(repo, issue),
+                          f"#{issue}" if issue else "", choices_of(item)))
     for held in held_plans:
         owner = str(held.get("lead") or "")
         for g in held["groups"]:
             if g.get("draft") and not g.get("approved") and not g.get("done_at"):
-                found.append(Need("Draft", f"The draft of group {g['name']} waits for your yes",
-                                  f"In {owner}'s plan" if owner else "", "", f"Say yes to {owner or 'your lead'}; "
-                                  "it records", f"{cli.NAME} plan approve {g['name']} \"<your words>\"",
-                                  float(g.get("created") or held.get("created") or now)))  # no time: newest
+                found.append(Need("DRAFT", str(g["name"]), f"The {g['name']} group's draft waits for your yes",
+                                  float(g.get("created") or held.get("created") or now),  # no time: newest
+                                  f"in {owner}'s plan" if owner else "",
+                                  choices=[Choice("Approve", {"do": "approve", "plan": owner, "group": g["name"]},
+                                                  True)]))
     return sorted(found, key=lambda need: (not need.stuck, need.at))
 
 
-def ledger(config: dict) -> list[dict]:
-    from colony import decisions
-
-    try:
-        return decisions.read_ledger(config)["items"]
-    except (OSError, ValueError, KeyError):
-        return []
-
-
-def decided(config: dict, now: float) -> list[Item]:
+def decided(config: dict, now: float) -> list[Decided]:
     """The decisions answered, decided alone or taken on their default in the last DECIDED_HOURS, newest first."""
     from colony import decisions
 
@@ -334,203 +390,260 @@ def decided(config: dict, now: float) -> list[Item]:
             continue
         answer = item.get("answer") if isinstance(item.get("answer"), dict) else {}
         at = float(answer.get("at") or item.get("at") or 0)
-        if now - at > DECIDED_HOURS * 3600:
-            continue
-        words = answer.get("words") or item.get("default") or ""
-        items.append(Item(f"{item.get('id')} {item.get('question') or ''}", "", at,
-                          f"{item.get('status')}: {words} · {item.get('lead') or ''}".rstrip(" ·")))
-    return sorted(items, key=lambda i: -(i.at or 0))
+        if now - at <= DECIDED_HOURS * 3600:
+            items.append(Decided(str(item.get("id") or ""), str(answer.get("words") or item.get("default") or ""),
+                                 str(item.get("question") or ""), at))
+    return sorted(items, key=lambda d: -d.at)
 
 
-def where_of(statuses: list) -> dict[str, tuple[str, str]]:
-    """Each session's computer and account, from its status comment."""
-    return {s.name: (s.computer, s.account) for s in statuses if getattr(s, "kind", "") in ("lead", "helper")}
+def rings(config: dict, now: float) -> list[Ring]:
+    """A ring per account on this computer: its week's use (its 5h when it has no week), red when a window is past
+    [pool] out_at, amber past WARN_AT, grey when its reading is stale or missing."""
+    from colony import capacity, forecast
 
-
-def tiles(config: dict, team: dict, statuses: list, s, now: float) -> list[Tile]:
-    """This computer and each live host with their load and helpers against their cap and the live sessions on it,
-    then each account on this computer with its windows and resets: flagged busy or full past a limit, and stale
-    past [pool] stale_minutes."""
-    from colony import capacity, forecast, host, presence, watch
-
-    found = []
-    here, where = presence.computer(), where_of(statuses)
-    helpers = sorted(m.name for m in team.values() if m.kind == "helper" and m.pulse
-                     and now - m.pulse < watch.PULSE_FRESH)
-    room = capacity.limits(config, running=len(helpers))
-    mine = {"os": host.system(), "cores": room["cores"], "load": room["load"], "free_memory_gb": room["free_memory_gb"],
-            "max_helpers": room["helpers"], "busy": room["busy"], "helpers": helpers}
-    computers = [(here, mine)] + [(st.computer, st.host) for st in presence.hosts(presence.live(statuses, now))
-                                  if st.computer and st.computer != here and st.host]
-    for name, held in computers:
-        cores, load = int(held.get("cores") or 0), held.get("load")
-        used, cap = len(held.get("helpers") or []), int(held.get("max_helpers") or 0)
-        load_bar = Bar("Load", None if load is None or not cores else min(100.0, load / cores * 100),
-                       "unknown" if load is None else f"{load:.1f} on {cores or '?'} cores", bool(held.get("busy")))
-        helper_bar = Bar("Helpers", min(100.0, used / cap * 100) if cap else (100.0 if used else 0.0),
-                         f"{used} of {cap}", used > cap)
-        memory = held.get("free_memory_gb")
-        sub = ", ".join(part for part in (held.get("os") or "", "" if memory is None else f"{memory:.1f} GB free")
-                        if part)
-        flag = "busy" if held.get("busy") else ("full" if used > cap else "")
-        sessions = []
-        for m in sorted(team.values(), key=lambda m: (m.kind != "lead", m.name)):
-            on = m.computer or (here if m.pulse else "")
-            if m.kind in ("lead", "helper") and on == name and watch.standing(m, s, now, team)[0] != "gone":
-                account = where.get(m.name, ("", ""))[1]
-                sessions.append(m.name + (f" · {account}" if account else ""))
-        found.append(Tile("computer", name, sub, [load_bar, helper_bar], flag, sessions=sessions))
-    pool = capacity.policy(config)
-    users: dict[str, int] = {}
-    for m in team.values():
-        account = where.get(m.name, ("", ""))[1]
-        if account and m.kind in ("lead", "helper") and watch.standing(m, s, now, team)[0] != "gone":
-            users[account] = users.get(account, 0) + 1
+    pool, found = capacity.policy(config), []
     for name in forecast.on_this_computer(config):
         windows = capacity.windows(config, name)
-        live = [f"{users[name]} live session{'s' if users[name] != 1 else ''}"] if users.get(name) else []
         if not windows:
-            found.append(Tile("account", name, "No reading", sessions=live))
+            found.append(Ring(name, None, "none", f"{name}: no usage reading"))
             continue
-        bars = [Bar(short, windows[w][0], f"{windows[w][0]:g}%", windows[w][0] >= pool.out_at,
-                    windows[w][1].timestamp() if windows[w][1] else None)
-                for w, short in cli.WINDOWS.items() if w in windows]
-        age = capacity.reading_age(config, name, now)
-        tile = Tile("account", name, "" if age is None else f"Read {cli.ago(age)} ago", bars, sessions=live)
+        week, five = windows.get("seven_day"), windows.get("five_hour")
+        percent = (week or five)[0] if (week or five) else None
+        tip = "; ".join(f"{short} {windows[w][0]:g}%" + (f", resets {clock(windows[w][1].timestamp(), now)}"
+                                                         if windows[w][1] else "")
+                        for w, short in cli.WINDOWS.items() if w in windows)
         if capacity.stale(config, name, pool, now) is not None:
-            tile.flag = "stale"
+            level = "stale"
+        elif any(used >= pool.out_at for used, _ in windows.values()):
+            level = "full"
         else:
-            tile.flag = "full" if any(bar.full for bar in bars) else ""
-            five = forecast.outlook(config, name, "five_hour", None, now, pool)
-            if five is not None and five.short and five.known_reset and five.out:
-                tile.out = five.out
-        found.append(tile)
+            level = "warn" if percent is not None and percent >= WARN_AT else "ok"
+        found.append(Ring(name, percent, level, f"{name}: {tip}"))
     return found
 
 
-def building(team: dict, cards: dict, held_plans: list[dict], s, now: float, statuses: list = ()) -> tuple[
-        list[Lead], list[str], list[Helper]]:
-    """A card per lead with a live helper, one grey line per lead with none, and every helper gone longer than
-    GONE_AFTER for the folded Gone line. The leads are the started plan groups' first, then each live lead outside a
-    plan, then the lead of any live helper not yet named."""
-    from colony import presence, watch
+def floor(config: dict, team: dict, cards: dict, held_plans: list[dict], s, now: float, statuses: list = ()) -> tuple[
+        list[Machine], list[tuple[str, str]], list[str]]:
+    """The computers with a tile per lead on each, the grey pills of leads with nothing live, and the gone helpers.
 
-    here, where = presence.computer(), where_of(list(statuses))
-    live: dict[str, list[Helper]] = {}
-    gone: list[Helper] = []
+    A tile sits on the computer of its lead or of its live helpers there, and holds the helpers on that computer. Its
+    lead shows its own state only where it runs and is live: elsewhere it reads `away`, and gone it is grey."""
+    from colony import capacity, host, presence, watch
+
+    here = presence.computer()
+    people = {str(st.person).lower() for st in statuses if getattr(st, "person", "")}
+    account = {st.name: st.account for st in statuses if getattr(st, "kind", "") in ("lead", "helper")}
+    word = {name: watch.standing(m, s, now, team)[0] for name, m in team.items()}
+    group_of = groups_by_lead(held_plans)
+
+    def where(m) -> str:
+        return m.computer or (here if m.pulse else "") or here
+
+    tiles: dict[tuple[str, str], list[Row]] = {}
+    gone = []
     for m in sorted(team.values(), key=lambda m: m.name):
         if m.kind != "helper" or m.name == m.lead:
             continue
-        word = watch.standing(m, s, now, team)[0]
-        began = since_of(m, word)
-        number, title = card_of(m, cards)
-        report = f"Last report {watch.minutes(now - m.reported_at)} ago: {m.report}" if m.reported_at else ""
-        card = cards.get(number) if number else None
-        line = Helper(m.name, m.lead, SHORT.get(word, word), watch.minutes(now - began) if began else "", number,
-                      title, report, m.computer or (here if m.pulse else ""), where.get(m.name, ("", ""))[1],
-                      live_agents(m, now), card.predicted if card else None, card.taken(now) if card else None)
-        if word == "gone" and now - m.seen >= GONE_AFTER:
-            gone.append(line)
-        else:
-            live.setdefault(m.lead, []).append(line)
-    order: list[tuple[str, dict]] = []
-    for held in held_plans:
-        for group in held["groups"]:
-            if group.get("started") and not group.get("done_at"):
-                order.append((str(group.get("lead") or held.get("lead") or "").lower(), group))
-    named = {lead for lead, _ in order}
-    order += [(m.name, {}) for m in sorted(team.values(), key=lambda m: m.name) if m.kind == "lead"
-              and m.name not in named and watch.standing(m, s, now, team)[0] != "gone"]
-    named |= {lead for lead, _ in order}
-    order += [(lead, {}) for lead in sorted(live) if lead not in named]
-    leads, quiet = [], []
-    for lead, group in order:
-        member = team.get(lead)
-        word = watch.standing(member, s, now, team)[0] if member else ""
-        state = SHORT.get(word, word) if member else "not seen"
-        helpers = live.pop(lead, [])
-        mine = [c for c in cards.values() if lead and c.lead == lead]
-        flight = len([c for c in mine if c.status in FLIGHT])
-        if helpers:
-            computer = (member.computer or (here if member.pulse else "")) if member else ""
-            leads.append(Lead(lead or "no lead", str(group.get("name") or ""), state, helpers,
-                              [str(d) for d in group.get("done") or []], float(group.get("started") or 0) or None,
-                              len([c for c in mine if c.status == "Done"]), flight,
-                              len([c for c in mine if c.status == "To do"]), computer,
-                              where.get(lead, ("", ""))[1], local=bool(member and member.pulse),
-                              agents=live_agents(member, now) if member else 0, board=bool(cards)))
+        if word[m.name] == "gone":
+            gone.append(f"{m.name} · {m.lead or 'no lead'} · last seen {watch.minutes(now - m.seen)} ago")
             continue
-        what = "lead gone" if state == "gone" else ("not seen" if state == "not seen" else "no live helper")
-        what += f", {flight} card{'s' if flight != 1 else ''} in flight" if flight else ", no card"
-        quiet.append(" · ".join(part for part in (lead or "no lead", str(group.get("name") or ""), what) if part))
-    return leads, quiet, sorted(gone, key=lambda h: (h.lead, h.name))
+        number, title = card_of(m, cards)
+        card = cards.get(number) if number else None
+        tiles.setdefault((where(m), m.lead), []).append(Row(
+            m.name, SHORT.get(word[m.name], word[m.name]), number, title, card.predicted if card else None,
+            card.taken(now) if card else None, focusable(m, now), live_agents(m, now)))
+    for m in team.values():
+        if m.kind == "lead" and word[m.name] != "gone":
+            tiles.setdefault((where(m), m.name), [])
+    by_computer: dict[str, list[Tile]] = {}
+    for (computer, lead), rows in sorted(tiles.items()):
+        member = team.get(lead)
+        live = bool(member) and word.get(lead) != "gone"
+        if live and where(member) == computer:
+            state = SHORT.get(word[lead], word[lead])
+        else:
+            state = "away" if live else ("gone" if member else "unseen")
+        mine = [c for c in cards.values() if lead and c.lead == lead]
+        done, flight = len([c for c in mine if c.status == "Done"]), len([c for c in mine if c.status in FLIGHT])
+        todo = len([c for c in mine if c.status == "To do"])
+        group = group_of.get(lead)
+        words = [account.get(lead, "") if state not in ("away", "gone", "unseen") else ""]
+        words.append({"stuck": "stuck on a prompt", "away": f"lead on {where(member) if member else ''}",
+                      "gone": "lead gone", "unseen": "lead not seen"}.get(state, state))
+        if state == "waiting" and member and member.why and len(member.why) <= 32:
+            words[-1] = f"waiting on {member.why}"
+        if group and group.get("done_at"):
+            words.append("group done")
+        elif flight + todo:
+            words.append(f"{flight + todo} left")
+        began = float((group or {}).get("started") or 0) or (member.started if member else 0)
+        if began and state not in ("away", "gone", "unseen"):
+            words.append(watch.minutes(now - began))
+        if member and state not in ("away", "gone", "unseen") and (agents := live_agents(member, now)):
+            words.append(f"{agents} agent{'s' if agents != 1 else ''}")
+        rows.sort(key=lambda r: (STATE_ORDER.get(r.state, 9), r.name))
+        by_computer.setdefault(computer, []).append(Tile(
+            lead or "no lead", label_of(lead, group, people) if lead else "no lead", state,
+            " · ".join(w for w in words if w), done, flight, todo, rows,
+            focusable(member, now) and state not in ("away", "gone", "unseen")))
+    machines = []
+    helpers = sorted(m.name for m in team.values() if m.kind == "helper" and m.pulse
+                     and now - m.pulse < watch.PULSE_FRESH)
+    room = capacity.limits(config, running=len(helpers))
+    mine_room = {"os": host.system(), "cores": room["cores"], "load": room["load"],
+                 "free_memory_gb": room["free_memory_gb"], "max_helpers": room["helpers"], "busy": room["busy"],
+                 "helpers": helpers}
+    rooms = [(here, mine_room)] + [(st.computer, st.host) for st in presence.hosts(presence.live(list(statuses), now))
+                                   if st.computer and st.computer != here and st.host]
+    named = set()
+    for name, held in rooms:
+        if name in named:
+            continue
+        named.add(name)
+        cores, load = int(held.get("cores") or 0), held.get("load")
+        memory = held.get("free_memory_gb")
+        sub = " · ".join(part for part in (held.get("os") or "", "" if memory is None else f"{memory:.0f} GB free")
+                         if part)
+        machines.append(Machine(name, sub, None if load is None or not cores else min(100.0, load / cores * 100),
+                                bool(held.get("busy")), len(held.get("helpers") or []),
+                                int(held.get("max_helpers") or 0), by_computer.pop(name, [])))
+    machines += [Machine(name, tiles=found) for name, found in sorted(by_computer.items())]
+    shown = {tile.lead for machine in machines for tile in machine.tiles}
+    pills = []
+    for lead, group in group_of.items():
+        if lead in shown or group.get("done_at") or not group.get("started"):
+            continue
+        left = len([c for c in cards.values() if c.lead == lead and c.status in (*FLIGHT, "To do")])
+        if cards and not left:
+            continue  # nothing left on the board and nobody live: nothing for the person to see
+        pills.append((f"{label_of(lead, group, people)} · {left} left" if cards else
+                      f"{label_of(lead, group, people)} · {'lead gone' if lead in team else 'not seen'}", lead))
+    for m in sorted(team.values(), key=lambda m: m.name):
+        if m.kind == "lead" and m.name not in shown and m.name not in group_of:
+            left = len([c for c in cards.values() if c.lead == m.name and c.status in (*FLIGHT, "To do")])
+            if left:
+                pills.append((f"{label_of(m.name, None, people)} · {left} left", m.name))
+    return machines, pills, gone
 
 
-def plan_view(held_plans: list[dict]) -> list[Plan]:
-    """Each plan's request and its groups with their state, lead, helpers and done-whens."""
-    found = []
+def groups_by_lead(held_plans: list[dict]) -> dict[str, dict]:
+    """Each plan group by its lead, the orchestrator's groups first, so a lead's own plan names its group last."""
+    found: dict[str, dict] = {}
     for held in held_plans:
-        groups = []
         for g in held["groups"]:
-            state = ("done" if g.get("done_at") else "running" if g.get("started") else
-                     "draft" if g.get("draft") and not g.get("approved") else "queued" if g.get("queued") else "planned")
-            groups.append(PlanGroup(str(g.get("name") or ""), state, str(g.get("lead") or ""),
-                                    int(g.get("helpers") or 0), [str(d) for d in g.get("done") or []]))
-        found.append(Plan(str(held.get("lead") or ""), str(held.get("request") or ""), groups))
+            lead = str(g.get("lead") or "").lower()
+            if lead and (lead not in found or g.get("started") and not g.get("done_at")):
+                found[lead] = g
     return found
 
 
-def done_today(repo: str, merged: list[dict], held_plans: list[dict], now: float) -> list[Item]:
-    """The pull requests merged and the plan groups done since 00:00, newest first."""
-    since = midnight(now)
-    items = [Item(f"#{pr['number']} {pr['title']}", f"https://github.com/{repo}/pull/{pr['number']}" if repo else "",
-                  pr["at"], f"into {pr['base']}" if pr.get("base") else "") for pr in merged]
-    for held in held_plans:
-        items += [Item(f"Group {g['name']} done", "", float(g["done_at"]), f"{held.get('lead', '')}'s plan")
-                  for g in held["groups"] if float(g.get("done_at") or 0) >= since]
-    return sorted(items, key=lambda item: -(item.at or 0))
+def merge_lead(head: str, cards: dict, held_plans: list[dict]) -> str:
+    """Whose merge a pull request is, from its branch: a helper's <helper>/<card> by its card's lead on the board, a
+    batch or retro branch by the plan group it names; "" when the branch says neither."""
+    if (found := HELPER_BRANCH.fullmatch(head)) and int(found[1]) in cards:
+        return cards[int(found[1])].lead
+    if found := BATCH_BRANCH.fullmatch(head):
+        named = found[1]
+        best = ""
+        for held in held_plans:
+            for g in held["groups"]:
+                name = str(g.get("name") or "")
+                if name and (named == name or named.startswith(f"{name}-")) and len(name) > len(best):
+                    best, lead = name, str(g.get("lead") or held.get("lead") or "").lower()
+        return lead if best else ""
+    return ""
 
 
-def queued(config: dict, held_plans: list[dict]) -> list[Item]:
-    """The groups queued for a lead slot, newest first, each with its place and why (boot.queued_groups)."""
-    from colony import boot, profile
-
-    most = profile.load(config=config).value("team.max_leads", 3)
-    items = []
-    for held in held_plans:
-        queue = boot.queued_groups(held)
-        running = len([g for g in held["groups"] if g.get("started") and not g.get("done_at")])
-        items += [Item(f"Group {g['name']}", "", float(g.get("queued") or 0) or None,
-                       f"{held.get('lead', '')}'s plan, place {i} of {len(queue)}: waits for a lead slot, "
-                       f"{running} of team.max_leads {most} running")
-                  for i, g in enumerate(queue, 1)]
-    return sorted(items, key=lambda item: -(item.at or 0))
-
-
-def counts(view: View, team: dict, cards: dict, s, now: float) -> list[tuple[str, str]]:
-    """The numbers at the top: what needs you, the leads and helpers live, the cards in flight and left, merged
-    today, and queued."""
+def lanes(team: dict, cards: dict, held_plans: list[dict], merged: list[dict], s, now: float,
+          people: set[str] = frozenset()) -> list[Lane]:
+    """Today's lanes: a lead's bar from its group's or its session's start, clipped to 00:00, to now while it is
+    live, else to its group's end or its last sign; and a tick for each of its merges today. A lead with neither a
+    bar nor a tick today has no lane."""
     from colony import watch
 
-    alive = [m for m in team.values() if m.kind in ("lead", "helper") and watch.standing(m, s, now, team)[0] != "gone"]
-    board = list(cards.values())
-    return [("Needs you", str(len(view.needs))),
-            ("Leads live", str(len([m for m in alive if m.kind == "lead"]))),
-            ("Helpers live", str(len([m for m in alive if m.kind == "helper"]))),
-            ("Cards in flight", str(len([c for c in board if c.status in FLIGHT])) if board else "-"),
-            ("Cards to do", str(len([c for c in board if c.status == "To do"])) if board else "-"),
-            ("Merged today", str(len([i for i in view.done if i.link]))),
-            ("Queued", str(len(view.queued)))]
+    start_of_day = midnight(now)
+    group_of = groups_by_lead(held_plans)
+    ticks: dict[str, list[tuple[float, str]]] = {}
+    for pr in merged:
+        lead = merge_lead(str(pr.get("head") or ""), cards, held_plans)
+        if lead and pr["at"] >= start_of_day:
+            ticks.setdefault(lead, []).append((pr["at"], f"#{pr['number']} {pr['title']}"))
+    leads = set(group_of) | set(ticks) | {name for name, m in team.items() if m.kind == "lead"}
+    found = []
+    for lead in leads:
+        member, group = team.get(lead), group_of.get(lead)
+        starts = [t for t in (float((group or {}).get("started") or 0), member.started if member else 0) if t]
+        start = min(starts) if starts else 0
+        live = member is not None and watch.standing(member, s, now, team)[0] != "gone"
+        if live:
+            end, kind = now, "work"
+        elif group and group.get("done_at"):
+            end, kind = float(group["done_at"]), "done"
+        else:
+            end, kind = (member.seen if member else 0), "stop"
+        bars = [(max(start, start_of_day), min(end, now), kind)] if start and end > start_of_day else []
+        if bars or ticks.get(lead):
+            found.append(Lane(lead, label_of(lead, group, people), bars, sorted(ticks.get(lead, []))))
+    found.sort(key=lambda lane: (lane.bars[0][0] if lane.bars else lane.ticks[0][0], lane.label))
+    return found[:LANES_MAX]
 
 
-def clock(at: float) -> str:
-    """A time of day on this computer's clock, such as 14:05."""
-    return datetime.fromtimestamp(at).strftime("%H:%M")
+def plan_groups(held_plans: list[dict], cards: dict) -> list[Group]:
+    """Every plan group as a stacked bar of its lead's cards: running first, then drafts, queued, planned, and done
+    last. A closed group shows done, whatever the board still holds."""
+    found = []
+    for held in held_plans:
+        for g in held["groups"]:
+            state = ("done" if g.get("done_at") else "running" if g.get("started") else
+                     "draft" if g.get("draft") and not g.get("approved") else "queued" if g.get("queued")
+                     else "planned")
+            lead = str(g.get("lead") or "").lower()
+            mine = [c for c in cards.values() if lead and c.lead == lead]
+            found.append(Group(str(g.get("name") or ""), state, len([c for c in mine if c.status == "Done"]),
+                               len([c for c in mine if c.status in FLIGHT]),
+                               len([c for c in mine if c.status == "To do"])))
+    order = ("running", "draft", "queued", "planned", "done")
+    return sorted(found, key=lambda g: order.index(g.state))
+
+
+def clock(at: float, now: float | None = None) -> str:
+    """A time of day on this computer's clock, such as 14:05, with its weekday on another day than `now`."""
+    day = "" if now is None or midnight(now) <= at < midnight(now) + 86400 else \
+        datetime.fromtimestamp(at).strftime("%a ")
+    return day + datetime.fromtimestamp(at).strftime("%H:%M")
+
+
+# Acting from the page
+
+
+def focus_commands(ids: dict) -> list[list[str]]:
+    """The cmux commands that bring a session's terminal to the front: its workspace, then its panel."""
+    cmux = cli.cmux_command() or "cmux"
+    return [[cmux, "select-workspace", "--workspace", ids["workspace"]],
+            [cmux, "focus-panel", "--panel", ids["surface"], "--workspace", ids["workspace"]]]
+
+
+def focus(ids: dict) -> None:
+    """Bring a session's terminal to the front (focus_commands), and on macOS the cmux app with it."""
+    if cli.cmux_command() is None:
+        raise cli.ColonyError("cmux is not on this computer, so its window can't be brought up from here")
+    for argv in focus_commands(ids):
+        try:
+            run = subprocess.run(argv, capture_output=True, timeout=10)
+        except (OSError, subprocess.SubprocessError):
+            raise cli.ColonyError(f"cmux did not answer {argv[1]}") from None
+        if run.returncode != 0:
+            raise cli.ColonyError(f"cmux could not bring it up: {argv[1]} ended with {run.returncode}; start the "
+                                  f"dashboard from a cmux terminal")
+    if sys.platform == "darwin":
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            subprocess.run(["open", "-a", "cmux"], capture_output=True, timeout=10)
 
 
 class Reader:
     """Builds the page at most every REFRESH seconds, and only when asked, so an idle dashboard reads nothing. Each
-    build reads at most one GitHub source, the stalest, and only when GITHUB_EVERY passed since the last."""
+    build reads at most one GitHub source, the stalest, and only when GITHUB_EVERY passed since the last. It keeps the
+    token a POST must carry, minted when it starts."""
 
     def __init__(self, config: dict, clock=time.time) -> None:
         from colony import capacity
@@ -541,11 +654,13 @@ class Reader:
         self.statuses: list = []
         self.cards: list = []
         self.merged: list[dict] = []
+        self.team: dict = {}
         self.read_at = {name: 0.0 for name in SOURCES}
         self.failed: dict[str, float] = {}  # the sources whose last reading failed, and when
         self.github_at = float("-inf")
         self.page, self.page_at = "", float("-inf")
         self.branch = branch()
+        self.token = secrets.token_urlsafe(32)
 
     def github(self, now: float) -> None:
         if now - self.github_at < GITHUB_EVERY:
@@ -573,11 +688,12 @@ class Reader:
             self.failed[source] = now  # why stays off the page: an error's text can hold a command's output
 
     def view(self, now: float) -> View:
-        from colony import statuspage, watch
+        from colony import watch
 
         self.github(now)
         s = watch.settings(self.config)
         team, _ = watch.team_now(self.config, now, (self.statuses, ""))
+        self.team = team
         held_plans = plans(self.config)
         cards = {card.number: card for card in self.cards}
         repo = self.config["project"]["repo"]
@@ -585,14 +701,15 @@ class Reader:
                  for name, at in sorted(self.failed.items())]
         notes += [f"GitHub's {words} are read within {len(SOURCES)} minutes" for name, words in SOURCES.items()
                   if not self.read_at[name]]
-        leads, quiet, gone = building(team, cards, held_plans, s, now, self.statuses)
-        view = View(self.config["project"]["name"], repo, now, needs(self.config, team, held_plans, cards, s, now),
-                    tiles(self.config, team, self.statuses, s, now), leads, quiet, gone,
-                    done_today(repo, self.merged, held_plans, now), queued(self.config, held_plans), notes,
-                    statuspage.render(self.config, team, s, now, self.cards, None), decided(self.config, now),
-                    plan_view(held_plans), branch=self.branch)
-        view.counts = counts(view, team, cards, s, now)
-        return view
+        people = {str(st.person).lower() for st in self.statuses if getattr(st, "person", "")}
+        machines, pills, gone = floor(self.config, team, cards, held_plans, s, now, self.statuses)
+        return View(self.config["project"]["name"], repo, now, self.branch, __version__, rings(self.config, now),
+                    needs(self.config, team, held_plans, cards, s, now), machines, pills, gone,
+                    lanes(team, cards, held_plans, self.merged, s, now, people), plan_groups(held_plans, cards),
+                    [Merge(int(pr["number"]), pr["title"], pr["at"],
+                           f"https://github.com/{repo}/pull/{pr['number']}" if repo else "")
+                     for pr in self.merged if isinstance(pr.get("number"), int)],
+                    decided(self.config, now), notes, self.token)
 
     def html(self) -> str:
         now = self.clock()
@@ -600,124 +717,239 @@ class Reader:
             self.page, self.page_at = render(self.view(now)), now
         return self.page
 
+    def act(self, data: dict) -> str:
+        """Do what a button asks: answer a decision (decisions.answer, as `colony answer` does), approve a draft
+        (boot.plan_approve, as `colony plan approve` does), or bring a terminal up (focus). It returns what it did, in
+        words, and raises cli.ColonyError when it can't."""
+        from colony import boot, decisions
+
+        do = data.get("do")
+        if do == "answer":
+            ref, words = str(data.get("id") or "").upper(), " ".join(str(data.get("words") or "").split())
+            if not DECISION.fullmatch(ref) or not words or len(words) > WORDS_MAX:
+                raise cli.ColonyError(f"an answer names a decision and up to {WORDS_MAX} characters of words")
+            item = decisions.answer(self.config, ref, words=words, how="on the dashboard")
+            said = f"{item['id']} answered: {words}"
+        elif do == "approve":
+            owner, group = str(data.get("plan") or "").lower(), str(data.get("group") or "").lower()
+            if not cli.SESSION_NAME.fullmatch(owner) or not cli.SESSION_NAME.fullmatch(group):
+                raise cli.ColonyError("an approval names a plan's lead and its group")
+            if boot.read_plan(self.config, owner) is None:
+                raise cli.ColonyError(f"{owner} has no plan on this computer")
+            with contextlib.redirect_stdout(io.StringIO()):
+                boot.plan_approve(self.config, argparse.Namespace(name=group, words="yes"), owner)
+            said = f"{group}'s draft approved"
+        elif do == "focus":
+            name = str(data.get("name") or "").lower()
+            member = self.team.get(name)
+            if not focusable(member, self.clock()):
+                raise cli.ColonyError(f"no cmux window is known for {name} on this computer")
+            focus(member.cmux)
+            said = f"{name}'s window is in front"
+        else:
+            raise cli.ColonyError("the dashboard does nothing of that kind")
+        self.page_at = float("-inf")  # the next look builds the page again
+        return said
+
 
 # The page
 
 
+LOGO_SHAPES = [  # Puffin's logo, from puffin-calendar's packages/glass/src/brand/puffin-logo.ts: (colour, path or circle)
+    ("#070201", "M151.93 26.07L224.36 98.5A5 5 0 0 1 224.36 105.57L196.43 133.5A62.93 62.93 0 0 1 151.93 151.93A89 89 0 "
+                "1 1 151.93 26.07Z"),
+    ("#eadad3", "M144 89V42.04A13 13 0 0 0 139.67 32.35A76 76 0 0 0 13 89A76 55 0 0 0 103.51 142.99Z"),
+    ("#070201", "M13 60H89v8H13Z"),
+    ("#ff8300", "M144.23 102.03H160V45.45L152 37.45V91.67Z"),
+    ("#bb061e", "M138.23 110.03H152V143.93A54.93 54.93 0 0 1 151.93 143.93H144L124.03 128.96Z"),
+    ("#dd4115", "M160 102.03H216.58L160 45.45ZM152 110.03H208.59L190.78 127.84A54.93 54.93 0 0 1 152 143.93ZM47 60L70.26 "
+                "44.63A34 34 0 0 1 89 39A21 21 0 1 1 68 60Z"),
+    ("#070201", (89, 60, 13)),
+    ("#eadad3", (86, 56, 5)),
+]
+MONO_LOGO = ("M151.93 26.07L224.36 98.5A5 5 0 0 1 224.36 105.57L196.43 133.5A62.93 62.93 0 0 1 151.93 151.93A89 89 0 1 1 "
+             "151.93 26.07ZM144 89V42.04A13 13 0 0 0 139.67 32.35A76 76 0 0 0 13 89A76 55 0 0 0 103.51 142.99ZM144.23 "
+             "102.03H216.58L152 37.45V91.67ZM138.23 110.03H208.59L190.78 127.84A54.93 54.93 0 0 1 151.93 143.93H144L124."
+             "03 128.96ZM47 60L70.26 44.63A34 34 0 0 1 89 39A21 21 0 1 1 68 60ZM76 60A13 13 0 1 0 102 60A13 13 0 1 0 76 "
+             "60Z")
+
+
+def logo() -> str:
+    shapes = []
+    for i, (fill, shape) in enumerate(LOGO_SHAPES):
+        if isinstance(shape, tuple):
+            shapes.append(f'<circle fill="{fill}" cx="{shape[0]}" cy="{shape[1]}" r="{shape[2]}"/>')
+        else:
+            head = ' class="head"' if i == 0 else ""
+            shapes.append(f'<path{head} fill="{fill}" d="{shape}"/>')
+    return f'<svg viewBox="-3 -3 232 184" aria-hidden="true">{"".join(shapes)}</svg>'
+
+
 STYLE = """
-:root{--bg:#f6f7f9;--card:#fff;--text:#16181d;--muted:#5f6b7a;--faint:#8c96a3;--line:#e5e8ec;--track:#eceff3;
---fill:#7d8794;--strong:#16181d;--accent:#c2410c;--accent-line:#f4c9b0;--accent-soft:#fff6f1;--code:#f1f3f6;
-color-scheme:light dark}
-@media (prefers-color-scheme:dark){:root{--bg:#0e1014;--card:#16191f;--text:#e7e9ed;--muted:#a0a9b5;--faint:#6f7884;
---line:#252a32;--track:#232831;--fill:#7d8794;--strong:#e7e9ed;--accent:#fb923c;--accent-line:#5b3419;
---accent-soft:#1f1610;--code:#20242c}}
+:root{color-scheme:dark;
+--bg:oklch(0.16 0.015 50);--panel:oklch(0.2 0.015 50);--panel2:oklch(0.225 0.015 50);--sunk:oklch(0.18 0.015 50);
+--line:oklch(0.3 0.015 50);--text:oklch(0.94 0.008 60);--dim:oklch(0.68 0.015 60);--faint:oklch(0.55 0.015 60);
+--done:oklch(0.78 0.14 150);--work:oklch(0.65 0.18 45);--wait:oklch(0.83 0.1 80);--danger:oklch(0.72 0.17 25);
+--grey:oklch(0.42 0.015 50);--wash:oklch(0.3 0.035 80);--wash-line:oklch(0.45 0.06 80);--tick:oklch(0.97 0.005 60);
+--outline:5;--mesh:radial-gradient(ellipse 60% 50% at 8% 18%,rgba(180,90,60,.08) 0%,transparent 70%),
+radial-gradient(ellipse 55% 45% at 92% 88%,rgba(150,70,50,.06) 0%,transparent 70%)}
+@media (prefers-color-scheme:light){:root{color-scheme:light;
+--bg:oklch(0.96 0.01 60);--panel:oklch(0.98 0.005 60);--panel2:oklch(0.99 0.005 60);--sunk:oklch(0.93 0.01 60);
+--line:oklch(0.9 0.01 60);--text:oklch(0.15 0.02 45);--dim:oklch(0.45 0.02 45);--faint:oklch(0.58 0.02 45);
+--done:oklch(0.48 0.13 150);--work:oklch(0.6 0.18 45);--wait:oklch(0.43 0.081 80);--danger:oklch(0.5 0.19 27);
+--grey:oklch(0.8 0.01 60);--wash:oklch(0.93 0.035 80);--wash-line:oklch(0.8 0.06 80);--tick:oklch(0.15 0.02 45);
+--outline:1;--mesh:radial-gradient(ellipse 70% 60% at 12% 28%,rgba(245,195,175,.35) 0%,transparent 70%),
+radial-gradient(ellipse 60% 50% at 88% 72%,rgba(235,180,170,.22) 0%,transparent 65%)}}
 *{box-sizing:border-box}
 html{-webkit-text-size-adjust:100%}
-body{margin:0;background:var(--bg);color:var(--text);overflow-wrap:anywhere;
-font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,Roboto,"Helvetica Neue",Arial,sans-serif}
-main{max-width:1080px;margin:0 auto;padding:28px 16px 56px}
-header{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:4px 16px;margin-bottom:20px}
-h1{font-size:20px;font-weight:650;letter-spacing:-.01em;margin:0}
-.meta,.notes p,.offline,footer{color:var(--muted);font-size:13px;margin:0}
-footer{margin-top:40px;color:var(--faint)}
-.notes{margin-bottom:12px}
-.offline{display:none;max-width:1080px;margin:0 auto;padding:8px 16px 0}
-body.off .offline{display:block}
-section{margin-top:32px}
-h2{display:flex;align-items:center;gap:8px;margin:0 0 12px;color:var(--muted);font-size:12.5px;font-weight:600;
-letter-spacing:.06em;text-transform:uppercase}
-.n{background:var(--track);border-radius:999px;padding:0 8px;font-size:12px;letter-spacing:0;color:var(--muted)}
-.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;min-width:0}
-a{color:inherit;text-decoration-color:var(--faint);text-underline-offset:2px}
-a:hover{text-decoration-color:currentColor}
-code{font:12.5px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;background:var(--code);border-radius:6px;
-padding:1px 6px;overflow-wrap:anywhere;user-select:all;-webkit-user-select:all}
-ol,ul{list-style:none;margin:0;padding:0}
-.counts{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(120px,100%),1fr));gap:8px}
-.count{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:10px 12px}
-.count b{display:block;font-size:22px;font-weight:650;font-variant-numeric:tabular-nums;line-height:1.2}
-.count span{color:var(--muted);font-size:12px}
-.count.act{border-color:var(--accent-line);background:var(--accent-soft)}
-.count.act b{color:var(--accent)}
-.needs.on h2,.needs.on .n{color:var(--accent)}
-.needs.on .card{border-color:var(--accent-line);background:var(--accent-soft)}
-.calm{color:var(--muted);margin:0}
-.need{padding:12px 0;border-top:1px solid var(--line)}
-.need:first-child{border-top:0;padding-top:0}
-.need:last-child{padding-bottom:0}
-.need-title{font-weight:600}
-.tag{display:inline-block;margin-right:8px;color:var(--muted);font-size:11px;font-weight:650;letter-spacing:.06em;
-text-transform:uppercase}
-.tag.act{color:var(--accent)}
-.detail,.how{color:var(--muted);font-size:13.5px;margin-top:2px}
-.tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(170px,100%),1fr));gap:12px}
-.tile{padding:14px}
-.head{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:2px 8px}
-.name{font-weight:600}
-.kind{color:var(--faint);font-size:11px;letter-spacing:.06em;text-transform:uppercase}
-.sub{color:var(--muted);font-size:12.5px;margin-top:2px}
-.flag{border:1px solid var(--line);border-radius:999px;padding:0 7px;font-size:11px;font-weight:600;
-letter-spacing:.04em;text-transform:uppercase}
-.bar{margin-top:10px}
-.bar-head{display:flex;justify-content:space-between;gap:6px;color:var(--muted);font-size:12.5px}
-.bar-head b{color:var(--text);font-weight:600;font-variant-numeric:tabular-nums;text-align:right}
-.track{display:flex;height:6px;margin-top:4px;background:var(--track);border-radius:999px;overflow:hidden}
-.track i{display:block;height:100%;background:var(--fill)}
-.track i.done{background:var(--strong)}
-.bar.full .track i{background:var(--strong)}
-.foot{color:var(--faint);font-size:12px;margin-top:3px}
-.sessions{margin-top:10px;padding-top:8px;border-top:1px solid var(--line)}
-.sessions li{color:var(--muted);font-size:12.5px}
-.leads{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(320px,100%),1fr));gap:12px}
-.group{color:var(--muted);font-size:13px}
-.goal{color:var(--muted);font-size:13px;margin-top:4px}
-.goal li{padding:2px 0}
-.goal li::before{content:"\\2713  ";color:var(--faint)}
-.helpers{margin-top:10px}
-.helper{padding:8px 0;border-top:1px solid var(--line)}
-.helper:last-child{padding-bottom:0}
-.row{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px}
-.age{margin-left:auto;color:var(--faint);font-size:12.5px;font-variant-numeric:tabular-nums}
-.what{color:var(--muted);font-size:13.5px;margin-top:2px;display:-webkit-box;-webkit-line-clamp:2;
--webkit-box-orient:vertical;overflow:hidden}
-.small{color:var(--faint);font-size:12.5px;margin-top:2px}
-.state{display:inline-flex;align-items:center;gap:6px;color:var(--muted);font-size:12.5px}
-.state::before{content:"";width:7px;height:7px;border-radius:50%;background:var(--faint)}
-.state.working::before,.state.running::before{background:var(--strong)}
-.state.waiting::before,.state.queued::before,.state.draft::before{background:none;box-shadow:inset 0 0 0 1.5px var(--fill)}
-.state.stuck{color:var(--accent);font-weight:600}
-.state.stuck::before{background:var(--accent)}
-.quiet{margin-top:12px}
-.quiet li{color:var(--faint);font-size:13.5px;padding:2px 0}
-summary{cursor:pointer;color:var(--muted);font-size:13.5px;list-style:none;padding:2px 0}
-summary::-webkit-details-marker{display:none}
-summary::before{content:"\\25B8";display:inline-block;width:1.1em}
-details[open]>summary::before{content:"\\25BE"}
-.fold{margin-top:12px}
-.fold ul,.fold pre{margin-top:6px}
-.fold li{color:var(--faint);font-size:13.5px;padding:2px 0 2px 1.1em}
-.cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(320px,100%),1fr));gap:0 24px}
-.list li{display:flex;gap:12px;padding:8px 0;border-top:1px solid var(--line);font-size:14px}
-.list li:first-child{border-top:0;padding-top:0}
-.list .body{min-width:0;flex:1}
-.list .when{color:var(--faint);font-size:12.5px;white-space:nowrap;font-variant-numeric:tabular-nums}
-.list .detail{font-size:12.5px;margin-top:0}
-.plan + .plan{margin-top:12px}
-.plan .request{font-weight:600}
-.empty{color:var(--faint);font-size:14px;margin:0}
-.nt{color:var(--faint);font-style:italic}
-pre{white-space:pre-wrap;overflow-wrap:anywhere;margin:0;color:var(--muted);
-font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+body{margin:0;background:var(--mesh),var(--bg);background-attachment:fixed;color:var(--text);
+font:14px/1.4 "Inter Variable",Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif}
+a{color:inherit;text-decoration:none}
+a:hover{text-decoration:underline;text-underline-offset:2px}
+main{max-width:1360px;margin:0 auto;padding:20px 24px 28px}
+header{display:flex;align-items:center;gap:10px 14px;flex-wrap:wrap;margin-bottom:18px}
+.logo{display:flex;align-items:center;gap:9px;font:600 20px/1 "Fraunces Variable",Fraunces,Georgia,serif}
+.logo svg{width:34px;height:auto}
+.logo .head{stroke:#eadad3;stroke-width:var(--outline)}
+.chip{font-size:12px;color:var(--dim);background:var(--panel);border:1px solid var(--line);padding:3px 9px;
+border-radius:99px;white-space:nowrap}
+.live b{font-weight:500;color:var(--done)}
+.off .live b{color:var(--danger)}
+.off .live b::after{content:" offline, last read"}
+.spacer{flex:1}
+.gauges{display:flex;gap:8px 14px;flex-wrap:wrap}
+.gauge{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--dim)}
+.gauge b{color:var(--text);font-weight:600}
+.ring{--p:0;--c:var(--done);width:24px;height:24px;border-radius:50%;flex:none;display:grid;place-items:center;
+background:conic-gradient(var(--c) calc(var(--p)*1%),var(--line) 0)}
+.ring::after{content:"";width:16px;height:16px;border-radius:50%;background:var(--bg)}
+.ring.warn{--c:var(--wait)}.ring.full{--c:var(--danger)}.ring.stale,.ring.none{--c:var(--grey)}
+.notes{color:var(--faint);font-size:12px;margin:-8px 0 14px}
+h2{font-size:12px;letter-spacing:.08em;color:var(--dim);font-weight:700;margin:0 0 10px;text-transform:uppercase}
+h2 .n{color:var(--faint);font-weight:600}
+.needs{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(420px,100%),1fr));gap:12px;margin-bottom:24px;align-items:start}
+.need{background:var(--wash);border:1px solid var(--wash-line);border-radius:14px;padding:14px 16px;min-width:0}
+.need .k{font-size:11px;letter-spacing:.08em;color:var(--wait);font-weight:700;text-transform:uppercase}
+.need .k::before{content:"";display:inline-block;width:7px;height:7px;border-radius:50%;background:currentColor;
+margin-right:6px;vertical-align:1px}
+.need.stuck .k{color:var(--danger)}
+.need h3{margin:4px 0 4px;font-size:15px;font-weight:600;line-height:1.35}
+.need .who{font-size:12px;color:var(--dim);margin-bottom:10px}
+.need .who a{text-decoration:underline;text-decoration-color:var(--wash-line);text-underline-offset:2px}
+.calm{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:12px 16px;color:var(--dim);
+margin-bottom:24px}
+.opts{display:flex;gap:8px;flex-wrap:wrap}
+.opt{font:inherit;font-size:13px;border:1px solid var(--wash-line);background:var(--panel);color:var(--text);
+border-radius:99px;padding:7px 13px;cursor:pointer;max-width:100%;text-align:left}
+.opt.def{background:var(--text);color:var(--bg);border-color:var(--text);font-weight:600}
+.opt.ghost{background:none;color:var(--dim)}
+.opt:hover:not(:disabled){filter:brightness(1.12)}
+.opt:disabled{opacity:.45;cursor:default}
+.opt.busy{opacity:.7}
+.opt.sent{opacity:1;background:var(--done);border-color:var(--done);color:var(--bg);font-weight:600}
+.floor{display:flex;flex-wrap:wrap;gap:14px;margin-bottom:12px}
+.machine{flex:var(--n,1) 1 calc(var(--n,1)*270px);min-width:min(100%,300px);background:var(--panel);
+border:1px solid var(--line);border-radius:16px;padding:14px}
+.mhead{display:flex;align-items:center;gap:6px 12px;flex-wrap:wrap;margin-bottom:12px}
+.mhead .name{font-weight:700;font-size:15px}
+.mhead .os{font-size:12px;color:var(--faint)}
+.mstat{font-size:12px;color:var(--dim);display:flex;align-items:center;gap:6px}
+.bar{height:6px;background:var(--line);border-radius:99px;overflow:hidden;width:80px}
+.bar>i{display:block;height:100%;background:var(--work)}
+.bar.over>i{background:var(--danger)}
+.empty{font-size:13px;color:var(--faint)}
+.leads{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(250px,100%),1fr));gap:10px}
+.lead{background:var(--panel2);border:1px solid var(--line);border-radius:12px;padding:12px;min-width:0;
+position:relative;transition:border-color .15s,transform .15s}
+.lead.gone{background:none;border-style:dashed}
+[data-focus]:not([data-focus=""]){cursor:pointer}
+.lead[data-focus]:not([data-focus=""]):hover{border-color:var(--work);transform:translateY(-1px)}
+.lead .top{display:flex;gap:12px;align-items:center}
+.big{width:50px;height:50px;border-radius:50%;flex:none;display:grid;place-items:center;
+background:conic-gradient(var(--done) calc(var(--p)*1%),var(--work) 0 calc(var(--q)*1%),var(--line) 0)}
+.big span{width:38px;height:38px;border-radius:50%;background:var(--panel2);display:grid;place-items:center;
+font-size:12px;font-weight:700;font-variant-numeric:tabular-nums}
+.lead.gone .big span{background:var(--bg)}
+.lead .t{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.lead .s{font-size:12px;color:var(--dim)}
+.lead .who{min-width:0}
+.open{position:absolute;top:9px;right:10px;font-size:11px;color:var(--work);opacity:0;transition:opacity .15s}
+.lead:hover>.open{opacity:1}
+.dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px;vertical-align:1px;flex:none;
+background:var(--grey)}
+.dot.working{background:var(--work);animation:pulse 2s infinite}
+.dot.waiting{background:var(--wait)}.dot.stuck{background:var(--danger)}.dot.done{background:var(--done)}
+@keyframes pulse{0%{box-shadow:0 0 0 0 color-mix(in oklch,var(--work) 60%,transparent)}
+70%{box-shadow:0 0 0 7px transparent}100%{box-shadow:0 0 0 0 transparent}}
+@media (prefers-reduced-motion:reduce){.dot.working{animation:none}}
+.helpers{margin-top:10px;display:flex;flex-direction:column;gap:6px}
+.h{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:8px;align-items:center;font-size:12px;
+background:var(--bg);border-radius:8px;padding:6px 8px}
+.h[data-focus]:not([data-focus=""]):hover{outline:1px solid var(--work)}
+.h .card{color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.h .card b{color:var(--text);font-weight:600}
+.h .m{color:var(--faint);font-variant-numeric:tabular-nums;white-space:nowrap}
+.tbar{width:54px;height:5px;background:var(--line);border-radius:99px;overflow:hidden}
+.tbar>i{display:block;height:100%;background:var(--done)}
+.tbar.over>i{background:var(--work)}
+.pills{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 24px}
+.pill{font-size:12px;color:var(--faint);border:1px dashed var(--line);border-radius:99px;padding:3px 9px}
+details.pill>summary{cursor:pointer;list-style:none}
+details.pill>summary::-webkit-details-marker{display:none}
+details.pill[open]{border-radius:12px;flex-basis:100%}
+details.pill ul{margin:6px 0 2px;padding:0;list-style:none;columns:2 260px}
+details.pill li{padding:1px 0}
+.box{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:14px 16px;min-width:0}
+.tl{margin-bottom:24px}
+.lane{display:grid;grid-template-columns:150px minmax(0,1fr);align-items:center;height:26px}
+.lane .ln{font-size:12px;color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding-right:8px}
+.track{position:relative;height:10px;background:var(--sunk);border-radius:99px}
+.seg{position:absolute;top:0;height:100%;border-radius:99px;min-width:4px;background:var(--work)}
+.seg.done{background:var(--done)}.seg.stop{background:var(--grey)}
+.tick{position:absolute;top:-3px;width:3px;height:16px;margin-left:-1px;border-radius:2px;background:var(--tick)}
+.now{position:absolute;top:-6px;bottom:-6px;width:2px;background:var(--wait)}
+.hours{display:grid;grid-template-columns:150px minmax(0,1fr);font-size:11px;color:var(--faint);margin-top:6px}
+.hours .axis{position:relative;height:14px}
+.hours .axis span{position:absolute;transform:translateX(-50%);white-space:nowrap}
+.hours .axis span.first{transform:none}
+.legend{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:11px;color:var(--faint);margin-top:10px}
+.legend i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:4px;vertical-align:-1px}
+.cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(320px,100%),1fr));gap:14px}
+.grp{display:grid;grid-template-columns:minmax(0,120px) minmax(0,1fr) 54px;gap:10px;align-items:center;font-size:13px;
+margin:7px 0}
+.grp>span:first-child{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.grp.done>span:first-child{color:var(--dim)}
+.stack{display:flex;height:8px;border-radius:99px;overflow:hidden;background:var(--line)}
+.stack i{display:block;height:100%}
+.stack .d{background:var(--done)}.stack .f{background:var(--work)}
+.grp .n{font-size:12px;color:var(--dim);text-align:right;font-variant-numeric:tabular-nums}
+.row{display:flex;gap:10px;align-items:baseline;font-size:13px;padding:6px 0;border-bottom:1px solid var(--line);
+min-width:0}
+.row:last-child{border-bottom:0}
+.row time{font-size:11px;color:var(--faint);flex:none;min-width:40px;font-variant-numeric:tabular-nums}
+.row .x{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.row b{color:var(--done);font-weight:600;margin-right:4px}
+details.more>summary{cursor:pointer;color:var(--faint);font-size:12px;padding:6px 0;list-style:none}
+details.more>summary::-webkit-details-marker{display:none}
+footer{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;margin-top:28px;font-size:12px;color:var(--faint)}
+footer .mark{display:inline-flex;align-items:center;gap:6px;color:var(--dim);font-weight:600}
+footer .mark svg{width:16px;height:auto;fill:currentColor}
+.toast{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);max-width:calc(100% - 32px);
+background:var(--panel2);border:1px solid var(--work);padding:9px 14px;border-radius:10px;font-size:13px;
+display:none;z-index:2}
+.toast.show{display:block}.toast.bad{border-color:var(--danger)}
+@media (max-width:700px){main{padding:16px}.lane,.hours{grid-template-columns:92px minmax(0,1fr)}
+.grp{grid-template-columns:minmax(0,96px) minmax(0,1fr) 46px}.bar{width:56px}.hours .axis span.alt{display:none}}
 """
 
 SCRIPT = """
 (function(){
-function zone(at){var d=new Date(at*1000),now=new Date(),o={hour:'2-digit',minute:'2-digit',timeZoneName:'short'};
-if(d.toDateString()!==now.toDateString())o.weekday='short';return d.toLocaleString([],o)}
-function clock(at){var d=new Date(at*1000),o={hour:'2-digit',minute:'2-digit'};
-if(d.toDateString()!==new Date().toDateString())o.weekday='short';return d.toLocaleString([],o)}
-function times(){document.querySelectorAll('time[data-at]').forEach(function(t){var at=+t.getAttribute('data-at');
-t.textContent=t.getAttribute('data-f')==='zone'?zone(at):clock(at)})}
+var token=document.querySelector('meta[name="colony-token"]').content;
+function fmt(at,form){var d=new Date(at*1000),o={hour:'2-digit',minute:'2-digit'};
+if(form==='zone')o.timeZoneName='short';
+if(form!=='hour'&&d.toDateString()!==new Date().toDateString())o.weekday='short';return d.toLocaleString([],o)}
+function times(){document.querySelectorAll('time[data-at]').forEach(function(t){
+t.textContent=fmt(+t.getAttribute('data-at'),t.getAttribute('data-f'))})}
 function swap(text){var fresh=new DOMParser().parseFromString(text,'text/html').querySelector('main');
 var old=document.querySelector('main');if(!fresh||!old)return;
 var open={};document.querySelectorAll('details[id]').forEach(function(d){open[d.id]=d.open});
@@ -727,6 +959,27 @@ function refresh(){if(document.hidden)return;
 fetch(location.pathname,{cache:'no-store'}).then(function(r){if(!r.ok)throw r.status;return r.text()})
 .then(function(t){swap(t);document.body.classList.remove('off')})
 .catch(function(){document.body.classList.add('off')})}
+function toast(text,bad){var t=document.getElementById('toast');t.textContent=text;
+t.className='toast show'+(bad?' bad':'');clearTimeout(toast.t);toast.t=setTimeout(function(){t.className='toast'},3200)}
+function post(act){return fetch('/act',{method:'POST',cache:'no-store',
+headers:{'Content-Type':'application/json','X-Colony-Token':token},body:JSON.stringify(act)})
+.then(function(r){return r.json().catch(function(){return {}}).then(function(j){
+if(!r.ok)throw new Error(j.error||('refused, '+r.status));return j})})}
+function press(b){var act=JSON.parse(b.getAttribute('data-act'));
+if(act.do==='answer'&&!act.words){var w=window.prompt('Your answer to '+act.id+', word for word:');
+if(!w||!w.trim())return;act.words=w.trim()}
+var box=b.closest('.opts'),all=box?box.querySelectorAll('button'):[b];
+all.forEach(function(x){x.disabled=true});b.classList.add('busy');
+post(act).then(function(j){b.classList.remove('busy');b.classList.add('sent');b.disabled=true;
+b.textContent='\\u2713 '+(b.getAttribute('data-done')||'Done');if(j.said)toast(j.said);setTimeout(refresh,1500)})
+.catch(function(e){b.classList.remove('busy');all.forEach(function(x){x.disabled=false});toast(e.message,true)})}
+function bring(el){var name=el.getAttribute('data-focus');if(!name)return;
+post({do:'focus',name:name}).then(function(j){toast(j.said)}).catch(function(e){toast(e.message,true)})}
+document.addEventListener('click',function(ev){var b=ev.target.closest('button[data-act]');
+if(b){ev.preventDefault();press(b);return}
+if(ev.target.closest('a,summary'))return;var f=ev.target.closest('[data-focus]');if(f)bring(f)});
+document.addEventListener('keydown',function(ev){if(ev.key!=='Enter'&&ev.key!==' ')return;
+var f=ev.target.closest&&ev.target.closest('[data-focus]');if(f&&f===ev.target){ev.preventDefault();bring(f)}});
 times();setInterval(refresh,%d);
 document.addEventListener('visibilitychange',function(){if(!document.hidden)refresh()});
 })();
@@ -738,13 +991,10 @@ def e(text) -> str:
 
 
 def stamp(at: float, now: float, form: str = "clock") -> str:
-    """A time the viewer's browser shows in its own clock: `zone` with its zone, and its weekday on another day. The
-    text before the script runs: this computer's clock, or UTC for `zone` (forecast.clock)."""
-    from colony import forecast
-
+    """A time the viewer's browser shows in its own clock: `zone` with its zone, `hour` alone, else with its weekday
+    on another day. The text before the script runs: this computer's clock."""
     iso = datetime.fromtimestamp(at, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    day = "" if midnight(now) <= at < midnight(now) + 86400 else datetime.fromtimestamp(at).strftime("%a ")
-    text = forecast.clock(at, now) if form == "zone" else day + clock(at)
+    text = clock(at) if form == "hour" else clock(at, now)
     return f'<time datetime="{iso}" data-at="{int(at)}" data-f="{form}">{e(text)}</time>'
 
 
@@ -752,217 +1002,291 @@ def link(text: str, url: str) -> str:
     return f'<a href="{e(url)}" rel="noreferrer" target="_blank">{e(text)}</a>' if url else e(text)
 
 
-def need_html(need: Need) -> str:
-    tag = f'<span class="tag{" act" if need.stuck else ""}">{e(need.tag)}</span>'
-    parts = [f'<li class="need{" stuck" if need.stuck else ""}"><div class="need-title">{tag}{link(need.title, need.link)}'
-             "</div>"]
-    if need.options:
-        parts.append(f'<div class="detail">Options: {e(" · ".join(need.options))}</div>')
-    if need.detail:
-        parts.append(f'<div class="detail">{e(need.detail)}</div>')
-    if need.how or need.command:
-        parts.append(f'<div class="how">{e(need.how)}{" " if need.how and need.command else ""}'
-                     f'{f"<code>{e(need.command)}</code>" if need.command else ""}</div>')
-    return "".join(parts) + "</li>"
-
-
-def bar_html(bar: Bar, now: float) -> str:
-    width = 0.0 if bar.percent is None else max(0.0, min(100.0, bar.percent))
-    foot = f'<div class="foot">resets {stamp(bar.reset, now, "zone")}</div>' if bar.reset else ""
-    return (f'<div class="bar{" full" if bar.full else ""}"><div class="bar-head"><span>{e(bar.label)}</span>'
-            f'<b>{e(bar.value)}</b></div><div class="track"><i style="width:{width:.0f}%"></i></div>{foot}</div>')
-
-
-def tile_html(tile: Tile, now: float) -> str:
-    flag = f'<span class="flag">{e(tile.flag)}</span>' if tile.flag else f'<span class="kind">{e(tile.kind)}</span>'
-    out = f'<div class="foot">5h runs out near {stamp(tile.out, now, "zone")}</div>' if tile.out else ""
-    sub = f'<div class="sub">{e(tile.sub)}</div>' if tile.sub else ""
-    sessions = ""
-    if tile.kind == "computer":
-        sessions = ('<ul class="sessions">' + "".join(f"<li>{e(name)}</li>" for name in tile.sessions) + "</ul>"
-                    if tile.sessions else '<div class="sessions small">No live session</div>')
-    elif tile.sessions:
-        sessions = f'<div class="small">{e(tile.sessions[0])}</div>'
-    return (f'<div class="card tile {e(tile.kind)}"><div class="head"><span class="name">{e(tile.name)}</span>{flag}'
-            f"</div>{sub}{''.join(bar_html(bar, now) for bar in tile.bars)}{out}{sessions}</div>")
-
-
-def where_text(computer: str, account: str) -> str:
-    return " · ".join(part for part in (computer, account) if part)
-
-
-def helper_html(helper: Helper, repo: str) -> str:
-    title = f' title="{e(helper.report)}"' if helper.report else ""
-    what = ""
-    if helper.card:
-        what = f'<div class="what">{link(f"#{helper.card} {helper.title}".strip(), issue_url(repo, helper.card))}</div>'
-    age = f'<span class="age">{e(helper.age)}</span>' if helper.age else ""
-    small = [where_text(helper.computer, helper.account)]
-    if helper.agents:
-        small.append(f"{helper.agents} agent{'s' if helper.agents != 1 else ''}")
-    if helper.taken is not None:
-        small.append(f"{helper.taken:.0f} of {helper.predicted:g} min predicted" if helper.predicted
-                     else f"{helper.taken:.0f} min on its card")
-    small_text = " · ".join(part for part in small if part)
-    return (f'<li class="helper"{title}><div class="row"><span class="name">{e(helper.name)}</span>'
-            f'<span class="state {e(helper.state)}">{e(helper.state)}</span>{age}</div>{what}'
-            + (f'<div class="small">{e(small_text)}</div>' if small_text else "") + "</li>")
-
-
-def lead_html(lead: Lead, repo: str, now: float) -> str:
+def ago(at: float, now: float) -> str:
     from colony import watch
 
-    group = f'<div class="group">{e(lead.group)}</div>' if lead.group else ""
-    goal = (f'<details class="fold" id="goal-{e(lead.name)}"><summary>Done when ({len(lead.goal)})</summary>'
-            '<ul class="goal">' + "".join(f"<li>{e(d)}</li>" for d in lead.goal) + "</ul></details>") if lead.goal else ""
-    total = lead.done + lead.flight + lead.todo
-    if total:
-        cards = (f'<div class="bar"><div class="bar-head"><span>Cards</span><b>{lead.done} done · {lead.flight} in '
-                 f'flight · {lead.todo} left</b></div><div class="track"><i class="done" style="width:'
-                 f'{lead.done / total * 100:.0f}%"></i><i style="width:{lead.flight / total * 100:.0f}%"></i></div></div>')
+    return watch.minutes(now - at) if at else ""
+
+
+def button(choice: Choice) -> str:
+    done = {"answer": "Recorded", "approve": "Approved", "focus": "In front"}.get(choice.act.get("do"), "Done")
+    kind = " def" if choice.default else (" ghost" if choice.act.get("do") == "answer" and not choice.act.get("words")
+                                          else "")
+    return (f'<button class="opt{kind}" type="button" data-act="{e(json.dumps(choice.act))}" data-done="{done}">'
+            f"{e(choice.label)}</button>")
+
+
+def need_html(need: Need, now: float) -> str:
+    waited = f" · {ago(need.at, now)} waiting" if need.at and need.at < now - 59 else ""
+    head = f'<div class="k">{e(need.kind)} · {e(need.ref)}{e(waited)}</div><h3>{e(need.title)}</h3>'
+    who = " · ".join(part for part in (e(need.who), link(need.link_text, need.link) if need.link else
+                                       e(need.link_text)) if part)
+    body = f'<div class="opts">{"".join(button(c) for c in need.choices)}</div>' if need.choices else ""
+    if need.note:
+        who = " · ".join(part for part in (who, e(need.note)) if part)
+    return (f'<div class="need{" stuck" if need.stuck else ""}">{head}'
+            + (f'<div class="who">{who}</div>' if who else "") + f"{body}</div>")
+
+
+def row_html(row: Row, repo: str) -> str:
+    card = (f'<span class="card"><b>{link(f"#{row.card}", issue_url(repo, row.card))}</b> {e(row.title)}</span>'
+            if row.card else f'<span class="card">{"no card" if row.state != "stuck" else "stuck on a prompt"}</span>')
+    if row.predicted and row.taken is not None:
+        over = row.taken > row.predicted
+        width = min(100.0, row.taken / row.predicted * 100)
+        meter = (f'<span class="tbar{" over" if over else ""}" title="{row.taken:.0f} of {row.predicted:g} min '
+                 f'predicted"><i style="width:{width:.0f}%"></i></span>')
+    elif row.taken is not None:
+        meter = f'<span class="m">{row.taken:.0f} min</span>'
     else:
-        cards = '<div class="small">Cards: none on the board for this lead</div>' if lead.board else ""
-    count = len(lead.helpers)
-    facts = [f"{count} helper{'s' if count != 1 else ''}"]
-    if lead.agents:
-        facts.append(f"{lead.agents} agent{'s' if lead.agents != 1 else ''}")
-    if lead.started:
-        facts.append(f"started {stamp(lead.started, now)}, {e(watch.minutes(now - lead.started))} ago")
-    if where := where_text(lead.computer, lead.account):
-        facts.append(e(where))
-    opener = (f'<div class="small">Open its window: <code>{e(cli.NAME)} view</code></div>' if lead.local else
-              f'<div class="small">Open its window on {e(lead.computer)}: <span class="nt">no link, {NOT_TRACKED}'
-              "</span></div>" if lead.computer else "")
-    return (f'<div class="card lead"><div class="head"><span class="name">{e(lead.name)}</span>'
-            f'<span class="state {e(lead.state)}">{e(lead.state)}</span></div>{group}'
-            f'<div class="small">{" · ".join(facts)}</div>{goal}{cards}{opener}<ul class="helpers">'
-            + "".join(helper_html(h, repo) for h in lead.helpers) + "</ul></div>")
+        meter = f'<span class="m">{row.agents} agent{"s" if row.agents != 1 else ""}</span>' if row.agents else \
+            '<span class="m"></span>'
+    hint = f' tabindex="0" role="button" title="Bring up {e(row.name)}"' if row.focus else ""
+    return (f'<div class="h" data-focus="{e(row.name) if row.focus else ""}"{hint}><span><span class="dot '
+            f'{e(row.state)}"></span>{e(row.name)}</span>{card}{meter}</div>')
 
 
-def item_html(item: Item, now: float) -> str:
-    when = f'<span class="when">{stamp(item.at, now)}</span>' if item.at else ""
-    detail = f'<div class="detail">{e(item.detail)}</div>' if item.detail else ""
-    return f'<li><div class="body">{link(item.text, item.link)}{detail}</div>{when}</li>'
+def tile_html(tile: Tile, repo: str) -> str:
+    total = tile.done + tile.flight + tile.todo
+    if total:
+        p, q = tile.done / total * 100, (tile.done + tile.flight) / total * 100
+        center = "&#10003;" if tile.done == total else f"{tile.done}/{total}"
+        tip = f"{tile.done} done, {tile.flight} in flight, {tile.todo} left"
+    else:
+        p = q = 0
+        center, tip = "&ndash;", "no cards on the board"
+    gone = tile.state in ("gone", "unseen", "away")
+    dot = "off" if gone else tile.state
+    hint = (f' tabindex="0" role="button" title="Bring up {e(tile.lead)}"' if tile.focus else
+            f' title="{e(tile.lead)}"')
+    rows = (f'<div class="helpers">{"".join(row_html(r, repo) for r in tile.rows)}</div>' if tile.rows else "")
+    return (f'<div class="lead{" gone" if gone else ""}" data-focus="{e(tile.lead) if tile.focus else ""}"{hint}>'
+            + ('<span class="open">bring up &#8599;</span>' if tile.focus else "")
+            + f'<div class="top"><div class="big" style="--p:{p:.0f};--q:{q:.0f}" title="{e(tip)}"><span>{center}'
+            f'</span></div><div class="who"><div class="t"><span class="dot {e(dot)}"></span>{e(tile.label)}</div>'
+            f'<div class="s">{e(tile.words)}</div></div></div>{rows}</div>')
 
 
-REQUEST_SHOWN = 160  # characters of a plan's request shown before it folds
+def machine_html(machine: Machine, repo: str) -> str:
+    stats = []
+    if machine.load is not None:
+        stats.append(f'<span class="mstat">load <span class="bar{" over" if machine.busy else ""}"><i style="width:'
+                     f'{machine.load:.0f}%"></i></span></span>')
+    if machine.cap:
+        stats.append(f'<span class="mstat">helpers {machine.used}/{machine.cap} <span class="bar'
+                     f'{" over" if machine.used > machine.cap else ""}"><i style="width:'
+                     f'{min(100.0, machine.used / machine.cap * 100):.0f}%"></i></span></span>')
+    body = (f'<div class="leads">{"".join(tile_html(t, repo) for t in machine.tiles)}</div>' if machine.tiles
+            else '<div class="empty">Nothing runs here now.</div>')
+    return (f'<div class="machine" style="--n:{max(1, min(4, len(machine.tiles)))}"><div class="mhead">'
+            f'<span class="name">{e(machine.name)}</span>'
+            + (f'<span class="os">{e(machine.sub)}</span>' if machine.sub else "")
+            + f'<span class="spacer"></span>{"".join(stats)}</div>{body}</div>')
 
 
-def plan_html(plan: Plan, index: int) -> str:
-    """A plan's request, folded past REQUEST_SHOWN, and its groups: open ones listed, done ones folded. A group's
-    done-whens are on its lead's card, so here it says only its lead and helpers."""
-    def row(g: PlanGroup) -> str:
-        detail = " · ".join(part for part in (f"lead {g.lead}" if g.lead else "",
-                                              f"{g.helpers} helper{'s' if g.helpers != 1 else ''}" if g.helpers
-                                              else "") if part)
-        return (f'<li><div class="body"><span class="name">{e(g.name)}</span>'
-                + (f'<div class="detail">{e(detail)}</div>' if detail else "")
-                + f'</div><span class="state {e(g.state)}">{e(g.state)}</span></li>')
+def timeline_html(view: View) -> str:
+    now = view.now
+    start = midnight(now)
+    end = min(start + 86400, now + max(3600, (now - start) * 0.25))
+    span = end - start
 
-    words = plan.request or "A plan with no request saved"
-    request = (f'<details class="fold" id="request-{index}"><summary>{e(words[:REQUEST_SHOWN].rstrip())}…</summary>'
-               f"<p class=\"detail\">{e(words)}</p></details>" if len(words) > REQUEST_SHOWN
-               else f'<div class="request">{e(words)}</div>')
-    open_groups = [g for g in plan.groups if g.state != "done"]
-    done = [g for g in plan.groups if g.state == "done"]
-    body = f'<ul class="list">{"".join(row(g) for g in open_groups)}</ul>' if open_groups else ""
+    def at(t: float) -> float:
+        return max(0.0, min(100.0, (t - start) / span * 100))
+    hours = (now - start) / 3600 + 1
+    step = next((h for h in (1, 2, 3, 4, 6) if hours / h <= 6), 6)
+    labels, mark = [], at(now)
+    for h in range(0, 25, step):
+        t = start + h * 3600
+        if t > end or abs(at(t) - mark) < 7:
+            continue
+        alt = " alt" if (h // step) % 2 else ""  # hidden on a phone, so the hours don't run together
+        labels.append(f'<span class="{"first" if h == 0 else ""}{alt}" style="left:{at(t):.1f}%">{stamp(t, now, "hour")}'
+                      "</span>")
+    labels.append(f'<span style="left:{mark:.1f}%">now</span>')
+    rows = []
+    for lane in view.lanes:
+        bars = "".join(f'<div class="seg {kind}" style="left:{at(a):.2f}%;width:{max(0.0, at(b) - at(a)):.2f}%" '
+                       f'title="{e(lane.label)}: {e(clock(a))} to {"now" if kind == "work" else e(clock(b))}"></div>'
+                       for a, b, kind in lane.bars)
+        ticks = "".join(f'<div class="tick" style="left:{at(t):.2f}%" title="{e(clock(t))} merged {e(what)}"></div>'
+                        for t, what in lane.ticks)
+        rows.append(f'<div class="lane"><span class="ln" title="{e(lane.lead)}">{e(lane.label)}</span>'
+                    f'<div class="track">{bars}{ticks}<div class="now" style="left:{mark:.2f}%"></div></div></div>')
+    if not rows:
+        rows.append('<div class="empty">No lead has run or merged anything since 00:00.</div>')
+    return (f'<section class="box tl" id="today"><h2>Today</h2>{"".join(rows)}'
+            f'<div class="hours"><div></div><div class="axis">{"".join(labels)}</div></div>'
+            '<div class="legend"><span><i style="background:var(--work)"></i>running</span><span><i style="background:'
+            'var(--done)"></i>group done</span><span><i style="background:var(--grey)"></i>stopped</span><span><i '
+            'style="background:var(--tick)"></i>merged</span></div></section>')
+
+
+def plan_html(groups: list[Group]) -> str:
+    def row(g: Group) -> str:
+        total = g.done + g.flight + g.todo
+        if g.state == "done":
+            bar, n = '<i class="d" style="width:100%"></i>', "done"
+        elif total:
+            bar = (f'<i class="d" style="width:{g.done / total * 100:.1f}%"></i>'
+                   f'<i class="f" style="width:{g.flight / total * 100:.1f}%"></i>')
+            n = f"{g.done}/{total}"
+        else:
+            bar, n = "", g.state if g.state != "running" else "no cards"
+        return (f'<div class="grp {e(g.state)}"><span title="{e(g.name)}">{e(g.name)}</span><div class="stack">{bar}'
+                f'</div><span class="n">{e(n)}</span></div>')
+    live = [g for g in groups if g.state != "done"]
+    done = [g for g in groups if g.state == "done"]
+    body = "".join(row(g) for g in live)
     if done:
-        body += (f'<details class="fold" id="plan-done-{index}"><summary>Done ({len(done)})</summary>'
-                 f'<ul class="list">{"".join(row(g) for g in done)}</ul></details>')
-    return (f'<div class="card plan"><div class="small">{e(plan.owner)}</div>{request}'
-            f'<div style="margin-top:10px">{body}</div></div>')
+        body += (f'<details class="more" id="plan-done"><summary>{len(done)} group{"s" if len(done) != 1 else ""} '
+                 f'done</summary>{"".join(row(g) for g in done)}</details>')
+    if not groups:
+        body = '<div class="empty">No plan on this computer.</div>'
+    return (f'<section class="box" id="plan"><h2>The plan</h2>{body}<div class="legend"><span><i style="background:'
+            'var(--done)"></i>done</span><span><i style="background:var(--work)"></i>in flight</span><span><i '
+            'style="background:var(--line)"></i>left</span></div></section>')
 
 
-def section(ident: str, title: str, body: str, count: int | None = None) -> str:
-    n = f' <span class="n">{count}</span>' if count else ""
-    return f'<section id="{ident}"><h2>{e(title)}{n}</h2>{body}</section>'
+def merged_html(merges: list[Merge], now: float) -> str:
+    def row(m: Merge) -> str:
+        return f'<div class="row">{stamp(m.at, now)}<span class="x">{link(f"#{m.number} {m.title}", m.link)}</span></div>'
+    body = "".join(row(m) for m in merges[:MERGES_SHOWN])
+    if len(merges) > MERGES_SHOWN:
+        body += (f'<details class="more" id="merged-more"><summary>+{len(merges) - MERGES_SHOWN} more</summary>'
+                 f'{"".join(row(m) for m in merges[MERGES_SHOWN:])}</details>')
+    return (f'<section class="box" id="merged"><h2>Merged today <span class="n">· {len(merges)}</span></h2>'
+            f'{body or "<div class=empty>Nothing merged since 00:00.</div>"}</section>')
+
+
+def decided_html(items: list[Decided], now: float) -> str:
+    rows = "".join(f'<div class="row">{stamp(d.at, now)}<span class="x" title="{e(d.question)}"><b>{e(d.ref)}</b>'
+                   f"{e(d.words)}</span></div>" for d in items[:DECIDED_SHOWN])
+    return (f'<section class="box" id="decided"><h2>You decided <span class="n">· {DECIDED_HOURS} h</span></h2>'
+            f'{rows or "<div class=empty>Nothing in the last day.</div>"}</section>')
+
+
+def ring_words(ring: Ring) -> str:
+    """What an account's ring says beside it: full, stale, no reading, or its week's percent."""
+    if ring.level in ("full", "none") or ring.percent is None:
+        return {"full": "full", "stale": "stale"}.get(ring.level, "no reading")
+    return "stale" if ring.level == "stale" else f"{ring.percent:g}%"
 
 
 def render(view: View) -> str:
     """The page's HTML, every text escaped."""
     now, repo = view.now, view.repo
-    where = " · ".join(part for part in (repo, view.branch) if part)
-    parts = [f'<header><h1>{e(view.project)}</h1><p class="meta">{e(where)}{" · " if where else ""}Colony '
-             f"{e(view.version)} · updated {stamp(now, now)}</p></header>"]
+    where = " · ".join(part for part in (repo.rsplit("/", 1)[-1], view.branch) if part)
+    gauges = "".join(
+        f'<div class="gauge" title="{e(r.tip)}"><div class="ring {e(r.level)}" style="--p:'
+        f'{0 if r.percent is None else min(100.0, r.percent):.0f}"></div><b>{e(r.name)}</b> '
+        f'{e(ring_words(r))}</div>'
+        for r in view.rings)
+    parts = [f'<header><div class="logo">{logo()}Colony</div>'
+             + (f'<span class="chip" title="{e(repo)}">{e(where)}</span>' if where else "")
+             + f'<span class="chip">v{e(view.version)}</span><span class="chip live"><b>live</b> · '
+             f'{stamp(now, now)}</span><span class="spacer"></span>'
+             + (f'<div class="gauges" title="Each account\'s use this week">{gauges}</div>' if gauges else "")
+             + "</header>"]
     if view.notes:
-        parts.append('<div class="notes">' + "".join(f"<p>{e(note)}.</p>" for note in view.notes) + "</div>")
-    if view.counts:
-        parts.append('<div class="counts">' + "".join(
-            f'<div class="count{" act" if label == "Needs you" and value not in ("0", "-") else ""}"><b>{e(value)}</b>'
-            f"<span>{e(label)}</span></div>" for label, value in view.counts) + "</div>")
-    count = f'<span class="n">{len(view.needs)}</span>' if view.needs else ""
-    body = (f'<ol>{"".join(need_html(need) for need in view.needs)}</ol>' if view.needs
-            else '<p class="calm">Nothing waits on you.</p>')
-    parts.append(f'<section class="needs{" on" if view.needs else ""}" id="needs"><h2>Needs you {count}</h2>'
-                 f'<div class="card">{body}</div></section>')
-    building_parts = []
-    if view.leads:
-        building_parts.append('<div class="leads">' + "".join(lead_html(lead, repo, now) for lead in view.leads)
-                              + "</div>")
-    elif not view.quiet:
-        building_parts.append('<p class="empty">Nothing: no plan group runs and no lead is seen.</p>')
-    if view.quiet:
-        building_parts.append('<ul class="quiet">' + "".join(f"<li>{e(line)}</li>" for line in view.quiet) + "</ul>")
+        parts.append(f'<div class="notes">{e(". ".join(view.notes))}.</div>')
+    if view.needs:
+        parts.append(f'<section class="needs" id="needs">{"".join(need_html(n, now) for n in view.needs)}</section>')
+    else:
+        parts.append('<section class="calm" id="needs">Nothing waits on you.</section>')
+    floor_html = "".join(machine_html(m, repo) for m in view.machines)
+    parts.append(f'<section id="now"><h2>Right now</h2><div class="floor">{floor_html}</div>')
+    pills = [f'<span class="pill" title="{e(lead)}">{e(words)}</span>' for words, lead in view.pills]
     if view.gone:
-        lines = "".join(f"<li>{e(h.name)} · {e(h.lead or 'no lead')}"
-                        + (f" · {link(f'#{h.card}', issue_url(repo, h.card))}" if h.card else "")
-                        + (f" · no sign for {e(h.age)}" if h.age else "") + "</li>" for h in view.gone)
-        building_parts.append(f'<details class="fold" id="gone"><summary>Gone ({len(view.gone)})</summary>'
-                              f"<ul>{lines}</ul></details>")
-    parts.append(section("building", "Leads building now", "".join(building_parts), len(view.leads)))
-    if view.tiles:
-        parts.append(section("power", "Computers and accounts", '<div class="tiles">'
-                             + "".join(tile_html(tile, now) for tile in view.tiles) + "</div>"))
-    if view.plans:
-        parts.append(section("plan", "The plan", "".join(plan_html(plan, i) for i, plan in enumerate(view.plans))))
-    done = "".join(item_html(item, now) for item in view.done[:DONE_SHOWN])
-    if len(view.done) > DONE_SHOWN:
-        done_more = "".join(item_html(item, now) for item in view.done[DONE_SHOWN:])
-        done += (f'<li><details class="fold" id="done-more"><summary>{len(view.done) - DONE_SHOWN} more</summary>'
-                 f'<ul class="list">{done_more}</ul></details></li>')
-    decided_body = (f'<ul class="list">{"".join(item_html(i, now) for i in view.decided)}</ul>' if view.decided
-                    else f'<p class="empty">None in the last {DECIDED_HOURS} h.</p>')
-    parts.append('<div class="cols">'
-                 + section("done", "Done today", f'<ul class="list">{done}</ul>' if view.done
-                           else '<p class="empty">Nothing landed since 00:00.</p>', len(view.done))
-                 + section("queued", "Queued", f'<ul class="list">{"".join(item_html(i, now) for i in view.queued)}'
-                           "</ul>" if view.queued else '<p class="empty">No group is queued.</p>', len(view.queued))
-                 + section("decided", "Decided", decided_body, len(view.decided)) + "</div>")
-    if view.status_page:
-        parts.append(f'<details class="fold" id="status-text"><summary>The status page</summary>'
-                     f"<pre>{e(view.status_page)}</pre></details>")
-    parts.append(f"<footer>Read-only and local: it changes nothing, and Ctrl+C where it runs stops it. It fetches "
-                 f"itself every {REFRESH} s.</footer>")
+        pills.append(f'<details class="pill" id="gone"><summary>+{len(view.gone)} gone helper'
+                     f'{"s" if len(view.gone) != 1 else ""}</summary><ul>'
+                     + "".join(f"<li>{e(line)}</li>" for line in view.gone) + "</ul></details>")
+    parts.append(f'<div class="pills">{"".join(pills)}</div></section>')
+    parts.append(timeline_html(view))
+    parts.append(f'<div class="cols">{plan_html(view.groups)}{merged_html(view.merges, now)}'
+                 f'{decided_html(view.decided, now)}</div>')
+    mark = f'<svg viewBox="-1 -1 228 180" aria-hidden="true"><path fill-rule="evenodd" d="{MONO_LOGO}"/></svg>'
+    parts.append(f'<footer><a class="mark" href="https://puffincalendar.com" rel="noreferrer" target="_blank">{mark}'
+                 f'Puffin Colony</a><a href="https://puffincalendar.com" rel="noreferrer" target="_blank">'
+                 f"puffincalendar.com</a><span>· local on 127.0.0.1 · refreshes every {REFRESH} s</span></footer>")
     return (f'<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" '
-            f'content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark">'
-            f"<title>{e(view.project)} dashboard</title><style>{STYLE}</style></head><body>"
-            '<p class="offline">The dashboard did not answer, so this is its last reading.</p><main>'
-            + "".join(parts) + f"</main><script>{SCRIPT}</script></body></html>")
+            f'content="width=device-width,initial-scale=1"><meta name="color-scheme" content="dark light">'
+            f'<meta name="colony-token" content="{e(view.token)}">'
+            f"<title>{e(view.project)} · Colony</title><style>{STYLE}</style></head><body><main>"
+            + "".join(parts) + f'</main><div class="toast" id="toast" role="status"></div><script>{SCRIPT}</script>'
+            "</body></html>")
 
 
 def server(reader: Reader, port: int) -> HTTPServer:
-    """An HTTP server on 127.0.0.1 alone that answers GET / with the page, and refuses any other host name, so a web
-    page elsewhere can't read it through a name that points here. The page's own script may fetch only this server."""
+    """An HTTP server on 127.0.0.1 alone that answers GET / with the page and POST /act with what a button asks. It
+    refuses any other host name, so a web page elsewhere can't read it through a name that points here, and a POST
+    without the page's token or from another origin."""
 
     class Handler(BaseHTTPRequestHandler):
-        def do_GET(self) -> None:
+        def hosts(self) -> tuple[str, str]:
             port = self.server.server_port
-            if self.headers.get("Host", "") not in (f"127.0.0.1:{port}", f"localhost:{port}"):
+            return f"127.0.0.1:{port}", f"localhost:{port}"
+
+        def answer(self, code: int, body: bytes, kind: str) -> None:
+            self.send_response(code)
+            self.send_header("Content-Type", kind)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; "
+                             "script-src 'unsafe-inline'; img-src 'self'; connect-src 'self'; base-uri 'none'; "
+                             "form-action 'none'; frame-ancestors 'none'")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def json(self, code: int, data: dict) -> None:
+            self.answer(code, json.dumps(data).encode(), "application/json")
+
+        def do_GET(self) -> None:
+            if self.headers.get("Host", "") not in self.hosts():
                 self.send_error(421, "Misdirected request")
                 return
             if self.path not in ("/", "/index.html"):
                 self.send_error(404)
                 return
-            body = reader.html().encode()
-            self.send_response(200)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
-            self.send_header("Content-Length", str(len(body)))
-            self.send_header("Cache-Control", "no-store")
-            self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; "
-                             "script-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'")
-            self.send_header("Referrer-Policy", "no-referrer")
-            self.end_headers()
-            self.wfile.write(body)
+            self.answer(200, reader.html().encode(), "text/html; charset=utf-8")
+
+        def do_POST(self) -> None:
+            hosts = self.hosts()
+            if self.headers.get("Host", "") not in hosts:
+                self.json(421, {"error": "misdirected request"})
+                return
+            if self.headers.get("Origin", "") not in tuple(f"http://{h}" for h in hosts):
+                self.json(403, {"error": "only the dashboard's own page may act"})
+                return
+            if self.path != "/act":
+                self.json(404, {"error": "no such action"})
+                return
+            given = self.headers.get("X-Colony-Token", "").encode("utf-8", "replace")
+            if not hmac.compare_digest(given, reader.token.encode()):
+                self.json(403, {"error": "the page's token is missing or old: reload the page"})
+                return
+            if self.headers.get("Content-Type", "").split(";")[0].strip() != "application/json":
+                self.json(415, {"error": "an action is JSON"})
+                return
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                length = 0
+            if not 0 < length <= BODY_MAX:
+                self.json(413, {"error": "an action is a short JSON object"})
+                return
+            try:
+                data = json.loads(self.rfile.read(length))
+            except ValueError:
+                data = None
+            if not isinstance(data, dict):
+                self.json(400, {"error": "an action is a JSON object"})
+                return
+            try:
+                self.json(200, {"ok": True, "said": reader.act(data)})
+            except cli.ColonyError as e:
+                self.json(409, {"error": str(e)})
 
         def log_message(self, *args) -> None:
             pass  # one line per reload would fill the terminal
@@ -979,7 +1303,7 @@ def command(config: dict, args) -> int:
         raise cli.ColonyError(f"port {port} is taken ({e.strerror}): a dashboard may run already, so open "
                               f"http://127.0.0.1:{port}, or start this one with --port <n>") from None
     url = f"http://127.0.0.1:{port}"
-    print(f"The dashboard runs at {url}, read-only. Stop it with Ctrl+C.")
+    print(f"The dashboard runs at {url}. Stop it with Ctrl+C.")
     if not args.no_open:
         import webbrowser
 
@@ -994,14 +1318,14 @@ def command(config: dict, args) -> int:
 
 
 def register(sub) -> None:
-    p = sub.add_parser("dashboard", help="serve a local read-only hub of what needs you, the plan, who builds what "
-                                         "where, and what is done, at http://127.0.0.1:7777; Ctrl+C stops it",
-                       description="Serve a local, read-only page at http://127.0.0.1:7777 ([dashboard] port): "
-                                   "counts, Needs you first, a card per live lead with its plan group, cards and "
-                                   "helpers, gone helpers folded, the computers and accounts as tiles, the plan, "
-                                   "Done today, Queued and recent decisions, refreshing every 30 seconds, and open it "
-                                   "in the browser. It runs in the foreground: stop it with Ctrl+C. It makes no model "
-                                   "call, fetches no usage reading, and reads GitHub at most once a minute.")
+    p = sub.add_parser("dashboard", help="serve a local hub of what needs you, who builds what where, today's work "
+                                         "and the plan, at http://127.0.0.1:7777; Ctrl+C stops it",
+                       description="Serve a local page at http://127.0.0.1:7777 ([dashboard] port) and open it in the "
+                                   "browser: what needs you, with buttons that answer it, each computer with its leads "
+                                   "and helpers (click one to bring its cmux terminal up), today's timeline, the plan, "
+                                   "today's merges and recent decisions, refreshing every 30 seconds. It runs in the "
+                                   "foreground: stop it with Ctrl+C. It makes no model call, fetches no usage reading, "
+                                   "and reads GitHub at most once a minute.")
     p.add_argument("--port", type=int, help="the port on 127.0.0.1, instead of [dashboard] port (7777)")
     p.add_argument("--no-open", action="store_true", help="serve it without opening the browser")
     p.set_defaults(run=command)
