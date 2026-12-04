@@ -646,6 +646,23 @@ def test_a_stopped_batch_goes_on_with_resume_in_its_worktree_keeping_its_rounds(
     assert stubs["claude"].read_text().count("You are the fresh batch reviewer") == 2  # round 1 never ran again
 
 
+def test_a_done_card_beside_a_running_batch_with_no_shared_file_starts_its_own_batch(repo, config, stubs):
+    """Regression (#211): a done card waited 13.6 hours for the same lead's running batch, with no file shared."""
+    wt = Path(config["project"]["worktrees"]) / "demo-batch-running"
+    git(repo, "worktree", "add", "-q", str(wt), "card/c")  # the running batch: card/c changes a.txt
+    reports = wt / batch.REPORTS / "running"
+    reports.mkdir(parents=True)
+    (reports / "state.json").write_text(json.dumps({"batch": "running", "pid": os.getpid()}))
+    with pytest.raises(cli.ColonyError, match="refuses card #11, which shares a.txt with batch running, since that "
+                                              "batch still runs"):
+        batch.run_batch(config, batch_args(repo, "11=card/a"))
+    assert batch.run_batch(config, batch_args(repo, "12=card/b")) == 0  # b.txt and gen/api.json: at once
+    (reports / "state.json").write_text(json.dumps({"batch": "running", "pid": os.getpid(), "result": "done"}))
+    args = batch_args(repo, "11=card/a")
+    args.name = "b2"
+    assert batch.run_batch(config, args) == 0  # that batch has ended
+
+
 def test_resume_refuses_a_batch_that_is_not_there_or_already_ended(repo, config, stubs, capsys, monkeypatch):
     args = Namespace(**{**vars(batch_args(repo, "11=card/a")), "resume": True})
     assert batch.run_batch(config, args) == 1

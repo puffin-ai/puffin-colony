@@ -477,9 +477,10 @@ def test_stats_sums_each_cards_predicted_and_actual_minutes_and_tokens(gh, tmp_p
     table = cycle.stats_table(CONFIG, {"12": None, "13": None}, now=T0 + timedelta(minutes=70), homes=[one, two],
                               root=root)
     rows = [[cell.strip() for cell in line.strip("|").split("|")] for line in table.splitlines()[2:]]
-    assert rows[0] == ["#12", "builder-1", "S", "done line", "20", "30.0", "2.0", "1.0M", "4K", "-"]
-    assert rows[1] == ["#13", "builder-2", "M", "open", "40", "60.0", "1.0", "-", "7K", "-"]
-    assert rows[2] == ["**total**", "", "", "", "60", "90.0", "3.0", "1.0M", "10K", ""]
+    # #12's wait for the gate runs from its done line to now, while it is open
+    assert rows[0] == ["#12", "builder-1", "S", "done line", "20", "30.0", "40.0", "2.0", "1.0M", "4K", "-"]
+    assert rows[1] == ["#13", "builder-2", "M", "open", "40", "60.0", "-", "1.0", "-", "7K", "-"]
+    assert rows[2] == ["**total**", "", "", "", "60", "90.0", "40.0", "3.0", "1.0M", "10K", ""]
 
 
 def test_a_card_with_no_start_line_counts_from_the_first_commit_on_its_branch(gh, tmp_path):  # noqa: F811
@@ -503,7 +504,23 @@ def test_a_card_with_no_start_line_counts_from_the_first_commit_on_its_branch(gh
     table = cycle.stats_table(CONFIG, {"14": "builder-3/14"}, base="main", now=T0 + timedelta(minutes=70),
                               homes=[tmp_path / "acct"], root=root)
     row = [cell.strip() for cell in table.splitlines()[2].strip("|").split("|")]
-    assert row[:9] == ["#14", "builder-3", "S", "done line", "20", "20.0", "1.0", "-", "3K"]
+    assert row[:10] == ["#14", "builder-3", "S", "done line", "20", "20.0", "45.0", "1.0", "-", "3K"]
+
+
+def test_a_card_whose_title_names_a_task_counts_its_builders_window_and_its_wait_apart(gh, tmp_path):  # noqa: F811
+    """Regression (#211): `stu-2: …` was read as the card's builder, so its wall clock ran on past builder-11's done
+    line to now, with 0 active minutes and 0 tokens, and the hours it waited for a batch counted as work."""
+    root = tmp_path / "repo"
+    issue = card("stu-2: Canvas on for staging", "predicted: M, 50 min",
+                 (0, "for builder-11: start: this card, #3037 (from stu-2-lead)"),
+                 (20, "for stu-2-lead: done: builder-11/3037 at 1d7cbeedb0 (from builder-11)"),
+                 (500, "for stu-2-lead: done, builder-11/3037 at 4906531fd0: conflict fixed (from builder-11)"))
+    gh.answer("issue view 3037", {**issue, "closedAt": at(830)})
+    transcript(tmp_path / "acct", root, "s1", "builder-11", [(5, "a", 2000), (6, "b", 1000)])
+    table = cycle.stats_table(CONFIG, {"3037": None}, now=T0 + timedelta(minutes=900), homes=[tmp_path / "acct"],
+                              root=root)
+    row = [cell.strip() for cell in table.splitlines()[2].strip("|").split("|")]
+    assert row == ["#3037", "builder-11", "M", "done line", "50", "20.0", "810.0", "1.0", "-", "3K", "-"]
 
 
 def test_stats_reads_the_cards_given_on_the_command_line(gh, capsys, monkeypatch):  # noqa: F811

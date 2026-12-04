@@ -197,10 +197,11 @@ Each batch's PR body ends with a Card stats table, and the lead can print it any
 colony stats --card 41=builder-2/41 --card 42=builder-3/42
 ```
 
-It has one row per card: builder, size, how the card ended, predicted minutes, wall minutes, active minutes, predicted tokens, tokens, and lines changed, with a total row.
+It has one row per card: builder, size, how the card ended, predicted minutes, wall minutes, wait minutes, active minutes, predicted tokens, tokens, and lines changed, with a total row.
 
-- The window opens at the card's `start: this card` line, and closes at the builder's `done` line, or at a stop line. A card with no start line, such as one a builder took itself, opens at the first commit on its branch, and its builder is the one that posted its `done` line.
-- Tokens and active minutes come from that builder's Claude Code transcripts on this computer, inside the window: input, cache and output tokens, and only gaps of 2 minutes or less as active time.
+- The window opens at the card's `start: this card` line, and closes at the builder's `done` line, or at a stop line. A card with no start line, such as one a builder took itself, opens at the first commit on its branch, and its builder is the one that posted its `done` line. A title's first word before its colon names the builder only when a line on the card is for or from that session, or when no start or done line names one, so a title such as `stu-2: …` names a task, not its builder.
+- The wait minutes run from the builder's `done` line to when the card closed, or to now while it is open. They are the time the card waited for its batch and the gate, kept apart from the builder's wall minutes.
+- Tokens and active minutes come from that builder's Claude Code transcripts on this computer, inside the window, so a builder that ran on another computer shows none: input, cache and output tokens, and only gaps of 2 minutes or less as active time.
 - The lead uses the table to predict the next cards better.
 
 ## Retro

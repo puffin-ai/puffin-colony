@@ -636,8 +636,9 @@ def derived_prediction(config: dict, size: str, found: dict[str, tuple[float, in
 def card_window(card: dict, first_commit: datetime | None = None) -> Window:
     """Read a card's builder, window and prediction from `gh issue view --json title,body,comments`.
 
-    The builder is the title's first word before its colon, else the session the first start line names, else the
-    one that posted the first done line. The window opens at the start line for the builder, else at `first_commit`,
+    The builder is the title's first word before its colon, when a line on the card is for or from that session or no
+    start or done line names one, else the session the first start line names, else the one that posted the first
+    done line: a title such as `stu-2: …` names a task, not its builder. The window opens at the start line for the builder, else at `first_commit`,
     the first commit on the card's branch, such as on a card taken with no start line; it closes at the builder's
     done line, else at a stop line for it.
     """
@@ -654,10 +655,11 @@ def card_window(card: dict, first_commit: datetime | None = None) -> Window:
                 signed = wait.SIGNED.search(line)
                 lines.append((moment(comment["createdAt"]), found[1].lower(), signed[1].lower() if signed else "",
                               found[2].lower()))
-    head = (card.get("title") or "").partition(":")
-    titled = head[0].strip().lower() if head[1] and cli.SESSION_NAME.fullmatch(head[0].strip().lower()) else ""
     starts = [(at, to) for at, to, _, sentence in lines if START_LINE.search(sentence)]
     dones = [sender for _, _, sender, sentence in lines if sender and wait.DONE.match(sentence)]
+    head, sessions = (card.get("title") or "").partition(":"), {line[1] for line in lines} | {line[2] for line in lines}
+    name = head[0].strip().lower()
+    titled = name if head[1] and cli.SESSION_NAME.fullmatch(name) and (name in sessions or not starts + dones) else ""
     builder = titled or (starts[0][1] if starts else dones[0] if dones else "")
     start = next((at for at, to in starts if to == builder), first_commit)
     if start is None:
@@ -783,35 +785,41 @@ def stats_table(config: dict, cards: dict[str, str | None], base: str | None = N
                 homes: Iterable[Path] | None = None, root: Path | None = None) -> str:
     """The cards' Markdown table of predicted and actual minutes and tokens, with a total row.
 
-    `cards` maps each card number to its branch, or None. The batch's pull request body carries this table.
+    A card's wall minutes stop at its builder's done line (card_window), and its wait for the gate counts apart, from
+    that done line to when the card closed, or to now while it is open. `cards` maps each card number to its branch,
+    or None. The batch's pull request body carries this table.
     """
     now = now or board.utcnow()
     base = base or f"origin/{config['project']['base']}"
     root = root or main_root()
     homes = list(homes) if homes is not None else [Path(a["config_dir"]).expanduser()
                                                    for a in config["accounts"].values()]
-    header = ["Card", "Builder", "Size", "Ends by", "Predicted min", "Wall min", "Active min", "Predicted tokens",
-              "Tokens", "Lines"]
-    rows, total = [], {"predicted": 0.0, "wall": 0.0, "active": 0.0, "predicted_tokens": 0.0, "tokens": 0}
+    header = ["Card", "Builder", "Size", "Ends by", "Predicted min", "Wall min", "Wait min", "Active min",
+              "Predicted tokens", "Tokens", "Lines"]
+    rows, total = [], {"predicted": 0.0, "wall": 0.0, "wait": 0.0, "active": 0.0, "predicted_tokens": 0.0, "tokens": 0}
     for number, branch in cards.items():
         card = json.loads(wait.gh("issue", "view", str(number), "--repo", config["project"]["repo"], "--json",
-                                  "title,body,comments"))
+                                  "title,body,comments,closedAt"))
         window, used = card_window(card, first_commit(base, branch, root) if branch else None), None
         if window.start is not None:
             used = measure(transcripts(window.builder, homes, root, window.start), window.start, window.end or now)
         wall = ((window.end or now) - window.start).total_seconds() / 60 if window.start else None
+        closed = moment(card["closedAt"]) if card.get("closedAt") else now
+        waited = (closed - window.end).total_seconds() / 60 if window.ends_by == "done line" else None
         guess = window.prediction
         total["predicted"] += guess.minutes if guess else 0
         total["predicted_tokens"] += (guess.tokens or 0) if guess else 0
         total["wall"] += wall or 0
+        total["wait"] += waited or 0
         total["active"] += used.active if used else 0
         total["tokens"] += used.tokens if used else 0
         rows.append([f"#{number}", window.builder or NONE, guess.size if guess else NONE, window.ends_by,
                      f"{guess.minutes:g}" if guess else NONE, f"{wall:.1f}" if wall is not None else NONE,
-                     f"{used.active:.1f}" if used else NONE, tokens_text(guess.tokens if guess else None),
-                     tokens_text(used.tokens) if used else NONE, diff_lines(base, branch, root) if branch else NONE])
-    rows.append(["**total**", "", "", "", f"{total['predicted']:g}", f"{total['wall']:.1f}", f"{total['active']:.1f}",
-                 tokens_text(total["predicted_tokens"]), tokens_text(total["tokens"]), ""])
+                     f"{waited:.1f}" if waited is not None else NONE, f"{used.active:.1f}" if used else NONE,
+                     tokens_text(guess.tokens if guess else None), tokens_text(used.tokens) if used else NONE,
+                     diff_lines(base, branch, root) if branch else NONE])
+    rows.append(["**total**", "", "", "", f"{total['predicted']:g}", f"{total['wall']:.1f}", f"{total['wait']:.1f}",
+                 f"{total['active']:.1f}", tokens_text(total["predicted_tokens"]), tokens_text(total["tokens"]), ""])
     lines = ["| " + " | ".join(header) + " |", "|" + " --- |" * len(header)]
     return "\n".join(lines + ["| " + " | ".join(row) + " |" for row in rows])
 

@@ -1361,6 +1361,46 @@ def refuse_unchecked_cards(b: Batch) -> None:
         raise cli.ColonyError(f"colony batch {b.name} refuses {'; '.join(refused)}. To clear it, {RERUN_STEP}")
 
 
+def running_batches(config: dict) -> dict[str, Path]:
+    """The batches whose process still runs on this computer, by name, with their worktrees."""
+    from colony import recover
+
+    tag, worktrees = config["project"]["name"], config["project"].get("worktrees")
+    found, pattern = {}, f"{tag}-batch-*/{REPORTS}/*/state.json"
+    for path in [] if not worktrees else sorted(Path(worktrees).expanduser().glob(pattern)):
+        try:
+            state = json.loads(path.read_text())
+        except (OSError, ValueError):
+            continue
+        if not state.get("result") and recover.alive(state.get("pid")):
+            found[path.parent.name] = path.parents[3]
+    return found
+
+
+def refuse_shared_files(b: Batch) -> None:
+    """`colony batch`'s check before it assembles a new batch beside one that still runs on this computer: refuse
+    each card whose branch changes a file the running batch's branch changes, naming the batch and the files. A card
+    that shares no file starts its own batch at once, and the test-run limits still hold (hold_slots)."""
+    running = running_batches(b.config)
+    if not running:
+        return
+    base = f"origin/{b.project['base']}"
+    theirs = {name: set(_git(wt, "diff", "--name-only", f"{base}...HEAD", check=False).splitlines())
+              for name, wt in running.items()}
+    refused = []
+    for card, branch in b.cards.items():
+        name = branch.removeprefix("origin/")
+        mine = set()
+        for ref in (name, f"origin/{name}"):
+            mine |= set(_git(b.root, "diff", "--name-only", f"{base}...{ref}", check=False).splitlines())
+        for other, files in theirs.items():
+            if shared := sorted(mine & files):
+                refused.append(f"card #{card}, which shares {', '.join(shared[:3])} with batch {other}")
+    if refused:
+        raise cli.ColonyError(f"colony batch {b.name} refuses {'; '.join(refused)}, since that batch still runs. Put "
+                              "the card in a batch once that one has ended")
+
+
 def assemble(b: Batch) -> None:
     """Make the batch branch in its own worktree from the start point and merge each card branch into it."""
     started, clock = time.time(), time.strftime("%H:%M")
@@ -2724,6 +2764,8 @@ def run_batch(config: dict, args) -> int:
 
         freeze.guard_batch(config, b.root, b.project["base"], b.cards)  # a merge freeze pauses all but named fixes
         refuse_unchecked_cards(b)  # a card whose done line says its fast check failed or ran nothing stays out
+        if not b.resume:
+            refuse_shared_files(b)  # beside a running batch, only cards that share no file with it start
     if not b.resume:
         drop_old_fixes(b)
     replaced = stop_on_signal(b) if threading.current_thread() is threading.main_thread() else {}
