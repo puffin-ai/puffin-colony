@@ -2630,6 +2630,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv=None) -> int:
     """Parse the command line and run one command: setup when the repo has no .colony/colony.toml, else the one asked."""
+    portable.hide_child_windows()  # a Windows host's git and gh calls open no window
     if portable.needs_utf8():
         return portable.relaunch_in_utf8(sys.argv[1:] if argv is None else list(argv))
     from colony import repos  # the repo's pin decides the version, before parsing, and an old install says so
