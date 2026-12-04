@@ -912,13 +912,17 @@ def remember_identity(*pairs: tuple[str, str]) -> bool:
     session = os.environ.get(CLAUDE_SESSION_ENV, "")
     if not CLAUDE_SESSION_ID.fullmatch(session):
         return False
-    path = identity_path(session)
+    write_identity(identity_path(session), {key: value for key, value in pairs if value})
+    return True
+
+
+def write_identity(path: Path, identity: dict) -> None:
+    """Write a saved identity whole, readable by its owner alone."""
     path.parent.mkdir(parents=True, exist_ok=True)
     part = path.with_name(f".{path.name}.{os.getpid()}")
     with os.fdopen(os.open(part, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as held:
-        json.dump({key: value for key, value in pairs if value}, held)
+        json.dump(identity, held)
     os.replace(part, path)
-    return True
 
 
 def load_identity() -> None:
@@ -1139,7 +1143,7 @@ def here(args) -> int:
     if note:
         print(note)
     if orchestrating:
-        return orchestrator_next(config, person, alive)
+        return orchestrator_next(config, args, person, alive)
     leads = [status for status in alive if status.kind == "lead"]
     if not leads:
         name, token = claim_lead(config, args, "main", [])
@@ -1177,12 +1181,18 @@ def orchestrators_of(person: str, alive: list) -> tuple[list[str], list[str]]:
     return live, stopped
 
 
-def orchestrator_next(config: dict, person: str, alive: list) -> int:
-    """Plain `colony` in orchestrator mode: this session claims no folders and asks nothing but which area it runs,
-    naming the person's orchestrators already running and the stopped ones it can resume."""
+def orchestrator_next(config: dict, args, person: str, alive: list) -> int:
+    """Plain `colony` in orchestrator mode: this session claims no folders. With no orchestrator of the person's alive,
+    it takes their plain name, `<person>-orchestrator`, or resumes it. With one alive, it asks nothing but which area
+    this one runs, naming the person's orchestrators already running and the stopped ones it can resume."""
+    from colony import presence
+
     live, stopped = orchestrators_of(person, alive)
-    if live:
-        print(f"{person}'s live orchestrators: {', '.join(live)}.")
+    if not live:
+        if others := [name for name in stopped if name != presence.orchestrator_of(person)]:
+            print(f"Stopped, and resumed by naming its area: {', '.join(others)}.")
+        return become_orchestrator(config, args, person, "")
+    print(f"{person}'s live orchestrators: {', '.join(live)}.")
     if stopped:
         print(f"Stopped, and resumed by naming its area: {', '.join(stopped)}.")
     print(f"Orchestrator mode (team.shape = {ORCHESTRATOR}): this session holds no folders, since its group leads "
@@ -1193,22 +1203,23 @@ def orchestrator_next(config: dict, person: str, alive: list) -> int:
 
 
 def orchestrate(config: dict, args) -> int:
-    """`colony orchestrator [<area>]`: this session becomes the orchestrator `<person>-<area>-orchestrator`, for this
-    session only, whatever team.shape says, the way `colony join` makes a helper. It holds no folders, so no lead's
-    claim clashes with it, and one person runs one per area. A stopped one resumes by its name. No area: it names the
-    person's orchestrators and says to ask which area."""
-    from colony import folders as registry, presence
-
+    """`colony orchestrator [<area>]`: this session becomes the orchestrator `<person>-<area>-orchestrator`, or with no
+    area the person's plain `<person>-orchestrator`, for this session only, whatever team.shape says, the way
+    `colony join` makes a helper. It holds no folders, so no lead's claim clashes with it, and one person runs one per
+    area. A stopped one resumes by its name. `--rename <new>` moves an orchestrator to a new name instead
+    (rename_orchestrator)."""
     me = os.environ.get(SESSION_ENV, "").lower()
     if me and me != LEAD:
         raise ColonyError(f"this session is {me}, a helper for good: only a session a person types into orchestrates")
-    person = person_of(config, args)
-    area = (args.area or "").lower()
-    if not area:
-        alive, _, note = presence.everyone(config)
-        if note:
-            print(note)
-        return orchestrator_next(config, person, alive)
+    if getattr(args, "rename", None):
+        return rename_orchestrator(config, args)
+    return become_orchestrator(config, args, person_of(config, args), (args.area or "").lower())
+
+
+def become_orchestrator(config: dict, args, person: str, area: str) -> int:
+    """Claim the orchestrator of `area`, or the person's plain one with none, resuming it when this clone knows it."""
+    from colony import folders as registry, presence
+
     known = presence.orchestrator_of(person, area) in registry.leads()
     name, token = claim_lead(config, args, area, [], orchestrator=True)
     if not token:
@@ -1223,6 +1234,102 @@ def orchestrate(config: dict, args) -> int:
     from colony import boot  # the startup routine, without being asked
 
     boot.after_claim(config, args)
+    return 0
+
+
+def orchestrator_called(person: str, given: str) -> str:
+    """An orchestrator's name from what a command was given: a full name ending in -orchestrator, or an area."""
+    from colony import presence
+
+    given = given.lower()
+    if orchestrator_named(given) and SESSION_NAME.fullmatch(given):
+        return given
+    return presence.orchestrator_of(person, given)
+
+
+def own_files(folder: Path, name: str) -> list[Path]:
+    """A session's state files in `folder`: `<name>.json`, its heartbeat and every `<name>-<part>.json`, but never a
+    lock, which a running command may hold, nor another session's, such as `<name>-web-lead.json`."""
+    found = []
+    for path in sorted(folder.iterdir()) if folder.is_dir() else []:
+        if path.suffix == ".lock" or not path.name.startswith((f"{name}.", f"{name}-")):
+            continue
+        part = path.name[len(name) + 1:].split(".")[0]
+        if path.name[len(name)] == "-" and re.search(rf"(^|-)({LEAD}|{ORCHESTRATOR})(-|$)", part):
+            continue
+        found.append(path)
+    return found
+
+
+def rename_orchestrator(config: dict, args) -> int:
+    """`colony orchestrator [<old>] --rename <new>`: move an orchestrator, live or stopped, to a new name. `<old>` is
+    an area or a full name, and with none this session's own orchestrator; `<new>` is an area or a full name, such as
+    ana-orchestrator. Its state files move, its handover and status among them, its plan names it, the registry and
+    every saved identity of its session carry the new name, and each of its group leads still at work hears one line.
+    A live one keeps its token, so its session goes on as the new name once its wait starts again."""
+    from colony import boot, folders as registry, presence, wait
+
+    person = person_of(config, args)
+    mine = os.environ.get(wait.LEAD_ENV, "").lower()
+    if not args.area and not orchestrator_named(mine):
+        raise ColonyError(f"name the orchestrator to rename: `{NAME} {ORCHESTRATOR} <its area or name> --rename "
+                          "<new>`, inside it or on its computer")
+    old, new = orchestrator_called(person, args.area or mine), orchestrator_called(person, args.rename)
+    if new == old:
+        raise ColonyError(f"{old} has that name already")
+    project = config["project"]["name"]
+    leads = registry.leads()
+
+    def held(name: str) -> bool:
+        return name in leads or wait.heartbeat_path(project, name).exists() or boot.plan_path(config, name).exists()
+
+    alive, _, note = presence.everyone(config)
+    if note:
+        print(note, file=sys.stderr)
+    if not held(old):
+        raise ColonyError(f"this computer holds no orchestrator {old}: `{NAME} who` shows the live ones")
+    if held(new) or any(status.name == new for status in alive):
+        raise ColonyError(f"{new} is taken: pick another name")
+    if elsewhere := next((s.computer for s in alive if s.name == old and s.computer != presence.computer()), ""):
+        raise ColonyError(f"{old} is alive on {elsewhere}: rename it there")
+    plan_file = boot.plan_path(config, old)
+    files = own_files(wait.state_path(project, LEAD).parent, old) + ([plan_file] if plan_file.exists() else [])
+    plan = boot.read_plan(config, old) or {}
+    groups = [g for g in plan.get("groups", []) if g.get("started") and not g.get("done_at") and g.get("lead")]
+    if getattr(args, "dry_run", False):
+        print(f"This would rename {old} to {new}: {len(files)} state files, with its plan, and its registry entry, "
+              f"and tell {len(groups)} group lead{'s' if len(groups) != 1 else ''}. Nothing ran.")
+        return 0
+    for path in files:
+        path.replace(path.with_name(path.name.replace(old, new, 1)))
+    beat = wait.read_json(wait.heartbeat_path(project, new), None)
+    if isinstance(beat, dict):
+        wait.write_json(wait.heartbeat_path(project, new), {**beat, "session": new})
+    if plan:
+        boot.write_plan(config, new, {**plan, "lead": new})
+    with registry.changing() as data:
+        for key in ("leads", "seen", "since"):
+            if old in data[key]:
+                data[key][new] = data[key].pop(old)
+        data["rest"] = [new if name == old else name for name in data["rest"]]
+    for path in sorted(identity_path("any").parent.glob("*.json")):
+        saved = wait.read_json(path, None)
+        if isinstance(saved, dict) and str(saved.get(wait.LEAD_ENV, "")).lower() == old:
+            write_identity(path, {**saved, wait.LEAD_ENV: new})
+    for group in groups:
+        registry.tell(config, group["lead"], f"your orchestrator {old} is now {new}: report with `{NAME} say {new} "
+                      f"\"{group['name']}: <what>\"`, and `{NAME} plan show --of {new} --group {group['name']}` "
+                      "shows your group", new)
+    told = f", and told {', '.join(g['lead'] for g in groups)}" if groups else ""
+    print(f"Renamed {old} to {new}: moved {len(files)} state files, with its plan, handover and status{told}.")
+    if mine == old:
+        token = os.environ.get(wait.TOKEN_ENV, "")
+        print(f"Next: {identity_note(*lead_pairs(config, args, new, token))}; stop your `{NAME} wait` and start it "
+              f"again in the background, so it reads the lines for {new}. {rename_line(new)}")
+    elif any(status.name == old for status in alive):
+        registry.tell(config, old, f"urgent: you are now {new}: stop your `{NAME} wait` and start it again in the "
+                      f"background, so it reads the lines for {new}", new)
+        print(f"{old} is alive here, and heard to start its wait again as {new}.")
     return 0
 
 
@@ -2305,10 +2412,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--release", action="store_true", help="the lead this session holds gives these paths back")
     p.add_argument("--person", help="whose session this is")
     p.set_defaults(run=claim)
-    p = sub.add_parser(ORCHESTRATOR, help="this session becomes the orchestrator <person>-<area>-orchestrator, over no "
-                                          "folders, for this session only; a stopped one resumes by its area")
-    p.add_argument("area", nargs="?", help="the area of work it runs, such as engine or marketing; none to list yours "
-                                           "and be told to ask")
+    p = sub.add_parser(ORCHESTRATOR, help="this session becomes the orchestrator <person>-<area>-orchestrator, or "
+                                          "<person>-orchestrator with no area, over no folders, for this session "
+                                          "only; a stopped one resumes by its name")
+    p.add_argument("area", nargs="?", help="the area of work it runs, such as engine or marketing; none for your plain "
+                                           "orchestrator; with --rename, the orchestrator to rename, by area or name")
+    p.add_argument("--rename", metavar="new", help="move a live or stopped orchestrator, this session's own when no "
+                                                   "area is given, to a new area or name, and tell its group leads")
     p.add_argument("--person", help="whose session this is")
     p.add_argument("--dry-run", action="store_true", help="check the claim, and run nothing")
     p.set_defaults(run=orchestrate)
