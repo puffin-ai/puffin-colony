@@ -1468,13 +1468,15 @@ class Service:
     every: float = SERVICE_EVERY  # minutes between checks in the lead's wait
     timeout: float = SERVICE_TIMEOUT
     fix: str = ""  # what the person does when it fails, such as `gh auth login`
-    restart: str = ""  # a command that brings a local service back, which Colony's recovery runs; never run here
+    restart: str = ""  # a command that brings a local service back, which recover.py runs; never run here
     account: str = ""  # a built-in check of one account
     part: str = ""  # which: "sign-in", or "room", its usage limits
     in_repo: bool = False  # a team's own check: it runs in the repo's top folder, where its restart runs too
+    for_checks: bool | tuple[str, ...] = False  # the checks need it: true for every area, or the [checks] areas that do
 
 
-SERVICE_KEYS = ("check", "expect", "at_least", "at_most", "exit", "every_minutes", "timeout", "fix", "restart")
+SERVICE_KEYS = ("check", "expect", "at_least", "at_most", "exit", "every_minutes", "timeout", "fix", "restart",
+                "for_checks")
 
 
 def services_table(config: dict) -> dict:
@@ -1522,6 +1524,11 @@ def team_services(config: dict) -> list[Service]:
             raise cli.ColonyError(f"{cli.CONFIG_NAME}: {where} needs 'check', the command to run")
         if not isinstance(item.get("restart", ""), str):
             raise cli.ColonyError(f"{cli.CONFIG_NAME}: {where} restart is a command")
+        for_checks = item.get("for_checks", False)
+        if isinstance(for_checks, list) and all(isinstance(area, str) and area for area in for_checks):
+            for_checks = tuple(for_checks)
+        elif not isinstance(for_checks, bool):
+            raise cli.ColonyError(f"{cli.CONFIG_NAME}: {where} for_checks is true, false, or a list of [checks] areas")
         expect = item.get("expect", "")
         try:
             re.compile(expect)
@@ -1532,7 +1539,7 @@ def team_services(config: dict) -> list[Service]:
                              number(item, "exit", 0, 0, 255, whole=True, where=where),
                              number(item, "every_minutes", SERVICE_EVERY, 1, where=where),
                              number(item, "timeout", SERVICE_TIMEOUT, 1, 600, where=where), str(item.get("fix", "")),
-                             restart=item.get("restart", ""), in_repo=True))
+                             restart=item.get("restart", ""), in_repo=True, for_checks=for_checks))
     return found
 
 

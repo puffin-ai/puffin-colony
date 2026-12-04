@@ -1015,6 +1015,10 @@ def run_scoped(config: dict, root: Path, plan: Plan, *, kind: str, label: str, a
                   f"{span(hit.get('seconds', 0))}; --again runs it anyway)")
         print(f"{label}: passed{named}: {reused}")
         return 0
+    from colony import recover
+
+    for line in recover.bring_back(config, plan.areas):
+        print(f"{label}: {line}", flush=True)
     state = start(config, root, kind=kind, label=label, command=plan.cmd, key=key, commit=commit, tree=tree, env=env,
                   dirty=dirty, areas=plan.areas, untested=plan.untested, pre=pre, cleanup=cleanup,
                   outside=plan.outside)

@@ -414,7 +414,8 @@ Each `[services.<name>]` table, named in lowercase letters, digits and dashes:
 | `every_minutes` | no | `30` | How often the lead's wait runs it. Default 30. |
 | `timeout` | no | `20` | Seconds it may run. Default 20. |
 | `fix` | no | `"aws sso login"` | What the person does when it fails. The alert names it. |
-| `restart` | no | `"docker compose up -d db"` | For a local service, a command that brings it back when its check fails. `colony resume` runs it, in the repo's top folder for up to 5 minutes, then the check again; the checks here never do. |
+| `restart` | no | `"docker compose up -d db"` | For a local service, a command that brings it back when its check fails. `colony resume` runs it, in the repo's top folder for up to 5 minutes, then the check again, and so do the checks that need it (`for_checks`); `colony services` and the lead's wait never do. |
+| `for_checks` | no | `["backend"]` | The checks need this service: `true` for every area, or the `[checks] areas` whose checks need it. Before `colony fast-check`, `colony check`, a batch round's checks or a merge's fast check run on this computer for those areas, a failing check runs its `restart`, then the check again, so a test database a restart of the computer left stopped comes back on the first check. A service with no `restart` is named, for you to start by hand. Default `false`. |
 
 ```toml
 [services.aws]
@@ -429,6 +430,7 @@ fix = "wait for GitHub's hourly reset"
 [services.db]
 check = "pg_isready -h localhost -p 5432"
 restart = "docker compose up -d db"
+for_checks = ["backend"]
 ```
 
 ## `[locks]`

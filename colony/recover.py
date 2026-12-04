@@ -22,6 +22,10 @@ API error, a signal, or a tool call in flight. It also lists the stopped backgro
 `colony resume` reopens every session that stopped unexpectedly, each with `claude --resume <id>` on its own account
 and its role's settings, in the folder it started in, in cmux or the background, with a first line that says it was
 restarted, when and why. Then it runs the restart command of each service whose check fails.
+
+Checks bring back what they need. Before `colony fast-check`, `colony check`, a batch round's checks and a merge's
+fast check run on this computer, each `[services.<name>]` with `for_checks` whose check fails is started again with
+its restart command, so a test database a restart of the computer left stopped never fails the checks (bring_back).
 """
 from __future__ import annotations
 
@@ -554,6 +558,50 @@ def run_command(command: str, timeout: float) -> bool:
                               timeout=timeout).returncode == 0
     except (OSError, subprocess.SubprocessError):
         return False
+
+
+def needed(service, areas: list[str] | None) -> bool:
+    """Whether checks of `areas` (None: every area, or none named) need a service, by its `for_checks`."""
+    if service.for_checks is True:
+        return True
+    return bool(service.for_checks) and (areas is None or bool(set(service.for_checks) & set(areas)))
+
+
+def bring_back(config: dict, areas: list[str] | None = None) -> list[str]:
+    """Before checks run on this computer: start again each `[services.<name>]` they need (`for_checks`, needed)
+    whose check fails, with its `restart`, such as a test database a restart of the computer left stopped. One
+    process at a time brings a service back, and checks it again first, so the checks of several sessions that start
+    together restart it once. Returns a line for each one it found down, for the caller to print; never raises."""
+    from colony import capacity
+
+    lines = []
+    try:
+        chosen = [service for service in services(config) if needed(service, areas)]
+    except cli.ColonyError as e:
+        return [f"the services the checks need were not checked: {e}"]
+    for service in chosen:
+        if passes(service):
+            continue
+        if not service.restart:
+            lines.append(f"{service.name}, which the checks need, fails its check `{service.command}` and has no "
+                         "restart command: start it by hand")
+            continue
+        folder = capacity.locks_dir()
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+            with open(folder / f"service-{config['project']['name']}-{service.name}.lock", "w") as handle, \
+                    portable.lock(handle):
+                if passes(service):  # another session's checks brought it back while this one waited
+                    lines.append(f"{service.name}, which the checks need, is back")
+                elif run_command(service.restart, RESTART_TIMEOUT) and passes(service):
+                    lines.append(f"{service.name}, which the checks need, was down: `{service.restart}` started it "
+                                 "again, and its check passes")
+                else:
+                    lines.append(f"{service.name}, which the checks need, is down, and `{service.restart}` didn't "
+                                 "bring it back: the checks run without it")
+        except OSError as e:
+            lines.append(f"{service.name}, which the checks need, is down, and its lock couldn't be taken: {e}")
+    return lines
 
 
 def report_lines(config: dict, hours: float, seens: list[Seen], stopped: list[dict], down: list) -> list[str]:

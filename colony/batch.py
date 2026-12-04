@@ -1719,6 +1719,10 @@ def gate(b: Batch, r: int, last: bool = False) -> list[Finding]:
         nonlocal started, clock
         slot_env = hold_slots(b, f"round {r}'s checks", slots)
         started, clock = queued(b, r, started, clock)  # the wait for a slot, or for a host, is no check time
+        from colony import recover
+
+        for line in recover.bring_back(b.config, areas):
+            print(f"colony batch {b.name}: round {r}'s checks: {line}", flush=True)
         with log.open("wb") as out:
             command, shell, env = portable.shell(cmd, {**b.check_env(), **slot_env})
             started_proc = b.spawn(command, shell=shell, cwd=b.wt, env=env, stdout=out, stderr=subprocess.STDOUT)

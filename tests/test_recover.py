@@ -378,6 +378,41 @@ def test_resume_tells_a_session_which_of_its_tasks_stopped_and_starts_failed_ser
     assert "db: started again with `touch" in out and "cache: its check `false` fails" in out
 
 
+def test_checks_bring_back_a_service_their_areas_need_and_leave_the_rest_alone(config, tmp_path):
+    """Regression (puffin-colony#200): after a restart of the computer the test database stayed down, and every check
+    failed until someone started it by hand."""
+    up, cache = tmp_path / "db-up", tmp_path / "cache-up"
+    config["services"] = {"db": {"check": f"test -f '{up}'", "restart": f"touch '{up}'", "for_checks": ["backend"]},
+                          "cache": {"check": f"test -f '{cache}'", "restart": f"touch '{cache}'"},
+                          "queue": {"check": "false", "for_checks": True},
+                          "mail": {"check": "false", "restart": "true", "for_checks": ["backend"]}}
+    by_hand = "queue, which the checks need, fails its check `false` and has no restart command: start it by hand"
+    assert recover.bring_back(config, ["web"]) == [by_hand]
+    assert not up.exists()
+    assert recover.bring_back(config, ["backend"]) == [
+        f"db, which the checks need, was down: `touch '{up}'` started it again, and its check passes", by_hand,
+        "mail, which the checks need, is down, and `true` didn't bring it back: the checks run without it"]
+    assert up.exists() and not cache.exists()  # no check needs the cache, so only `colony resume` starts it
+    assert recover.bring_back(config, None)[0] == by_hand  # every area, and the db is up now
+
+
+def test_a_service_another_sessions_checks_brought_back_is_not_restarted_again(config, tmp_path, monkeypatch):
+    up = tmp_path / "db-up"
+    config["services"] = {"db": {"check": f"test -f '{up}'", "restart": f"touch '{up}'", "for_checks": True}}
+    looks = iter([False, True])  # down, then back by the time this session holds the lock
+    monkeypatch.setattr(recover, "passes", lambda service: next(looks))
+    assert recover.bring_back(config, ["web"]) == ["db, which the checks need, is back"]
+    assert not up.exists()
+
+
+@pytest.mark.parametrize("value", ["yes", [1], 1])
+def test_for_checks_that_is_not_true_false_or_areas_is_refused(config, value):
+    config["services"] = {"db": {"check": "true", "for_checks": value}}
+    with pytest.raises(cli.ColonyError, match=r"\[services.db\] for_checks is true, false, or a list of \[checks\] areas"):
+        recover.services(config)
+    assert recover.bring_back(config, None)[0].startswith("the services the checks need were not checked: ")
+
+
 def test_colony_stop_notes_a_stop_on_purpose_and_signals_one_process_alone(config, monkeypatch):
     ledger("builder-3", NOW)
     monkeypatch.setattr(cli, "running_sessions", lambda config: [
