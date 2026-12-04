@@ -251,14 +251,25 @@ def orchestrate(config, area=None, **flags):
 
 
 @pytest.mark.parametrize("others", [[], ["apps/api/"]])
-def test_in_orchestrator_mode_plain_colony_asks_only_the_area_and_claims_nothing(home, config, github, capsys, others):
+def test_in_orchestrator_mode_plain_colony_takes_the_plain_name_and_no_folders(home, config, github, capsys, others):
     orchestrator_mode()
     if others:
-        github.add(lead(folders=others))
+        github.add(lead(folders=others))  # a lead alive is no orchestrator of ana's, so it asks nothing
     out = hi(capsys)
-    assert "is an orchestrator" in out and "ask the person only which area this orchestrator runs" in out
-    assert "colony orchestrator <area>" in out and "ana-<area>-orchestrator" in out
+    assert "is an orchestrator" in out and "This session is the orchestrator ana-orchestrator, over no folders" in out
+    assert "COLONY_LEAD=ana-orchestrator" in out and "which area" not in out
     assert "What's mine" not in out and "colony claim" not in out and "ana-main-lead" not in out
+    assert presence.registry() == {"ana-orchestrator": {"person": "ana", "folders": []}}
+
+
+def test_in_orchestrator_mode_plain_colony_asks_the_area_only_when_the_person_has_an_orchestrator(home, config,
+                                                                                                github, capsys):
+    orchestrator_mode()
+    github.add(lead(name="ana-orchestrator"))
+    out = hi(capsys)
+    assert "ana's live orchestrators: ana-orchestrator." in out
+    assert "ask the person only which area this orchestrator runs" in out
+    assert "colony orchestrator <area>" in out and "ana-<area>-orchestrator" in out
     assert not list((home / ".colony").rglob("*.heartbeat")) and not presence.registry()  # it claims nothing
 
 
@@ -292,27 +303,128 @@ def test_an_orchestrator_holds_no_folders_and_its_group_leads_claims_never_clash
             del os.environ[wait.LEAD_ENV]
 
 
-def test_orchestrator_makes_this_session_one_whatever_the_mode_one_per_area(home, config, github, capsys):
-    assert orchestrate(config) == 0  # no area: it asks which, and claims nothing
-    assert "ask the person only which area" in capsys.readouterr().out and not presence.registry()
-    assert orchestrate(config, "engine") == 0  # lead mode, yet this session orchestrates
+def test_orchestrator_names_the_session_plainly_with_no_area_and_by_area_with_one(home, config, github, capsys):
+    assert orchestrate(config) == 0  # no area: the person's plain orchestrator, whatever the mode
+    out = capsys.readouterr().out
+    assert "This session is the orchestrator ana-orchestrator, over no folders" in out
+    assert "COLONY_SESSION=lead COLONY_LEAD=ana-orchestrator COLONY_PERSON=ana" in out
+    assert orchestrate(config, "engine") == 0  # an area: today's <person>-<area>-orchestrator
+    assert "This session is the orchestrator ana-engine-orchestrator" in capsys.readouterr().out
     assert orchestrate(config, "marketing") == 0  # a second area: a second orchestrator of the same person
-    assert {"ana-engine-orchestrator", "ana-marketing-orchestrator"} <= set(presence.registry())
+    assert set(presence.registry()) == {"ana-orchestrator", "ana-engine-orchestrator", "ana-marketing-orchestrator"}
+    assert presence.orchestrator_of("Ana") == "ana-orchestrator"
+    assert cli.lead_named("ana-orchestrator") and cli.orchestrator_named("ana-orchestrator")
     assert cli.lead_named("ana-marketing-orchestrator") and not cli.lead_named("builder-1")
 
 
-def test_a_stopped_orchestrator_resumes_by_its_area(home, config, github, capsys):
-    assert orchestrate(config, "engine") == 0
-    beat = home / ".colony" / "demo" / "ana-engine-orchestrator.heartbeat"
+def stop(home, name):
+    """The orchestrator's session stopped: its heartbeat goes stale."""
+    beat = home / ".colony" / "demo" / f"{name}.heartbeat"
     stale = json.loads(beat.read_text())
-    stale["at"] -= wait.HEARTBEAT_FRESH + 1  # its session stopped
+    stale["at"] -= wait.HEARTBEAT_FRESH + 1
     beat.write_text(json.dumps(stale))
+
+
+def test_a_stopped_orchestrator_resumes_by_its_name(home, config, github, capsys):
+    orchestrator_mode()
+    assert orchestrate(config, "engine") == 0
+    assert orchestrate(config) == 0
+    stop(home, "ana-engine-orchestrator")
+    stop(home, "ana-orchestrator")
     github.comments.clear()
     capsys.readouterr()
-    assert orchestrate(config) == 0
-    assert "Stopped, and resumed by naming its area: ana-engine-orchestrator." in capsys.readouterr().out
+    out = hi(capsys)  # no orchestrator of ana's alive: plain colony resumes the plain one, and names the other
+    assert "Stopped, and resumed by naming its area: ana-engine-orchestrator." in out
+    assert "This session resumes the orchestrator ana-orchestrator" in out
     assert orchestrate(config, "engine") == 0
     assert "This session resumes the orchestrator ana-engine-orchestrator" in capsys.readouterr().out
+
+
+def posted(github) -> list[str]:
+    """The bodies of the lines posted with `gh issue comment`."""
+    return [call[call.index("--body") + 1] for call in github.calls if call[:2] == ("issue", "comment")]
+
+
+def plan_of(home, name):
+    return json.loads((home / ".colony" / "demo" / f"plan-{name}.json").read_text())
+
+
+@pytest.mark.parametrize("live", [True, False])
+def test_rename_moves_an_orchestrator_with_its_plan_handover_and_status_and_tells_its_leads(
+        home, config, github, capsys, monkeypatch, live):
+    from colony import boot, folders, messages, tidy
+
+    monkeypatch.setenv(cli.CLAUDE_SESSION_ENV, "0d6f1c2e-5b7a-4c3d-9e8f-1a2b3c4d5e6f")
+    assert orchestrate(config, "feedback") == 0
+    old, new = "ana-feedback-orchestrator", "ana-orchestrator"
+    state = home / ".colony" / "demo"
+    identity = cli.identity_path("0d6f1c2e-5b7a-4c3d-9e8f-1a2b3c4d5e6f")
+    token = json.loads(identity.read_text())[wait.TOKEN_ENV]
+    now = time.time()
+    boot.write_plan(config, old, {"request": "the testers' feedback", "lead": old, "person": "ana",
+                                  "shape": "orchestrator", "groups": [
+                                      {"name": "web", "lead": "ana-web-lead", "started": now, "folders": ["web/"]},
+                                      {"name": "api", "lead": "ana-api-lead", "started": now, "done_at": now},
+                                      {"name": "docs", "folders": ["docs/"]}]})
+    wait.write_json(boot.handover_path(config, old), {"who": old, "at": now})
+    wait.write_json(state / f"{old}-web-lead.json", {"someone": "else's"})  # another session's file stays
+    assert (state / f"{old}-status.json").exists() and (state / f"{old}.heartbeat").exists()
+    if not live:
+        stop(home, old)
+        github.comments.clear()  # its status comment is gone too
+    github.calls.clear()
+    capsys.readouterr()
+    if live:  # run inside the orchestrator itself
+        monkeypatch.setenv(cli.SESSION_ENV, cli.LEAD)
+        monkeypatch.setenv(wait.LEAD_ENV, old)
+        monkeypatch.setenv(wait.TOKEN_ENV, token)
+        assert orchestrate(config, rename="ana-orchestrator") == 0
+    else:  # a stopped one, named by its area
+        assert orchestrate(config, "feedback", rename="ana-orchestrator") == 0
+    out = capsys.readouterr().out
+    assert f"Renamed {old} to {new}" in out and "told ana-web-lead." in out
+    # Its plan, handover, status and heartbeat carry the new name; nothing of the old name is left but a stranger's.
+    assert plan_of(home, new)["lead"] == new and not (state / f"plan-{old}.json").exists()
+    assert wait.read_json(boot.handover_path(config, new), {})["who"] == old  # its text moves as it was
+    assert (state / f"{new}-status.json").exists()
+    assert json.loads((state / f"{new}.heartbeat").read_text())["session"] == new
+    assert [p.name for p in state.iterdir() if p.name.startswith(old) and p.suffix != ".lock"] == \
+        [f"{old}-web-lead.json"]
+    assert new in presence.registry() and old not in presence.registry()
+    assert json.loads(identity.read_text())[wait.LEAD_ENV] == new  # its session's next command runs as the new name
+    # Only the group lead still at work hears it, in one line.
+    told = [line for body in posted(github) for line in wait.strip_extras(body).splitlines()]
+    assert [line.split(":", 1)[0] for line in told] == ["for ana-web-lead"]
+    assert f"your orchestrator {old} is now {new}" in told[0] and f"colony say {new}" in told[0]
+    if live:
+        assert f"stop your `colony wait` and start it again in the background, so it reads the lines for {new}" in out
+    # A group lead's `colony say` to the new name lands with the new orchestrator's wait.
+    github.calls.clear()
+    monkeypatch.setenv(cli.SESSION_ENV, cli.LEAD)
+    monkeypatch.setenv(wait.LEAD_ENV, "ana-web-lead")
+    monkeypatch.delenv(cli.CLAUDE_SESSION_ENV)
+    here = messages.local_names("demo")  # what this computer knows, which a line's name check reads
+    assert here[new] == "lead" and old not in here
+    monkeypatch.setattr(tidy, "keep_short", lambda config, number: None)  # the issue is far from full
+    assert cli.main(["say", new, "web: the first done-when result is met"]) == 0
+    monkeypatch.setenv(wait.LEAD_ENV, new)
+    landed = [line for body in posted(github) for line, _ in wait.taken(body, wait.lead_session(config, new), "5")]
+    assert landed == ["for ana-orchestrator: web: the first done-when result is met (from ana-web-lead)"]
+    assert folders.leads()[new] == {"person": "ana", "folders": []}
+
+
+def test_rename_refuses_a_taken_name_an_unknown_orchestrator_and_no_name(home, config, github, capsys):
+    assert orchestrate(config, "feedback") == 0
+    assert orchestrate(config, "engine") == 0
+    with pytest.raises(cli.ColonyError, match="ana-engine-orchestrator is taken"):
+        orchestrate(config, "feedback", rename="engine")
+    with pytest.raises(cli.ColonyError, match="holds no orchestrator ana-web-orchestrator"):
+        orchestrate(config, "web", rename="ana-orchestrator")
+    with pytest.raises(cli.ColonyError, match="name the orchestrator to rename"):
+        orchestrate(config, rename="ana-orchestrator")
+    assert orchestrate(config, "feedback", rename="ana-orchestrator", dry_run=True) == 0
+    assert "This would rename ana-feedback-orchestrator to ana-orchestrator" in capsys.readouterr().out
+    assert "ana-feedback-orchestrator" in presence.registry()  # a dry run moves nothing
 
 
 def test_a_second_lead_avoids_the_first_ones_folders(home, config, github, capsys):

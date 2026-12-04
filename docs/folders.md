@@ -21,7 +21,7 @@ A lead with no folders that doesn't hold the rest, such as one left over from be
 
 ## An orchestrator holds no folders
 
-An orchestrator, `<person>-<area>-orchestrator` from `colony orchestrator <area>`, holds no folders and never the rest of the repo: its group leads claim those, so no claim clashes with it, the first group lead with no folders included. `colony who` and `colony leads` show it over no folders, and `colony claim --add` refuses it. In orchestrator mode the first session in a repo claims nothing: it asks only which area it runs.
+An orchestrator, `<person>-orchestrator` from `colony orchestrator` or `<person>-<area>-orchestrator` from `colony orchestrator <area>`, holds no folders and never the rest of the repo: its group leads claim those, so no claim clashes with it, the first group lead with no folders included. `colony who` and `colony leads` show it over no folders, and `colony claim --add` refuses it. In orchestrator mode the first session in a repo claims no folders: it takes its person's plain orchestrator name.
 
 ## Lending and borrowing for a card
 

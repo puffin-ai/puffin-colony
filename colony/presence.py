@@ -78,11 +78,12 @@ def lead_of(name: str, person: str, stream: str) -> str:
     return f"{person.lower()}-{stream}-{cli.LEAD}"
 
 
-def orchestrator_of(person: str, area: str) -> str:
-    """An orchestrator's name, `<person>-<area>-orchestrator`, such as ana-marketing-orchestrator."""
-    if not STREAM.fullmatch(area):
+def orchestrator_of(person: str, area: str = "") -> str:
+    """An orchestrator's name, `<person>-<area>-orchestrator`, such as ana-marketing-orchestrator, or with no area the
+    person's plain `<person>-orchestrator`."""
+    if area and not STREAM.fullmatch(area):
         raise cli.ColonyError(f"{area!r} is not an area name: use lowercase letters, digits and dashes")
-    return f"{person.lower()}-{area}-{cli.ORCHESTRATOR}"
+    return f"{person.lower()}-{area}-{cli.ORCHESTRATOR}" if area else f"{person.lower()}-{cli.ORCHESTRATOR}"
 
 
 def held_text(status: Status) -> str:
