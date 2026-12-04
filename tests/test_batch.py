@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from colony import batch, checks, cli, configs, portable, wait
+from colony import batch, checks, cli, configs, portable, transport, wait
 from colony.batch import Finding
 
 RUBRIC = ["bugs", "security and privacy", "data loading", "contract and write path",
@@ -984,6 +984,101 @@ def test_a_batch_whose_cards_change_no_walk_path_skips_the_walk_and_says_so(repo
     assert "walker" not in stubs["claude"].read_text().lower()
     body = (Path(config["project"]["worktrees"]) / "demo-batch-b1" / ".colony" / "reports" / "b1" / "pr.md").read_text()
     assert "| 1 | 3 | skipped |" in body
+
+
+class Clock:
+    """A clock for person_walk whose sleep moves time on, calling `then` at each sleep."""
+
+    def __init__(self, then=lambda: None):
+        self.now, self.then = 1000.0, then
+
+    def time(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+        self.then()
+
+
+def waiting_batch(repo, config, monkeypatch, minutes=None, lead="lead"):
+    """A batch whose round 1 would walk web/panel.tsx, with its lines and walker runs recorded rather than run."""
+    if minutes is not None:
+        config["gate"]["walk_after_minutes"] = minutes
+    b = batch.Batch(config, "b1", {}, "main", repo, ("one", ""))
+    b.lead = lead
+    b.reports.mkdir(parents=True)
+    sent, walkers = [], []
+    monkeypatch.setattr(transport, "send", lambda config, to, line, card=None: sent.append((to, line)))
+    monkeypatch.setattr(batch, "run_agent", lambda b, role, *a, **k: walkers.append(role) or {"role": role})
+    monkeypatch.setattr(batch, "_git", lambda *a, **k: "")
+    monkeypatch.setattr(batch.Batch, "install", lambda self, path: None)
+    return b, sent, walkers
+
+
+def test_the_person_walks_first_and_their_answer_in_time_stands_in_for_the_walker(repo, config, monkeypatch):
+    b, sent, walkers = waiting_batch(repo, config, monkeypatch)
+    walked = Namespace(name="b1", result="fail", what=["the", "save", "button", "does", "nothing"], repo=str(repo))
+    monkeypatch.setattr(batch, "_find_reports", lambda config, name, args=None: b.reports)
+    clock = Clock(lambda: clock.now > 1000 + 5 * 60 and not (b.reports / "walked-1.md").exists()
+                  and batch.walked(config, walked))
+    monkeypatch.setattr(batch, "time", clock)
+    assert batch.walk_round(b, 1, "abc", ["web/panel.tsx"]) is None
+    assert walkers == []
+    [(to, line)] = sent
+    assert to == "lead" and "walk: round 1 changed web/panel.tsx" in line and "colony walked b1 pass" in line
+    assert "in 30 min" in line and "batch-b1" in line
+    report = (b.reports / "walk-1.md").read_text()
+    assert batch.parse_walk(report) == "fail" and "the save button does nothing" in report
+    assert (b.reports / "walked-1.md").exists() and not (b.reports / batch.WALKED).exists()
+
+
+def test_with_no_answer_in_walk_after_minutes_the_walker_walks(repo, config, monkeypatch, capsys):
+    b, sent, walkers = waiting_batch(repo, config, monkeypatch, minutes=2)
+    (b.reports / batch.WALKED).write_text("walk: pass\n")  # left before this round asked, so not its answer
+    clock = Clock()
+    monkeypatch.setattr(batch, "time", clock)
+    assert batch.walk_round(b, 1, "abc", ["web/panel.tsx"]) == {"role": "walker"}
+    assert walkers == ["walker"] and len(sent) == 1 and clock.now >= 1000 + 2 * 60
+    assert "no walk from the person in 2 min, so the walker walks" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("minutes,lead,dry", [(0, "lead", False), (None, "", False), (None, "lead", True)])
+def test_zero_minutes_no_lead_or_a_dry_run_walks_at_once_and_asks_no_one(repo, config, monkeypatch, minutes, lead, dry):
+    b, sent, walkers = waiting_batch(repo, config, monkeypatch, minutes=minutes, lead=lead)
+    b.dry = dry
+    monkeypatch.setattr(batch, "time", Clock(lambda: pytest.fail("the round waited")))
+    assert batch.walk_round(b, 1, "abc", ["web/panel.tsx"]) == {"role": "walker"}
+    assert sent == [] and walkers == ["walker"]
+
+
+def test_a_walk_line_that_cant_be_posted_walks_at_once(repo, config, monkeypatch, capsys):
+    b, sent, walkers = waiting_batch(repo, config, monkeypatch)
+
+    def refuse(*args, **kwargs):
+        raise cli.ColonyError("gh is down")
+
+    monkeypatch.setattr(transport, "send", refuse)
+    monkeypatch.setattr(batch, "time", Clock(lambda: pytest.fail("the round waited")))
+    assert batch.walk_round(b, 1, "abc", ["web/panel.tsx"]) == {"role": "walker"}
+    assert "the walk line was not posted, so the walker walks now: gh is down" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("value", [-1, "30", True])
+def test_walk_after_minutes_that_is_not_minutes_is_refused(config, value):
+    config["gate"]["walk_after_minutes"] = value
+    with pytest.raises(SystemExit, match="walk_after_minutes is the minutes the person has"):
+        batch.check_settings(config)
+
+
+def test_colony_walked_refuses_a_fail_that_says_nothing_and_a_batch_not_here(config, monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(batch, "_find_reports", lambda config, name, args=None: tmp_path if name == "b1" else None)
+    assert batch.walked(config, Namespace(name="b1", result="fail", what=[])) == 1
+    assert batch.walked(config, Namespace(name="b9", result="pass", what=[])) == 1
+    assert not (tmp_path / batch.WALKED).exists()
+    assert batch.walked(config, Namespace(name="b1", result="pass", what=[])) == 0
+    assert batch.parse_walk((tmp_path / batch.WALKED).read_text()) == "pass"
+    out = capsys.readouterr().out
+    assert "a fail says what failed" in out and "no batch named b9" in out
 
 
 def test_paid_checks_run_once_in_the_passing_round_inside_the_ceiling_and_the_pr_shows_the_spend(repo, config, stubs,

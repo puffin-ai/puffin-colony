@@ -2149,6 +2149,13 @@ def batch(config: dict, args) -> int:
     return runner.run_batch(config, args)
 
 
+def walked(config: dict, args) -> int:
+    """Give a batch round waiting on it the person's walk of its screens (batch.walked)."""
+    from colony import batch as runner
+
+    return runner.walked(config, args)
+
+
 def status(config: dict, args) -> int:
     """Print this computer's lead (lead_line), its running checks (checks.status_lines), then where a batch stands
     (batch.batch_status)."""
@@ -2368,6 +2375,13 @@ def build_parser() -> argparse.ArgumentParser:
                        help="run each round's checks on this computer, on a host only when no test slot is free here")
     p.add_argument("--dry-run", action="store_true", help="print the plan and run nothing")
     p.set_defaults(run=batch)
+
+    p = sub.add_parser("walked", help="give a batch round waiting on it the person's walk of its changed screens, which "
+                                      "stands in for the walker's ([gate] walk_after_minutes)")
+    p.add_argument("name", help="the batch name")
+    p.add_argument("result", choices=("pass", "fail"), help="whether the screens worked")
+    p.add_argument("what", nargs="*", help="on a fail, what failed, in the person's words")
+    p.set_defaults(run=walked)
 
     p = sub.add_parser("status", help="show the lead's name, account and heartbeat, then a batch's round, open "
                                       "problems, walk, running steps and minutes")
