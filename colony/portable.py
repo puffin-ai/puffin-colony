@@ -117,13 +117,15 @@ def new_window(argv: list[str], title: str, cwd: str, env: dict[str, str]) -> su
 
 
 def has_console() -> bool:
-    """Whether this process has a console: always on macOS and Linux, where it doesn't matter. On Windows not under
-    pythonw.exe, which a host's logon task runs (host.run_argv)."""
-    if not WINDOWS:
-        return True
+    """Whether this process has a console: always on macOS and Linux, where it doesn't matter, even with WINDOWS set
+    to take Windows' paths there, since their Python has no Windows calls. On Windows not under pythonw.exe, which a
+    host's logon task runs (host.run_argv)."""
     import ctypes
 
-    return bool(ctypes.windll.kernel32.GetConsoleCP())  # 0, a failure, when there's no console
+    windll = getattr(ctypes, "windll", None)
+    if not WINDOWS or windll is None:
+        return True
+    return bool(windll.kernel32.GetConsoleCP())  # 0, a failure, when there's no console
 
 
 def hide_child_windows() -> bool:

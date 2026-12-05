@@ -372,6 +372,14 @@ def test_a_windows_process_with_no_console_starts_its_programs_with_no_window(mo
     assert seen == [no_window, group | no_window, portable.CREATE_NEW_CONSOLE, portable.DETACHED_PROCESS, no_window]
 
 
+def test_windows_paths_tried_on_macos_or_linux_keep_their_console(monkeypatch):
+    import ctypes
+
+    monkeypatch.setattr(portable, "WINDOWS", True)  # as tests that take Windows' paths on Linux set it
+    monkeypatch.delattr(ctypes, "windll", raising=False)  # Python on macOS and Linux has no Windows calls
+    assert portable.has_console() and not portable.hide_child_windows()
+
+
 def test_open_on_names_a_live_host_or_this_computer():
     alive = [host("win", 0), host("box", 3)]
     assert hosting.choose(CONFIG, args(on="win"), "a", alive).computer == "win"
