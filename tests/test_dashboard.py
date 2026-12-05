@@ -185,10 +185,18 @@ def test_the_theme_switch_offers_system_light_and_dark_and_a_remembered_choice_l
     assert "@LIGHT@" not in dashboard.STYLE
 
 
-def test_every_card_wears_the_glass_surface(page):
-    rule = dashboard.STYLE[:dashboard.STYLE.index("{", dashboard.STYLE.index(".glass,"))]
-    assert all(f".{card}" in rule for card in ("box", "machine", "acct", "need", "calm", "lead"))
-    assert "backdrop-filter:blur(var(--glass-blur)) saturate(var(--glass-saturate))" in dashboard.STYLE
+def test_cards_are_surface_cards_lit_at_the_upper_leading_corner_and_only_floating_bars_are_glass(page):
+    style = dashboard.STYLE
+    start = style.index(".box,.machine,.acct,.need,.calm,.lead{")
+    card = style[start:style.index("}", start)]
+    assert "radial-gradient(90% 70% at 0% 0%,var(--glim)" in card and "var(--card-fill)" in card  # the glim
+    assert "backdrop-filter" not in card and "elev" not in card  # no blur, no shadow
+    glass = style[style.index(".glass{"):style.index("}", style.index(".glass{"))]
+    assert "backdrop-filter:blur(var(--glass-blur))" in glass
+    assert all(f".{name}" not in style[style.index(".glass{") - 60:style.index(".glass{")]
+               for name in ("box", "machine", "lead"))
+    # a session tile and its helper rows take no second card body
+    assert "background:var(--surface-content)" not in style[style.index(".h{"):style.index("}", style.index(".h{"))]
 
 
 def test_needs_you_puts_a_stuck_prompt_first_then_the_rest_oldest_first_with_buttons(page):

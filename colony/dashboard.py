@@ -1084,6 +1084,7 @@ LIGHT = """color-scheme:light;
 --info:oklch(0.5 0.13 250);--waiting:oklch(0.43 0.081 80);--waiting-wash:oklch(0.93 0.035 80);
 --work:oklch(0.6 0.18 45);--grey:oklch(0.8 0.01 60);--tick:oklch(0.15 0.02 45);--logo-outline:1;
 --surface-content:color-mix(in oklch,var(--surface) 90%,transparent);
+--card-fill-share:55%;--card-rim-share:85%;--card-sheen-share:50%;--card-glim-share:16%;
 --glass-fill-share:54%;--glass-tint-share:9%;--glass-rim-share:90%;--glass-rim-dim-share:30%;
 --page-light-primary-share:24%;--page-light-secondary-share:18%;--page-light-tertiary-share:16%;
 --glass-edge:color-mix(in oklch,var(--ink) 9%,transparent);
@@ -1111,6 +1112,7 @@ STYLE = """
 --info:oklch(0.76 0.11 245);--waiting:oklch(0.83 0.1 80);--waiting-wash:oklch(0.3 0.035 80);
 --work:var(--secondary);--grey:oklch(0.42 0.015 50);--tick:oklch(0.97 0.005 60);--logo-outline:5;
 --surface-content:color-mix(in oklch,var(--surface) 84%,transparent);
+--card-fill-share:40%;--card-rim-share:15%;--card-sheen-share:4%;--card-glim-share:12%;
 --glass-fill-share:48%;--glass-tint-share:14%;--glass-rim-share:24%;--glass-rim-dim-share:5%;
 --page-light-primary-share:16%;--page-light-secondary-share:11%;--page-light-tertiary-share:8%;
 --glass-edge:color-mix(in oklch,var(--white) 9%,transparent);
@@ -1126,7 +1128,10 @@ radial-gradient(ellipse 55% 45% at 92% 88%,rgba(150,70,50,.06) 0%,transparent 70
 @media (prefers-color-scheme:light){:root:not([data-theme="dark"]){@LIGHT@}}
 :root[data-theme="light"]{@LIGHT@}
 :root{--glass-fill:color-mix(in oklch,var(--surface) var(--glass-fill-share),transparent);
---glass-fill-raised:color-mix(in oklch,var(--surface-raised) calc(var(--glass-fill-share) + 14%),transparent);
+--card-fill:color-mix(in oklch,var(--surface) var(--card-fill-share),transparent);
+--card-rim:color-mix(in oklch,var(--white) var(--card-rim-share),transparent);
+--card-sheen:color-mix(in oklch,var(--white) var(--card-sheen-share),transparent);
+--card-glim:color-mix(in oklch,var(--secondary) var(--card-glim-share),transparent);
 --glass-tint:color-mix(in oklch,var(--primary) var(--glass-tint-share),transparent);
 --glass-rim:color-mix(in oklch,var(--white) var(--glass-rim-share),transparent);
 --glass-rim-dim:color-mix(in oklch,var(--white) var(--glass-rim-dim-share),transparent);
@@ -1147,12 +1152,12 @@ a:hover{text-decoration:underline;text-underline-offset:2px}
 a[target="_blank"]:hover::after{content:" \\2197";font-size:.85em;color:var(--ink-faint)}
 :focus-visible{outline:2px solid var(--ink);outline-offset:2px;border-radius:var(--radius-xs)}
 main{max-width:1360px;margin:0 auto;padding:0 24px 28px}
-.glass,.box,.machine,.acct,.need,.calm,.lead{position:relative;isolation:isolate;
+.glass{position:relative;isolation:isolate;
 background:linear-gradient(140deg,var(--glass-tint),transparent 58%),var(--glass-fill);
 -webkit-backdrop-filter:blur(var(--glass-blur)) saturate(var(--glass-saturate));
 backdrop-filter:blur(var(--glass-blur)) saturate(var(--glass-saturate));
 box-shadow:inset 0 0 0 1px var(--glass-edge),var(--elev-1)}
-.glass::before,.box::before,.machine::before,.acct::before,.need::before,.calm::before,.lead::before{content:"";position:absolute;inset:0;z-index:-1;padding:1px;border-radius:inherit;pointer-events:none;
+.glass::before{content:"";position:absolute;inset:0;z-index:-1;padding:1px;border-radius:inherit;pointer-events:none;
 background:linear-gradient(150deg,var(--glass-rim),var(--glass-rim-dim) 30%,transparent 55%,var(--glass-rim-dim));
 -webkit-mask:linear-gradient(#000 0 0) content-box exclude,linear-gradient(#000 0 0);
 mask:linear-gradient(#000 0 0) content-box exclude,linear-gradient(#000 0 0)}
@@ -1195,16 +1200,22 @@ h2 .n{color:var(--ink-faint);font-weight:600}
 h3.sub{font-size:11px;letter-spacing:.06em;color:var(--ink-faint);font-weight:700;text-transform:uppercase;
 margin:12px 0 4px}
 section{margin-bottom:24px}
-.box,.machine,.acct,.need,.calm{border-radius:var(--radius-lg);min-width:0}
+.box,.machine,.acct,.need,.calm,.lead{--glim:var(--card-glim);--rim:var(--card-rim);position:relative;min-width:0;
+border-radius:var(--radius-lg);
+background:radial-gradient(90% 70% at 0% 0%,var(--glim),transparent 70%),
+linear-gradient(155deg,var(--card-sheen),transparent 42%),var(--card-fill);
+box-shadow:inset 0 0 0 1px var(--line-subtle)}
+.box::before,.machine::before,.acct::before,.need::before,.calm::before,.lead::before{content:"";position:absolute;
+inset:0;padding:1px;border-radius:inherit;pointer-events:none;
+background:linear-gradient(150deg,var(--rim),transparent 38%);
+-webkit-mask:linear-gradient(#000 0 0) content-box exclude,linear-gradient(#000 0 0);
+mask:linear-gradient(#000 0 0) content-box exclude,linear-gradient(#000 0 0)}
 .box{padding:14px 16px}
 .needs{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(420px,100%),1fr));gap:12px;align-items:start}
-.need{padding:14px 16px;
-background:linear-gradient(140deg,color-mix(in oklch,var(--waiting) 22%,transparent),transparent 62%),
-color-mix(in oklch,var(--waiting-wash) 62%,transparent);
-box-shadow:inset 0 0 0 1px color-mix(in oklch,var(--waiting) 35%,transparent),var(--elev-1)}
-.need.stuck{background:linear-gradient(140deg,color-mix(in oklch,var(--danger) 20%,transparent),transparent 62%),
-color-mix(in oklch,var(--danger-soft) 62%,transparent);
-box-shadow:inset 0 0 0 1px color-mix(in oklch,var(--danger) 40%,transparent),var(--elev-1)}
+.need{padding:14px 16px;--glim:color-mix(in oklch,var(--waiting) 26%,transparent);
+box-shadow:inset 0 0 0 1px color-mix(in oklch,var(--waiting) 30%,transparent)}
+.need.stuck{--glim:color-mix(in oklch,var(--danger) 26%,transparent);
+box-shadow:inset 0 0 0 1px color-mix(in oklch,var(--danger) 36%,transparent)}
 .need .k{font-size:11px;letter-spacing:.08em;color:var(--waiting);font-weight:700;text-transform:uppercase}
 .need .k::before{content:"";display:inline-block;width:7px;height:7px;border-radius:50%;background:currentColor;
 margin-right:6px;vertical-align:1px}
@@ -1252,11 +1263,12 @@ dl.kv dd a{text-decoration:underline;text-decoration-color:var(--line);text-unde
 .bar.over>i,.bar.full>i{background:var(--danger)}.bar.stale>i,.bar.none>i{background:var(--grey)}
 .empty{font-size:13px;color:var(--ink-faint)}
 .leads{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(300px,100%),1fr));gap:10px}
-.lead{border-radius:var(--radius-md);padding:12px;min-width:0;
-background:linear-gradient(140deg,var(--glass-tint),transparent 58%),var(--glass-fill-raised);
+.lead{border-radius:var(--radius-md);padding:12px;
+--glim:color-mix(in oklch,var(--secondary) calc(var(--card-glim-share) / 2),transparent);
+--rim:color-mix(in oklch,var(--white) calc(var(--card-rim-share) / 2),transparent);
+background:radial-gradient(90% 70% at 0% 0%,var(--glim),transparent 70%);
 transition:box-shadow var(--duration-sm),transform var(--duration-sm)}
-.lead.gone{background:none;box-shadow:inset 0 0 0 1px var(--line);border:1px dashed var(--line);
--webkit-backdrop-filter:none;backdrop-filter:none}
+.lead.gone{background:none;box-shadow:none;border:1px dashed var(--line)}
 .lead.gone::before{display:none}
 [data-focus]:not([data-focus=""]){cursor:pointer}
 .lead[data-focus]:not([data-focus=""]):hover{box-shadow:inset 0 0 0 1px var(--work);transform:translateY(-1px)}
@@ -1277,11 +1289,10 @@ background:var(--grey)}
 @keyframes pulse{0%{box-shadow:0 0 0 0 color-mix(in oklch,var(--work) 60%,transparent)}
 70%{box-shadow:0 0 0 7px transparent}100%{box-shadow:0 0 0 0 transparent}}
 @media (prefers-reduced-motion:reduce){.dot.working{animation:none}html{scroll-behavior:auto}}
-.helpers{margin-top:10px;display:flex;flex-direction:column;gap:6px}
+.helpers{margin-top:10px;display:flex;flex-direction:column;gap:0}
 .h{display:grid;grid-template-columns:auto minmax(0,1fr) auto auto;gap:8px;align-items:center;font-size:12px;
-background:var(--surface-content);box-shadow:inset 0 0 0 1px var(--line-subtle);border-radius:var(--radius-sm);
-padding:6px 8px}
-.h[data-focus]:not([data-focus=""]):hover{box-shadow:inset 0 0 0 1px var(--work)}
+border-top:1px solid var(--line-subtle);border-radius:var(--radius-sm);padding:7px 6px 5px}
+.h[data-focus]:not([data-focus=""]):hover{background:var(--hover-overlay)}
 .h .card{color:var(--ink-muted);min-width:0}
 .h .card>span{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .h .card b{color:var(--ink);font-weight:600}
