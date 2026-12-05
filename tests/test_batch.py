@@ -306,7 +306,7 @@ def test_a_batch_loops_a_fix_to_its_card_and_opens_the_pr(repo, config, stubs, c
     assert gh[create:create + 3] == ["pr", "create", "--repo"] and "demo/batch-b1" in gh and "main" in gh
     assert gh[:3] == ["issue", "view", "11"]
     # No start line, so the window opens at card/a's first commit, and no done line leaves it open.
-    assert "## Card stats\n" in body and "| #11 | builder-1 | S | open | 20 |" in body
+    assert "## Card stats\n" in body and "| #11 | builder-1 | S | open | 20 min |" in body
     assert stubs["claude"].read_text().count("You are a fast builder") == 1
     assert batch.batch_status(config, Namespace(name="b1", repo=str(repo))) == 0
     status = capsys.readouterr().out

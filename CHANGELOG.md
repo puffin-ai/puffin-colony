@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Card predictions run at agent pace and read seconds. A prediction line takes seconds as well as minutes, such as `predicted: S, 45 s` or `predicted: M, 3 min`, and Colony writes a time under a minute in seconds and any other in minutes, such as `1.5 min`, in a derived prediction line, `colony card new`'s calibration line, `colony stats` and `colony stats --calibrate`. A size's default is now 1, 3 or 10 minutes for S, M or L, not 20, 45 or 90; the token defaults stay. When gh fails, a derived line says `calibration unread: gh failed` instead of looking like one with no measured card. The calibration median leaves out each wait on an answer: from a builder's `question:` or `blocked:` line on its card to the next line addressed to it. Before, on 2026-12-04 five small onboarding fixes were predicted at 20 to 90 minutes each, a GitHub 502 silently gave the defaults, and time a builder sat blocked taught every later card to expect it (#218).
+
 ## 0.7.10, 2026-12-03
 
 A host takes each launch once and gives a slow Windows tab a second window, new helpers open on the computer with the most room, and no two live helpers share a name. `colony stop` clears a stopped helper's status, a raced coordination-issue rollover ends on one issue, a lend reaches every computer, and a helper's permission prompt reaches its own lead at once. `colony batch` holds a fix that changes a check to that check's stop cases and takes a card whose change touches no check area, tidy keeps a batch's reports until its retro runs, check-docs reads a page past Windows' path limit, and the wait's JSON writes survive two waits at once on Windows. A batch's checks go to the host with the most room, a helper can wait for one named computer's next slot, and a helper sends its own branch from a sibling repository the person lists.
