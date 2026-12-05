@@ -106,24 +106,33 @@ That appends `- 2026-11-05: a dark mode for the calendar` to the Ideas section o
 A card is titled `<builder>: <what>`. Its body holds the task, up to 3 done-when results, the folders it touches, and one prediction line:
 
 ```text
-predicted: S, 20 min
-predicted: M, 45 min, 15M tokens
+predicted: S, 45 s
+predicted: M, 3 min, 15M tokens
 ```
+
+The time is in seconds (`s`) or minutes (`min`). Colony writes a time under a minute in whole seconds and any other in minutes to one decimal, such as `1.5 min`, in the line, `colony stats` and the calibration median.
 
 The lead makes it with `colony card new`, never a bare `gh issue create`:
 
 ```sh
-colony card new "builder-2: dark mode switch in settings" --body "<task, done-when, folders, predicted: S, 20 min>" --size S
+colony card new "builder-2: dark mode switch in settings" --body "<task, done-when, folders, predicted: S, 45 s>" --size S
 ```
 
 - It refuses when the lead already has `[limits] open_cards_per_lead` open cards, 10 by default, counted by the board's Lead field: close or finish one first. Without a card board, as in Solo, every open issue but the coordination and Needs issues counts.
 - It refuses a duplicate, and names the open card it repeats: a title with the same words, ignoring case and punctuation and the `<builder>:` start, or one whose words overlap by three quarters or more.
 - It creates the issue and puts it on the board as To do, with its Lead (you, or `--lead <name>`) and Size.
 
-The size is S, M or L, and every card has one. When the body has no prediction line, `colony card new` writes one from the size, and says where its numbers come from: the minutes are the median of the last measured cards of that size, as `colony stats --calibrate` gives it, else 20, 45 or 90; the tokens are the size's default, 3M, 8M or 15M:
+The size is S, M or L, and every card has one. When the body has no prediction line, `colony card new` writes one from the size, and says where its numbers come from: the time is the median of the last measured cards of that size, as `colony stats --calibrate` gives it, else the size's default at agent pace, 1, 3 or 10 minutes; the tokens are the size's default, 3M, 8M or 15M:
 
 ```text
-predicted: M, 45 min, 8.0M tokens (from its size: the M default minutes, the M default tokens)
+predicted: M, 3 min, 8.0M tokens (from its size: the M default minutes, the M default tokens)
+predicted: S, 42 s, 3.0M tokens (from its size: minutes the median of the last 4 S cards, the S default tokens)
+```
+
+A card's measured time is its wall time from the start line to the done line, less each wait on an answer: from a `question:` or `blocked:` line its builder sent to the next line addressed to the builder. A wait no line answers before the done line counts nothing. When gh fails, the line says the calibration went unread, so its default never looks like one from no measured card:
+
+```text
+predicted: M, 3 min, 8.0M tokens (from its size: the M default minutes, calibration unread: gh failed, the M default tokens)
 ```
 
 A start line and `colony take` refuse a card with no prediction line and no Size on the board, naming the sizes; an older card with a Size and no line gets its derived line then. So `colony stats`, `colony progress` and the status page show predicted minutes and tokens for each card, never `-`.
@@ -197,7 +206,7 @@ Each batch's PR body ends with a Card stats table, and the lead can print it any
 colony stats --card 41=builder-2/41 --card 42=builder-3/42
 ```
 
-It has one row per card: builder, size, how the card ended, predicted minutes, wall minutes, active minutes, predicted tokens, tokens, and lines changed, with a total row.
+It has one row per card: builder, size, how the card ended, predicted time, wall time, active time, predicted tokens, tokens, and lines changed, with a total row.
 
 - The window opens at the card's `start: this card` line, and closes at the builder's `done` line, or at a stop line. A card with no start line, such as one a builder took itself, opens at the first commit on its branch, and its builder is the one that posted its `done` line.
 - Tokens and active minutes come from that builder's Claude Code transcripts on this computer, inside the window: input, cache and output tokens, and only gaps of 2 minutes or less as active time.

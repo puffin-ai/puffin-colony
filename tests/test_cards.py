@@ -194,8 +194,8 @@ def test_a_card_with_no_size_is_never_handed_out_by_take_or_a_start_line(monkeyp
 
 
 @pytest.mark.parametrize("medians, line", [
-    ({}, "predicted: M, 45 min, 8.0M tokens (from its size: the M default minutes, the M default tokens)"),
-    ({"M": (52.4, 12)}, "predicted: M, 52 min, 8.0M tokens (from its size: minutes the median of the last 12 M "
+    ({}, "predicted: M, 3 min, 8.0M tokens (from its size: the M default minutes, the M default tokens)"),
+    ({"M": (52.4, 12)}, "predicted: M, 52.4 min, 8.0M tokens (from its size: minutes the median of the last 12 M "
                         "cards, the M default tokens)")], ids=["default", "calibrated"])
 def test_a_sized_card_with_no_prediction_gets_one_from_its_size_naming_where_it_came_from(monkeypatch, capsys, medians,
                                                                                          line):
@@ -205,7 +205,7 @@ def test_a_sized_card_with_no_prediction_gets_one_from_its_size_naming_where_it_
     assert capsys.readouterr().out.strip() == f"#14 {line}"
     # Its minutes and tokens now show wherever "-" showed: stats, progress and the status page read this line.
     guess = cycle.prediction_of(line)
-    assert (guess.size, guess.minutes, guess.tokens) == ("M", 52.0 if medians else 45.0, 8_000_000)
+    assert (guess.size, guess.minutes, guess.tokens) == ("M", 52.4 if medians else 3.0, 8_000_000)
     # A card that predicts its own time keeps its line.
     calls.clear()
     cards.refuse_unsized(CONFIG, 14, "Folders: src/\npredicted: L, 100 min")

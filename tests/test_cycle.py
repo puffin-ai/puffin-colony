@@ -477,9 +477,9 @@ def test_stats_sums_each_cards_predicted_and_actual_minutes_and_tokens(gh, tmp_p
     table = cycle.stats_table(CONFIG, {"12": None, "13": None}, now=T0 + timedelta(minutes=70), homes=[one, two],
                               root=root)
     rows = [[cell.strip() for cell in line.strip("|").split("|")] for line in table.splitlines()[2:]]
-    assert rows[0] == ["#12", "builder-1", "S", "done line", "20", "30.0", "2.0", "1.0M", "4K", "-"]
-    assert rows[1] == ["#13", "builder-2", "M", "open", "40", "60.0", "1.0", "-", "7K", "-"]
-    assert rows[2] == ["**total**", "", "", "", "60", "90.0", "3.0", "1.0M", "10K", ""]
+    assert rows[0] == ["#12", "builder-1", "S", "done line", "20 min", "30 min", "2 min", "1.0M", "4K", "-"]
+    assert rows[1] == ["#13", "builder-2", "M", "open", "40 min", "60 min", "1 min", "-", "7K", "-"]
+    assert rows[2] == ["**total**", "", "", "", "60 min", "90 min", "3 min", "1.0M", "10K", ""]
 
 
 def test_a_card_with_no_start_line_counts_from_the_first_commit_on_its_branch(gh, tmp_path):  # noqa: F811
@@ -503,7 +503,7 @@ def test_a_card_with_no_start_line_counts_from_the_first_commit_on_its_branch(gh
     table = cycle.stats_table(CONFIG, {"14": "builder-3/14"}, base="main", now=T0 + timedelta(minutes=70),
                               homes=[tmp_path / "acct"], root=root)
     row = [cell.strip() for cell in table.splitlines()[2].strip("|").split("|")]
-    assert row[:9] == ["#14", "builder-3", "S", "done line", "20", "20.0", "1.0", "-", "3K"]
+    assert row[:9] == ["#14", "builder-3", "S", "done line", "20 min", "20 min", "1 min", "-", "3K"]
 
 
 def test_stats_reads_the_cards_given_on_the_command_line(gh, capsys, monkeypatch):  # noqa: F811
@@ -674,7 +674,7 @@ def test_stats_calibrate_prints_the_median_actual_minutes_per_size(gh, capsys): 
     args = parse("stats", "--calibrate")
     assert args.run(CONFIG, args) == 0
     out = capsys.readouterr().out
-    assert "| S | 2 | 40 |\n| M | 1 | 90 |\n" in out
+    assert "| S | 2 | 40 min |\n| M | 1 | 90 min |\n" in out
     assert "| L |" not in out
     assert gh.called("issue", "list")[0][-1] == str(cycle.CALIBRATE_LISTED)
 
@@ -697,3 +697,85 @@ def test_calibration_line_puts_the_median_beside_the_prediction(gh):  # noqa: F8
         "predicted 25 min; the last 2 S cards took a median of 40 min"
     assert cycle.calibration_line(CONFIG, "M", None) == "the last 1 M cards took a median of 90 min"
     assert cycle.calibration_line(CONFIG, "L", None) is None
+
+
+@pytest.mark.parametrize("line, size, minutes", [
+    ("predicted: S, 45 s", "S", 0.75), ("predicted: S, 30 secs, 1M tokens", "S", 0.5),
+    ("predicted: M, 3 min", "M", 3.0), ("predicted: L, 1.5 min, 2M tokens", "L", 1.5),
+    ("predicted: M, 20 minutes", "M", 20.0)])
+def test_a_prediction_reads_seconds_or_minutes_and_writes_them_back_the_same(line, size, minutes):
+    guess = cycle.prediction_of(line)
+    assert (guess.size, guess.minutes) == (size, minutes)
+    assert cycle.prediction_of(f"predicted: {size}, {cycle.duration_text(guess.minutes)}").minutes == minutes
+
+
+def test_a_prediction_in_seconds_keeps_its_tokens():
+    assert cycle.prediction_of("predicted: S, 45 s, 1.5M tokens").tokens == 1_500_000
+
+
+@pytest.mark.parametrize("minutes, text", [(0.75, "45 s"), (0.1, "6 s"), (0.999, "1 min"), (1, "1 min"),
+                                           (1.5, "1.5 min"), (3, "3 min"), (52.44, "52.4 min"), (120, "120 min"),
+                                           (2968317.25, "2968317.2 min")])
+def test_a_time_under_a_minute_is_written_in_seconds_and_any_other_in_minutes(minutes, text):
+    assert cycle.duration_text(minutes) == text
+
+
+def test_the_size_defaults_are_agent_pace():
+    assert cycle.DEFAULT_MINUTES == {"S": 1, "M": 3, "L": 10}
+    assert cycle.derived_prediction(CONFIG, "s", {}) == \
+        "predicted: S, 1 min, 3.0M tokens (from its size: the S default minutes, the S default tokens)"
+
+
+def test_a_derived_prediction_says_when_gh_failed_and_the_calibration_went_unread(monkeypatch):
+    """Regression (#218): a gh failure fell back to the defaults with a line that looked like no measured card."""
+    def broken(config):
+        raise cli.ColonyError("gh: HTTP 502")
+
+    monkeypatch.setattr(cycle, "calibration", broken)
+    assert cycle.derived_prediction(CONFIG, "M") == (
+        "predicted: M, 3 min, 8.0M tokens (from its size: the M default minutes, calibration unread: gh failed, "
+        "the M default tokens)")
+    # No measured card is not a failure, so the line names none.
+    monkeypatch.setattr(cycle, "calibration", lambda config: {})
+    assert "unread" not in cycle.derived_prediction(CONFIG, "M")
+
+
+def test_a_derived_prediction_from_a_median_under_a_minute_is_in_seconds():
+    assert cycle.derived_prediction(CONFIG, "S", {"S": (0.7, 4)}) == (
+        "predicted: S, 42 s, 3.0M tokens (from its size: minutes the median of the last 4 S cards, the S default "
+        "tokens)")
+
+
+def test_calibration_line_writes_a_median_under_a_minute_in_seconds(gh):  # noqa: F811
+    gh.answer("issue list", [{"number": 1, **card("builder-1: a", "predicted: S, 30 s",
+                                                  (0, "for builder-1: start this card (from lead)"),
+                                                  (0.75, "for lead: done, x pushed, 3 passed (from builder-1)"))}])
+    assert cycle.calibration_line(CONFIG, "S", cycle.prediction_of("predicted: S, 30 s")) == \
+        "predicted 30 s; the last 1 S cards took a median of 45 s"
+
+
+def test_calibration_leaves_out_the_time_a_builder_waited_on_an_answer(gh):  # noqa: F811
+    """Regression (#218): calibration counted the minutes a builder sat blocked, so every later card expected them."""
+    waited = card("builder-1: a", "predicted: S, 1 min",
+                  (0, "for builder-1: start this card (from lead)"),
+                  (2, "for lead: question: which folder? I'm going with src/ (from builder-1)"),
+                  (3, "for lead: question: and the tests? (from builder-1)"),  # asked while the first wait is open
+                  (20, "for builder-1: src/, and yes (from lead)"),  # answers both: 18 minutes blocked
+                  (22, "for lead: blocked: the account is at its limit (from builder-1)"),
+                  (30, "for builder-1: go on (from lead)"),  # 8 more
+                  (31, "for lead: question: one more? (from builder-1)"),  # never answered: no end known, not counted
+                  (35, "for lead: done, x pushed, 3 passed (from builder-1)"))
+    window = cycle.card_window(waited)
+    assert (window.end - window.start).total_seconds() / 60 == 35
+    assert window.blocked == 26
+    gh.answer("issue list", [{"number": 1, **waited}])
+    assert cycle.calibration(CONFIG) == {"S": (9, 1)}
+
+
+def test_only_the_builders_own_question_opens_a_wait():
+    lines = card("builder-1: a", "predicted: S, 1 min",
+                 (0, "for builder-1: start this card (from lead)"),
+                 (1, "for lead: question: is this mine? (from builder-2)"),  # another builder's question
+                 (5, "for builder-1: note (from lead)"),
+                 (6, "for lead: done, x pushed, 3 passed (from builder-1)"))
+    assert cycle.card_window(lines).blocked == 0

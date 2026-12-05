@@ -560,10 +560,12 @@ def handover(config: dict, args) -> int:
 
 # Card stats
 
-PREDICTED = re.compile(r"\bpredicted:\s*(?P<size>[SML])\s*,\s*(?P<minutes>\d+(?:\.\d+)?)\s*min\w*"
+PREDICTED = re.compile(r"\bpredicted:\s*(?P<size>[SML])\s*,\s*(?P<amount>\d+(?:\.\d+)?)\s*"
+                       r"(?:(?P<seconds>s|secs?|seconds?)\b|min\w*)"
                        r"(?:\s*,\s*(?P<tokens>\d+(?:\.\d+)?)\s*(?P<unit>[KM])\b)?", re.I)
 TOKEN_UNITS = {"K": 1_000, "M": 1_000_000}
 START_LINE = re.compile(r"start:?\s+this card\b", re.I)  # the lead's `start: this card`, or the older `start this card`
+WAITS = re.compile(r"(?:urgent:\s*)?(?:question|blocked)\s*:", re.I)  # a builder's line that waits on an answer
 ACTIVE_GAP = timedelta(minutes=2)
 FIRST_PROMPTS = 3
 NONE = "-"
@@ -571,7 +573,8 @@ NONE = "-"
 
 @dataclass(frozen=True)
 class Prediction:
-    """The lead's `predicted: S, 20 min[, 15M tokens]` line: size, minutes, and tokens or None."""
+    """The lead's `predicted: S, 3 min[, 15M tokens]` or `predicted: S, 45 s` line: size, minutes (a fraction for a
+    time in seconds), and tokens or None."""
 
     size: str
     minutes: float
@@ -580,13 +583,15 @@ class Prediction:
 
 @dataclass(frozen=True)
 class Window:
-    """When a card's builder worked on it: from the start line to the builder's done line, or the stop line."""
+    """When a card's builder worked on it: from the start line to the builder's done line, or the stop line.
+    `blocked` is the minutes inside it the builder waited on an answer (blocked_minutes)."""
 
     builder: str
     start: datetime | None
     end: datetime | None
     ends_by: str
     prediction: Prediction | None
+    blocked: float = 0.0
 
 
 @dataclass
@@ -609,28 +614,55 @@ def prediction_of(text: str) -> Prediction | None:
     if found is None:
         return None
     tokens = float(found["tokens"]) * TOKEN_UNITS[found["unit"].upper()] if found["tokens"] else None
-    return Prediction(found["size"].upper(), float(found["minutes"]), tokens)
+    amount = float(found["amount"])
+    return Prediction(found["size"].upper(), amount / 60 if found["seconds"] else amount, tokens)
 
 
-DEFAULT_MINUTES = {"S": 20, "M": 45, "L": 90}  # a size's minutes when no measured card of that size is found
+def duration_text(minutes: float) -> str:
+    """A time in minutes as a prediction line or a table writes it: whole seconds under a minute, such as 45 s, else
+    minutes to one decimal, such as 3 min or 1.5 min. prediction_of reads both back."""
+    seconds = round(minutes * 60)
+    return f"{seconds} s" if seconds < 60 else f"{minutes:.1f}".removesuffix(".0") + " min"
+
+
+DEFAULT_MINUTES = {"S": 1, "M": 3, "L": 10}  # a size's minutes at agent pace when no measured card is found
 DEFAULT_TOKENS = {"S": 3_000_000, "M": 8_000_000, "L": 15_000_000}  # a size's tokens: colony measures no token median
 
 
 def derived_prediction(config: dict, size: str, found: dict[str, tuple[float, int]] | None = None) -> str:
     """The prediction line Colony writes for a card that has a size and no line of its own, naming where its minutes
     come from: the median of the last measured cards of that size (`calibration`), else the size's default. `found`
-    is the calibration when the caller read it already."""
+    is the calibration when the caller read it already. When gh fails the line says the calibration went unread,
+    so a default from a failed read never looks like a default from no measured card."""
     size = size.upper()
+    unread = ""
     if found is None:
         try:
             found = calibration(config)
         except cli.ColonyError:
-            found = {}
+            found, unread = {}, ", calibration unread: gh failed"
     median = found.get(size)
-    minutes = round(median[0]) if median else DEFAULT_MINUTES[size]
-    source = (f"minutes the median of the last {median[1]} {size} cards" if median else f"the {size} default minutes")
-    return (f"predicted: {size}, {minutes} min, {tokens_text(DEFAULT_TOKENS[size])} tokens "
+    minutes = median[0] if median else DEFAULT_MINUTES[size]
+    source = (f"minutes the median of the last {median[1]} {size} cards" if median
+              else f"the {size} default minutes{unread}")
+    return (f"predicted: {size}, {duration_text(minutes)}, {tokens_text(DEFAULT_TOKENS[size])} tokens "
             f"(from its size: {source}, the {size} default tokens)")
+
+
+def blocked_minutes(lines: list[tuple[datetime, str, str, str]], builder: str, start: datetime, end: datetime) -> float:
+    """The minutes between start and end the builder waited on an answer: from each `question:` or `blocked:` line it
+    sent to the next line addressed to it. A wait already open takes no second question, and a wait no line answers
+    before the end counts nothing, since nothing says when it ended."""
+    total, asked = 0.0, None
+    for at, to, sender, sentence in lines:
+        if not start <= at <= end:
+            continue
+        if asked is None and sender == builder and WAITS.match(sentence):
+            asked = at
+        elif asked is not None and to == builder:
+            total += (at - asked).total_seconds() / 60
+            asked = None
+    return total
 
 
 def card_window(card: dict, first_commit: datetime | None = None) -> Window:
@@ -639,7 +671,7 @@ def card_window(card: dict, first_commit: datetime | None = None) -> Window:
     The builder is the title's first word before its colon, else the session the first start line names, else the
     one that posted the first done line. The window opens at the start line for the builder, else at `first_commit`,
     the first commit on the card's branch, such as on a card taken with no start line; it closes at the builder's
-    done line, else at a stop line for it.
+    done line, else at a stop line for it. A closed window carries the minutes the builder waited on an answer.
     """
     comments = sorted(card.get("comments") or [], key=lambda c: moment(c["createdAt"]))
     prediction = prediction_of(card.get("body") or "")
@@ -666,9 +698,9 @@ def card_window(card: dict, first_commit: datetime | None = None) -> Window:
     done = next((at for at, _, sender, sentence in later if sender == builder and wait.DONE.match(sentence)), None)
     stop = next((at for at, to, _, sentence in later if to == builder and "stop this card" in sentence), None)
     if done is not None:
-        return Window(builder, start, done, "done line", prediction)
+        return Window(builder, start, done, "done line", prediction, blocked_minutes(lines, builder, start, done))
     if stop is not None:
-        return Window(builder, start, stop, "stop line", prediction)
+        return Window(builder, start, stop, "stop line", prediction, blocked_minutes(lines, builder, start, stop))
     return Window(builder, start, None, "open", prediction)
 
 
@@ -790,7 +822,7 @@ def stats_table(config: dict, cards: dict[str, str | None], base: str | None = N
     root = root or main_root()
     homes = list(homes) if homes is not None else [Path(a["config_dir"]).expanduser()
                                                    for a in config["accounts"].values()]
-    header = ["Card", "Builder", "Size", "Ends by", "Predicted min", "Wall min", "Active min", "Predicted tokens",
+    header = ["Card", "Builder", "Size", "Ends by", "Predicted time", "Wall time", "Active time", "Predicted tokens",
               "Tokens", "Lines"]
     rows, total = [], {"predicted": 0.0, "wall": 0.0, "active": 0.0, "predicted_tokens": 0.0, "tokens": 0}
     for number, branch in cards.items():
@@ -807,10 +839,12 @@ def stats_table(config: dict, cards: dict[str, str | None], base: str | None = N
         total["active"] += used.active if used else 0
         total["tokens"] += used.tokens if used else 0
         rows.append([f"#{number}", window.builder or NONE, guess.size if guess else NONE, window.ends_by,
-                     f"{guess.minutes:g}" if guess else NONE, f"{wall:.1f}" if wall is not None else NONE,
-                     f"{used.active:.1f}" if used else NONE, tokens_text(guess.tokens if guess else None),
+                     duration_text(guess.minutes) if guess else NONE,
+                     duration_text(wall) if wall is not None else NONE,
+                     duration_text(used.active) if used else NONE, tokens_text(guess.tokens if guess else None),
                      tokens_text(used.tokens) if used else NONE, diff_lines(base, branch, root) if branch else NONE])
-    rows.append(["**total**", "", "", "", f"{total['predicted']:g}", f"{total['wall']:.1f}", f"{total['active']:.1f}",
+    rows.append(["**total**", "", "", "", duration_text(total["predicted"]), duration_text(total["wall"]),
+                 duration_text(total["active"]),
                  tokens_text(total["predicted_tokens"]), tokens_text(total["tokens"]), ""])
     lines = ["| " + " | ".join(header) + " |", "|" + " --- |" * len(header)]
     return "\n".join(lines + ["| " + " | ".join(row) + " |" for row in rows])
@@ -830,7 +864,9 @@ CALIBRATE_LISTED = 100  # closed issues read to find the last CALIBRATE_CARDS me
 
 def calibration(config: dict) -> dict[str, tuple[float, int]]:
     """The median actual minutes per size, {size: (median, cards)}, over the last CALIBRATE_CARDS closed cards with a
-    prediction and a done line. A card's actual minutes are its wall minutes, from the start line to the done line."""
+    prediction and a done line. A card's actual minutes are its wall minutes, from the start line to the done line,
+    less the minutes its builder waited on an answer (Window.blocked). Active minutes from the builder's transcripts
+    (measure) would be closer, but the transcripts live only on the computer that ran the builder."""
     listed = json.loads(wait.gh("issue", "list", "--repo", config["project"]["repo"], "--state", "closed", "--json",
                                 "number,title,body,comments", "--limit", str(CALIBRATE_LISTED)) or "[]")
     sizes: dict[str, list[float]] = {}
@@ -839,7 +875,8 @@ def calibration(config: dict) -> dict[str, tuple[float, int]]:
         window = card_window(card)
         if window.prediction is None or window.ends_by != "done line":
             continue
-        sizes.setdefault(window.prediction.size, []).append((window.end - window.start).total_seconds() / 60)
+        wall = (window.end - window.start).total_seconds() / 60
+        sizes.setdefault(window.prediction.size, []).append(wall - window.blocked)
         measured += 1
         if measured == CALIBRATE_CARDS:
             break
@@ -855,8 +892,8 @@ def calibration_line(config: dict, size: str, prediction: Prediction | None) -> 
     if found is None:
         return None
     median, count = found
-    guess = f"predicted {prediction.minutes:g} min; " if prediction else ""
-    return f"{guess}the last {count} {size.upper()} cards took a median of {median:.0f} min"
+    guess = f"predicted {duration_text(prediction.minutes)}; " if prediction else ""
+    return f"{guess}the last {count} {size.upper()} cards took a median of {duration_text(median)}"
 
 
 def stats(config: dict, args) -> int:
@@ -864,11 +901,11 @@ def stats(config: dict, args) -> int:
     per size over the last CALIBRATE_CARDS cards."""
     if args.calibrate:
         found = calibration(config)
-        print(f"Median actual (wall) minutes per size, over the last {CALIBRATE_CARDS} closed cards with a prediction "
-              "and a done line:")
-        print("| Size | Cards | Median min |\n| --- | --- | --- |")
+        print(f"Median actual time per size (wall, less waits on an answer), over the last {CALIBRATE_CARDS} closed "
+              "cards with a prediction and a done line:")
+        print("| Size | Cards | Median |\n| --- | --- | --- |")
         for size in sorted(found, key="SML".index):
-            print(f"| {size} | {found[size][1]} | {found[size][0]:.0f} |")
+            print(f"| {size} | {found[size][1]} | {duration_text(found[size][0])} |")
         return 0
     if not args.card:
         raise cli.ColonyError("stats needs --card N[=BRANCH], or --calibrate")
