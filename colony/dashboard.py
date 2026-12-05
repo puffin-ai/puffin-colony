@@ -1073,6 +1073,32 @@ def logo() -> str:
     return f'<svg viewBox="-3 -3 232 184" aria-hidden="true">{"".join(shapes)}</svg>'
 
 
+# The light theme's tokens: the system default under a light OS, and the choice the header's theme switch
+# writes as data-theme, which wins over the OS either way.
+LIGHT = """color-scheme:light;
+--material-light:oklch(0.99 0.005 60);--material-dark:oklch(0.06 0.005 60);
+--page:oklch(0.96 0.01 60);--surface:oklch(0.98 0.005 60);--surface-muted:oklch(0.93 0.01 60);
+--surface-raised:oklch(0.99 0.005 60);--ink:oklch(0.15 0.02 45);--ink-muted:oklch(0.45 0.02 45);
+--ink-faint:oklch(0.58 0.02 45);--line:oklch(0.9 0.01 60);--line-subtle:oklch(0.15 0.02 45/0.1);
+--success:oklch(0.48 0.13 150);--warning:oklch(0.5 0.11 70);--danger:oklch(0.5 0.19 27);
+--info:oklch(0.5 0.13 250);--waiting:oklch(0.43 0.081 80);--waiting-wash:oklch(0.93 0.035 80);
+--work:oklch(0.6 0.18 45);--grey:oklch(0.8 0.01 60);--tick:oklch(0.15 0.02 45);--logo-outline:1;
+--surface-content:color-mix(in oklch,var(--surface) 90%,transparent);
+--glass-fill-share:54%;--glass-tint-share:9%;--glass-rim-share:90%;--glass-rim-dim-share:30%;
+--page-light-primary-share:24%;--page-light-secondary-share:18%;--page-light-tertiary-share:16%;
+--glass-edge:color-mix(in oklch,var(--ink) 9%,transparent);
+--elev-1:0 1px 2px color-mix(in oklch,var(--black) 5%,transparent),
+0 8px 24px -12px color-mix(in oklch,var(--black) 12%,transparent);
+--elev-2:0 2px 6px color-mix(in oklch,var(--black) 8%,transparent),
+0 22px 56px color-mix(in oklch,var(--black) 16%,transparent);
+--hover-overlay:color-mix(in oklch,var(--ink) 6%,transparent);
+--success-soft:color-mix(in oklab,var(--success) 12%,var(--surface));
+--danger-soft:color-mix(in oklab,var(--danger) 10%,var(--surface));
+--mesh:radial-gradient(ellipse 70% 60% at 12% 28%,rgba(245,195,175,.35) 0%,transparent 70%),
+radial-gradient(ellipse 55% 50% at 82% 12%,rgba(240,200,190,.25) 0%,transparent 65%),
+radial-gradient(ellipse 60% 50% at 88% 72%,rgba(235,180,170,.22) 0%,transparent 65%)"""
+
+
 STYLE = """
 :root{color-scheme:dark;
 --material-light:oklch(0.99 0.00523 50);--material-dark:oklch(0.06 0.015 50);
@@ -1097,29 +1123,10 @@ STYLE = """
 --danger-soft:color-mix(in oklab,var(--danger) 16%,var(--surface));
 --mesh:radial-gradient(ellipse 60% 50% at 8% 18%,rgba(180,90,60,.08) 0%,transparent 70%),
 radial-gradient(ellipse 55% 45% at 92% 88%,rgba(150,70,50,.06) 0%,transparent 70%)}
-@media (prefers-color-scheme:light){:root{color-scheme:light;
---material-light:oklch(0.99 0.005 60);--material-dark:oklch(0.06 0.005 60);
---page:oklch(0.96 0.01 60);--surface:oklch(0.98 0.005 60);--surface-muted:oklch(0.93 0.01 60);
---surface-raised:oklch(0.99 0.005 60);--ink:oklch(0.15 0.02 45);--ink-muted:oklch(0.45 0.02 45);
---ink-faint:oklch(0.58 0.02 45);--line:oklch(0.9 0.01 60);--line-subtle:oklch(0.15 0.02 45/0.1);
---success:oklch(0.48 0.13 150);--warning:oklch(0.5 0.11 70);--danger:oklch(0.5 0.19 27);
---info:oklch(0.5 0.13 250);--waiting:oklch(0.43 0.081 80);--waiting-wash:oklch(0.93 0.035 80);
---work:oklch(0.6 0.18 45);--grey:oklch(0.8 0.01 60);--tick:oklch(0.15 0.02 45);--logo-outline:1;
---surface-content:color-mix(in oklch,var(--surface) 90%,transparent);
---glass-fill-share:54%;--glass-tint-share:9%;--glass-rim-share:90%;--glass-rim-dim-share:30%;
---page-light-primary-share:24%;--page-light-secondary-share:18%;--page-light-tertiary-share:16%;
---glass-edge:color-mix(in oklch,var(--ink) 9%,transparent);
---elev-1:0 1px 2px color-mix(in oklch,var(--black) 5%,transparent),
-0 8px 24px -12px color-mix(in oklch,var(--black) 12%,transparent);
---elev-2:0 2px 6px color-mix(in oklch,var(--black) 8%,transparent),
-0 22px 56px color-mix(in oklch,var(--black) 16%,transparent);
---hover-overlay:color-mix(in oklch,var(--ink) 6%,transparent);
---success-soft:color-mix(in oklab,var(--success) 12%,var(--surface));
---danger-soft:color-mix(in oklab,var(--danger) 10%,var(--surface));
---mesh:radial-gradient(ellipse 70% 60% at 12% 28%,rgba(245,195,175,.35) 0%,transparent 70%),
-radial-gradient(ellipse 55% 50% at 82% 12%,rgba(240,200,190,.25) 0%,transparent 65%),
-radial-gradient(ellipse 60% 50% at 88% 72%,rgba(235,180,170,.22) 0%,transparent 65%)}}
+@media (prefers-color-scheme:light){:root:not([data-theme="dark"]){@LIGHT@}}
+:root[data-theme="light"]{@LIGHT@}
 :root{--glass-fill:color-mix(in oklch,var(--surface) var(--glass-fill-share),transparent);
+--glass-fill-raised:color-mix(in oklch,var(--surface-raised) calc(var(--glass-fill-share) + 14%),transparent);
 --glass-tint:color-mix(in oklch,var(--primary) var(--glass-tint-share),transparent);
 --glass-rim:color-mix(in oklch,var(--white) var(--glass-rim-share),transparent);
 --glass-rim-dim:color-mix(in oklch,var(--white) var(--glass-rim-dim-share),transparent);
@@ -1140,12 +1147,12 @@ a:hover{text-decoration:underline;text-underline-offset:2px}
 a[target="_blank"]:hover::after{content:" \\2197";font-size:.85em;color:var(--ink-faint)}
 :focus-visible{outline:2px solid var(--ink);outline-offset:2px;border-radius:var(--radius-xs)}
 main{max-width:1360px;margin:0 auto;padding:0 24px 28px}
-.glass{position:relative;isolation:isolate;
+.glass,.box,.machine,.acct,.need,.calm,.lead{position:relative;isolation:isolate;
 background:linear-gradient(140deg,var(--glass-tint),transparent 58%),var(--glass-fill);
 -webkit-backdrop-filter:blur(var(--glass-blur)) saturate(var(--glass-saturate));
 backdrop-filter:blur(var(--glass-blur)) saturate(var(--glass-saturate));
 box-shadow:inset 0 0 0 1px var(--glass-edge),var(--elev-1)}
-.glass::before{content:"";position:absolute;inset:0;z-index:-1;padding:1px;border-radius:inherit;pointer-events:none;
+.glass::before,.box::before,.machine::before,.acct::before,.need::before,.calm::before,.lead::before{content:"";position:absolute;inset:0;z-index:-1;padding:1px;border-radius:inherit;pointer-events:none;
 background:linear-gradient(150deg,var(--glass-rim),var(--glass-rim-dim) 30%,transparent 55%,var(--glass-rim-dim));
 -webkit-mask:linear-gradient(#000 0 0) content-box exclude,linear-gradient(#000 0 0);
 mask:linear-gradient(#000 0 0) content-box exclude,linear-gradient(#000 0 0)}
@@ -1160,6 +1167,15 @@ box-shadow:inset 0 0 0 1px var(--glass-edge);padding:3px 9px;border-radius:var(-
 .off .live b{color:var(--danger)}
 .off .live b::after{content:" offline, last read"}
 .spacer{flex:1}
+.theme{display:inline-flex;gap:2px;padding:2px;border-radius:var(--radius-full);background:var(--surface-content);
+box-shadow:inset 0 0 0 1px var(--glass-edge)}
+.theme button{font:inherit;font-size:12px;line-height:1;border:0;background:none;color:var(--ink-muted);
+padding:5px 9px;border-radius:var(--radius-full);cursor:pointer;display:inline-flex;align-items:center;gap:5px;
+transition:background var(--duration-sm) var(--ease-out),color var(--duration-sm) var(--ease-out)}
+.theme button:hover{color:var(--ink);background:var(--hover-overlay)}
+.theme button[aria-pressed="true"]{color:var(--ink);background:var(--surface-raised);
+box-shadow:inset 0 0 0 1px var(--glass-edge),var(--elev-1)}
+.theme svg{width:13px;height:13px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round}
 .gauges{display:flex;gap:8px 14px;flex-wrap:wrap}
 .gauge{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--ink-muted)}
 .gauge b{color:var(--ink);font-weight:600}
@@ -1179,13 +1195,15 @@ h2 .n{color:var(--ink-faint);font-weight:600}
 h3.sub{font-size:11px;letter-spacing:.06em;color:var(--ink-faint);font-weight:700;text-transform:uppercase;
 margin:12px 0 4px}
 section{margin-bottom:24px}
-.box,.machine,.acct,.need,.calm{background:var(--surface-content);border-radius:var(--radius-lg);
-box-shadow:inset 0 0 0 1px var(--glass-edge),var(--elev-1);min-width:0}
+.box,.machine,.acct,.need,.calm{border-radius:var(--radius-lg);min-width:0}
 .box{padding:14px 16px}
 .needs{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(420px,100%),1fr));gap:12px;align-items:start}
-.need{background:var(--waiting-wash);padding:14px 16px;
+.need{padding:14px 16px;
+background:linear-gradient(140deg,color-mix(in oklch,var(--waiting) 22%,transparent),transparent 62%),
+color-mix(in oklch,var(--waiting-wash) 62%,transparent);
 box-shadow:inset 0 0 0 1px color-mix(in oklch,var(--waiting) 35%,transparent),var(--elev-1)}
-.need.stuck{background:var(--danger-soft);
+.need.stuck{background:linear-gradient(140deg,color-mix(in oklch,var(--danger) 20%,transparent),transparent 62%),
+color-mix(in oklch,var(--danger-soft) 62%,transparent);
 box-shadow:inset 0 0 0 1px color-mix(in oklch,var(--danger) 40%,transparent),var(--elev-1)}
 .need .k{font-size:11px;letter-spacing:.08em;color:var(--waiting);font-weight:700;text-transform:uppercase}
 .need .k::before{content:"";display:inline-block;width:7px;height:7px;border-radius:50%;background:currentColor;
@@ -1234,9 +1252,12 @@ dl.kv dd a{text-decoration:underline;text-decoration-color:var(--line);text-unde
 .bar.over>i,.bar.full>i{background:var(--danger)}.bar.stale>i,.bar.none>i{background:var(--grey)}
 .empty{font-size:13px;color:var(--ink-faint)}
 .leads{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(300px,100%),1fr));gap:10px}
-.lead{background:var(--surface-raised);border-radius:var(--radius-md);padding:12px;min-width:0;position:relative;
-box-shadow:inset 0 0 0 1px var(--glass-edge);transition:box-shadow var(--duration-sm),transform var(--duration-sm)}
-.lead.gone{background:none;box-shadow:inset 0 0 0 1px var(--line);border:1px dashed var(--line)}
+.lead{border-radius:var(--radius-md);padding:12px;min-width:0;
+background:linear-gradient(140deg,var(--glass-tint),transparent 58%),var(--glass-fill-raised);
+transition:box-shadow var(--duration-sm),transform var(--duration-sm)}
+.lead.gone{background:none;box-shadow:inset 0 0 0 1px var(--line);border:1px dashed var(--line);
+-webkit-backdrop-filter:none;backdrop-filter:none}
+.lead.gone::before{display:none}
 [data-focus]:not([data-focus=""]){cursor:pointer}
 .lead[data-focus]:not([data-focus=""]):hover{box-shadow:inset 0 0 0 1px var(--work);transform:translateY(-1px)}
 .lead .top{display:flex;gap:12px;align-items:center}
@@ -1342,7 +1363,7 @@ padding:9px 14px;border-radius:var(--radius-md);font-size:13px;display:none;z-in
 @media (max-width:700px){main{padding:0 16px 20px}header{top:6px}.tl .lane,.hours{grid-template-columns:92px
 minmax(0,1fr)}.grp{grid-template-columns:minmax(0,96px) minmax(0,1fr) 46px}.bar{width:56px}
 .hours .axis span.alt{display:none}.h{grid-template-columns:auto minmax(0,1fr) auto}.h .m{display:none}}
-"""
+""".replace("@LIGHT@", LIGHT)
 
 SCRIPT = """
 (function(){
@@ -1356,7 +1377,14 @@ function swap(text){var fresh=new DOMParser().parseFromString(text,'text/html').
 var old=document.querySelector('main');if(!fresh||!old)return;
 var open={};document.querySelectorAll('details[id]').forEach(function(d){open[d.id]=d.open});
 old.replaceWith(fresh);
-document.querySelectorAll('details[id]').forEach(function(d){if(d.id in open)d.open=open[d.id]});times()}
+document.querySelectorAll('details[id]').forEach(function(d){if(d.id in open)d.open=open[d.id]});times();shown()}
+function shown(){var t=document.documentElement.getAttribute('data-theme')||'system';
+document.querySelectorAll('button[data-theme-pick]').forEach(function(b){
+b.setAttribute('aria-pressed',String(b.getAttribute('data-theme-pick')===t))})}
+function pick(t){var root=document.documentElement;
+if(t==='light'||t==='dark')root.setAttribute('data-theme',t);else root.removeAttribute('data-theme');
+try{if(t==='light'||t==='dark')localStorage.setItem('colony-theme',t);else localStorage.removeItem('colony-theme')}
+catch(e){}shown()}
 function refresh(){if(document.hidden)return;
 fetch(location.pathname,{cache:'no-store'}).then(function(r){if(!r.ok)throw r.status;return r.text()})
 .then(function(t){swap(t);document.body.classList.remove('off')})
@@ -1391,14 +1419,35 @@ var a=ev.target.closest('button[data-ask]');if(a){ev.preventDefault();ev.stopPro
 copy(a.getAttribute('data-ask')).then(function(){toast('Copied a prompt about '+a.getAttribute('data-what')+
 ': paste it into a Claude session')}).catch(function(e){toast(e.message,true)});return}
 var o=ev.target.closest('button[data-open]');if(o){ev.preventDefault();focusOn(o.getAttribute('data-open'));return}
+var m=ev.target.closest('button[data-theme-pick]');if(m){ev.preventDefault();pick(m.getAttribute('data-theme-pick'));
+return}
 var r=ev.target.closest('button#again');if(r){ev.preventDefault();again(r);return}
 if(ev.target.closest('a,summary,button'))return;var f=ev.target.closest('[data-focus]');if(f)bring(f)});
 document.addEventListener('keydown',function(ev){if(ev.key!=='Enter'&&ev.key!==' ')return;
 var f=ev.target.closest&&ev.target.closest('[data-focus]');if(f&&f===ev.target){ev.preventDefault();bring(f)}});
-times();setInterval(refresh,%d);
+times();shown();setInterval(refresh,%d);
 document.addEventListener('visibilitychange',function(){if(!document.hidden)refresh()});
 })();
 """ % (REFRESH * 1000)
+
+# Runs in the head before the style, so a remembered theme is on <html> before the first paint and nothing flashes.
+THEME_FIRST = ("try{var t=localStorage.getItem('colony-theme');"
+               "if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t)}catch(e){}")
+
+_SUN = ('<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 '
+        '1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>')
+_MOON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5Z"/></svg>'
+_SCREEN = ('<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/>'
+           '<path d="M8 20h8M12 16v4"/></svg>')
+# The header's theme switch. The server can't see the choice, so every button starts unpressed and the script presses
+# the one that matches <html> on load and after each refresh swaps the page in.
+THEME_SWITCH = ('<div class="theme" role="group" aria-label="Colour theme">'
+                + "".join(f'<button type="button" data-theme-pick="{key}" aria-pressed="false" title="{tip}">{icon}'
+                          f'<span>{word}</span></button>'
+                          for key, word, tip, icon in (("system", "System", "Follow the system setting", _SCREEN),
+                                                       ("light", "Light", "Always light", _SUN),
+                                                       ("dark", "Dark", "Always dark", _MOON)))
+                + "</div>")
 
 
 def e(text) -> str:
@@ -1734,6 +1783,7 @@ def render(view: View) -> str:
              + f'<span class="chip">v{e(view.version)}</span><span class="chip live"><b>live</b> · '
              f'{stamp(now, now)}</span>{read}<span class="spacer"></span>'
              + (f'<div class="gauges" title="Each account\'s use this week">{gauges}</div>' if gauges else "")
+             + THEME_SWITCH
              + '<button class="mini" id="again" type="button" title="Read GitHub now">Refresh</button></header>']
     if view.notes:
         parts.append(f'<div class="notes">{e(". ".join(view.notes))}.</div>')
@@ -1768,7 +1818,8 @@ def render(view: View) -> str:
     return (f'<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" '
             f'content="width=device-width,initial-scale=1"><meta name="color-scheme" content="dark light">'
             f'<meta name="colony-token" content="{e(view.token)}">'
-            f"<title>{e(view.project)} · Colony</title><style>{STYLE}</style></head><body><main>"
+            f"<title>{e(view.project)} · Colony</title><script>{THEME_FIRST}</script><style>{STYLE}</style></head>"
+            "<body><main>"
             + "".join(parts) + '</main><div class="toast glass" id="toast" role="status"></div>'
             + f"<script>{SCRIPT}</script>"
             "</body></html>")

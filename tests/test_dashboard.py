@@ -172,6 +172,25 @@ def test_the_page_runs_top_to_bottom_header_sessions_accounts_needs_work_today_t
     assert str(home) not in page  # no path on this computer
 
 
+def test_the_theme_switch_offers_system_light_and_dark_and_a_remembered_choice_lands_before_first_paint(page):
+    head = page[:page.index("</head>")]
+    assert head.index("localStorage.getItem('colony-theme')") < head.index("<style>")  # before the style: no flash
+    assert "try{" in dashboard.THEME_FIRST and "catch(e){}" in dashboard.THEME_FIRST
+    header = page[page.index("<header"):page.index("</header>")]
+    assert [m for m in re.findall(r'data-theme-pick="([a-z]+)"', header)] == ["system", "light", "dark"]
+    # the light tokens follow the OS unless dark is chosen, and apply whenever light is chosen
+    light = f"{{{dashboard.LIGHT}}}"
+    assert f'@media (prefers-color-scheme:light){{:root:not([data-theme="dark"]){light}}}' in dashboard.STYLE
+    assert f':root[data-theme="light"]{light}' in dashboard.STYLE
+    assert "@LIGHT@" not in dashboard.STYLE
+
+
+def test_every_card_wears_the_glass_surface(page):
+    rule = dashboard.STYLE[:dashboard.STYLE.index("{", dashboard.STYLE.index(".glass,"))]
+    assert all(f".{card}" in rule for card in ("box", "machine", "acct", "need", "calm", "lead"))
+    assert "backdrop-filter:blur(var(--glass-blur)) saturate(var(--glass-saturate))" in dashboard.STYLE
+
+
 def test_needs_you_puts_a_stuck_prompt_first_then_the_rest_oldest_first_with_buttons(page):
     needs = part(page, "needs")
     kinds = re.findall(r'<div class="k">(\w+) · ', needs)
