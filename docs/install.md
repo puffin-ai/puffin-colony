@@ -132,7 +132,19 @@ A pushed tag `v*` publishes nothing by itself: the plugin and `uv tool install g
 
    That releases it on GitHub. Colony's push guard lets an agent push the tag only when `[safety] push_tags` names it, as this repo's `.colony/colony.toml` does with `["v*"]`, in both the working copy and the copy on the default branch ([safety.md](safety.md#the-push-guard)). Otherwise run them in your own terminal. To publish it to PyPI and npm too, run the workflow: Actions → release → Run workflow, with tag `v0.3.0`, or `gh workflow run release.yml -f tag=v0.3.0`. Watch the run under the repo's Actions tab. Then check `uvx puffin-colony --help` and `npx puffin-colony --help`.
 
-For each later release, raise the version in `colony/__init__.py`, `npm/package.json`, `.claude-plugin/plugin.json` and `.claude-plugin/marketplace.json`, regenerate `colony/hooks/hooks.json` from `guards.plugin_hooks()`, add a CHANGELOG.md entry, commit, and tag `v<version>`.
+For each later release, raise the version in `colony/__init__.py`, `npm/package.json`, `.claude-plugin/plugin.json` and `.claude-plugin/marketplace.json`, by the rule in [Which number to raise](#which-number-to-raise), regenerate `colony/hooks/hooks.json` from `guards.plugin_hooks()`, add a CHANGELOG.md entry, commit, and tag `v<version>`.
+
+### Which number to raise
+
+A version reads MAJOR.MINOR.PATCH, such as 0.7.11. The release picks its number by what its merged pull requests change for a team that upgrades, going by the one that changes the most:
+
+- **Patch**, such as 0.7.11 to 0.7.12: fixes, and changes a team has nothing to do about, such as a clearer message, a faster check or a docs page. Every command, `colony.toml` key and step that worked before works the same way.
+- **Minor**, such as 0.7 to 0.8, with the patch back at 0: anything a team notices or has to act on. That is a new command or flag, a new `colony.toml` key, a new step to upgrade, a change in what a command does by default, or a guard that refuses something it allowed before. The release's summary line names each one, and for each that can stop someone's work, it says what to do, such as the command the person runs.
+- **Major**, such as 1.4 to 2.0: from 1.0 on, a change that breaks what worked before, such as a removed or renamed command or key, or a `colony.toml` that no longer loads. Before 1.0, a minor carries these, and its summary line says what breaks.
+
+1.0 is a promise, not a size: from then on, commands, `colony.toml` keys and the pin-and-upgrade steps break only in a new major. It comes after a long stretch of stable daily use, in which releases raise only the patch, because nothing a team has to act on changed. The person decides when that stretch has been long enough. Teams outside Puffin relying on Colony are one more sign it's time.
+
+Before, every release from 0.7.1 to 0.7.11 raised only the patch, and so did ones that added commands, such as `colony dashboard` in 0.7.11 and `colony safety push-from` in 0.7.10, keys such as `[placement]` in 0.7.9, and refusals, such as the push guard's refusal of a push from a sibling repository in 0.7.10. So a team that upgraded couldn't tell from the number what to expect.
 
 ### Checking a build locally
 
