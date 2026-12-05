@@ -437,19 +437,36 @@ def answer_cmd(config: dict, args) -> int:
     chosen = [bool(args.words), args.took_default, args.withdraw]
     if sum(chosen) != 1:
         raise cli.ColonyError("give the person's words, in quotes, or --took-default, or --withdraw")
-    merged = profile.load(config=config)
-    minutes = merged.value("decisions.answer_wait_minutes", 30)
+    minutes = profile.load(config=config).value("decisions.answer_wait_minutes", 30)
+    item = answer(config, args.id, words=args.words, took_default=args.took_default,
+                  how="on the Needs issue" if args.on_issue else "said in chat")
+    if args.words:
+        print(f"{item['id']} answered, recorded word for word: \"{args.words}\"")
+        if item.get("kind") == "gate":
+            print({True: "That is a yes: build it.", False: "That is a no: build nothing of it."}.get(
+                item.get("yes"), "It reads as neither yes nor no: ask once more what they want, before building."))
+    elif args.took_default:
+        print(f"{item['id']}: no answer in {minutes} minutes, so the pick stands, {item['default']}, logged.")
+    else:
+        print(f"{item['id']} taken back.")
+    return 0
+
+
+def answer(config: dict, ref: str, words: str = "", took_default: bool = False, how: str = "said in chat") -> dict:
+    """Record a pending decision's answer and post its record line (post_record): the person's `words`, exactly as
+    given, or that no answer came in time and the pick stands, or, with neither, that it is taken back. Both
+    `colony answer` and the dashboard's answer buttons (`how` "on the dashboard") come here. It returns the item."""
+    minutes = profile.load(config=config).value("decisions.answer_wait_minutes", 30)
 
     def edit(held: dict) -> dict:
-        item = find(held, args.id)
+        item = find(held, ref)
         if item.get("status") != PENDING:
             raise cli.ColonyError(f"{item['id']} is {item.get('status')}, so it waits on nobody")
-        if args.words:
+        if words:
             item["status"] = ANSWERED
-            item["answer"] = {"words": args.words, "at": time.time(),
-                              "how": "on the Needs issue" if args.on_issue else "said in chat"}
-            item["yes"] = reads_yes(args.words)
-        elif args.took_default:
+            item["answer"] = {"words": words, "at": time.time(), "how": how}
+            item["yes"] = reads_yes(words)
+        elif took_default:
             if item.get("kind") in ("stop", "gate"):
                 raise cli.ColonyError(f"{item['id']} needs the person's yes: a {item['kind']} question is never taken "
                                       "on its default")
@@ -461,21 +478,15 @@ def answer_cmd(config: dict, args) -> int:
 
     item = change_ledger(config, edit)
     person = item.get("person") or ""
-    if args.words:
-        print(f"{item['id']} answered, recorded word for word: \"{args.words}\"")
-        if item.get("kind") == "gate":
-            print({True: "That is a yes: build it.", False: "That is a no: build nothing of it."}.get(
-                item.get("yes"), "It reads as neither yes nor no: ask once more what they want, before building."))
+    if words:
         post_record(config, item, f"{cli_title(person)} answered {item['id']} ({item['answer']['how']}): "
-                                  f"\"{args.words}\"", full=args.words)
-    elif args.took_default:
-        print(f"{item['id']}: no answer in {minutes} minutes, so the pick stands, {item['default']}, logged.")
+                                  f"\"{words}\"", full=words)
+    elif took_default:
         post_record(config, item, f"{item['id']}: no answer in {minutes} minutes, so the pick stands: "
                                   f"{item['default']}")
     else:
-        print(f"{item['id']} taken back.")
         post_record(config, item, f"{item['id']} is taken back: it needs no answer")
-    return 0
+    return item
 
 
 def cli_title(person: str) -> str:
