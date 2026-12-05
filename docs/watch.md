@@ -58,7 +58,7 @@ When one runs past `agent_minutes` (45), the helper's own wait tells it with one
 
 ## Progress and time estimates
 
-Every card has a prediction, such as `predicted: S, 20 min`. Its time runs from the lead's `start: this card` line to the helper's `done` line. `colony progress` lists your cards, and `--all` every lead's:
+Every card has a prediction, such as `predicted: S, 45 s` or `predicted: M, 3 min`. Its time runs from the lead's `start: this card` line to the helper's `done` line. `colony progress` lists your cards, and `--all` every lead's:
 
 ```text
 - #41 (builder-2), In progress: 34 of 20 predicted min so far, past its prediction. dark mode switch

@@ -125,7 +125,7 @@ def test_card_new_makes_the_issue_and_puts_it_on_the_board_as_to_do_with_its_lea
     args = parse("card", "new", "builder-2: the  login form", "--body", BODY, "--size", "M")
     assert args.run(CONFIG, args) == 0
     # BODY predicts nothing, so its prediction comes from its size: no closed card is measured, so the default.
-    derived = "predicted: M, 45 min, 8.0M tokens (from its size: the M default minutes, the M default tokens)"
+    derived = "predicted: M, 3 min, 8.0M tokens (from its size: the M default minutes, the M default tokens)"
     assert gh.called("issue", "create") == [["issue", "create", "--repo", "acme/demo", "--title",
                                              "builder-2: the login form", "--body", f"{BODY}\n\n{derived}"]]
     head = ["project", "item-edit", "--project-id", "PVT_3", "--id", "PVTI_41", "--field-id"]
