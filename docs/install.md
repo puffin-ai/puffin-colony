@@ -92,6 +92,7 @@ Colony runs on Windows with [Git for Windows](https://gitforwindows.org), which 
 - Turn on Developer Mode (Settings > System > For developers), so git can make symbolic links. Without it, or with git's `core.symlinks` off, git writes each link as a one-line text file, and a linked rule or skill silently never loads. `colony` and `colony join` say so in one line, and `colony fix-links` repairs the repo and all its worktrees.
 - Windows refuses a path of 260 characters or more unless the computer turns long paths on (`LongPathsEnabled` under `HKLM\SYSTEM\CurrentControlSet\Control\FileSystem`, set from an admin shell), and a worktree under `.worktrees/` adds its name to every path. `colony check-docs` reads a page past that limit through Windows' long-path prefix, `\\?\`, so it checks the whole vault from any worktree, and a page it still can't read stops it with one line that names the page. A plugin in `[knowledge] plugins` reads files with its own code, so it needs the same care. Run `git config --global core.longpaths true` too, so git can check those files out.
 - cmux is macOS only, so helpers open in this terminal or as background sessions.
+- Colony running with no console, as a host's logon task runs it, starts the programs it runs with no window, so no empty Windows Terminal windows pile up. A session's own window still opens.
 - To run the tests: `uv run --with pytest python -X utf8 -m pytest tests`. CI runs them on Windows too, on every pull request.
 
 ## Then `colony` does everything

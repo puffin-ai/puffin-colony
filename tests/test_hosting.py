@@ -352,6 +352,34 @@ def test_the_windows_open_line_uses_wt_and_falls_back_to_a_console_window(monkey
     assert not any("cmux" in part for part in line)
 
 
+def test_a_windows_process_with_no_console_starts_its_programs_with_no_window(monkeypatch):
+    seen = []
+    monkeypatch.setattr(portable.subprocess.Popen, "__init__", lambda self, *args, creationflags=0, **kw:
+                        seen.append(creationflags))
+    monkeypatch.setattr(portable, "has_console", lambda: False)
+    monkeypatch.setattr(portable, "WINDOWS", False)
+    assert not portable.hide_child_windows()  # macOS and Linux start programs as they always did
+    monkeypatch.setattr(portable, "WINDOWS", True)
+    monkeypatch.setattr(portable, "has_console", lambda: True)
+    assert not portable.hide_child_windows()  # a terminal's programs share its console, and its window
+    monkeypatch.setattr(portable, "has_console", lambda: False)  # pythonw.exe, as the host's logon task runs
+    assert portable.hide_child_windows() and portable.hide_child_windows()  # it wraps Popen once, however often called
+    group = 0x00000200  # CREATE_NEW_PROCESS_GROUP, as own_group asks
+    for flags in (0, group, portable.CREATE_NEW_CONSOLE, portable.DETACHED_PROCESS):
+        portable.subprocess.Popen(["gh"], creationflags=flags)
+    portable.subprocess.Popen(["git", "status"])
+    no_window = portable.CREATE_NO_WINDOW
+    assert seen == [no_window, group | no_window, portable.CREATE_NEW_CONSOLE, portable.DETACHED_PROCESS, no_window]
+
+
+def test_windows_paths_tried_on_macos_or_linux_keep_their_console(monkeypatch):
+    import ctypes
+
+    monkeypatch.setattr(portable, "WINDOWS", True)  # as tests that take Windows' paths on Linux set it
+    monkeypatch.delattr(ctypes, "windll", raising=False)  # Python on macOS and Linux has no Windows calls
+    assert portable.has_console() and not portable.hide_child_windows()
+
+
 def test_open_on_names_a_live_host_or_this_computer():
     alive = [host("win", 0), host("box", 3)]
     assert hosting.choose(CONFIG, args(on="win"), "a", alive).computer == "win"

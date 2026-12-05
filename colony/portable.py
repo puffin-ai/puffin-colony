@@ -84,6 +84,8 @@ def is_terminal(stream) -> bool:
 
 
 CREATE_NEW_CONSOLE = 0x00000010  # Windows' process flag for a console window of its own
+CREATE_NO_WINDOW = 0x08000000  # Windows' process flag for a console with no window
+DETACHED_PROCESS = 0x00000008  # Windows' process flag for no console at all
 
 
 def window_kind() -> str:
@@ -112,6 +114,42 @@ def new_window(argv: list[str], title: str, cwd: str, env: dict[str, str]) -> su
     which ends once the tab opens, or `argv` itself in a console window."""
     line, flags = window_line(argv, title, cwd)
     return subprocess.Popen(line, cwd=cwd, env=env, creationflags=flags)
+
+
+def has_console() -> bool:
+    """Whether this process has a console: always on macOS and Linux, where it doesn't matter, even with WINDOWS set
+    to take Windows' paths there, since their Python has no Windows calls. On Windows not under pythonw.exe, which a
+    host's logon task runs (host.run_argv)."""
+    import ctypes
+
+    windll = getattr(ctypes, "windll", None)
+    if not WINDOWS or windll is None:
+        return True
+    return bool(windll.kernel32.GetConsoleCP())  # 0, a failure, when there's no console
+
+
+def hide_child_windows() -> bool:
+    """In a Windows process with no console, such as a host: start every program it runs with no window, and return
+    True. Windows gives each console program such a process starts a console of its own, and Windows 11 shows each one
+    as an empty Windows Terminal window. A host runs git, gh and claude a few times a minute, so before this, the
+    empty windows piled up on the person's screen and slowed the computer. With CREATE_NO_WINDOW the program gets a
+    console with no window, and the programs it starts in turn share it. A program started with CREATE_NEW_CONSOLE,
+    such as a session's console window, or with DETACHED_PROCESS keeps its own flags. Anywhere else this does nothing
+    and returns False."""
+    if not WINDOWS or has_console():
+        return False
+    start = subprocess.Popen.__init__
+    if getattr(start, "hides_windows", False):
+        return True
+
+    def windowless(self, *args, creationflags: int = 0, **kwargs):
+        if not creationflags & (CREATE_NEW_CONSOLE | DETACHED_PROCESS):
+            creationflags |= CREATE_NO_WINDOW
+        start(self, *args, creationflags=creationflags, **kwargs)
+
+    windowless.hides_windows = True
+    subprocess.Popen.__init__ = windowless
+    return True
 
 
 def console_python() -> str:
