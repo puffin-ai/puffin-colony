@@ -213,11 +213,16 @@ def test_a_batch_in_the_related_scope_checks_the_tests_for_its_cards_and_then_th
     config["checks"] = {"related": "echo related {tests} >> ../related.txt; if grep -qx a1 a.txt && ! grep -q fixed "
                                    "b.txt; then echo 'FAILED tests/test_a.py::test_x'; exit 1; fi",
                         "guards": ["tests/test_guard.py"]}
-    assert batch.run_batch(config, batch_args(repo, "11=card/a")) == 0
+    assert batch.run_batch(config, batch_args(repo, "11=card/a")) == 1
+    assert "goes back to its builder" in capsys.readouterr().out  # round 1 runs no fixer on the cards' own failure
+    git(repo, "checkout", "-q", "card/a")  # the card's builder fixes it on its branch
+    commit(repo, {"b.txt": "fixed\n"}, "fix the card")
+    git(repo, "checkout", "-q", "main")
+    assert batch.run_batch(config, Namespace(**{**vars(batch_args(repo, "11=card/a")), "resume": True})) == 0
     wt = Path(config["project"]["worktrees"])
     ran = lines(wt / "related.txt")
-    # Round 1: card/a's a.txt and gen/api.json; round 2: the fix's b.txt, and the test that failed. The start commit
-    # ran the round 1 command once, to see the failure isn't there already.
+    # Round 1: card/a's a.txt and gen/api.json; round 2: the builder's b.txt, and the test that failed. The start
+    # commit ran the round 1 command once, to see the failure isn't there already.
     assert ran == ["related tests/test_a.py tests/test_guard.py"] * 2 + \
         ["related tests/test_a.py::test_x tests/test_guard.py"]
     assert not (wt / "full.txt").exists()

@@ -16,7 +16,10 @@ so a lead on another computer sees them.
 
 The pulse. Each session's wait writes ~/.colony/<project>/<session>-pulse.json every PULSE_EVERY seconds: when its
 transcript last moved, the call it waits on, and the helper agents it runs (agents_of). A pulse older than PULSE_FRESH
-means the session's wait stopped. The watchdog on the same computer reads the pulses (colony/watchdog.py).
+means the session's wait stopped. The watchdog on the same computer reads the pulses (colony/watchdog.py). A session
+in a cmux terminal, which `colony open`, `colony host-session` and a person's own cmux tab all are, also saves the
+cmux workspace and surface it runs in (cmux_of), from its own environment, so the dashboard can bring its terminal to
+the front.
 
 The team watch. The lead's wait looks at its helpers every `[watch] every_minutes` (lead_watch), and flags only:
 a helper idle past `idle_minutes` with no reason given, a working helper that missed two reports, a wait or hold past
@@ -408,9 +411,23 @@ def write_pulse(project: str, name: str, kind: str, lead: str = "", now: float |
     pulse = {"name": name, "kind": kind, "lead": lead, "at": now, "session": session, "pid": os.getpid(),
              "transcript": str(path or ""), "started": started, "active": doing.get("active", 0.0),
              "waiting": doing.get("waiting", ""), "waiting_since": doing.get("waiting_since", 0.0),
-             "agents": agents_of(path, now), **({"busy": busy} if busy is not None else {})}
+             "agents": agents_of(path, now), **({"busy": busy} if busy is not None else {}),
+             **({"cmux": cmux} if (cmux := cmux_of(os.environ)) else {})}
     wait.write_json(pulse_path(project, name), pulse)
     return pulse
+
+
+CMUX_ENV = {"workspace": "CMUX_WORKSPACE_ID", "surface": "CMUX_SURFACE_ID"}  # what cmux sets in each terminal
+CMUX_ID = re.compile(r"[A-Za-z0-9:_-]{1,80}")
+
+
+def cmux_of(given) -> dict[str, str]:
+    """The cmux workspace and surface a session runs in, from its environment or its pulse, as {workspace, surface},
+    or {} when it runs outside cmux. Each id is checked, since a pulse is a file anyone on the computer could write."""
+    found = {key: str(given.get(name) or given.get(key) or "") for key, name in CMUX_ENV.items()}
+    if not all(CMUX_ID.fullmatch(value) for value in found.values()):
+        return {}
+    return found
 
 
 def published(project: str, name: str) -> dict:
@@ -466,6 +483,7 @@ class Member:
     transcript: str = ""
     session: str = ""  # its Claude Code session id, from its pulse
     busy: list = field(default_factory=list)  # a lead's busy helpers on any computer, from its wait's last look
+    cmux: dict = field(default_factory=dict)  # the cmux workspace and surface it runs in, from its pulse (cmux_of)
 
 
 def member_of(name: str, kind: str, lead: str, seen: float, held: dict, **extra) -> Member:
@@ -524,7 +542,8 @@ def local_members(config: dict) -> dict[str, Member]:
                                 waiting_since=number(pulse.get("waiting_since")), limited=name in limited,
                                 pulse=number(pulse.get("at")), transcript=str(pulse.get("transcript") or ""),
                                 session=short_text(pulse.get("session"), 100),
-                                busy=[short_text(n, 64) for n in pulse.get("busy") or [] if isinstance(n, str)][:30])
+                                busy=[short_text(n, 64) for n in pulse.get("busy") or [] if isinstance(n, str)][:30],
+                                cmux=cmux_of(pulse.get("cmux") if isinstance(pulse.get("cmux"), dict) else {}))
     return found
 
 
@@ -542,6 +561,7 @@ def merged(*groups: dict[str, Member]) -> dict[str, Member]:
             new.limited = new.limited or older.limited
             new.pulse, new.transcript = max(new.pulse, older.pulse), new.transcript or older.transcript
             new.session, new.busy = new.session or older.session, new.busy or older.busy
+            new.cmux = new.cmux or older.cmux
             new.computer, new.lead = new.computer or older.computer, new.lead or older.lead
             for key in ("intent", "why", "on", "since", "until", "report", "reported_at", "started", "active"):
                 if not getattr(new, key) and getattr(older, key):
