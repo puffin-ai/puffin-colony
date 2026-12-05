@@ -1,32 +1,44 @@
 """The dashboard: `colony dashboard` serves a local hub of the team at http://127.0.0.1:7777 ([dashboard] port) and
 opens it in the browser. It runs only while the person keeps it running, in the foreground until Ctrl+C.
 
-The page shows rather than tells, top to bottom:
-1. The header: the Puffin logo, the repo and branch, the Colony version, a live clock, and a ring per account on
-   this computer, filled to its weekly use, red when an account is full (rings).
-2. Needs you: a card for each thing that waits on the person (needs): a session stuck on a prompt first, then each
-   pending decision and each drafted group, oldest first. Each card's buttons act: an option answers the decision
-   through decisions.answer, as `colony answer` does, the solid one being the lead's default; Approve records the yes
-   through boot.plan_approve, as `colony plan approve` does; a stuck session's button brings its terminal up.
-3. Right now: a panel per computer with its load and helpers against its cap, and in it a tile per lead with a ring of
-   its cards done, in flight and left, and its live helpers inside, each with a bar of its time against its card's
-   prediction, orange when over (floor). A lead that is gone shows grey, never as building. A lead with nothing live
-   shrinks to a grey pill, and every gone helper folds into one count pill.
-4. Today: a lane per lead from 00:00, its session or group as a bar, orange while it runs, green once its group is
+The page shows rather than tells, top to bottom, on Puffin's glass look:
+1. The header: the Puffin logo, the repo and branch, the Colony version, a live clock, a ring per account on this
+   computer, filled to its weekly use, red when an account is full (rings), when GitHub was last read, and Refresh,
+   which reads every GitHub source at once (Reader.refresh), at most once per REFRESH_FLOOR.
+2. A banner that jumps to Needs you while anything waits on the person.
+3. Sessions: a panel per computer with its load and helpers against its cap, and in it a tile per lead with a ring of
+   its cards done, in flight and left, and its live helpers inside, each with its account, its last line, and a bar
+   of its time against its card's prediction, orange when over (floor). A lead that is gone shows grey, never as
+   building. A lead with nothing live shrinks to a grey pill, and every gone helper folds into one count pill.
+4. Accounts: one per account in the config, with its 5-hour and weekly use, when each resets, and its helpers against
+   its cap (accounts_of). A click opens it to the helpers on it, its forecast, the age of its reading and its billing.
+5. Needs you: a card for each thing that waits on the person (needs): a session stuck on a prompt first, then each
+   pending decision and each drafted group, oldest first. Each card shows the person's default and opens to its full
+   details. Its buttons act: an option answers the decision through decisions.answer, as `colony answer` does, the
+   solid one being the lead's default; Approve records the yes through boot.plan_approve, as `colony plan approve`
+   does; a stuck session's button brings its terminal up.
+6. Work: Done (the pull requests merged today, the cards done, and the newest commits on the branch work merges
+   into, from a local git log), In progress (each card a builder holds, with its branch and the builder's last line,
+   a stuck one first) and Planned (the To do cards and the newest ideas in future-work), each linked (work, commits,
+   ideas).
+7. Today: a lane per lead from 00:00, its session or group as a bar, orange while it runs, green once its group is
    done and grey once it stopped, a white tick for each pull request of its merged today, and a line at now (lanes).
    A lane Colony can't place is left out, never guessed.
-5. The plan as stacked bars of each group's cards, the pull requests merged today, and the decisions of the last
-   DECIDED_HOURS.
+8. The plan as stacked bars of each group's cards, and the decisions of the last DECIDED_HOURS.
 
-Clicking a lead or a helper whose session saved its cmux ids (watch.cmux_of) brings its terminal to the front with
-`cmux select-workspace` and `cmux focus-panel`, with no model call. A session on another computer shows, and can't be
-clicked: no channel reaches its terminal yet.
+Every card, pull request, issue, decision, branch and commit links to GitHub and opens in a new tab. Each session's
+Open button, and a click on a lead or a helper whose session saved its cmux ids (watch.cmux_of), brings its terminal
+to the front with `cmux select-workspace` and `cmux focus-panel`, with no model call. A session on another computer
+shows, and its button is disabled: no channel reaches its terminal yet. Ask about this, on each decision, account and
+work item, copies a ready prompt with what the page knows about it (ask_prompt) for the person to paste into a Claude
+session: the browser copies it, and nothing is sent anywhere.
 
 GET only reads. A press is a POST to /act, which must carry the token minted when the server started and embedded in
 the page, and come from the page itself (its Origin and Host name 127.0.0.1 or localhost on this port); anything else
 is refused. The page follows the system's light or dark mode, fits a phone without scrolling sideways, and every
 REFRESH seconds its script fetches the page again and swaps the body in place. Its colours and logo are Puffin's own,
-copied from the Puffin glass tokens and logo, and it loads no font, script or image from anywhere.
+copied from the Puffin glass tokens and logo, and it loads no font, script or image from anywhere: the
+fonts are named, and the system's own stand in when they aren't installed.
 
 It reads only what Colony already writes: the state folder (~/.colony/<project>/: pulses, intents, plans, the
 decisions ledger, saved usage readings) and the team's status comments, the board and the merged pull requests on
@@ -76,6 +88,12 @@ DECISION = re.compile(r"D\d{1,6}")
 BODY_MAX = 4096  # bytes of a POST's body
 WORDS_MAX = 500  # characters of an answer typed on the page
 STATE_ORDER = {"stuck": 0, "working": 1, "waiting": 2, "idle": 3, "done": 4}
+REFRESH_FLOOR = 10  # seconds: a Refresh press reads GitHub again at most this often
+DONE_SHOWN = 8  # the newest Done cards listed under Done
+COMMITS_SHOWN = 8  # the newest commits on the branch work merges into
+LIST_SHOWN = 10  # the cards in progress and the To do cards listed before "n more"
+IDEAS_SHOWN = 8  # the newest future-work ideas
+SHA = re.compile(r"[0-9a-f]{7,40}")
 
 
 def port_of(config: dict, given: int | None = None) -> int:
@@ -161,6 +179,8 @@ class Need:
     choices: list[Choice] = field(default_factory=list)
     note: str = ""  # what to do where no button can act
     stuck: bool = False
+    details: list[tuple[str, str]] = field(default_factory=list)  # (label, words) shown when it is opened
+    ask: str = ""  # the prompt "Ask about this" copies
 
 
 @dataclass
@@ -185,6 +205,8 @@ class Row:
     taken: float | None = None  # its card's minutes so far
     focus: bool = False  # its terminal can be brought up from here
     agents: int = 0
+    account: str = ""
+    line: str = ""  # its last report, else why it does what it does
 
 
 @dataclass
@@ -250,6 +272,50 @@ class Decided:
     words: str
     question: str
     at: float
+    link: str = ""
+
+
+@dataclass
+class Account:
+    """One account: its two windows as (percent used, reset time or None), its helpers against its cap, and its
+    forecast, as `colony accounts` computes them from the saved readings."""
+
+    name: str
+    person: str = ""
+    here: bool = True  # its settings folder is on this computer, so its readings are here
+    level: str = "none"  # ok, warn, full, stale or none, as its ring
+    five: tuple[float, float | None] | None = None
+    week: tuple[float, float | None] | None = None
+    helpers: list[str] = field(default_factory=list)
+    cap: int = 0
+    forecast: str = ""
+    read_age: float | None = None
+    reserved: bool = False
+    billing: str = ""
+    ask: str = ""
+
+
+@dataclass
+class Item:
+    """A card, a pull request or a commit in Work, with its link."""
+
+    ref: str  # #41, or a commit's short sha
+    title: str
+    link: str = ""
+    at: float = 0.0
+    who: str = ""  # the builder, or the lead
+    state: str = ""  # its builder's SHORT word
+    branch: str = ""
+    branch_link: str = ""
+    line: str = ""  # its builder's last report
+    note: str = ""  # the board's column, or what kind of thing it is
+    ask: str = ""
+
+
+@dataclass
+class Idea:
+    text: str
+    link: str = ""
 
 
 @dataclass
@@ -272,10 +338,30 @@ class View:
     decided: list[Decided] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
     token: str = ""
+    accounts: list[Account] = field(default_factory=list)
+    done: list[Item] = field(default_factory=list)  # Done cards, newest first
+    commits: list[Item] = field(default_factory=list)
+    progress: list[Item] = field(default_factory=list)
+    todo: list[Item] = field(default_factory=list)
+    ideas: list[Idea] = field(default_factory=list)
+    ideas_link: str = ""
+    github_at: float = 0.0  # when GitHub was last read well, 0 before the first reading
 
 
 def issue_url(repo: str, number) -> str:
     return f"https://github.com/{repo}/issues/{number}" if repo and number else ""
+
+
+def branch_url(repo: str, name: str) -> str:
+    return f"https://github.com/{repo}/tree/{name}" if repo and name else ""
+
+
+def ask_prompt(repo: str, what: str, facts: list[tuple[str, str]], question: str) -> str:
+    """The prompt "Ask about this" copies: the item and its facts, then what to answer. It holds only what the page
+    shows already, so no path, token or command output."""
+    lines = [f"I'm looking at my Puffin Colony dashboard for {repo}, at {what}."]
+    lines += [f"- {label}: {words}" for label, words in facts if words]
+    return "\n".join([*lines, "", question])
 
 
 def card_of(member, cards: dict) -> tuple[int | None, str]:
@@ -365,9 +451,18 @@ def needs(config: dict, team: dict, held_plans: list[dict], cards: dict, s, now:
         kind = ("APPROVE" if item.get("kind") == "gate" else "MERGE" if re.search(r"\bmerg", question, re.I)
                 else "WALK" if re.search(r"\bwalk", question, re.I) else "QUESTION")
         issue = item.get("issue") if isinstance(item.get("issue"), int) else None
-        found.append(Need(kind, str(item.get("id") or ""), question, float(item.get("at") or 0),
-                          f"asked by {item.get('lead') or 'a lead'}", issue_url(repo, issue),
-                          f"#{issue}" if issue else "", choices_of(item)))
+        ref, at = str(item.get("id") or ""), float(item.get("at") or 0)
+        options = "; ".join(" ".join(str(o).split()) for o in item.get("options") or [] if str(o).strip())
+        details = [("Question", question), ("Why", " ".join(str(item.get("why") or "").split())),
+                   ("Options", options), ("Your default", str(item.get("default") or "")),
+                   ("Kind", str(item.get("kind") or "")), ("Asked by", str(item.get("lead") or "")),
+                   ("Asked", clock(at, now) if at else ""), ("Issue", issue_url(repo, issue))]
+        details = [(label, words) for label, words in details if words]
+        found.append(Need(kind, ref, question, at, f"asked by {item.get('lead') or 'a lead'}", issue_url(repo, issue),
+                          f"#{issue}" if issue else "", choices_of(item), details=details,
+                          ask=ask_prompt(repo, f"decision {ref}, which waits on me", details,
+                                         "Help me decide: explain each option's trade-offs in plain words, say what "
+                                         "you would pick and why, and what the default does if I say nothing.")))
     for held in held_plans:
         owner = str(held.get("lead") or "")
         for g in held["groups"]:
@@ -391,8 +486,9 @@ def decided(config: dict, now: float) -> list[Decided]:
         answer = item.get("answer") if isinstance(item.get("answer"), dict) else {}
         at = float(answer.get("at") or item.get("at") or 0)
         if now - at <= DECIDED_HOURS * 3600:
+            issue = item.get("issue") if isinstance(item.get("issue"), int) else None
             items.append(Decided(str(item.get("id") or ""), str(answer.get("words") or item.get("default") or ""),
-                                 str(item.get("question") or ""), at))
+                                 str(item.get("question") or ""), at, issue_url(config["project"]["repo"], issue)))
     return sorted(items, key=lambda d: -d.at)
 
 
@@ -412,13 +508,60 @@ def rings(config: dict, now: float) -> list[Ring]:
         tip = "; ".join(f"{short} {windows[w][0]:g}%" + (f", resets {clock(windows[w][1].timestamp(), now)}"
                                                          if windows[w][1] else "")
                         for w, short in cli.WINDOWS.items() if w in windows)
-        if capacity.stale(config, name, pool, now) is not None:
-            level = "stale"
-        elif any(used >= pool.out_at for used, _ in windows.values()):
-            level = "full"
-        else:
-            level = "warn" if percent is not None and percent >= WARN_AT else "ok"
-        found.append(Ring(name, percent, level, f"{name}: {tip}"))
+        found.append(Ring(name, percent, level_of(config, name, windows, pool, now), f"{name}: {tip}"))
+    return found
+
+
+def level_of(config: dict, name: str, windows: dict, pool, now: float) -> str:
+    """How an account's reading reads: none, stale, full past [pool] out_at, warn past WARN_AT, else ok."""
+    from colony import capacity
+
+    if not windows:
+        return "none"
+    if capacity.stale(config, name, pool, now) is not None:
+        return "stale"
+    if any(used >= pool.out_at for used, _ in windows.values()):
+        return "full"
+    week, five = windows.get("seven_day"), windows.get("five_hour")
+    percent = (week or five)[0] if (week or five) else None
+    return "warn" if percent is not None and percent >= WARN_AT else "ok"
+
+
+def accounts_of(config: dict, statuses: list, now: float) -> list[Account]:
+    """Every account in the pool, as `colony accounts` shows it (accounts.standing), from the saved readings alone:
+    its 5-hour and weekly use with their resets, its live helpers on any computer (capacity.busy over the status
+    comments, never `claude agents`) against its cap, and its forecast (forecast.summary). An account whose folder is
+    on another computer shows its helpers alone."""
+    from colony import accounts, capacity, forecast
+
+    pool = capacity.policy(config)
+    counts = capacity.busy(config, list(statuses), here=[])
+    found = []
+    for name, held in (config.get("accounts") or {}).items():
+        acct = Account(name, str(held.get("person") or ""), accounts.here(config, name),
+                       helpers=sorted(counts.get(name, ())), cap=capacity.cap(config, name, pool),
+                       reserved=name in pool.reserve)
+        if acct.here:
+            windows = capacity.windows(config, name)
+            acct.level = level_of(config, name, windows, pool, now)
+            acct.five, acct.week = ((windows[w][0], windows[w][1].timestamp() if windows[w][1] else None)
+                                    if w in windows else None for w in ("five_hour", "seven_day"))
+            acct.forecast = forecast.summary(config, name, now=now)
+            acct.read_age = capacity.reading_age(config, name, now)
+            acct.billing = capacity.billing_text(config, name)
+
+        def window(pair):
+            return f"{pair[0]:g}% used" + (f", resets {clock(pair[1], now)}" if pair[1] else "") if pair else ""
+        facts = [("Person", acct.person), ("5-hour window", window(acct.five)),
+                 ("Weekly window", window(acct.week)),
+                 ("Helpers", f"{len(acct.helpers)} of {acct.cap}" + (f": {', '.join(acct.helpers)}"
+                                                                      if acct.helpers else "")),
+                 ("Forecast", acct.forecast), ("Reserved", "yes, used only with --account" if acct.reserved else ""),
+                 ("Where", "" if acct.here else "its folder is on another computer")]
+        acct.ask = ask_prompt(config["project"]["repo"], f"the account {name}", facts,
+                              "Tell me in plain words whether this account lasts the work planned, whether I should "
+                              "move helpers to another account or wait for a reset, and when.")
+        found.append(acct)
     return found
 
 
@@ -451,7 +594,8 @@ def floor(config: dict, team: dict, cards: dict, held_plans: list[dict], s, now:
         card = cards.get(number) if number else None
         tiles.setdefault((where(m), m.lead), []).append(Row(
             m.name, SHORT.get(word[m.name], word[m.name]), number, title, card.predicted if card else None,
-            card.taken(now) if card else None, focusable(m, now), live_agents(m, now)))
+            card.taken(now) if card else None, focusable(m, now), live_agents(m, now), account.get(m.name, ""),
+            last_line(m)))
     for m in team.values():
         if m.kind == "lead" and word[m.name] != "gone":
             tiles.setdefault((where(m), m.name), [])
@@ -524,6 +668,127 @@ def floor(config: dict, team: dict, cards: dict, held_plans: list[dict], s, now:
             if left:
                 pills.append((f"{label_of(m.name, None, people)} · {left} left", m.name))
     return machines, pills, gone
+
+
+def last_line(member) -> str:
+    """A session's last line: its last report, else why it does what it does when that says more than a card's
+    number."""
+    if member is None:
+        return ""
+    if member.report:
+        return member.report
+    return member.why if member.why and not re.fullmatch(r"#?\d+", member.why.strip()) else ""
+
+
+def work(config: dict, cards: dict, team: dict, statuses: list, s, now: float) -> tuple[
+        list[Item], list[Item], list[Item]]:
+    """The board as Work: the Done cards, newest first; the cards in progress or in review, each with its builder,
+    its builder's state, its branch and its builder's last line; and the To do cards. Each links to its issue, and
+    each card in progress to its branch."""
+    from colony import watch
+
+    repo = config["project"]["repo"]
+    branches = {st.name.lower(): st.branch for st in statuses if getattr(st, "branch", "")}
+    done, flight, todo = [], [], []
+    for card in cards.values():
+        member = team.get(card.helper.lower()) if card.helper else None
+        item = Item(f"#{card.number}", card.title, issue_url(repo, card.number), card.ended or card.started or 0.0,
+                    card.helper or card.lead, note=card.status)
+        facts = [("Card", f"#{card.number} {card.title}"), ("Column", card.status), ("Lead", card.lead),
+                 ("Builder", card.helper), ("Issue", item.link)]
+        if card.status == "Done":
+            done.append(item)
+        elif card.status in FLIGHT:
+            said = HELPER_BRANCH.fullmatch(branches.get(card.helper.lower(), "") if card.helper else "")
+            on_it = not said or said[1] == str(card.number)  # its builder's branch names another card: it moved on
+            name = said[0] if said and on_it else f"{card.helper.lower()}/{card.number}" if card.helper else ""
+            item.branch, item.branch_link = name, branch_url(repo, name)  # a builder's branch is <helper>/<card>
+            if on_it:
+                item.state = SHORT.get(watch.standing(member, s, now, team)[0], "") if member else "gone"
+                item.line = last_line(member)
+            taken = card.taken(now)
+            facts += [("Branch", name), ("Builder's state", item.state), ("Builder's last line", item.line),
+                      ("Time", f"{taken:.0f} min" + (f" of {card.predicted:g} predicted" if card.predicted else "")
+                       if taken is not None else "")]
+            flight.append(item)
+        elif card.status == "To do":
+            todo.append(item)
+        else:
+            continue
+        item.ask = ask_prompt(repo, f"card #{card.number}", facts, "Tell me in plain words where this card stands, "
+                                                                     "what is left, and whether anything blocks it.")
+    done.sort(key=lambda i: -i.at)
+    flight.sort(key=lambda i: (STATE_ORDER.get(i.state, 9), i.ref))
+    todo.sort(key=lambda i: int(i.ref[1:]))
+    return done[:DONE_SHOWN], flight, todo
+
+
+def commits(config: dict) -> list[Item]:
+    """The newest commits on the branch work merges into (the first `[safety] merge_into` name), from the local
+    clone's remote-tracking branch, else the local one, else HEAD: a local git read, no GitHub call."""
+    repo = config["project"]["repo"]
+    names = [str(b) for b in (config.get("safety") or {}).get("merge_into") or [] if not re.search(r"[*?\[]", str(b))]
+    refs = [f"origin/{names[0]}", names[0]] if names else []
+    for ref in [*refs, "HEAD"]:
+        try:
+            out = subprocess.run(["git", "log", "-n", str(COMMITS_SHOWN), "--format=%H%x1f%ct%x1f%s", ref, "--"],
+                                 capture_output=True, text=True, timeout=10, check=False)
+        except (OSError, subprocess.SubprocessError):
+            return []
+        if out.returncode == 0:
+            break
+    else:
+        return []
+    found = []
+    for line in out.stdout.splitlines():
+        sha, _, rest = line.partition("\x1f")
+        at, _, subject = rest.partition("\x1f")
+        if SHA.fullmatch(sha) and at.isdigit():
+            found.append(Item(sha[:7], subject, f"https://github.com/{repo}/commit/{sha}" if repo else "", float(at),
+                              note=ref))
+    return found
+
+
+def ideas(config: dict) -> tuple[list[Idea], str]:
+    """The newest future-work ideas, newest first, from the register `colony idea` writes (tidy.future_work_path),
+    and a link to the register on GitHub; nothing when the repo has none."""
+    from colony import tidy
+
+    try:
+        root = cli.repo_root()
+        path = tidy.future_work_path(config, root)
+        text = path.read_text()
+    except (cli.ColonyError, OSError, ValueError):
+        return [], ""
+    repo = config["project"]["repo"]
+    try:
+        where = path.relative_to(root).as_posix()
+    except ValueError:
+        where = ""
+    link = f"https://github.com/{repo}/blob/HEAD/{where}" if repo and where else ""
+    text = f"\n{text}"  # so a register that starts with its Ideas heading finds it too
+    start = text.find(f"\n{tidy.IDEAS}\n")
+    section = text[start:] if start != -1 else ""
+    end = section.find("\n## ", 1)
+    section = section[:end] if end != -1 else section
+    found: list[str] = []
+    for line in section.splitlines():
+        line = line.strip()
+        if line.startswith("- "):
+            found.append(line[2:])
+        elif re.fullmatch(r"\|[|\s:-]*-[|\s:-]*", line):
+            if found:
+                found.pop()  # the row above a table's rule is its head, no idea
+        elif line.startswith("|"):
+            found.append(line.strip("|").split("|")[0])
+    shown = [Idea(watch_text(" ".join(w.split())), link) for w in found if w.strip()]
+    return shown[::-1][:IDEAS_SHOWN], link
+
+
+def watch_text(words: str) -> str:
+    from colony import watch
+
+    return watch.short_text(words, 200)
 
 
 def groups_by_lead(held_plans: list[dict]) -> dict[str, dict]:
@@ -657,18 +922,35 @@ class Reader:
         self.team: dict = {}
         self.read_at = {name: 0.0 for name in SOURCES}
         self.failed: dict[str, float] = {}  # the sources whose last reading failed, and when
-        self.github_at = float("-inf")
+        self.github_at = self.forced_at = float("-inf")
+        self.good_at = 0.0  # when a GitHub source was last read well
         self.page, self.page_at = "", float("-inf")
         self.branch = branch()
         self.token = secrets.token_urlsafe(32)
 
     def github(self, now: float) -> None:
+        """At most one GitHub reading per GITHUB_EVERY, of the stalest source; a page load between reads none."""
         if now - self.github_at < GITHUB_EVERY:
             return
+        self.github_at = now
+        self.read(min(SOURCES, key=lambda name: self.read_at[name]), now)
+
+    def refresh(self, now: float) -> str:
+        """A Refresh press: read every GitHub source now, unless a press read them less than REFRESH_FLOOR ago, and
+        build the page again at the next look. The minute's own reading starts over from now."""
+        last = max(self.read_at.values())
+        if now - self.forced_at < REFRESH_FLOOR:
+            return f"GitHub was read {now - last:.0f} s ago, so the page shows that reading"
+        self.forced_at = self.github_at = now
+        for source in SOURCES:
+            self.read(source, now)
+        self.page_at = float("-inf")
+        failed = [SOURCES[name] for name in SOURCES if self.failed.get(name) == now]
+        return "Read GitHub again" + (f", but its {' and '.join(failed)} were not read" if failed else "")
+
+    def read(self, source: str, now: float) -> None:
         from colony import progress, watch
 
-        self.github_at = now
-        source = min(SOURCES, key=lambda name: self.read_at[name])
         self.read_at[source] = now
         try:
             if source == "statuses":
@@ -684,6 +966,7 @@ class Reader:
             else:
                 self.merged = merged_today(self.config, now)
             self.failed.pop(source, None)
+            self.good_at = now
         except (cli.ColonyError, OSError, ValueError, KeyError):
             self.failed[source] = now  # why stays off the page: an error's text can hold a command's output
 
@@ -703,13 +986,16 @@ class Reader:
                   if not self.read_at[name]]
         people = {str(st.person).lower() for st in self.statuses if getattr(st, "person", "")}
         machines, pills, gone = floor(self.config, team, cards, held_plans, s, now, self.statuses)
+        done, progress, todo = work(self.config, cards, team, self.statuses, s, now)
+        found_ideas, ideas_link = ideas(self.config)
         return View(self.config["project"]["name"], repo, now, self.branch, __version__, rings(self.config, now),
                     needs(self.config, team, held_plans, cards, s, now), machines, pills, gone,
                     lanes(team, cards, held_plans, self.merged, s, now, people), plan_groups(held_plans, cards),
                     [Merge(int(pr["number"]), pr["title"], pr["at"],
                            f"https://github.com/{repo}/pull/{pr['number']}" if repo else "")
                      for pr in self.merged if isinstance(pr.get("number"), int)],
-                    decided(self.config, now), notes, self.token)
+                    decided(self.config, now), notes, self.token, accounts_of(self.config, self.statuses, now), done,
+                    commits(self.config), progress, todo, found_ideas, ideas_link, self.good_at)
 
     def html(self) -> str:
         now = self.clock()
@@ -719,8 +1005,8 @@ class Reader:
 
     def act(self, data: dict) -> str:
         """Do what a button asks: answer a decision (decisions.answer, as `colony answer` does), approve a draft
-        (boot.plan_approve, as `colony plan approve` does), or bring a terminal up (focus). It returns what it did, in
-        words, and raises cli.ColonyError when it can't."""
+        (boot.plan_approve, as `colony plan approve` does), bring a terminal up (focus), or read GitHub again
+        (refresh). It returns what it did, in words, and raises cli.ColonyError when it can't."""
         from colony import boot, decisions
 
         do = data.get("do")
@@ -746,6 +1032,8 @@ class Reader:
                 raise cli.ColonyError(f"no cmux window is known for {name} on this computer")
             focus(member.cmux)
             said = f"{name}'s window is in front"
+        elif do == "refresh":
+            return self.refresh(self.clock())
         else:
             raise cli.ColonyError("the dashboard does nothing of that kind")
         self.page_at = float("-inf")  # the next look builds the page again
@@ -787,159 +1075,273 @@ def logo() -> str:
 
 STYLE = """
 :root{color-scheme:dark;
---bg:oklch(0.16 0.015 50);--panel:oklch(0.2 0.015 50);--panel2:oklch(0.225 0.015 50);--sunk:oklch(0.18 0.015 50);
---line:oklch(0.3 0.015 50);--text:oklch(0.94 0.008 60);--dim:oklch(0.68 0.015 60);--faint:oklch(0.55 0.015 60);
---done:oklch(0.78 0.14 150);--work:oklch(0.65 0.18 45);--wait:oklch(0.83 0.1 80);--danger:oklch(0.72 0.17 25);
---grey:oklch(0.42 0.015 50);--wash:oklch(0.3 0.035 80);--wash-line:oklch(0.45 0.06 80);--tick:oklch(0.97 0.005 60);
---outline:5;--mesh:radial-gradient(ellipse 60% 50% at 8% 18%,rgba(180,90,60,.08) 0%,transparent 70%),
+--material-light:oklch(0.99 0.00523 50);--material-dark:oklch(0.06 0.015 50);
+--white:var(--material-light);--black:var(--material-dark);
+--page:oklch(0.16 0.015 50);--surface:oklch(0.2 0.015 50);--surface-muted:oklch(0.24 0.015 50);
+--surface-raised:oklch(0.225 0.015 50);--ink:oklch(0.94 0.008 60);--ink-muted:oklch(0.68 0.015 60);
+--ink-faint:oklch(0.55 0.015 60);--line:oklch(0.3 0.015 50);--line-subtle:oklch(0.94 0.008 60/0.1);
+--primary:oklch(0.5 0.2 25);--secondary:oklch(0.65 0.18 45);--tertiary:oklch(0.8 0.15 75);
+--success:oklch(0.78 0.14 150);--warning:oklch(0.83 0.12 80);--danger:oklch(0.72 0.17 25);
+--info:oklch(0.76 0.11 245);--waiting:oklch(0.83 0.1 80);--waiting-wash:oklch(0.3 0.035 80);
+--work:var(--secondary);--grey:oklch(0.42 0.015 50);--tick:oklch(0.97 0.005 60);--logo-outline:5;
+--surface-content:color-mix(in oklch,var(--surface) 84%,transparent);
+--glass-fill-share:48%;--glass-tint-share:14%;--glass-rim-share:24%;--glass-rim-dim-share:5%;
+--page-light-primary-share:16%;--page-light-secondary-share:11%;--page-light-tertiary-share:8%;
+--glass-edge:color-mix(in oklch,var(--white) 9%,transparent);
+--elev-1:0 1px 2px color-mix(in oklch,var(--black) 24%,transparent),
+0 8px 24px -12px color-mix(in oklch,var(--black) 40%,transparent);
+--elev-2:0 2px 8px color-mix(in oklch,var(--black) 34%,transparent),
+0 24px 60px color-mix(in oklch,var(--black) 52%,transparent);
+--hover-overlay:color-mix(in oklch,var(--ink) 8%,transparent);
+--success-soft:color-mix(in oklab,var(--success) 16%,var(--surface));
+--danger-soft:color-mix(in oklab,var(--danger) 16%,var(--surface));
+--mesh:radial-gradient(ellipse 60% 50% at 8% 18%,rgba(180,90,60,.08) 0%,transparent 70%),
 radial-gradient(ellipse 55% 45% at 92% 88%,rgba(150,70,50,.06) 0%,transparent 70%)}
 @media (prefers-color-scheme:light){:root{color-scheme:light;
---bg:oklch(0.96 0.01 60);--panel:oklch(0.98 0.005 60);--panel2:oklch(0.99 0.005 60);--sunk:oklch(0.93 0.01 60);
---line:oklch(0.9 0.01 60);--text:oklch(0.15 0.02 45);--dim:oklch(0.45 0.02 45);--faint:oklch(0.58 0.02 45);
---done:oklch(0.48 0.13 150);--work:oklch(0.6 0.18 45);--wait:oklch(0.43 0.081 80);--danger:oklch(0.5 0.19 27);
---grey:oklch(0.8 0.01 60);--wash:oklch(0.93 0.035 80);--wash-line:oklch(0.8 0.06 80);--tick:oklch(0.15 0.02 45);
---outline:1;--mesh:radial-gradient(ellipse 70% 60% at 12% 28%,rgba(245,195,175,.35) 0%,transparent 70%),
+--material-light:oklch(0.99 0.005 60);--material-dark:oklch(0.06 0.005 60);
+--page:oklch(0.96 0.01 60);--surface:oklch(0.98 0.005 60);--surface-muted:oklch(0.93 0.01 60);
+--surface-raised:oklch(0.99 0.005 60);--ink:oklch(0.15 0.02 45);--ink-muted:oklch(0.45 0.02 45);
+--ink-faint:oklch(0.58 0.02 45);--line:oklch(0.9 0.01 60);--line-subtle:oklch(0.15 0.02 45/0.1);
+--success:oklch(0.48 0.13 150);--warning:oklch(0.5 0.11 70);--danger:oklch(0.5 0.19 27);
+--info:oklch(0.5 0.13 250);--waiting:oklch(0.43 0.081 80);--waiting-wash:oklch(0.93 0.035 80);
+--work:oklch(0.6 0.18 45);--grey:oklch(0.8 0.01 60);--tick:oklch(0.15 0.02 45);--logo-outline:1;
+--surface-content:color-mix(in oklch,var(--surface) 90%,transparent);
+--glass-fill-share:54%;--glass-tint-share:9%;--glass-rim-share:90%;--glass-rim-dim-share:30%;
+--page-light-primary-share:24%;--page-light-secondary-share:18%;--page-light-tertiary-share:16%;
+--glass-edge:color-mix(in oklch,var(--ink) 9%,transparent);
+--elev-1:0 1px 2px color-mix(in oklch,var(--black) 5%,transparent),
+0 8px 24px -12px color-mix(in oklch,var(--black) 12%,transparent);
+--elev-2:0 2px 6px color-mix(in oklch,var(--black) 8%,transparent),
+0 22px 56px color-mix(in oklch,var(--black) 16%,transparent);
+--hover-overlay:color-mix(in oklch,var(--ink) 6%,transparent);
+--success-soft:color-mix(in oklab,var(--success) 12%,var(--surface));
+--danger-soft:color-mix(in oklab,var(--danger) 10%,var(--surface));
+--mesh:radial-gradient(ellipse 70% 60% at 12% 28%,rgba(245,195,175,.35) 0%,transparent 70%),
+radial-gradient(ellipse 55% 50% at 82% 12%,rgba(240,200,190,.25) 0%,transparent 65%),
 radial-gradient(ellipse 60% 50% at 88% 72%,rgba(235,180,170,.22) 0%,transparent 65%)}}
+:root{--glass-fill:color-mix(in oklch,var(--surface) var(--glass-fill-share),transparent);
+--glass-tint:color-mix(in oklch,var(--primary) var(--glass-tint-share),transparent);
+--glass-rim:color-mix(in oklch,var(--white) var(--glass-rim-share),transparent);
+--glass-rim-dim:color-mix(in oklch,var(--white) var(--glass-rim-dim-share),transparent);
+--page-light:radial-gradient(70% 60% at 0% 0%,color-mix(in oklch,var(--primary) var(--page-light-primary-share),
+transparent),transparent 70%),radial-gradient(60% 55% at 100% 30%,color-mix(in oklch,var(--secondary)
+var(--page-light-secondary-share),transparent),transparent 70%),radial-gradient(60% 50% at 40% 100%,
+color-mix(in oklch,var(--tertiary) var(--page-light-tertiary-share),transparent),transparent 70%);
+--glass-blur:22px;--glass-saturate:175%;--radius-xs:4px;--radius-sm:8px;--radius-md:12px;--radius-lg:16px;
+--radius-xl:20px;--radius-full:999px;--ease-out:cubic-bezier(0.22,1,0.36,1);--duration-sm:160ms;
+--font-body:"Inter Variable",Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;
+--font-display:"Fraunces Variable",Fraunces,Georgia,serif}
 *{box-sizing:border-box}
-html{-webkit-text-size-adjust:100%}
-body{margin:0;background:var(--mesh),var(--bg);background-attachment:fixed;color:var(--text);
-font:14px/1.4 "Inter Variable",Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif}
+html{-webkit-text-size-adjust:100%;scroll-behavior:smooth;scroll-padding-top:80px}
+body{margin:0;background:var(--mesh),var(--page-light),var(--page);background-attachment:fixed;color:var(--ink);
+font:14px/1.45 var(--font-body)}
 a{color:inherit;text-decoration:none}
 a:hover{text-decoration:underline;text-underline-offset:2px}
-main{max-width:1360px;margin:0 auto;padding:20px 24px 28px}
-header{display:flex;align-items:center;gap:10px 14px;flex-wrap:wrap;margin-bottom:18px}
-.logo{display:flex;align-items:center;gap:9px;font:600 20px/1 "Fraunces Variable",Fraunces,Georgia,serif}
-.logo svg{width:34px;height:auto}
-.logo .head{stroke:#eadad3;stroke-width:var(--outline)}
-.chip{font-size:12px;color:var(--dim);background:var(--panel);border:1px solid var(--line);padding:3px 9px;
-border-radius:99px;white-space:nowrap}
-.live b{font-weight:500;color:var(--done)}
+a[target="_blank"]:hover::after{content:" \\2197";font-size:.85em;color:var(--ink-faint)}
+:focus-visible{outline:2px solid var(--ink);outline-offset:2px;border-radius:var(--radius-xs)}
+main{max-width:1360px;margin:0 auto;padding:0 24px 28px}
+.glass{position:relative;isolation:isolate;
+background:linear-gradient(140deg,var(--glass-tint),transparent 58%),var(--glass-fill);
+-webkit-backdrop-filter:blur(var(--glass-blur)) saturate(var(--glass-saturate));
+backdrop-filter:blur(var(--glass-blur)) saturate(var(--glass-saturate));
+box-shadow:inset 0 0 0 1px var(--glass-edge),var(--elev-1)}
+.glass::before{content:"";position:absolute;inset:0;z-index:-1;padding:1px;border-radius:inherit;pointer-events:none;
+background:linear-gradient(150deg,var(--glass-rim),var(--glass-rim-dim) 30%,transparent 55%,var(--glass-rim-dim));
+-webkit-mask:linear-gradient(#000 0 0) content-box exclude,linear-gradient(#000 0 0);
+mask:linear-gradient(#000 0 0) content-box exclude,linear-gradient(#000 0 0)}
+header{position:sticky;top:10px;z-index:3;display:flex;align-items:center;gap:8px 12px;flex-wrap:wrap;
+margin:10px 0 18px;padding:9px 14px;border-radius:var(--radius-xl)}
+.logo{display:flex;align-items:center;gap:9px;font:600 20px/1 var(--font-display)}
+.logo svg{width:32px;height:auto}
+.logo .head{stroke:#eadad3;stroke-width:var(--logo-outline)}
+.chip{font-size:12px;color:var(--ink-muted);background:var(--surface-content);
+box-shadow:inset 0 0 0 1px var(--glass-edge);padding:3px 9px;border-radius:var(--radius-full);white-space:nowrap}
+.live b{font-weight:500;color:var(--success)}
 .off .live b{color:var(--danger)}
 .off .live b::after{content:" offline, last read"}
 .spacer{flex:1}
 .gauges{display:flex;gap:8px 14px;flex-wrap:wrap}
-.gauge{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--dim)}
-.gauge b{color:var(--text);font-weight:600}
-.ring{--p:0;--c:var(--done);width:24px;height:24px;border-radius:50%;flex:none;display:grid;place-items:center;
+.gauge{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--ink-muted)}
+.gauge b{color:var(--ink);font-weight:600}
+.ring{--p:0;--c:var(--success);width:22px;height:22px;border-radius:50%;flex:none;display:grid;place-items:center;
 background:conic-gradient(var(--c) calc(var(--p)*1%),var(--line) 0)}
-.ring::after{content:"";width:16px;height:16px;border-radius:50%;background:var(--bg)}
-.ring.warn{--c:var(--wait)}.ring.full{--c:var(--danger)}.ring.stale,.ring.none{--c:var(--grey)}
-.notes{color:var(--faint);font-size:12px;margin:-8px 0 14px}
-h2{font-size:12px;letter-spacing:.08em;color:var(--dim);font-weight:700;margin:0 0 10px;text-transform:uppercase}
-h2 .n{color:var(--faint);font-weight:600}
-.needs{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(420px,100%),1fr));gap:12px;margin-bottom:24px;align-items:start}
-.need{background:var(--wash);border:1px solid var(--wash-line);border-radius:14px;padding:14px 16px;min-width:0}
-.need .k{font-size:11px;letter-spacing:.08em;color:var(--wait);font-weight:700;text-transform:uppercase}
+.ring::after{content:"";width:14px;height:14px;border-radius:50%;background:var(--surface)}
+.ring.warn{--c:var(--waiting)}.ring.full{--c:var(--danger)}.ring.stale,.ring.none{--c:var(--grey)}
+.notes{color:var(--ink-faint);font-size:12px;margin:-8px 0 14px}
+.banner{display:flex;align-items:center;gap:8px;margin:0 0 16px;padding:10px 14px;border-radius:var(--radius-lg);
+background:var(--waiting-wash);box-shadow:inset 0 0 0 1px color-mix(in oklch,var(--waiting) 40%,transparent);
+font-weight:600}
+.banner.stuck{background:var(--danger-soft);box-shadow:inset 0 0 0 1px color-mix(in oklch,var(--danger) 45%,
+transparent)}
+h2{font-size:12px;letter-spacing:.08em;color:var(--ink-muted);font-weight:700;margin:0 0 10px;
+text-transform:uppercase;display:flex;align-items:baseline;gap:6px}
+h2 .n{color:var(--ink-faint);font-weight:600}
+h3.sub{font-size:11px;letter-spacing:.06em;color:var(--ink-faint);font-weight:700;text-transform:uppercase;
+margin:12px 0 4px}
+section{margin-bottom:24px}
+.box,.machine,.acct,.need,.calm{background:var(--surface-content);border-radius:var(--radius-lg);
+box-shadow:inset 0 0 0 1px var(--glass-edge),var(--elev-1);min-width:0}
+.box{padding:14px 16px}
+.needs{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(420px,100%),1fr));gap:12px;align-items:start}
+.need{background:var(--waiting-wash);padding:14px 16px;
+box-shadow:inset 0 0 0 1px color-mix(in oklch,var(--waiting) 35%,transparent),var(--elev-1)}
+.need.stuck{background:var(--danger-soft);
+box-shadow:inset 0 0 0 1px color-mix(in oklch,var(--danger) 40%,transparent),var(--elev-1)}
+.need .k{font-size:11px;letter-spacing:.08em;color:var(--waiting);font-weight:700;text-transform:uppercase}
 .need .k::before{content:"";display:inline-block;width:7px;height:7px;border-radius:50%;background:currentColor;
 margin-right:6px;vertical-align:1px}
 .need.stuck .k{color:var(--danger)}
 .need h3{margin:4px 0 4px;font-size:15px;font-weight:600;line-height:1.35}
-.need .who{font-size:12px;color:var(--dim);margin-bottom:10px}
-.need .who a{text-decoration:underline;text-decoration-color:var(--wash-line);text-underline-offset:2px}
-.calm{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:12px 16px;color:var(--dim);
-margin-bottom:24px}
-.opts{display:flex;gap:8px;flex-wrap:wrap}
-.opt{font:inherit;font-size:13px;border:1px solid var(--wash-line);background:var(--panel);color:var(--text);
-border-radius:99px;padding:7px 13px;cursor:pointer;max-width:100%;text-align:left}
-.opt.def{background:var(--text);color:var(--bg);border-color:var(--text);font-weight:600}
-.opt.ghost{background:none;color:var(--dim)}
-.opt:hover:not(:disabled){filter:brightness(1.12)}
+.need .who{font-size:12px;color:var(--ink-muted);margin-bottom:10px}
+.need .who a{text-decoration:underline;text-decoration-color:var(--line);text-underline-offset:2px}
+.need .def-line{font-size:12px;color:var(--ink-muted);margin:-4px 0 10px}
+.need .def-line b{color:var(--ink);font-weight:600}
+.calm{padding:12px 16px;color:var(--ink-muted)}
+.opts{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.opt,.mini{font:inherit;font-size:13px;border:0;background:var(--surface-raised);color:var(--ink);
+box-shadow:inset 0 0 0 1px var(--glass-edge),var(--elev-1);border-radius:var(--radius-full);padding:7px 13px;
+cursor:pointer;max-width:100%;text-align:left;transition:filter var(--duration-sm) var(--ease-out)}
+.mini{font-size:12px;padding:3px 10px;box-shadow:inset 0 0 0 1px var(--glass-edge);white-space:nowrap;
+color:var(--ink-muted)}
+.mini:hover:not(:disabled){color:var(--ink);background:var(--surface-muted)}
+.mini:disabled{opacity:.4;cursor:default}
+.opt.def{background:var(--ink);color:var(--surface);font-weight:600}
+.opt.ghost{background:none;color:var(--ink-muted)}
+.opt:hover:not(:disabled){filter:brightness(1.1)}
 .opt:disabled{opacity:.45;cursor:default}
 .opt.busy{opacity:.7}
-.opt.sent{opacity:1;background:var(--done);border-color:var(--done);color:var(--bg);font-weight:600}
+.opt.sent{opacity:1;background:var(--success);color:var(--surface);font-weight:600}
+details.more>summary,details.facts>summary{cursor:pointer;color:var(--ink-faint);font-size:12px;padding:6px 0;
+list-style:none}
+details.more>summary::-webkit-details-marker,details.facts>summary::-webkit-details-marker,
+details.acct>summary::-webkit-details-marker{display:none}
+details.facts>summary::before,details.acct>summary .chev::before{content:"\\25B8";display:inline-block;
+margin-right:5px;transition:transform var(--duration-sm) var(--ease-out)}
+details.facts[open]>summary::before,details.acct[open]>summary .chev::before{transform:rotate(90deg)}
+dl.kv{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:4px 12px;margin:4px 0 10px;font-size:13px}
+dl.kv dt{color:var(--ink-faint)}
+dl.kv dd{margin:0;overflow-wrap:anywhere}
+dl.kv dd a{text-decoration:underline;text-decoration-color:var(--line);text-underline-offset:2px}
 .floor{display:flex;flex-wrap:wrap;gap:14px;margin-bottom:12px}
-.machine{flex:var(--n,1) 1 calc(var(--n,1)*270px);min-width:min(100%,300px);background:var(--panel);
-border:1px solid var(--line);border-radius:16px;padding:14px}
+.machine{flex:var(--n,1) 1 calc(var(--n,1)*270px);min-width:min(100%,300px);padding:14px}
 .mhead{display:flex;align-items:center;gap:6px 12px;flex-wrap:wrap;margin-bottom:12px}
 .mhead .name{font-weight:700;font-size:15px}
-.mhead .os{font-size:12px;color:var(--faint)}
-.mstat{font-size:12px;color:var(--dim);display:flex;align-items:center;gap:6px}
-.bar{height:6px;background:var(--line);border-radius:99px;overflow:hidden;width:80px}
+.mhead .os{font-size:12px;color:var(--ink-faint)}
+.mstat{font-size:12px;color:var(--ink-muted);display:flex;align-items:center;gap:6px}
+.bar{height:6px;background:var(--line);border-radius:var(--radius-full);overflow:hidden;width:80px;display:block}
 .bar>i{display:block;height:100%;background:var(--work)}
-.bar.over>i{background:var(--danger)}
-.empty{font-size:13px;color:var(--faint)}
-.leads{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(250px,100%),1fr));gap:10px}
-.lead{background:var(--panel2);border:1px solid var(--line);border-radius:12px;padding:12px;min-width:0;
-position:relative;transition:border-color .15s,transform .15s}
-.lead.gone{background:none;border-style:dashed}
+.bar.ok>i{background:var(--success)}.bar.warn>i{background:var(--waiting)}
+.bar.over>i,.bar.full>i{background:var(--danger)}.bar.stale>i,.bar.none>i{background:var(--grey)}
+.empty{font-size:13px;color:var(--ink-faint)}
+.leads{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(300px,100%),1fr));gap:10px}
+.lead{background:var(--surface-raised);border-radius:var(--radius-md);padding:12px;min-width:0;position:relative;
+box-shadow:inset 0 0 0 1px var(--glass-edge);transition:box-shadow var(--duration-sm),transform var(--duration-sm)}
+.lead.gone{background:none;box-shadow:inset 0 0 0 1px var(--line);border:1px dashed var(--line)}
 [data-focus]:not([data-focus=""]){cursor:pointer}
-.lead[data-focus]:not([data-focus=""]):hover{border-color:var(--work);transform:translateY(-1px)}
+.lead[data-focus]:not([data-focus=""]):hover{box-shadow:inset 0 0 0 1px var(--work);transform:translateY(-1px)}
 .lead .top{display:flex;gap:12px;align-items:center}
-.big{width:50px;height:50px;border-radius:50%;flex:none;display:grid;place-items:center;
-background:conic-gradient(var(--done) calc(var(--p)*1%),var(--work) 0 calc(var(--q)*1%),var(--line) 0)}
-.big span{width:38px;height:38px;border-radius:50%;background:var(--panel2);display:grid;place-items:center;
+.big{width:48px;height:48px;border-radius:50%;flex:none;display:grid;place-items:center;
+background:conic-gradient(var(--success) calc(var(--p)*1%),var(--work) 0 calc(var(--q)*1%),var(--line) 0)}
+.big span{width:36px;height:36px;border-radius:50%;background:var(--surface-raised);display:grid;place-items:center;
 font-size:12px;font-weight:700;font-variant-numeric:tabular-nums}
-.lead.gone .big span{background:var(--bg)}
+.lead.gone .big span{background:var(--page)}
 .lead .t{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.lead .s{font-size:12px;color:var(--dim)}
-.lead .who{min-width:0}
-.open{position:absolute;top:9px;right:10px;font-size:11px;color:var(--work);opacity:0;transition:opacity .15s}
-.lead:hover>.open{opacity:1}
+.lead .s{font-size:12px;color:var(--ink-muted)}
+.lead .who{min-width:0;flex:1}
 .dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px;vertical-align:1px;flex:none;
 background:var(--grey)}
 .dot.working{background:var(--work);animation:pulse 2s infinite}
-.dot.waiting{background:var(--wait)}.dot.stuck{background:var(--danger)}.dot.done{background:var(--done)}
+.dot.waiting{background:var(--waiting)}.dot.stuck{background:var(--danger)}.dot.done{background:var(--success)}
+.dot.ok{background:var(--success)}.dot.warn{background:var(--waiting)}.dot.full{background:var(--danger)}
 @keyframes pulse{0%{box-shadow:0 0 0 0 color-mix(in oklch,var(--work) 60%,transparent)}
 70%{box-shadow:0 0 0 7px transparent}100%{box-shadow:0 0 0 0 transparent}}
-@media (prefers-reduced-motion:reduce){.dot.working{animation:none}}
+@media (prefers-reduced-motion:reduce){.dot.working{animation:none}html{scroll-behavior:auto}}
 .helpers{margin-top:10px;display:flex;flex-direction:column;gap:6px}
-.h{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:8px;align-items:center;font-size:12px;
-background:var(--bg);border-radius:8px;padding:6px 8px}
-.h[data-focus]:not([data-focus=""]):hover{outline:1px solid var(--work)}
-.h .card{color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.h .card b{color:var(--text);font-weight:600}
-.h .m{color:var(--faint);font-variant-numeric:tabular-nums;white-space:nowrap}
-.tbar{width:54px;height:5px;background:var(--line);border-radius:99px;overflow:hidden}
-.tbar>i{display:block;height:100%;background:var(--done)}
+.h{display:grid;grid-template-columns:auto minmax(0,1fr) auto auto;gap:8px;align-items:center;font-size:12px;
+background:var(--surface-content);box-shadow:inset 0 0 0 1px var(--line-subtle);border-radius:var(--radius-sm);
+padding:6px 8px}
+.h[data-focus]:not([data-focus=""]):hover{box-shadow:inset 0 0 0 1px var(--work)}
+.h .card{color:var(--ink-muted);min-width:0}
+.h .card>span{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.h .card b{color:var(--ink);font-weight:600}
+.h .line,.line{color:var(--ink-faint);font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.h .acc,.acc{color:var(--ink-faint);font-size:11px;margin-left:4px}
+.h .m{color:var(--ink-faint);font-variant-numeric:tabular-nums;white-space:nowrap}
+.tbar{width:54px;height:5px;background:var(--line);border-radius:var(--radius-full);overflow:hidden;display:block}
+.tbar>i{display:block;height:100%;background:var(--success)}
 .tbar.over>i{background:var(--work)}
-.pills{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 24px}
-.pill{font-size:12px;color:var(--faint);border:1px dashed var(--line);border-radius:99px;padding:3px 9px}
+.pills{display:flex;flex-wrap:wrap;gap:6px}
+.pill{font-size:12px;color:var(--ink-faint);border:1px dashed var(--line);border-radius:var(--radius-full);
+padding:3px 9px}
 details.pill>summary{cursor:pointer;list-style:none}
 details.pill>summary::-webkit-details-marker{display:none}
-details.pill[open]{border-radius:12px;flex-basis:100%}
+details.pill[open]{border-radius:var(--radius-md);flex-basis:100%}
 details.pill ul{margin:6px 0 2px;padding:0;list-style:none;columns:2 260px}
 details.pill li{padding:1px 0}
-.box{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:14px 16px;min-width:0}
-.tl{margin-bottom:24px}
-.lane{display:grid;grid-template-columns:150px minmax(0,1fr);align-items:center;height:26px}
-.lane .ln{font-size:12px;color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding-right:8px}
-.track{position:relative;height:10px;background:var(--sunk);border-radius:99px}
-.seg{position:absolute;top:0;height:100%;border-radius:99px;min-width:4px;background:var(--work)}
-.seg.done{background:var(--done)}.seg.stop{background:var(--grey)}
-.tick{position:absolute;top:-3px;width:3px;height:16px;margin-left:-1px;border-radius:2px;background:var(--tick)}
-.now{position:absolute;top:-6px;bottom:-6px;width:2px;background:var(--wait)}
-.hours{display:grid;grid-template-columns:150px minmax(0,1fr);font-size:11px;color:var(--faint);margin-top:6px}
-.hours .axis{position:relative;height:14px}
-.hours .axis span{position:absolute;transform:translateX(-50%);white-space:nowrap}
-.hours .axis span.first{transform:none}
-.legend{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:11px;color:var(--faint);margin-top:10px}
-.legend i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:4px;vertical-align:-1px}
-.cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(320px,100%),1fr));gap:14px}
+.accts{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(330px,100%),1fr));gap:10px;align-items:start}
+.acct{padding:0}
+.acct>summary{list-style:none;cursor:pointer;padding:12px 14px;display:grid;
+grid-template-columns:minmax(0,1fr) auto;gap:6px 10px;align-items:center;border-radius:var(--radius-lg)}
+.acct>summary:hover{background:var(--hover-overlay)}
+.acct .nm{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.acct .nm small{color:var(--ink-faint);font-weight:400;font-size:12px;margin-left:4px}
+.acct .hc{font-size:12px;color:var(--ink-muted);white-space:nowrap}
+.win{grid-column:1/-1;display:grid;grid-template-columns:42px minmax(0,1fr) 44px auto;gap:8px;align-items:center;
+font-size:12px;color:var(--ink-muted)}
+.win .bar{width:auto}
+.win .pc{text-align:right;color:var(--ink);font-variant-numeric:tabular-nums;font-weight:600}
+.win time,.win .rs{color:var(--ink-faint);white-space:nowrap;font-size:11px}
+.acct .body{padding:0 14px 12px}
+.cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(320px,100%),1fr));gap:14px;align-items:start}
 .grp{display:grid;grid-template-columns:minmax(0,120px) minmax(0,1fr) 54px;gap:10px;align-items:center;font-size:13px;
 margin:7px 0}
 .grp>span:first-child{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.grp.done>span:first-child{color:var(--dim)}
-.stack{display:flex;height:8px;border-radius:99px;overflow:hidden;background:var(--line)}
+.grp.done>span:first-child{color:var(--ink-muted)}
+.stack{display:flex;height:8px;border-radius:var(--radius-full);overflow:hidden;background:var(--line)}
 .stack i{display:block;height:100%}
-.stack .d{background:var(--done)}.stack .f{background:var(--work)}
-.grp .n{font-size:12px;color:var(--dim);text-align:right;font-variant-numeric:tabular-nums}
-.row{display:flex;gap:10px;align-items:baseline;font-size:13px;padding:6px 0;border-bottom:1px solid var(--line);
+.stack .d{background:var(--success)}.stack .f{background:var(--work)}
+.grp .n{font-size:12px;color:var(--ink-muted);text-align:right;font-variant-numeric:tabular-nums}
+.row{display:flex;gap:10px;align-items:baseline;font-size:13px;padding:6px 0;border-bottom:1px solid var(--line-subtle);
 min-width:0}
 .row:last-child{border-bottom:0}
-.row time{font-size:11px;color:var(--faint);flex:none;min-width:40px;font-variant-numeric:tabular-nums}
-.row .x{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.row b{color:var(--done);font-weight:600;margin-right:4px}
-details.more>summary{cursor:pointer;color:var(--faint);font-size:12px;padding:6px 0;list-style:none}
-details.more>summary::-webkit-details-marker{display:none}
-footer{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;margin-top:28px;font-size:12px;color:var(--faint)}
-footer .mark{display:inline-flex;align-items:center;gap:6px;color:var(--dim);font-weight:600}
+.row time,.row .tag{font-size:11px;color:var(--ink-faint);flex:none;min-width:40px;font-variant-numeric:tabular-nums}
+.row .x{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1}
+.row b{color:var(--success);font-weight:600;margin-right:4px}
+.row code{font:11px ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--ink-faint)}
+.row .mini{flex:none;align-self:center}
+.wi{padding:8px 0;border-bottom:1px solid var(--line-subtle);font-size:13px;display:grid;
+grid-template-columns:minmax(0,1fr) auto;gap:2px 10px;align-items:center}
+.wi:last-child{border-bottom:0}
+.wi .x{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.wi .x b{font-weight:600}
+.wi .meta{grid-column:1/2;font-size:12px;color:var(--ink-muted);display:flex;gap:4px 10px;flex-wrap:wrap;min-width:0}
+.wi .meta code{font:11px ui-monospace,SFMono-Regular,Menlo,monospace}
+.wi .line{grid-column:1/2}
+.wi .mini{grid-row:1;grid-column:2}
+.tl .lane{display:grid;grid-template-columns:150px minmax(0,1fr);align-items:center;height:26px}
+.lane .ln{font-size:12px;color:var(--ink-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+padding-right:8px}
+.track{position:relative;height:10px;background:var(--surface-muted);border-radius:var(--radius-full)}
+.seg{position:absolute;top:0;height:100%;border-radius:var(--radius-full);min-width:4px;background:var(--work)}
+.seg.done{background:var(--success)}.seg.stop{background:var(--grey)}
+.tick{position:absolute;top:-3px;width:3px;height:16px;margin-left:-1px;border-radius:2px;background:var(--tick)}
+.now{position:absolute;top:-6px;bottom:-6px;width:2px;background:var(--waiting)}
+.hours{display:grid;grid-template-columns:150px minmax(0,1fr);font-size:11px;color:var(--ink-faint);margin-top:6px}
+.hours .axis{position:relative;height:14px}
+.hours .axis span{position:absolute;transform:translateX(-50%);white-space:nowrap}
+.hours .axis span.first{transform:none}
+.legend{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:11px;color:var(--ink-faint);margin-top:10px}
+.legend i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:4px;vertical-align:-1px}
+footer{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;margin-top:28px;font-size:12px;
+color:var(--ink-faint)}
+footer .mark{display:inline-flex;align-items:center;gap:6px;color:var(--ink-muted);font-weight:600}
 footer .mark svg{width:16px;height:auto;fill:currentColor}
 .toast{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);max-width:calc(100% - 32px);
-background:var(--panel2);border:1px solid var(--work);padding:9px 14px;border-radius:10px;font-size:13px;
-display:none;z-index:2}
-.toast.show{display:block}.toast.bad{border-color:var(--danger)}
-@media (max-width:700px){main{padding:16px}.lane,.hours{grid-template-columns:92px minmax(0,1fr)}
-.grp{grid-template-columns:minmax(0,96px) minmax(0,1fr) 46px}.bar{width:56px}.hours .axis span.alt{display:none}}
+padding:9px 14px;border-radius:var(--radius-md);font-size:13px;display:none;z-index:4;box-shadow:var(--elev-2)}
+.toast.show{display:block}.toast.bad{color:var(--danger)}
+@media (max-width:700px){main{padding:0 16px 20px}header{top:6px}.tl .lane,.hours{grid-template-columns:92px
+minmax(0,1fr)}.grp{grid-template-columns:minmax(0,96px) minmax(0,1fr) 46px}.bar{width:56px}
+.hours .axis span.alt{display:none}.h{grid-template-columns:auto minmax(0,1fr) auto}.h .m{display:none}}
 """
 
 SCRIPT = """
@@ -960,7 +1362,8 @@ fetch(location.pathname,{cache:'no-store'}).then(function(r){if(!r.ok)throw r.st
 .then(function(t){swap(t);document.body.classList.remove('off')})
 .catch(function(){document.body.classList.add('off')})}
 function toast(text,bad){var t=document.getElementById('toast');t.textContent=text;
-t.className='toast show'+(bad?' bad':'');clearTimeout(toast.t);toast.t=setTimeout(function(){t.className='toast'},3200)}
+t.className='toast glass show'+(bad?' bad':'');clearTimeout(toast.t);
+toast.t=setTimeout(function(){t.className='toast glass'},3600)}
 function post(act){return fetch('/act',{method:'POST',cache:'no-store',
 headers:{'Content-Type':'application/json','X-Colony-Token':token},body:JSON.stringify(act)})
 .then(function(r){return r.json().catch(function(){return {}}).then(function(j){
@@ -973,11 +1376,23 @@ all.forEach(function(x){x.disabled=true});b.classList.add('busy');
 post(act).then(function(j){b.classList.remove('busy');b.classList.add('sent');b.disabled=true;
 b.textContent='\\u2713 '+(b.getAttribute('data-done')||'Done');if(j.said)toast(j.said);setTimeout(refresh,1500)})
 .catch(function(e){b.classList.remove('busy');all.forEach(function(x){x.disabled=false});toast(e.message,true)})}
-function bring(el){var name=el.getAttribute('data-focus');if(!name)return;
+function focusOn(name){if(!name)return;
 post({do:'focus',name:name}).then(function(j){toast(j.said)}).catch(function(e){toast(e.message,true)})}
+function bring(el){focusOn(el.getAttribute('data-focus'))}
+function copy(text){if(navigator.clipboard&&window.isSecureContext)return navigator.clipboard.writeText(text);
+return new Promise(function(ok,no){var t=document.createElement('textarea');t.value=text;t.style.position='fixed';
+t.style.opacity='0';document.body.appendChild(t);t.select();var done=document.execCommand('copy');t.remove();
+done?ok():no(new Error('the browser would not copy'))})}
+function again(b){b.disabled=true;post({do:'refresh'}).then(function(j){toast(j.said);refresh()})
+.catch(function(e){toast(e.message,true)}).then(function(){b.disabled=false})}
 document.addEventListener('click',function(ev){var b=ev.target.closest('button[data-act]');
 if(b){ev.preventDefault();press(b);return}
-if(ev.target.closest('a,summary'))return;var f=ev.target.closest('[data-focus]');if(f)bring(f)});
+var a=ev.target.closest('button[data-ask]');if(a){ev.preventDefault();ev.stopPropagation();
+copy(a.getAttribute('data-ask')).then(function(){toast('Copied a prompt about '+a.getAttribute('data-what')+
+': paste it into a Claude session')}).catch(function(e){toast(e.message,true)});return}
+var o=ev.target.closest('button[data-open]');if(o){ev.preventDefault();focusOn(o.getAttribute('data-open'));return}
+var r=ev.target.closest('button#again');if(r){ev.preventDefault();again(r);return}
+if(ev.target.closest('a,summary,button'))return;var f=ev.target.closest('[data-focus]');if(f)bring(f)});
 document.addEventListener('keydown',function(ev){if(ev.key!=='Enter'&&ev.key!==' ')return;
 var f=ev.target.closest&&ev.target.closest('[data-focus]');if(f&&f===ev.target){ev.preventDefault();bring(f)}});
 times();setInterval(refresh,%d);
@@ -1016,21 +1431,54 @@ def button(choice: Choice) -> str:
             f"{e(choice.label)}</button>")
 
 
+def ask_button(prompt: str, what: str) -> str:
+    """The "Ask about this" button: it copies a ready prompt on this item to the clipboard, in the browser alone."""
+    if not prompt:
+        return ""
+    return (f'<button class="mini" type="button" data-ask="{e(prompt)}" data-what="{e(what)}" title="Copy a prompt '
+            f'about {e(what)} to paste into a Claude session">Ask about this</button>')
+
+
+def open_button(name: str, focus: bool) -> str:
+    """A session's Open button: it brings its cmux workspace to the front (POST /act, do focus), or shows why not."""
+    if focus:
+        return (f'<button class="mini" type="button" data-open="{e(name)}" title="Focus {e(name)}\'s cmux workspace">'
+                "Open</button>")
+    return ('<button class="mini" type="button" disabled title="No cmux workspace is known for it on this computer">'
+            "Open</button>")
+
+
+def facts_html(facts: list[tuple[str, str]]) -> str:
+    rows = "".join(f"<dt>{e(label)}</dt><dd>{link(words, words) if words.startswith('https://') else e(words)}</dd>"
+                   for label, words in facts if words)
+    return f'<dl class="kv">{rows}</dl>' if rows else ""
+
+
 def need_html(need: Need, now: float) -> str:
     waited = f" · {ago(need.at, now)} waiting" if need.at and need.at < now - 59 else ""
-    head = f'<div class="k">{e(need.kind)} · {e(need.ref)}{e(waited)}</div><h3>{e(need.title)}</h3>'
+    ref = link(need.ref, need.link) if need.link else e(need.ref)
+    head = f'<div class="k">{e(need.kind)} · {ref}{e(waited)}</div><h3>{e(need.title)}</h3>'
     who = " · ".join(part for part in (e(need.who), link(need.link_text, need.link) if need.link else
                                        e(need.link_text)) if part)
-    body = f'<div class="opts">{"".join(button(c) for c in need.choices)}</div>' if need.choices else ""
     if need.note:
         who = " · ".join(part for part in (who, e(need.note)) if part)
+    default = dict(need.details).get("Your default", "")
+    body = (f'<div class="def-line">Your default: <b>{e(default)}</b></div>' if default else "")
+    body += (f'<div class="opts">{"".join(button(c) for c in need.choices)}'
+             f'{ask_button(need.ask, need.ref)}</div>') if need.choices or need.ask else ""
+    if need.details:
+        body += (f'<details class="facts" id="need-{e(need.ref)}"><summary>Details</summary>'
+                 f"{facts_html(need.details)}</details>")
     return (f'<div class="need{" stuck" if need.stuck else ""}">{head}'
             + (f'<div class="who">{who}</div>' if who else "") + f"{body}</div>")
 
 
 def row_html(row: Row, repo: str) -> str:
-    card = (f'<span class="card"><b>{link(f"#{row.card}", issue_url(repo, row.card))}</b> {e(row.title)}</span>'
-            if row.card else f'<span class="card">{"no card" if row.state != "stuck" else "stuck on a prompt"}</span>')
+    under = " · ".join(e(part) for part in (row.account, row.line) if part)
+    under = f'<span class="line" title="{under}">{under}</span>' if under else ""
+    first = (f'<b>{link(f"#{row.card}", issue_url(repo, row.card))}</b> {e(row.title)}' if row.card else
+             "no card" if row.state != "stuck" else "stuck on a prompt")
+    card = f'<span class="card"><span>{first}</span>{under}</span>'
     if row.predicted and row.taken is not None:
         over = row.taken > row.predicted
         width = min(100.0, row.taken / row.predicted * 100)
@@ -1043,7 +1491,7 @@ def row_html(row: Row, repo: str) -> str:
             '<span class="m"></span>'
     hint = f' tabindex="0" role="button" title="Bring up {e(row.name)}"' if row.focus else ""
     return (f'<div class="h" data-focus="{e(row.name) if row.focus else ""}"{hint}><span><span class="dot '
-            f'{e(row.state)}"></span>{e(row.name)}</span>{card}{meter}</div>')
+            f'{e(row.state)}"></span>{e(row.name)}</span>{card}{meter}{open_button(row.name, row.focus)}</div>')
 
 
 def tile_html(tile: Tile, repo: str) -> str:
@@ -1060,11 +1508,108 @@ def tile_html(tile: Tile, repo: str) -> str:
     hint = (f' tabindex="0" role="button" title="Bring up {e(tile.lead)}"' if tile.focus else
             f' title="{e(tile.lead)}"')
     rows = (f'<div class="helpers">{"".join(row_html(r, repo) for r in tile.rows)}</div>' if tile.rows else "")
+    action = open_button(tile.lead, tile.focus) if tile.state != "unseen" else ""
     return (f'<div class="lead{" gone" if gone else ""}" data-focus="{e(tile.lead) if tile.focus else ""}"{hint}>'
-            + ('<span class="open">bring up &#8599;</span>' if tile.focus else "")
-            + f'<div class="top"><div class="big" style="--p:{p:.0f};--q:{q:.0f}" title="{e(tip)}"><span>{center}'
+            f'<div class="top"><div class="big" style="--p:{p:.0f};--q:{q:.0f}" title="{e(tip)}"><span>{center}'
             f'</span></div><div class="who"><div class="t"><span class="dot {e(dot)}"></span>{e(tile.label)}</div>'
-            f'<div class="s">{e(tile.words)}</div></div></div>{rows}</div>')
+            f'<div class="s">{e(tile.words)}</div></div>{action}</div>{rows}</div>')
+
+
+def window_html(label: str, pair: tuple[float, float | None] | None, level: str, now: float) -> str:
+    """One usage window as a bar with its percent and its reset."""
+    if pair is None:
+        return f'<div class="win"><span>{e(label)}</span><span class="bar none"></span><span class="pc">–</span></div>'
+    used, resets = pair
+    tone = level if level in ("stale", "none") else ("full" if used >= 100 else "warn" if used >= WARN_AT else "ok")
+    return (f'<div class="win"><span>{e(label)}</span><span class="bar {tone}"><i style="width:'
+            f'{min(100.0, used):.0f}%"></i></span><span class="pc">{used:g}%</span>'
+            + (f'<span class="rs">resets {stamp(resets, now)}</span>' if resets else '<span class="rs"></span>')
+            + "</div>")
+
+
+def accounts_html(accounts: list, now: float) -> str:
+    """A card per account: its windows and helpers at a glance, its forecast and the rest when it is opened."""
+    from colony import watch
+
+    cards = []
+    for a in accounts:
+        if a.here:
+            windows = window_html("5 h", a.five, a.level, now) + window_html("week", a.week, a.level, now)
+        else:
+            windows = ('<div class="win"><span class="rs" style="grid-column:1/-1">its folder is on another computer'
+                       "</span></div>")
+        facts = [("Person", a.person), ("Helpers on it", ", ".join(a.helpers) or "none"),
+                 ("Cap", f"{a.cap} busy helpers" if a.cap else ""), ("Forecast", a.forecast),
+                 ("Reading", "" if a.read_age is None else f"read {watch.minutes(a.read_age)} ago"),
+                 ("Billing", a.billing.removeprefix("billing: ")),
+                 ("Reserved", "yes, used only with --account" if a.reserved else "")]
+        level = {"ok": "ok", "warn": "warn", "full": "full"}.get(a.level, "off")
+        cards.append(
+            f'<details class="acct" id="acct-{e(a.name)}"><summary><span class="nm"><span class="dot {level}"></span>'
+            f'{e(a.name)}' + (f"<small>{e(a.person)}</small>" if a.person else "")
+            + f'</span><span class="hc">helpers {len(a.helpers)}/{a.cap} <span class="chev"></span></span>{windows}'
+            f'</summary><div class="body">{facts_html(facts)}{ask_button(a.ask, a.name)}</div></details>')
+    body = "".join(cards) or '<div class="empty">No account in the pool.</div>'
+    return (f'<section id="accounts"><h2>Accounts <span class="n">· {len(accounts)}</span></h2>'
+            f'<div class="accts">{body}</div></section>')
+
+
+def item_row(item: Item, now: float) -> str:
+    """A Done card or a commit as one line, linked."""
+    when = stamp(item.at, now) if item.at else '<span class="tag"></span>'
+    text = link(f"{item.ref} {item.title}", item.link) if not SHA.fullmatch(item.ref) else \
+        f'<code>{link(item.ref, item.link)}</code> {e(item.title)}'
+    return f'<div class="row">{when}<span class="x" title="{e(item.title)}">{text}</span></div>'
+
+
+def work_item(item: Item) -> str:
+    """A card in progress or to do: its link and title, its builder, branch and last line, and Ask about this."""
+    dot = f'<span class="dot {e(item.state)}"></span>' if item.state else ""
+    meta = []
+    if item.who:
+        meta.append(e(item.who))
+    if item.branch:
+        meta.append(f"<code>{link(item.branch, item.branch_link)}</code>")
+    if item.note and item.note not in ("To do", "In progress"):
+        meta.append(e(item.note))
+    return (f'<div class="wi"><span class="x" title="{e(item.title)}">{dot}{link(item.ref, item.link)} '
+            f"<b>{e(item.title)}</b></span>{ask_button(item.ask, item.ref)}"
+            + (f'<span class="meta">{" · ".join(meta)}</span>' if meta else "")
+            + (f'<span class="line" title="{e(item.line)}">{e(item.line)}</span>' if item.line else "") + "</div>")
+
+
+def folded(items: list[str], ident: str, shown: int = LIST_SHOWN) -> str:
+    """The first `shown` lines, and the rest under "+n more"."""
+    body = "".join(items[:shown])
+    if len(items) > shown:
+        body += (f'<details class="more" id="{ident}"><summary>+{len(items) - shown} more</summary>'
+                 f'{"".join(items[shown:])}</details>')
+    return body
+
+
+def work_html(view: View) -> str:
+    """Work: what is done (today's merges, the newest Done cards, the newest commits), what is in progress, and what
+    is planned (the To do cards and the future-work ideas), each linked to GitHub."""
+    now = view.now
+    done = f'<section class="box" id="merged"><h2>Done</h2>{merged_html(view.merges, now)}'
+    if view.done:
+        done += f'<h3 class="sub">Cards done</h3>{"".join(item_row(i, now) for i in view.done)}'
+    if view.commits:
+        done += (f'<details class="more" id="commits"><summary>{len(view.commits)} newest commits on '
+                 f'{e(view.commits[0].note.removeprefix("origin/"))}</summary>'
+                 f'{"".join(item_row(i, now) for i in view.commits)}</details>')
+    progress = folded([work_item(i) for i in view.progress], "progress-more") or \
+        '<div class="empty">No card is in progress.</div>'
+    planned = folded([work_item(i) for i in view.todo], "todo-more") or '<div class="empty">No To do card.</div>'
+    if view.ideas:
+        rows = [f'<div class="row"><span class="x" title="{e(i.text)}">{link(i.text, i.link)}</span></div>'
+                for i in view.ideas]
+        planned += (f'<h3 class="sub">{link("Future-work ideas", view.ideas_link)}</h3>'
+                    f'{folded(rows, "ideas-more", 4)}')
+    return (f'<section id="work"><h2>Work</h2><div class="cols">{done}</section>'
+            f'<section class="box" id="progress"><h2>In progress <span class="n">· {len(view.progress)}</span></h2>'
+            f'{progress}</section><section class="box" id="planned"><h2>Planned <span class="n">· {len(view.todo)}'
+            f'</span></h2>{planned}</section></div></section>')
 
 
 def machine_html(machine: Machine, repo: str) -> str:
@@ -1154,13 +1699,13 @@ def merged_html(merges: list[Merge], now: float) -> str:
     if len(merges) > MERGES_SHOWN:
         body += (f'<details class="more" id="merged-more"><summary>+{len(merges) - MERGES_SHOWN} more</summary>'
                  f'{"".join(row(m) for m in merges[MERGES_SHOWN:])}</details>')
-    return (f'<section class="box" id="merged"><h2>Merged today <span class="n">· {len(merges)}</span></h2>'
-            f'{body or "<div class=empty>Nothing merged since 00:00.</div>"}</section>')
+    return (f'<h3 class="sub">Merged today · {len(merges)}</h3>'
+            f'{body or "<div class=empty>Nothing merged since 00:00.</div>"}')
 
 
 def decided_html(items: list[Decided], now: float) -> str:
-    rows = "".join(f'<div class="row">{stamp(d.at, now)}<span class="x" title="{e(d.question)}"><b>{e(d.ref)}</b>'
-                   f"{e(d.words)}</span></div>" for d in items[:DECIDED_SHOWN])
+    rows = "".join(f'<div class="row">{stamp(d.at, now)}<span class="x" title="{e(d.question)}"><b>'
+                   f"{link(d.ref, d.link)}</b>{e(d.words)}</span></div>" for d in items[:DECIDED_SHOWN])
     return (f'<section class="box" id="decided"><h2>You decided <span class="n">· {DECIDED_HOURS} h</span></h2>'
             f'{rows or "<div class=empty>Nothing in the last day.</div>"}</section>')
 
@@ -1173,7 +1718,8 @@ def ring_words(ring: Ring) -> str:
 
 
 def render(view: View) -> str:
-    """The page's HTML, every text escaped."""
+    """The page's HTML, every text escaped: the header, a line to Needs you when something waits, the sessions per
+    computer, the accounts, Needs you, Work, today's lanes, then the plan and the decisions of the last day."""
     now, repo = view.now, view.repo
     where = " · ".join(part for part in (repo.rsplit("/", 1)[-1], view.branch) if part)
     gauges = "".join(
@@ -1181,38 +1727,50 @@ def render(view: View) -> str:
         f'{0 if r.percent is None else min(100.0, r.percent):.0f}"></div><b>{e(r.name)}</b> '
         f'{e(ring_words(r))}</div>'
         for r in view.rings)
-    parts = [f'<header><div class="logo">{logo()}Colony</div>'
+    read = (f'<span class="chip" title="GitHub is read at most once a minute, or on Refresh">GitHub '
+            f'{stamp(view.github_at, now)}</span>' if view.github_at else "")
+    parts = [f'<header class="glass"><div class="logo">{logo()}Colony</div>'
              + (f'<span class="chip" title="{e(repo)}">{e(where)}</span>' if where else "")
              + f'<span class="chip">v{e(view.version)}</span><span class="chip live"><b>live</b> · '
-             f'{stamp(now, now)}</span><span class="spacer"></span>'
+             f'{stamp(now, now)}</span>{read}<span class="spacer"></span>'
              + (f'<div class="gauges" title="Each account\'s use this week">{gauges}</div>' if gauges else "")
-             + "</header>"]
+             + '<button class="mini" id="again" type="button" title="Read GitHub now">Refresh</button></header>']
     if view.notes:
         parts.append(f'<div class="notes">{e(". ".join(view.notes))}.</div>')
     if view.needs:
-        parts.append(f'<section class="needs" id="needs">{"".join(need_html(n, now) for n in view.needs)}</section>')
-    else:
-        parts.append('<section class="calm" id="needs">Nothing waits on you.</section>')
+        stuck = len([n for n in view.needs if n.stuck])
+        count = len(view.needs)
+        words = f"{count} thing{'s' if count != 1 else ''} wait{'' if count != 1 else 's'} on you" + (
+            f", {stuck} session{'s' if stuck != 1 else ''} stuck on a prompt" if stuck else "")
+        parts.append(f'<a class="banner{" stuck" if stuck else ""}" href="#needs">{e(words)} &#8595;</a>')
     floor_html = "".join(machine_html(m, repo) for m in view.machines)
-    parts.append(f'<section id="now"><h2>Right now</h2><div class="floor">{floor_html}</div>')
+    parts.append(f'<section id="now"><h2>Sessions</h2><div class="floor">{floor_html}</div>')
     pills = [f'<span class="pill" title="{e(lead)}">{e(words)}</span>' for words, lead in view.pills]
     if view.gone:
         pills.append(f'<details class="pill" id="gone"><summary>+{len(view.gone)} gone helper'
                      f'{"s" if len(view.gone) != 1 else ""}</summary><ul>'
                      + "".join(f"<li>{e(line)}</li>" for line in view.gone) + "</ul></details>")
     parts.append(f'<div class="pills">{"".join(pills)}</div></section>')
+    parts.append(accounts_html(view.accounts, now))
+    if view.needs:
+        parts.append(f'<section id="needs"><h2>Needs you <span class="n">· {len(view.needs)}</span></h2>'
+                     f'<div class="needs">{"".join(need_html(n, now) for n in view.needs)}</div></section>')
+    else:
+        parts.append('<section class="calm" id="needs">Nothing waits on you.</section>')
+    parts.append(work_html(view))
     parts.append(timeline_html(view))
-    parts.append(f'<div class="cols">{plan_html(view.groups)}{merged_html(view.merges, now)}'
-                 f'{decided_html(view.decided, now)}</div>')
+    parts.append(f'<div class="cols">{plan_html(view.groups)}{decided_html(view.decided, now)}</div>')
     mark = f'<svg viewBox="-1 -1 228 180" aria-hidden="true"><path fill-rule="evenodd" d="{MONO_LOGO}"/></svg>'
     parts.append(f'<footer><a class="mark" href="https://puffincalendar.com" rel="noreferrer" target="_blank">{mark}'
                  f'Puffin Colony</a><a href="https://puffincalendar.com" rel="noreferrer" target="_blank">'
-                 f"puffincalendar.com</a><span>· local on 127.0.0.1 · refreshes every {REFRESH} s</span></footer>")
+                 f"puffincalendar.com</a><span>· local on 127.0.0.1 · refreshes every {REFRESH} s · reads GitHub at "
+                 f"most once a minute · no model calls</span></footer>")
     return (f'<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" '
             f'content="width=device-width,initial-scale=1"><meta name="color-scheme" content="dark light">'
             f'<meta name="colony-token" content="{e(view.token)}">'
             f"<title>{e(view.project)} · Colony</title><style>{STYLE}</style></head><body><main>"
-            + "".join(parts) + f'</main><div class="toast" id="toast" role="status"></div><script>{SCRIPT}</script>'
+            + "".join(parts) + '</main><div class="toast glass" id="toast" role="status"></div>'
+            + f"<script>{SCRIPT}</script>"
             "</body></html>")
 
 
@@ -1318,14 +1876,18 @@ def command(config: dict, args) -> int:
 
 
 def register(sub) -> None:
-    p = sub.add_parser("dashboard", help="serve a local hub of what needs you, who builds what where, today's work "
-                                         "and the plan, at http://127.0.0.1:7777; Ctrl+C stops it",
+    p = sub.add_parser("dashboard", help="serve a local hub of the sessions, the accounts, what needs you, the work "
+                                         "done, in progress and planned, at http://127.0.0.1:7777; Ctrl+C stops it",
                        description="Serve a local page at http://127.0.0.1:7777 ([dashboard] port) and open it in the "
-                                   "browser: what needs you, with buttons that answer it, each computer with its leads "
-                                   "and helpers (click one to bring its cmux terminal up), today's timeline, the plan, "
-                                   "today's merges and recent decisions, refreshing every 30 seconds. It runs in the "
-                                   "foreground: stop it with Ctrl+C. It makes no model call, fetches no usage reading, "
-                                   "and reads GitHub at most once a minute.")
+                                   "browser: each computer with its leads and helpers (Open brings a session's cmux "
+                                   "terminal up), each account's 5-hour and weekly use with its resets and forecast, "
+                                   "what needs you with its details and buttons that answer it, the work done, in "
+                                   "progress and planned, today's timeline, the plan and recent decisions, every item "
+                                   "linked to GitHub, refreshing every 30 seconds. Ask about this copies a ready "
+                                   "prompt to paste into a Claude session. It runs in the foreground: stop it with "
+                                   "Ctrl+C. It "
+                                   "makes no model call, fetches no usage reading, and reads GitHub at most once a "
+                                   "minute, or when you press Refresh.")
     p.add_argument("--port", type=int, help="the port on 127.0.0.1, instead of [dashboard] port (7777)")
     p.add_argument("--no-open", action="store_true", help="serve it without opening the browser")
     p.set_defaults(run=command)
