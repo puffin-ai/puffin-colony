@@ -42,8 +42,8 @@ dev, main or a branch either repository protects. The person lists one at their 
 push-from <path>`, and a helper, whose $COLONY_SESSION is its name, sends only its own <name>/<card> branch there.
 A tag push into another repo runs too, as `git -C <path> push origin refs/tags/<tag>` alone on its line, when
 <path>'s origin is a repo `[safety] merge_other` names, such as `merge_other = {"acme/lib" = ["main"]}`, in both this
-working copy and the colony.toml on this repo's default branch on the code host, and the tag's commit is on origin's
-copy of a branch it names there (other_tag_refusal).
+working copy and the colony.toml on this repo's default branch on the code host, and the code host says the tag's
+commit is on a branch it names there, never a copy of that branch on this computer (other_tag_refusal).
 
 The kill guard refuses, in every mode and even in the background, a kill by pattern or by name: pkill, killall,
 skill, `fuser -k`, `taskkill /IM` and PowerShell's `Stop-Process -Name`, and a `kill` whose process ids come from a
@@ -889,8 +889,10 @@ def long_lived(text: str) -> list[str]:
 def protected_branches(cwd: str, text: str | None = None) -> list[str]:
     """The branches no push may rewrite, and none may update without the person's yes: the base in the working copy
     and in origin's copy, the repo's default branch, and both copies' [safety] protect, [safety] land_direct and
-    long-lived branches ([project] integration and release, [release] long_lived). `text` is the working copy's colony.toml when given,
-    such as a sibling repo's own, else colony_toml's."""
+    long-lived branches ([project] integration and release, [release] long_lived), and dev and main always, since the
+    default branch comes from origin's HEAD on this computer, a ref an agent could move. Origin's copy is read from a
+    ref on this computer too, so it only ever adds names. `text` is the working copy's colony.toml when given, such as
+    a sibling repo's own, else colony_toml's."""
     text = colony_toml(cwd) if text is None else text
     base, default = project_base(text) or "main", default_branch(cwd)
     extra = [*(strings(table(text, SAFETY), "protect") or []), *(strings(table(text, SAFETY), "land_direct") or []),
@@ -900,7 +902,7 @@ def protected_branches(cwd: str, text: str | None = None) -> list[str]:
         extra += [*(strings(table(committed, SAFETY), "protect") or []),
                   *(strings(table(committed, SAFETY), "land_direct") or []), *filter(None, [project_base(committed)]),
                   *long_lived(committed)]
-    return list(dict.fromkeys([base, default, *extra]))
+    return list(dict.fromkeys([base, default, *extra, *ALWAYS_PROTECTED]))
 
 
 def remote_url(cwd: str, remote: str, push: bool = True) -> str:
@@ -1288,9 +1290,11 @@ def tag_refusal(arguments: list[str], remote: str, tag: str, allowance: Allowanc
 def other_tag_refusal(target: str, there: tuple[str, str], tag: str, cwd: str) -> str:
     """Why `git -C <target> push origin refs/tags/<tag>`, a tag push into another repo, `there`, isn't allowed, or "".
     The person allows it when [safety] merge_other names a branch of that repo in this working copy and in the
-    colony.toml on this repo's default branch on the code host (other_permits), and the tag's commit is on origin's
-    copy of such a branch. The push names the tag in full, so it only creates one, and the remote is checked as for
-    any push (remote_refusal)."""
+    colony.toml on this repo's default branch on the code host (other_permits), and the tag's commit is on such a
+    branch on the code host: its compare of the branch with the commit says the branch is behind it or identical. A
+    copy of the branch on this computer counts for nothing, since an agent can move a ref. The push names the tag in
+    full, so it only creates one, and the remote is checked as for any push (remote_refusal). When the host can't be
+    read, the push is refused."""
     if not BRANCH.fullmatch(tag):
         return f"`refs/tags/{tag}` is not a plain tag name"
     branches = [branch for branch in other_named(colony_toml(cwd), there[1])
@@ -1298,13 +1302,13 @@ def other_tag_refusal(target: str, there: tuple[str, str], tag: str, cwd: str) -
     if not branches:
         return (f"a tag push into {there[1]} needs a branch of it that [safety] merge_other names in both this copy "
                 "and the colony.toml on this repo's default branch")
+    commit = git_line(target, "--no-replace-objects", "rev-parse", "--verify", "--quiet", f"refs/tags/{tag}^{{commit}}")
+    if not re.fullmatch(r"[0-9a-f]{40}", commit):
+        return f"`{tag}` names no commit in {target}"
+
     def holds(branch: str) -> bool:
-        try:
-            return subprocess.run(["git", "merge-base", "--is-ancestor", f"refs/tags/{tag}",
-                                   f"refs/remotes/origin/{branch}"], cwd=target, capture_output=True,
-                                  timeout=time_left(5)).returncode == 0
-        except (OSError, subprocess.SubprocessError):
-            return False
+        found, _ = host_json(there[0], f"repos/{there[1]}/compare/{quote(branch, safe='')}...{commit}")
+        return isinstance(found, dict) and found.get("status") in ("behind", "identical")
 
     if not any(holds(branch) for branch in branches):
         return f"`{tag}` is on no branch of {there[1]} that [safety] merge_other names, {', '.join(branches)}"

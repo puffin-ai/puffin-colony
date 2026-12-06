@@ -49,6 +49,9 @@ EVERY = 60  # seconds: a repo's time is written again only when it is older than
 ANYWHERE = ("profile", "prefer", "checks", "small", "tools", "setup", "skill-install", "fix-links", "repos")  # these need no repo
 NO_HANDOFF_ENV = f"{cli.NAME.upper()}_NO_HANDOFF"  # 1: run this install's own code even where a repo pins another
 SOURCE = ("colony", "source")  # this computer's Colony checkout to run in place of the pin, in the local file only
+# The origin a [colony] source checkout must fetch from, after a trailing .git is dropped: Colony's repo on GitHub.
+SOURCE_ORIGINS = ("https://github.com/puffin-ai/puffin-colony", "git@github.com:puffin-ai/puffin-colony",
+                  "ssh://git@github.com/puffin-ai/puffin-colony")
 PIN = re.compile(r"^pin=(\S+)$", re.MULTILINE)  # the launcher's pin line, as guards.launcher writes it
 NOTICE_FILE = "update-check.json"  # in the personal config folder: when the update notice last asked GitHub
 NOTICE_EVERY = 24 * 3600  # seconds: the update notice asks GitHub at most once a day
@@ -227,19 +230,20 @@ def colony_repo(root: Path) -> bool:
 
 
 def source_setting(root: Path) -> str:
-    """`[colony] source` from the repo's local files, the main checkout's then this checkout's, or an empty string.
-    No tracked file sets it, since a folder belongs to one computer."""
-    from colony import configs
-    found = ""
-    for local in configs.local_layers(root / cli.DIR / cli.CONFIG_NAME):
-        try:
-            table = configs.read(local).get(SOURCE[0])
-        except (cli.ColonyError, OSError, UnicodeDecodeError):
-            continue
-        value = table.get(SOURCE[1]) if isinstance(table, dict) else None
-        if isinstance(value, str) and value.strip():
-            found = value.strip()
-    return found
+    """`[colony] source` from the main checkout's local file, or an empty string. No tracked file sets it, since a
+    folder belongs to one computer, and a worktree's own local file never does, since an agent works in a worktree and
+    could name its own code there."""
+    from colony import configs, folders
+    main = folders.main_checkout(root)
+    local = main / cli.DIR / configs.LOCAL if main else None
+    if local is None or not local.is_file():
+        return ""
+    try:
+        table = configs.read(local).get(SOURCE[0])
+    except (cli.ColonyError, OSError, UnicodeDecodeError):
+        return ""
+    value = table.get(SOURCE[1]) if isinstance(table, dict) else None
+    return value.strip() if isinstance(value, str) else ""
 
 
 def source(root: Path) -> tuple[Path | None, str]:
@@ -253,6 +257,9 @@ def source(root: Path) -> tuple[Path | None, str]:
     instead = f"so this runs the pinned v{pinned}" if pinned else f"so this runs {cli.DISPLAY} v{__version__}"
     if not colony_repo(folder):
         return None, f"{cli.NAME}: [colony] source {named} is no {cli.DISPLAY} checkout, {instead}"
+    origin = cli._out(["git", "-C", str(folder), "remote", "get-url", "origin"]).removesuffix(".git")
+    if origin not in SOURCE_ORIGINS:
+        return None, f"{cli.NAME}: [colony] source {named} is no clone of {SOURCE_ORIGINS[0]}, {instead}"
     branch = cli._out(["git", "-C", str(folder), "symbolic-ref", "--short", "HEAD"])
     if branch != "main":
         return None, f"{cli.NAME}: [colony] source {named} is on {branch or 'a detached HEAD'}, not main, {instead}"

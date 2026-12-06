@@ -448,11 +448,11 @@ slots = 1
 
 ## `[colony]`
 
-Which Colony code runs for the repo on this computer. Colony reads it only from `.colony/colony.local.toml`, since a folder belongs to one computer: a tracked `.colony/colony.toml` never sets it, and other computers keep the release the launcher pins.
+Which Colony code runs for the repo on this computer. Colony reads it only from the main checkout's `.colony/colony.local.toml`, since a folder belongs to one computer: a tracked `.colony/colony.toml` never sets it, other computers keep the release the launcher pins, and a worktree's own local file never sets it either, since agents work in worktrees and could name their own code there.
 
 | Key | Default | What it does |
 | --- | --- | --- |
-| `source` | none | A Puffin Colony checkout on this computer, such as `"~/Coding/Puffin/puffin-colony"`, whose `main` runs in place of the pinned release, so a change that lands there works on the next command. The repo's launcher, `.colony/bin/colony`, runs that checkout's code with the pinned install's Python, and your own `colony` hands the command to it the same way (see [install.md](install.md#the-repo-carries-colony)). The checkout must exist and be on `main`. When it isn't, the command says why in one line, such as `colony: [colony] source ~/Coding/Puffin/puffin-colony is on feature, not main, so this runs the pinned v0.8.0`, and runs the pin. `colony config` and the lead's briefing name the code in force. |
+| `source` | none | A Puffin Colony checkout on this computer, such as `"~/Coding/Puffin/puffin-colony"`, whose `main` runs in place of the pinned release, so a change that lands there works on the next command. The repo's launcher, `.colony/bin/colony`, runs that checkout's code with the pinned install's Python, and your own `colony` hands the command to it the same way (see [install.md](install.md#the-repo-carries-colony)). The checkout must exist, be a clone whose origin is `https://github.com/puffin-ai/puffin-colony` (over HTTPS or SSH), and be on `main`. When it isn't, the command says why in one line, such as `colony: [colony] source ~/Coding/Puffin/puffin-colony is on feature, not main, so this runs the pinned v0.8.0`, and runs the pin. `colony config` and the lead's briefing name the code in force. |
 
 ## `[improve]`
 
