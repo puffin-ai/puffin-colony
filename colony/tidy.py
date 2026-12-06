@@ -258,11 +258,12 @@ def make_card(config: dict, title: str, body: str, size: str, lead: str, capped:
 
 
 def card_new(config: dict, args) -> int:
-    """`colony card new "<title>" --body … --size S|M|L [--lead <name>] [--waits-for N,N]`: make a card and put it on
-    the board as To do, with its Lead and Size. It refuses a body with no `Folders:` line, since `colony take` refuses
-    such a card later, at the lead's open-card limit, and on a duplicate of an open issue. It names each open card
-    that plans to touch the same folders or files, and with --waits-for writes the card's `Waits for:` line, so the
-    card starts once those land."""
+    """`colony card new "<title>" --body … --size S|M|L [--summary <words>] [--lead <name>] [--waits-for N,N]`: make a
+    card and put it on the board as To do, with its Lead and Size. It refuses a body with no `Folders:` line, since
+    `colony take` refuses such a card later, at the lead's open-card limit, and on a duplicate of an open issue. It
+    names each open card that plans to touch the same folders or files, and with --waits-for writes the card's `Waits
+    for:` line, so the card starts once those land. --summary writes a `Summary:` line first, the plain words the
+    dashboard shows for the card (progress.summary_of)."""
     from colony import cards
 
     if not wait.hack(config) and not cli.card_folders(args.body or ""):  # hack mode refuses every card, in make_card
@@ -271,6 +272,8 @@ def card_new(config: dict, args) -> int:
     title, lead = " ".join(args.title.split()), (args.lead or wait.lead_name(config, args)).lower()
     waits = getattr(args, "waits_for", None) or []
     body = cards.with_waits(args.body, waits) if waits else args.body
+    if summary := " ".join((getattr(args, "summary", None) or "").split()):  # the plain line the dashboard shows
+        body = f"Summary: {summary}\n\n{body}"
     from colony import cycle
 
     derived = None if wait.hack(config) or cycle.prediction_of(body or "") else \
@@ -1205,6 +1208,8 @@ def add_commands(sub) -> None:
                                                  "refuses a card without one), and the prediction line, such as "
                                                  "predicted: S, 20 min")
     q.add_argument("--size", required=True, choices=board.SIZES, help="the card's size")
+    q.add_argument("--summary", metavar="WORDS", help="what the card does, in one plain line for the person, such as "
+                                                      "\"the login form fits a phone\": the dashboard shows it")
     q.add_argument("--lead", help="the lead whose card it is, by its claimed name such as ana-main-lead, "
                                    "you by default")
     q.add_argument("--person", help="whose lead you are, when colony.toml names several people")
