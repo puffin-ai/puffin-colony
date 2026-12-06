@@ -118,16 +118,24 @@ The protected branches are the base, the repo's default branch (origin's `HEAD`)
 
 ### What each guard trusts
 
-A guard trusts a file or a ref on this computer only where an agent's edit of it can make the guard refuse more, never allow more. A yes always comes from GitHub, or from a file only you write at your own terminal.
+A guard trusts a file or a ref on this computer only where an agent's edit of it can make the guard refuse more, never allow more. A merge's or a tag's yes always comes from GitHub. The settings read from `.colony/colony.local.toml` are the exception, and the end of this section names what that file still lets an agent do.
 
 | Guard | Reads from GitHub, which no agent can push to | Reads from this computer, and why that is safe |
 | --- | --- | --- |
-| The push guard | `push_tags` patterns, and for a tag pushed into another repository, `merge_other` and whether the tag's commit is on a branch it names, read with `gh api` | The protected branches, from the working copy and origin's copy of colony.toml under `refs/remotes/origin/`. Both are added together, so moving that ref, by a fetch from another remote, a forced fetch into it, a packed-refs edit or a write under `.git/refs`, can only add protected branches. The guard never drops below the default branch, `dev` and `main`. `[safety] push_from` comes from `.colony/colony.local.toml`, which `colony safety push-from` writes and no agent's session can run. |
+| The push guard | `push_tags` patterns, and for a tag pushed into another repository, `merge_other` and whether the tag's commit is on a branch it names, read with `gh api` | The protected branches, from the working copy and origin's copy of colony.toml under `refs/remotes/origin/`. Both are added together, so moving that ref, by a fetch from another remote, a forced fetch into it, a packed-refs edit or a write under `.git/refs`, can only add protected branches. The guard never drops below the default branch, `dev` and `main`. `[safety] push_from` comes from `.colony/colony.local.toml`, which you set with `colony safety push-from`, a command no agent's session can run. The file itself is a plain file that no guard keeps an agent from writing, as for `[colony] source` below; a listed folder still never takes a push onto a protected branch. |
 | The merge guard | `merge_into` and `merge_other`, from the colony.toml on the default branch of the pull request's repo, and that repo's holds, `refs/colony/holds`, all read with `gh api` | Where origin is, after git's URL rewrites, so a yes holds only for origin's repo. The guard refuses the commands that would rewrite that picture, such as `git update-ref` on `refs/remotes/` or a change of origin's URL. Origin's copy of colony.toml on this computer only adds branches whose holds pause a merge. |
 | The kill guard and the wait guard | Nothing | The command line alone. |
 | The subagent guard | Nothing | `[subagents] max_running`, from the local file and then colony.toml. Raising it lets more subagents run at once, which costs time and tokens and opens no push or merge. |
 
-The repo's launcher, `.colony/bin/colony`, which runs every guard and command, reads `[colony] source` only from the main checkout's `.colony/colony.local.toml`, never a worktree's, where an agent works. It runs that checkout only when its origin is Colony's repo on GitHub and it is on `main`. See [configuration.md](configuration.md#colony).
+The repo's launcher, `.colony/bin/colony`, which runs every Colony command and hook but the guards, reads `[colony] source` only from the main checkout's `.colony/colony.local.toml`, never a worktree's, where an agent works. It runs that checkout only when its origin is Colony's repo on GitHub and it is on `main`. See [configuration.md](configuration.md#colony).
+
+This narrows the risk and does not close it. Each check reads files on this computer that an agent can still write, and no guard refuses those writes, since the guards see Bash and Agent calls only and can't follow every way a command writes a file. These three paths still run an agent's code in place of the pin:
+
+- **A fake clone.** An agent makes a folder with Colony's layout on a `main` branch, sets its origin to `https://github.com/puffin-ai/puffin-colony` with `git remote add`, and changes the code in it. The origin check reads only the clone's own git config.
+- **The main checkout's local file.** An agent writes `[colony] source` into the main checkout's `.colony/colony.local.toml`, which is a plain file outside git.
+- **A redirected worktree.** An agent rewrites its worktree's `.git` pointer file to name a git folder it made. The launcher then finds that folder's "main checkout" and reads a `colony.local.toml` the agent wrote there.
+
+Until a guard can refuse these writes, treat `[colony] source` as trusting every session in the repo: set it only on a computer where you would let those sessions run their own Colony code.
 
 ### What a hook can't do
 
