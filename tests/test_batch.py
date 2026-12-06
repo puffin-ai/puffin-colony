@@ -606,7 +606,7 @@ def test_a_fixers_own_running_command_counts_as_work_until_it_ends(tmp_path):
     started = {"type": "system", "subtype": "task_started", "task_id": "bg1", "tool_use_id": "t1"}
     ended = {"type": "system", "subtype": "task_notification", "task_id": "bg1", "status": "completed"}
     script = f"echo '{json.dumps(started)}'; sleep 1.5; echo '{json.dumps(ended)}'; sleep 30"
-    proc = subprocess.Popen(["sh", "-c", script], stdout=subprocess.PIPE, text=True, **batch.portable.own_group())
+    proc = batch.portable.start_group(["sh", "-c", script], stdout=subprocess.PIPE, text=True)
     clock = time.monotonic()
     stream, how = batch.watch_agent(proc, tmp_path / "fixer.jsonl", 0.3, lambda: False)
     assert how == "stalled" and time.monotonic() - clock > 1.5 and '"task_notification"' in stream
@@ -667,7 +667,7 @@ def test_a_fixer_that_keeps_committing_is_never_counted_silent(tmp_path):
     asked = []
     assert batch.watch_agent(proc, log, 0.2, lambda: asked.append(1) or True) == ("done\n", "done")
     assert asked  # silent past 0.2 s, it went on only on its new commits
-    proc = subprocess.Popen(["sh", "-c", "sleep 30"], stdout=subprocess.PIPE, text=True, **batch.portable.own_group())
+    proc = batch.portable.start_group(["sh", "-c", "sleep 30"], stdout=subprocess.PIPE, text=True)
     started = time.monotonic()
     assert batch.watch_agent(proc, log, 0.5, lambda: False) == ("", "stalled")
     assert time.monotonic() - started < 10
@@ -2347,6 +2347,41 @@ def test_a_signal_while_the_main_thread_starts_a_program_stops_that_program_too(
         assert "the start returned" not in out
         lines, ended = pipe.read(lambda text: False, 15)
         assert ended, f"the program the batch started outlived it: {lines}"
+    finally:
+        pipe.close()
+
+
+LEAVING_AGENT = r'''
+import os, subprocess, sys
+from handing import handed, passing
+alive = handed(os.environ["ALIVE"])
+inherit, value = passing(alive)
+subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)"], **inherit)
+os.write(alive, b"started\n")
+'''
+
+
+def test_a_stopped_program_takes_a_child_whose_parent_already_ended_with_it(tmp_path):
+    """Regression: on Windows `taskkill /T` finds a program's children by their parent, so a child that outlived its
+    parent, or started while taskkill ran, outlived the stop. The program's job holds every process it started."""
+    import inspect
+
+    (tmp_path / "agent.py").write_text(LEAVING_AGENT)
+    (tmp_path / "handing.py").write_text(f"import os, subprocess\n\n\n{inspect.getsource(handed)}\n\n"
+                                         f"{inspect.getsource(passing)}")
+    reader, writer = os.pipe()
+    inherit, value = passing(writer)
+    proc = portable.start_group([sys.executable, str(tmp_path / "agent.py")], env={**os.environ, "ALIVE": value},
+                                **inherit)
+    os.close(writer)
+    pipe = Pipe(reader)
+    try:
+        lines, ended = pipe.read(lambda text: "started" in text, 30)
+        assert "started" in lines and not ended
+        assert proc.wait(timeout=30) == 0  # its child lives on, holding the pipe
+        portable.stop_group(proc)
+        rest, ended = pipe.read(lambda text: False, 15)
+        assert ended, f"the program's child outlived its stop: {rest}"
     finally:
         pipe.close()
 

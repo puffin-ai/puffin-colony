@@ -835,10 +835,8 @@ def start(config: dict, root: Path, *, kind: str, label: str, command: str, key:
     package = str(Path(__file__).resolve().parent.parent)
     # A worktree that goes away after runs its runner from the checkout it came from: Windows can't remove a folder
     # that is a running process's own folder, so the worktree stayed behind there.
-    subprocess.Popen([sys.executable, "-c", RUNNER, package, str(path)], cwd=cleanup["root"] if cleanup else root,
-                     env=env,
-                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                     **portable.own_group())
+    portable.start_group([sys.executable, "-c", RUNNER, package, str(path)], cwd=cleanup["root"] if cleanup else root,
+                         env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     return state
 
 
@@ -903,9 +901,9 @@ def runner(state_path: str) -> int:
                     out.write(f"colony: install: {command}\n")
                     out.flush()
                 shell_cmd, use_shell, env = portable.shell(command, {**os.environ, **capacity.slot_env(slots)})
-                proc = subprocess.Popen(shell_cmd, shell=use_shell, cwd=state["root"], env=env,
-                                        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                        text=True, errors="replace", **portable.own_group())
+                proc = portable.start_group(shell_cmd, shell=use_shell, cwd=state["root"], env=env,
+                                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                            text=True, errors="replace")
                 state["child"] = proc.pid
                 write_json(path, state)
                 lines: queue.Queue = queue.Queue()

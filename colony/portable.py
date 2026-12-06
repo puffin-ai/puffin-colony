@@ -257,24 +257,49 @@ def shell(command: str, env: dict[str, str] | None) -> tuple[str | list[str], bo
     return command, True, env
 
 
-def own_group() -> dict:
-    """The subprocess arguments that start a program in its own process group, so stop_group can end it with every
-    process it started, such as a dev server an agent ran: a new session on macOS and Linux, a new group on Windows."""
-    return {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if WINDOWS else {"start_new_session": True}
+def start_group(cmd, **kwargs) -> subprocess.Popen:
+    """Start a program as subprocess.Popen(cmd, **kwargs) does, in its own process group, so stop_group can end it
+    with every process it started, such as a dev server an agent ran: a new session on macOS and Linux. On Windows a
+    new process group, which keeps a console's Ctrl-C from it, and a job object it and every process it starts belong
+    to. `taskkill /T` alone missed a process started while it ran: a venv's python.exe is a launcher that starts the
+    real interpreter, so an agent's tree grows for a while after it starts. The job doesn't end its processes when
+    this one ends, so a program started to outlive it does."""
+    if not WINDOWS:
+        return subprocess.Popen(cmd, **kwargs, start_new_session=True)
+    import ctypes
+    import weakref
+    from ctypes import wintypes
+
+    proc = subprocess.Popen(cmd, **kwargs, creationflags=subprocess.CREATE_NEW_PROCESS_GROUP)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateJobObjectW.restype = wintypes.HANDLE
+    job = kernel32.CreateJobObjectW(None, None)
+    if job and kernel32.AssignProcessToJobObject(wintypes.HANDLE(job), wintypes.HANDLE(int(proc._handle))):
+        proc.job = job  # type: ignore[attr-defined]
+        weakref.finalize(proc, kernel32.CloseHandle, wintypes.HANDLE(job))
+    elif job:
+        kernel32.CloseHandle(wintypes.HANDLE(job))
+    return proc
 
 
 def stop_group(proc: subprocess.Popen) -> None:
-    """End a program started with own_group, and everything it started: SIGTERM to its group, then up to 5 seconds
-    later SIGKILL to whatever of the group is left, on macOS and Linux; `taskkill /T /F` on its tree on Windows."""
+    """End a program started with start_group, and everything it started: SIGTERM to its group, then up to 5 seconds
+    later SIGKILL to whatever of the group is left, on macOS and Linux. On Windows every process of its job, or
+    `taskkill /T /F` on its tree when it has none, such as one that ended before its job could take it."""
     stop_groups([proc])
 
 
 def stop_groups(procs: list[subprocess.Popen]) -> None:
-    """End several programs started with own_group at once, as stop_group ends one: every group gets SIGTERM first,
+    """End several programs started with start_group at once, as stop_group ends one: every group gets SIGTERM first,
     and SIGKILL goes to whatever is left 5 seconds later."""
     if WINDOWS:
+        import ctypes
+        from ctypes import wintypes
+
         for proc in procs:
-            subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True)
+            job = getattr(proc, "job", None)
+            if not (job and ctypes.windll.kernel32.TerminateJobObject(wintypes.HANDLE(job), 1)):
+                subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True)
             proc.wait()
         return
     import signal

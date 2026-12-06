@@ -886,7 +886,7 @@ class Batch:
         return checks_env(self.config, self.root)
 
     def spawn(self, cmd, **kwargs) -> subprocess.Popen:
-        """Start a program in its own process group (portable.own_group) and count it as running, so Ctrl-C's handler
+        """Start a program in its own process group (portable.start_group) and count it as running, so Ctrl-C's handler
         (stop_on_signal) stops it with the rest. Popen and the count happen under the lock, which the handler takes
         first, so a program never starts unseen while the handler stops the batch and exits: once the batch is
         stopping, spawn raises Stop and starts nothing. The handler runs on the main thread, where the lock lets it
@@ -897,7 +897,7 @@ class Batch:
                 raise Stop("the batch is stopping")
             self.starting = main
             try:
-                proc = subprocess.Popen(cmd, **kwargs, **portable.own_group())
+                proc = portable.start_group(cmd, **kwargs)
                 self.procs.add(proc)
             finally:
                 self.starting = False
