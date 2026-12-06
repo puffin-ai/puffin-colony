@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from colony import batch, capacity, checks, cli
+from colony import batch, capacity, checks, cli, wait
 from test_batch import batch_args, commit, config, git, repo, stubs  # noqa: F401  (fixtures)
 
 
@@ -426,6 +426,31 @@ def test_a_runner_records_its_result_while_windows_refuses_a_replace_of_the_runs
     assert checks.lookup(checks.colony_home(config), "k")["result"] == "pass"
     assert not [p.name for p in folder.iterdir() if p.name.startswith(".")]  # no temp file left behind
 
+
+
+@pytest.mark.parametrize("windows", [True, False])
+def test_a_run_whose_state_windows_refuses_to_read_for_a_moment_still_counts_as_running(config, monkeypatch, windows):
+    """Card 3721: on Windows a read of a file another process is replacing fails with Access is denied, as a
+    runner's write of its state does many times a run. Taken as no file, the run vanished from `running`, so the
+    same check on the same code started again instead of joining it: about 1 in 30 runs of the join test under
+    load. A read refused a few times now tries again; off Windows a refused read is a real one, answered at once."""
+    monkeypatch.setattr(wait.portable, "WINDOWS", windows)
+    folder = checks.runs_dir(config)
+    folder.mkdir(parents=True, exist_ok=True)
+    path, _, _ = checks.run_files(folder, "fast-busy")
+    wait.write_json(path, {"id": "fast-busy", "key": "k", "status": "running", "pid": os.getpid(),
+                           "created": time.time()})
+    read_text, refused = Path.read_text, []
+
+    def refused_twice(self, *args, **kwargs):  # as while the runner replaces its state
+        if self == path and len(refused) < 2:
+            refused.append(self)
+            raise PermissionError(13, "Access is denied")
+        return read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", refused_twice)
+    assert [run["id"] for run in checks.running(config)] == (["fast-busy"] if windows else [])
+    assert len(refused) == (2 if windows else 1)
 
 def test_colony_status_shows_a_batch_rounds_first_failure_and_the_running_checks(repo, config, stubs, capsys):
     config["gate"].update(review=False, walk=False, max_rounds=1)

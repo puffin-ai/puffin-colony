@@ -102,7 +102,7 @@ def local_verdict(config: dict, root: Path, sha: str, start: bool = True) -> tup
 
     tree = batch._git(root, "rev-parse", f"{sha}^{{tree}}")
     command = full_command(config)
-    kept = checks.read_json(checks.ledger_path(checks.colony_home(config)), {})
+    kept = wait.read_json(checks.ledger_path(checks.colony_home(config)), {})
     entries = sorted((e for e in (kept.values() if isinstance(kept, dict) else []) if isinstance(e, dict)
                       and e.get("tree") == tree and e.get("command") == command), key=lambda e: e.get("at", 0))
     if entries:
