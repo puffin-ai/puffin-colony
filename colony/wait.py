@@ -519,21 +519,26 @@ def learn_helpers(state: dict, comments: list, people: frozenset[str] = frozense
 
     A status `colony stop` cleared (presence.cleared) forgets its helper: the session ended, so a later session of
     that name, which another lead may open, belongs to whichever lead its own status names, and until it posts one,
-    to no lead here."""
+    to no lead here. It forgets the helper only when the cleared comment is the one its lead was learned from
+    (state["helper_status"]): a stopped session's status cleared late, after a live session of that name posted its
+    own status in another comment, leaves the live one be."""
     from colony import presence
 
     known, heard = state.setdefault("helpers", {}), state.setdefault("heard", {})
-    waiting = state.setdefault("waiting", {})
+    waiting, sources = state.setdefault("waiting", {}), state.setdefault("helper_status", {})
     for comment in comments:
         if not presence.by_team(comment, people):
             continue  # on a public repo anyone can comment: a status counts from the team's own logins alone
         if name := presence.cleared(comment.get("body") or ""):
-            known.pop(name, None)
-            waiting.pop(name, None)
+            if name in sources and sources[name] == comment.get("id"):
+                known.pop(name, None)
+                waiting.pop(name, None)
+                sources.pop(name, None)
             continue
         status = presence.parse(comment.get("body") or "")
         if status and status.kind == "helper" and status.lead:
             known[status.name.lower()] = status.lead.lower()
+            sources[status.name.lower()] = comment.get("id")
             waiting[status.name.lower()] = [status.lead.lower(), status.waiting, status.waiting_since, status.computer]
             heard[status.name.lower()] = max(heard.get(status.name.lower(), ""), comment.get("updated_at") or "")
             from colony import watch

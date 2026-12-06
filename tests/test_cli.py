@@ -480,7 +480,9 @@ def test_join_opens_the_builder_once_nothing_is_missing(home, host, config, caps
     assert "missing" not in out and "Opening builder-1 on account first" in out
     args = cmux_log.read_text().splitlines()
     assert args[:3] == ["new-workspace", "--name", "demo-builder-1"]
-    assert "COLONY_SESSION=builder-1" in args and "COLONY_PERSON=ana" in args
+    # The name the open line prints is the session's own $COLONY_SESSION, which the lead's lines address.
+    printed = re.search(r"^Opening (\S+) on account", out, re.M)[1]
+    assert f"COLONY_SESSION={printed}" in args and "COLONY_PERSON=ana" in args
     assert "COLONY_LEAD=ana-main-lead" in args  # a helper belongs to one lead
     assert set(json.loads((home / ".colony" / "demo" / "ana-main-lead-opened.json").read_text())) == {"builder-1"}
 
