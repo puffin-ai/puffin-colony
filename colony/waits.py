@@ -9,7 +9,8 @@ leftovers, each by its exact process id. Nothing here ever stops a process by a 
 
 On Windows a process's command line is read from Windows' process table (windows_command), so `colony waits` lists
 only live waits and `--stop` ends a listed one there too, by its exact process id once it is checked to be a colony
-wait. A new wait still leaves the older one to stop at its next poll there, as it always did.
+wait. A new wait for a session stops the older one there the same way, at once: Windows has no terminate signal a
+process can catch, so the older wait ends without taking itself off the list, and `listed` drops its entry.
 """
 from __future__ import annotations
 
@@ -147,8 +148,9 @@ def stop(pid: int, seconds: float = STOP_SECONDS) -> bool:
 
 def replace(project: str, pid, name: str) -> bool:
     """Stop the older wait for session `name`, by its exact process id, once it is checked to be a colony wait.
-    Returns whether it stopped one; when it can't check, the older wait stops at its next poll."""
-    if portable.WINDOWS or not ours(pid):
+    Returns whether it stopped one; when it can't check, the older wait stops at its next poll. On Windows too, where
+    ours reads the command line from Windows' process table."""
+    if not ours(pid):
         return False
     return stop(pid)
 
