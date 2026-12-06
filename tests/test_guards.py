@@ -829,6 +829,30 @@ def test_a_pr_merge_runs_only_into_a_branch_merge_into_names_in_this_repo(hosted
     assert push_guard("gh pr merge 5 --disable-auto", hosted, path=stub).returncode == 0
 
 
+def test_a_merge_whose_lookups_github_rate_limits_says_retry_after_n_s_not_a_wrong_reason(hosted, tmp_path):
+    (hosted / ".colony" / "colony.toml").write_text(ALLOW_DEV)
+    stub = github(tmp_path / "limited", default=ALLOW_DEV, pr="dev https://github.com/acme/demo/pull/5")
+    (tmp_path / "limited" / "gh").write_text('#!/bin/sh\necho "$@" >> "$(dirname "$0")/gh.log"\n'
+                                              'echo "GraphQL: API rate limit already exceeded for user ID 1." >&2\n'
+                                              'exit 1\n')
+    run = push_guard("gh pr merge 5 -R acme/demo", hosted, path=stub)
+    assert merge_refused(run, "rate-limited, retry after 60 s: GitHub refused a lookup of the guard's for its rate "
+                              "limit, so the guard can't check this pull request yet"), run.stderr
+    assert "could not say which branch" not in run.stderr
+    # While this computer waits out a limit a session met, the guard asks GitHub nothing and says how long is left.
+    calls = Path(os.environ["COLONY_GH_HOME"]) / "calls.json"
+    calls.parent.mkdir(parents=True, exist_ok=True)
+    calls.write_text(json.dumps({"calls": [], "until": time.time() + 300, "written": 0}))
+    log = tmp_path / "waiting" / "gh.log"
+    run = push_guard("gh pr merge 5 -R acme/demo", hosted,
+                     path=github(tmp_path / "waiting", default=ALLOW_DEV, pr="dev https://github.com/acme/demo/pull/5"))
+    assert re.search(r"merge guard: refused, rate-limited, retry after (29\d|300) s", run.stderr), run.stderr
+    assert not log.exists()
+    calls.write_text(json.dumps({"calls": [], "until": time.time() - 1, "written": 0}))
+    assert push_guard("gh pr merge 5 -R acme/demo", hosted, path=github(
+        tmp_path / "over", default=ALLOW_DEV, pr="dev https://github.com/acme/demo/pull/5")).returncode == 0
+
+
 OTHER_MAIN = '[project]\nbase = "dev"\n\n[safety]\nmerge_other = {"acme/lib" = ["main"], "acme/web" = ["release/*"]}\n'
 
 

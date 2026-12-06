@@ -57,6 +57,8 @@ import sys
 import time
 import uuid
 import hashlib
+import math
+import random
 import signal
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
@@ -568,6 +570,8 @@ class RateLimited(GhError):
 def gh_get(path: str, etag: str | None) -> tuple[int, str | None, list]:
     """GET a REST path through `gh api -i` with the last ETag: the status, the newest ETag, and a 200's JSON."""
     headers = ["-H", f"If-None-Match: {etag}"] if etag else []
+    if GH_SHARED:
+        gh_gate(GITHUB["max_wait"])  # this computer's budget, and a rate limit another session met (gh)
     run = subprocess.run(["gh", "api", "-i", *headers, path], capture_output=True, text=True, timeout=60)
     head, _, body = run.stdout.replace("\r\n", "\n").partition("\n\n")
     first = head.split(maxsplit=2)
@@ -582,6 +586,8 @@ def gh_get(path: str, etag: str | None) -> tuple[int, str | None, list]:
         reset = headers.get("x-ratelimit-reset", "")
         seconds = float(headers["retry-after"]) if headers.get("retry-after", "").isdigit() else \
             max(1.0, float(reset) - time.time()) if reset.isdigit() else 60.0
+        if GH_SHARED:
+            gh_limited(seconds)
         raise RateLimited(f"GitHub's rate limit: reading again in {int(seconds)} s", seconds)
     if status not in (200, 304):
         hint = " (run: gh auth login)" if status == 401 else ""
@@ -589,14 +595,227 @@ def gh_get(path: str, etag: str | None) -> tuple[int, str | None, list]:
     return status, etag, json.loads(body) if status == 200 else []
 
 
-def gh(*args: str) -> str:
-    """Run one gh command and return what it printed; raise GhError when it fails."""
+# GitHub's limits: every session on one computer shares one login's budget. gh and gh_get go through one gate, which
+# counts this computer's calls against [github] calls_per_minute, waits out a rate limit any session met, and keeps
+# one copy of each read for [github] read_ttl seconds, so 15 sessions asking the same thing make one call. See
+# docs/configuration.md#github.
+GH_SHARED_ENV = f"{cli.NAME.upper()}_GH_SHARED"  # 0 turns the gate off, as the test suite does for its children
+GH_SHARED = os.environ.get(GH_SHARED_ENV) != "0"  # the gate, the read cache and the rate-limit note are this computer's
+GITHUB_DEFAULTS = {"calls_per_minute": 60, "read_ttl": 15, "max_wait": 60}
+GITHUB = dict(GITHUB_DEFAULTS)  # this run's [github] settings (github_settings)
+GH_CLOCK = SimpleNamespace(now=time.time, sleep=time.sleep)  # what the gate reads and waits on; tests pass a fake
+BACKOFF = 5.0  # the first wait after a rate limit with no reset time, doubled at each limit in a row
+BACKOFF_MAX = 300.0
+GH_RATE = re.compile(r"rate limit|secondary rate|abuse detection|HTTP 429", re.I)  # gh's words for either limit
+GH_READS = {"issue": {"view", "list", "status"}, "pr": {"view", "list", "checks", "status", "diff"},
+            "project": {"view", "list", "item-list", "field-list"}, "run": {"view", "list"},
+            "repo": {"view"}, "label": {"list"}, "release": {"view", "list"}}
+GH_FIELDS = {"-f", "--raw-field", "-F", "--field", "--input"}
+GH_PLACEHOLDER = re.compile(r"\{(owner|repo|branch)\}")  # what gh api fills in from the folder's repo
+
+
+def github_settings(config: dict) -> dict:
+    """The [github] table over its defaults, each a whole number above 0, except read_ttl, which 0 turns off. Sets
+    this run's GITHUB."""
+    table = config.get("github", {})
+    if not isinstance(table, dict):
+        raise cli.ColonyError("[github] is a table, such as calls_per_minute = 60")
+    found = dict(GITHUB_DEFAULTS)
+    for key, value in table.items():
+        if key not in GITHUB_DEFAULTS:
+            raise cli.ColonyError(f"[github] has no key {key!r}; it takes {', '.join(GITHUB_DEFAULTS)}")
+        low = 0 if key == "read_ttl" else 1
+        if not isinstance(value, int) or isinstance(value, bool) or value < low:
+            raise cli.ColonyError(f"[github] {key} is a whole number of at least {low}")
+        found[key] = value
+    GITHUB.clear()
+    GITHUB.update(found)
+    return found
+
+
+GH_HOME_ENV = f"{cli.NAME.upper()}_GH_HOME"  # another folder for gh_home, as each test has its own
+
+
+def gh_home() -> Path:
+    """This computer's GitHub folder: calls.json and the reads/ copies. The guard hook reads its calls.json too."""
+    return Path(os.environ.get(GH_HOME_ENV) or Path.home() / f".{cli.NAME}" / "gh")
+
+
+@contextmanager
+def gh_lock():
+    """Hold this computer's GitHub lock, and give the path of calls.json."""
+    folder = gh_home()
+    folder.mkdir(parents=True, exist_ok=True)
+    with open(folder / "calls.lock", "a") as handle, portable.lock(handle):
+        yield folder / "calls.json"
+
+
+def gh_calls(path: Path) -> dict:
+    """calls.json as {calls: the times of this computer's calls in the last minute, oldest first, until: when a rate
+    limit ends, written: when this computer last wrote to GitHub}."""
+    held = read_json(path, {})
+    held = held if isinstance(held, dict) else {}
+    now = GH_CLOCK.now()
+    calls = sorted(at for at in held.get("calls", []) if isinstance(at, (int, float)) and now - at < 60)
+    return {"calls": calls, **{key: float(held[key]) if isinstance(held.get(key), (int, float)) else 0.0
+                               for key in ("until", "written")}}
+
+
+def gh_gate(left: float) -> float:
+    """Wait for this computer's GitHub budget, and for a rate limit any session met to end, then count one call.
+    Returns the seconds it waited; raises RateLimited when that would pass `left`."""
+    waited = 0.0
+    while True:
+        with gh_lock() as path:
+            held, now = gh_calls(path), GH_CLOCK.now()
+            if held["until"] > now:
+                pause, what = held["until"] - now, "rate-limited,"
+            elif len(held["calls"]) >= GITHUB["calls_per_minute"]:
+                pause = held["calls"][-GITHUB["calls_per_minute"]] + 60 - now
+                what = f"this computer's GitHub budget, [github] calls_per_minute = {GITHUB['calls_per_minute']}, " \
+                       "is spent:"
+            else:
+                held["calls"].append(now)
+                write_json(path, held)
+                return waited
+        if waited + pause > left:
+            raise RateLimited(f"{what} retry after {math.ceil(pause)} s", pause)
+        GH_CLOCK.sleep(pause)
+        waited += pause
+
+
+def gh_limited(seconds: float) -> None:
+    """Note that GitHub refused a call for its rate limit, so every session on this computer waits `seconds`."""
+    with gh_lock() as path:
+        held = gh_calls(path)
+        held["until"] = max(held["until"], GH_CLOCK.now() + seconds)
+        write_json(path, held)
+
+
+def gh_wrote() -> None:
+    """Note a write to GitHub, so no read copied before it is used again."""
+    with gh_lock() as path:
+        held = gh_calls(path)
+        held["written"] = max(GH_CLOCK.now(), held["written"] + 0.001)  # a new stamp, even within one tick
+        write_json(path, held)
+
+
+def limit_reset() -> float | None:
+    """The seconds until the login's spent primary limit resets, by `gh api rate_limit`, which GitHub doesn't count,
+    or None when no limit is spent or it can't be read: then the limit was a secondary one."""
     try:
-        run = subprocess.run(["gh", *args], capture_output=True, text=True, timeout=60)
-    except (OSError, subprocess.SubprocessError) as e:
-        raise GhError(f"gh {' '.join(args[:2])}: {e}") from None
-    if run.returncode:
-        raise GhError(f"gh {' '.join(args[:2])} failed: {run.stderr.strip()[:200]}")
+        run = subprocess.run(["gh", "api", "rate_limit"], capture_output=True, text=True, timeout=30)
+        resources = json.loads(run.stdout).get("resources", {}) if run.returncode == 0 else {}
+    except (OSError, subprocess.SubprocessError, ValueError, AttributeError):
+        return None
+    resets = [float(limit["reset"]) for limit in resources.values() if isinstance(limit, dict)
+              and limit.get("remaining") == 0 and isinstance(limit.get("reset"), (int, float))]
+    return max(1.0, min(resets) - GH_CLOCK.now()) if resets else None
+
+
+def backoff(attempt: int) -> float:
+    """The wait after the `attempt`th rate limit in a row, from 0: until the login's reset when a primary limit is
+    spent, else BACKOFF doubled each time up to BACKOFF_MAX, with up to half again as jitter, so the sessions that
+    met one limit don't all retry at one moment."""
+    reset = limit_reset()
+    return reset if reset is not None else min(BACKOFF_MAX, BACKOFF * 2 ** attempt) * random.uniform(1.0, 1.5)
+
+
+def read_key(args: tuple[str, ...]) -> str | None:
+    """The cache key of a gh command that only reads, else None, for a write. A `gh api` call reads when its method
+    is GET: named with -X, or by default when it sends no fields. A GraphQL call reads when its query isn't a
+    mutation. A read that names no repo, or an api call with an {owner}, {repo} or {branch} for gh to fill in, reads
+    the one of the folder it runs in, which its key then holds."""
+    if not args:
+        return None
+    if args[0] == "api":
+        args = tuple(part for arg in args for part in (arg.split("=", 1) if arg[:2] == "--" and "=" in arg else [arg]))
+        if "-i" in args or "--include" in args or "--input" in args:
+            return None
+        fields = [args[i + 1] for i, arg in enumerate(args[:-1]) if arg in GH_FIELDS]
+        if len(args) > 1 and args[1] == "graphql":
+            query = next((field.split("=", 1)[1] for field in fields if field.startswith("query=")), "")
+            if not query.strip() or query.lstrip().startswith("mutation"):
+                return None
+        else:
+            method = next((args[i + 1] for i, arg in enumerate(args[:-1]) if arg in ("-X", "--method")), None)
+            if (method or ("POST" if fields else "GET")).upper() != "GET":
+                return None
+        here = [os.getcwd()] if any(GH_PLACEHOLDER.search(arg) for arg in args) else []
+    elif len(args) < 2 or args[1] not in GH_READS.get(args[0], ()) or "--watch" in args:
+        return None
+    else:
+        here = [os.getcwd()]
+    return hashlib.sha1(json.dumps([*here, *args]).encode()).hexdigest()
+
+
+def cached_read(key: str) -> str | None:
+    """A read's output a session on this computer got under [github] read_ttl ago, and since its last write: the copy
+    holds the stamp of the last write before it asked GitHub (last_write)."""
+    if not GITHUB["read_ttl"]:
+        return None
+    entry = read_json(gh_home() / "reads" / f"{key}.json", None)
+    if not isinstance(entry, dict) or not isinstance(entry.get("at"), (int, float)) or \
+            not isinstance(entry.get("out"), str):
+        return None
+    fresh = GH_CLOCK.now() - entry["at"] < GITHUB["read_ttl"]
+    return entry["out"] if fresh and entry.get("written") == last_write() else None
+
+
+def last_write() -> float:
+    """The stamp of this computer's last write to GitHub (gh_wrote)."""
+    return gh_calls(gh_home() / "calls.json")["written"]
+
+
+def keep_read(key: str, out: str, at: float, written: float) -> None:
+    """Keep a read's output for the other sessions, and now and then drop copies over an hour old."""
+    if not GITHUB["read_ttl"]:
+        return
+    folder = gh_home() / "reads"
+    note_json(folder / f"{key}.json", {"at": at, "written": written, "out": out})
+    if random.random() < 0.02:
+        for old in folder.glob("*.json"):
+            try:
+                if time.time() - old.stat().st_mtime > 3600:
+                    old.unlink()
+            except OSError:
+                pass
+
+
+def gh(*args: str, input_text: str | None = None, binary: bool = False, timeout: float = 60):
+    """Run one gh command and return what it printed, as bytes when `binary`, with `input_text` on its stdin; raise
+    GhError when it fails. Every gh call Colony makes goes through here. With GH_SHARED, a read comes from another
+    session's copy under [github] read_ttl old, each call waits its turn in this computer's budget, and a call GitHub
+    refuses for a rate limit waits it out and runs again, within [github] max_wait, else raises RateLimited:
+    `rate-limited, retry after N s`."""
+    reads = read_key(args) if GH_SHARED else None
+    key = reads if input_text is None and not binary else None  # a read kept for the others; bytes aren't kept
+    if key and (out := cached_read(key)) is not None:
+        return out
+    waited, attempt = 0.0, 0
+    while True:
+        if GH_SHARED:
+            waited += gh_gate(GITHUB["max_wait"] - waited)
+        started, written = GH_CLOCK.now(), last_write() if key else 0.0
+        try:
+            run = subprocess.run(["gh", *args], capture_output=True, text=not binary, timeout=timeout,
+                                 input=input_text.encode() if binary and input_text is not None else input_text)
+        except (OSError, subprocess.SubprocessError) as e:
+            raise GhError(f"gh {' '.join(args[:2])}: {e}") from None
+        if not run.returncode:
+            break
+        said = run.stderr.decode(errors="replace") if binary else run.stderr
+        if not GH_SHARED or not GH_RATE.search(said):
+            raise GhError(f"gh {' '.join(args[:2])} failed: {said.strip()[:200]}")
+        pause = backoff(attempt)
+        gh_limited(pause)  # every session here waits it out, rather than spend calls GitHub refuses
+        if waited + pause > GITHUB["max_wait"]:
+            raise RateLimited(f"gh {' '.join(args[:2])}: rate-limited, retry after {math.ceil(pause)} s", pause)
+        attempt += 1
+    if key:
+        keep_read(key, run.stdout, started, written)
+    elif GH_SHARED and not reads:
+        gh_wrote()  # only a write drops the copies: a read that isn't kept leaves them
     return run.stdout
 
 
