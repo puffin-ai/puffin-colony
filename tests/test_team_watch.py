@@ -97,6 +97,18 @@ def test_a_wait_past_its_end_or_on_a_session_that_stopped_is_flagged():
     assert [item.kind for item in watch.findings(old["builder-4"], S, now, old)] == ["overdue"]  # intent_hours
 
 
+def test_a_warm_helper_raises_no_line_however_long_it_holds_and_keeps_no_lead_busy():
+    now = time.time()
+    team = {"builder-5": member("builder-5", intent="holding", why=watch.WARM, since=now - 9 * 3600,
+                                active=now - 9 * 3600),
+            "ana-main-lead": member("ana-main-lead", kind="lead", lead="", active=now - 25 * 60)}
+    assert watch.findings(team["builder-5"], S, now, team) == []  # never idle, overdue or stalled
+    assert watch.standing(team["builder-5"], S, now, team)[0] == "holding"
+    # A lead with only warm helpers waits on no one: it is idle, and its watch says so.
+    assert watch.busy_helpers("ana-main-lead", team, S, now) == []
+    assert watch.standing(team["ana-main-lead"], S, now, team)[0] == "idle"
+
+
 def test_intent_take_and_done_set_what_the_watch_reads(home, monkeypatch, capsys):
     monkeypatch.setenv("COLONY_SESSION", "builder-2")
     args = Namespace(state="waiting", what=["#42", "to", "land"], on="ana-main-lead", minutes=30.0)

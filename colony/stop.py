@@ -147,7 +147,8 @@ def close(config: dict, names: list[str], force: bool = False, missing_ok: bool 
     terminal: background and interactive sessions `claude agents` lists on each settings folder, and, for a name it
     lists nowhere, the cmux workspace Colony opened it in. It never stops the session that runs it, and keeps one
     whose own folders (own_folders) hold uncommitted work unless `force`. A stopped lead's queued waves are cancelled,
-    a stopped session's start lines go again no more, and its status comment here is cleared (clear_stopped_status),
+    and its warm helpers, which hold no card, stop with it (capacity.drop_warm), as `plan done` closes a group's lead
+    through here; a stopped session's start lines go again no more, and its status comment here is cleared (clear_stopped_status),
     so it stops counting as a live helper at once. Returns the names stopped and the names kept; a name found
     nowhere raises, unless `missing_ok`."""
     from colony import capacity, messages, recover
@@ -168,7 +169,7 @@ def close(config: dict, names: list[str], force: bool = False, missing_ok: bool 
             raise Missing(missing)
     else:
         chosen = here
-    stopped, kept, statuses = [], [], None
+    stopped, kept, statuses, warm, done = [], [], None, [], set()
     for agent in chosen:
         name = str(agent.get("name") or agent.get("id") or agent.get("pid"))
         if not force and (folder := uncommitted(config, agent)):
@@ -183,6 +184,7 @@ def close(config: dict, names: list[str], force: bool = False, missing_ok: bool 
             print(f"kept {name}: it didn't stop: {e}", file=sys.stderr)
             continue
         stopped.append(name)
+        done.add(short(project, agent))
         try:
             if ended := stop_waits(project, short(project, agent)):
                 how += f", and its wait{'s' if len(ended) > 1 else ''}, process {', '.join(map(str, ended))}"
@@ -199,11 +201,16 @@ def close(config: dict, names: list[str], force: bool = False, missing_ok: bool 
         print(f"stopped {name}{how}")
         if capacity.is_lead(short(project, agent)) and (left := capacity.cancel_waves(config, short(project, agent))):
             print(f"cancelled {left} helper{'s' if left != 1 else ''} still queued for {short(project, agent)}")
+        if capacity.is_lead(short(project, agent)):
+            warm += capacity.drop_warm(config, short(project, agent))
         messages.forget_starts(config, short(project, agent))
         try:
             recover.note_stopped(config, agent, recover.session_name() or "a person")
         except (OSError, ValueError) as e:
             print(f"{cli.NAME} stop: the session ledger didn't note {name}'s stop: {e}", file=sys.stderr)
+    if warm := [name for name in dict.fromkeys(warm) if name not in done]:  # never [], which would stop every session
+        more, held = close(config, warm, force, missing_ok=True)
+        stopped, kept = stopped + more, kept + held
     return stopped, kept
 
 

@@ -331,7 +331,7 @@ def define_mode(args, words: list[str], root: Path) -> int:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(profile.dumps(data, f"{cli.DISPLAY}: the team's {name} mode, switched on with `{cli.NAME} "
                                             f"mode {name}`. It changes through a reviewed pull request."),
-                        encoding="utf-8")
+                        encoding="utf-8", newline="\n")
         print(f"wrote {team_mode_path(name)}: commit it on a branch and open a pull request. The team's modes take "
               "effect when it merges.")
         return 0
@@ -899,8 +899,9 @@ def lead_brief(config: dict, held: dict, group: dict) -> str:
             f"{' '.join(group['folders'])}` inside this session, then read {cli.DIR}/playbook.md, Lead section, and "
             f"start. {study_step(config, group['folders'])} The request: \"{held['request']}\". Your group: "
             f"{group['name']}, in {', '.join(group['folders'])}. "
-            f"Done when: {done}.{draft} Run at most {group['helpers']} helpers, and hand every hands-on task to them: "
-            f"you build nothing yourself. Report to {orchestrator} with `{cli.NAME} say {orchestrator} "
+            f"Done when: {done}.{draft} Run at most {group['helpers']} helpers, and hand every hands-on task to them, "
+            f"besides a change of about 30 lines under the person's `{cli.NAME} small self`, which you write yourself. "
+            f"Report to {orchestrator} with `{cli.NAME} say {orchestrator} "
             f"\"{group['name']}: <what>\"` when a done-when result is met, when you are blocked, and when the group is "
             f"done, and ask {orchestrator}, never the person, unless it tells you to. `{cli.NAME} plan show --of "
             f"{orchestrator} --group {group['name']}` shows your group again.")

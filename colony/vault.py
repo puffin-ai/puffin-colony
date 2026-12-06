@@ -760,7 +760,7 @@ def write_log(vault: Vault, always: bool = False) -> tuple[bool, bool, int]:
     new, count = decision_log(vault)
     wrote = old != new and (always or count > 0 or old is not None)
     if wrote:
-        path.write_text(new, encoding="utf-8")
+        path.write_text(new, encoding="utf-8", newline="\n")
     return wrote, old is not None, count
 
 

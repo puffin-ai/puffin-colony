@@ -915,7 +915,7 @@ class Batch:
         """Write state.json for `colony status`."""
         with self.lock:
             if self.reports.is_dir():
-                (self.reports / "state.json").write_text(json.dumps(self.state, indent=2))
+                (self.reports / "state.json").write_text(json.dumps(self.state, indent=2), newline="\n")
 
     def running(self, step: str, on: bool) -> None:
         """Mark a step as running or ended in state.json."""
@@ -1522,7 +1522,7 @@ def walked(config: dict, args) -> int:
         print('colony walked: a fail says what failed, such as: colony walked <name> fail "the save does nothing"')
         return 1
     note = f"\n- {what}\n" if what else ""
-    (folder / WALKED).write_text(f"walk: {args.result}\n\nThe person walked the screens.\n{note}")
+    (folder / WALKED).write_text(f"walk: {args.result}\n\nThe person walked the screens.\n{note}", newline="\n")
     print(f"colony walked: batch {args.name} has the person's walk: {args.result}")
     return 0
 
@@ -1644,7 +1644,7 @@ def walk_round(b: Batch, r: int, head: str, changed: list[str]) -> dict | None:
         if where:
             close_guide(b, r)
         if answer:
-            (b.reports / f"walk-{r}.md").write_text(answer)
+            (b.reports / f"walk-{r}.md").write_text(answer, newline="\n")
             return None
     walk_checkout(b, head)
     return run_agent(b, "walker", walker_prompt(b, r, head, changed), b.walk_wt, f"walk-r{r}", b.reports / f"walk-{r}.md",
@@ -1851,7 +1851,8 @@ def run_checks(b: Batch, r: int, cmd: str, proc: subprocess.Popen, log: Path, st
     status = ("not run" if last.startswith(ONLY_NOT_RUN) else "pass") if passed else "fail"
     summary = [f"checks: {status}", "", f"`{cmd}` exited {code}: {last}", ""]
     alone = ([again] if again else []) + [f"- passed alone on a rerun, so not counted: {test}" for test in cleared]
-    (b.reports / f"checks-{r}.md").write_text("\n".join(summary + alone + [f"- {f.text}" for f in failures]) + "\n")
+    (b.reports / f"checks-{r}.md").write_text("\n".join(summary + alone + [f"- {f.text}" for f in failures]) + "\n",
+                                              newline="\n")
     return passed, last, failures, minutes
 
 
@@ -2157,11 +2158,11 @@ def gate(b: Batch, r: int, last: bool = False) -> list[Finding]:
             line = (f"reused: passed on this same code at {scoped.clock(reused.get('at', 0))}: "
                     f"{reused.get('line', '')}")
             passed, check_findings, check_minutes = True, [], 0.0
-            (b.reports / f"checks-{r}.md").write_text(f"checks: pass\n\n`{cmd}` {line}\n")
+            (b.reports / f"checks-{r}.md").write_text(f"checks: pass\n\n`{cmd}` {line}\n", newline="\n")
             b.saved(f"checks-r{r}", float(reused.get("seconds") or 0) / 60)
         elif proc is None:
             passed, line, check_findings, check_minutes = True, "skipped: the change touches no check area", [], 0.0
-            (b.reports / f"checks-{r}.md").write_text(f"checks: skipped\n\n{line}\n")
+            (b.reports / f"checks-{r}.md").write_text(f"checks: skipped\n\n{line}\n", newline="\n")
         else:
             passed, line, check_findings, check_minutes = run_checks(b, r, cmd, proc, log, started, clock, watcher,
                                                                      cap, slot_env)
@@ -2330,7 +2331,8 @@ def hold_to_stop_cases(b: Batch, r: int, card: str, head: str, path: Path) -> di
         steps = checks.related_steps(no_guards, path, [], extra=cases)[0]
         if not steps:
             code = 1
-            log.write_text(f"none of the stop cases {', '.join(cases)} is at {head[:9]}, so none could run\n")
+            log.write_text(f"none of the stop cases {', '.join(cases)} is at {head[:9]}, so none could run\n",
+                           newline="\n")
         else:
             with log.open("wb") as out:
                 command, shell, env = portable.shell(checks.compose(steps), b.check_env())
@@ -2594,7 +2596,7 @@ def commit_reports(b: Batch, result: str) -> None:
     rounds += ["", "Fixers stopped as silent:", *stopped] if stopped else []
     held = held_lines(b)
     rounds += ["", "Fixes held back:", *held] if held else []
-    (b.reports / "result.md").write_text("\n".join([f"result: {result}", "", *rounds]) + "\n")
+    (b.reports / "result.md").write_text("\n".join([f"result: {result}", "", *rounds]) + "\n", newline="\n")
     b.git("add", "--", *sorted(str(p.relative_to(b.wt)) for p in b.reports.glob("*.md")))
     if _run(["git", "diff", "--cached", "--quiet"], b.wt, check=False).returncode:
         b.git("commit", "-m", f"docs(colony): batch {b.name} reports\n\n{b.trailer}")
@@ -2702,7 +2704,7 @@ def open_pr(b: Batch) -> str:
     if b.branch == b.project["base"] or not b.branch.startswith(f"{b.tag}/batch-"):
         raise Stop(f"refusing to push {b.branch}")
     body = b.reports / "pr.md"
-    body.write_text(pr_body(b))
+    body.write_text(pr_body(b), newline="\n")
     commit_reports(b, "done")
     _run(push_cmd(b), b.wt)
     return _run(pr_cmd(b, body), b.wt).stdout.strip()
@@ -2923,12 +2925,14 @@ def drop_old_fixes(b: Batch) -> None:
 
 def tidy_at_end(b: Batch) -> None:
     """Run `colony tidy` once the batch has run. Tidy never changes the batch's result: a failure prints and goes on."""
-    from colony import tidy
+    from colony import improve, tidy
 
     try:
         tidy.run_tidy(b.config, b.root)
     except (cli.ColonyError, OSError, ValueError, KeyError, subprocess.SubprocessError) as e:
         print(f"colony batch {b.name}: tidy did not run: {e}")
+    for line in improve.after_batch(b.config, b.name):  # the self-improving agent's round for the batch's bugs
+        print(f"colony batch {b.name}: {line}")
 
 
 def note_remote_database(b: Batch) -> None:
@@ -3109,7 +3113,7 @@ def clear_stale_running(config: dict) -> list[str]:
             continue
         state["running"] = {}
         state.setdefault("result", "stopped: its process ended")
-        path.write_text(json.dumps(state, indent=2))
+        path.write_text(json.dumps(state, indent=2), newline="\n")
         cleared.append(path.parent.name)
     return cleared
 

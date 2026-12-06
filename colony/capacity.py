@@ -83,7 +83,7 @@ def read(project: str, name: str) -> dict:
 
 ORDERS = ("pace", "reset", "listed")
 POOL_KEYS = ("order", "out_at", "near_at", "near_hours", "reserve", "max_busy", "wave", "wave_seconds", "stale_minutes",
-             "share_lead_accounts", "helper_rate", "scan_folders")
+             "share_lead_accounts", "helper_rate", "scan_folders", "warm")
 SCAN_FOLDERS = ("~/.claude", "~/.claude-*", "~/.claude_*")  # where `colony accounts scan` looks for settings folders
 
 
@@ -104,6 +104,7 @@ class Policy:
     share_lead_accounts: bool = False  # True: a live lead's own account takes helpers as any other, with no room kept
     helper_rate: float = 10.0  # the 5-hour window's percent one busy helper uses an hour, until readings show it
     scan_folders: tuple = SCAN_FOLDERS
+    warm: int = 0  # helpers a lead keeps open, idle and primed, so a card starts in seconds (warm_helpers)
 
 
 def number(table: dict, key: str, default, low: float, high: float | None = None, whole: bool = False,
@@ -155,7 +156,7 @@ def policy(config: dict) -> Policy:
                   # a reading is fetched again once it is cli.USAGE_STALE old, so a shorter limit would never be met
                   stale_minutes=number(table, "stale_minutes", 15, cli.USAGE_STALE / 60),
                   share_lead_accounts=share, helper_rate=number(table, "helper_rate", 10, 0, 100),
-                  scan_folders=tuple(scan))
+                  scan_folders=tuple(scan), warm=number(table, "warm", 0, 0, whole=True))
 
 
 def cap(config: dict, name: str, pool: Policy) -> int:
@@ -764,8 +765,9 @@ def open_wave(config: dict, args, count: int, taken: set[str]) -> tuple[int, str
                                         "hosts": asks, "here_left": here_left,
                                         "account_why": why})
         sent = sum(map(len, hosting.planned.values()))
-        code = cli.launch(config, opening, name, "builder",
-                          cli.builder_prompt(name, config, orders, card=getattr(args, "card", None)))
+        prompt = (cli.warm_prompt(name, config, orders) if getattr(args, "warm", False)
+                  else cli.builder_prompt(name, config, orders, card=getattr(args, "card", None)))
+        code = cli.launch(config, opening, name, "builder", prompt)
         if code and pinned is not None and getattr(args, "queue", False):  # the host said no: wait for its next slot
             return opened, f"{pinned.computer} did not open {name}"
         if code:
@@ -860,6 +862,13 @@ def open_helpers(config: dict, args, lead: str) -> int:
     account out of room, open right after the soonest reset. A dry run prints the plan."""
     pool = policy(config)
     taken: set[str] = set()
+    if warm_state(config).get(lead) and (warm := warm_helpers(config, lead, live_statuses(config))[:args.count]):  # they take cards before a new one opens
+        args.count -= len(warm)
+        print(f"{names_text(warm)} {'is' if len(warm) == 1 else 'are'} warm, so {len(warm)} fewer open: hand "
+              f"{'it' if len(warm) == 1 else 'them'} the next card with `{cli.NAME} card next --start`.")
+        taken.update(warm)
+        if args.count <= 0:
+            return 0
     if not args.dry_run and (dropped := cancel_waves(config, lead)):  # this call's count replaces an older one's
         print(f"Dropped {dropped} queued helper{'s' if dropped != 1 else ''} of an earlier `{cli.NAME} helpers "
               "--open`: this call's count replaces them.")
@@ -886,6 +895,171 @@ def open_helpers(config: dict, args, lead: str) -> int:
             print(f"{plan.capitalize()}. The waves log to {log}.")
     if opened and not cli.cmux_usable():
         print(f"They run in the background. To see them in cmux, paste this into any cmux terminal: {cli.NAME} view")
+    return 0
+
+
+# Warm helpers: a lead's helpers kept open, idle and primed, so a card starts in seconds
+
+
+WARM_PRIMING = 15 * 60  # a warm helper just opened counts in its pool this long before its status shows
+
+
+def names_text(names: list[str]) -> str:
+    """Names as a sentence lists them: a, b and c."""
+    from colony import watch
+
+    return watch.joined(names)
+
+
+def live_statuses(config: dict) -> list:
+    """The live statuses (presence.everyone), [] when they can't be read."""
+    from colony import presence
+
+    try:
+        return presence.everyone(config)[0]
+    except (cli.ColonyError, OSError, ValueError, KeyError):
+        return []
+
+
+def warm_state(config: dict) -> dict[str, dict]:
+    """Each lead's warm pool on this computer, ~/.colony/<project>/warm.json: {lead: {"want": n, "names": {name: when
+    it opened}}}, "want" there only once `colony helpers --warm <n>` set it for that lead's session."""
+    held = read(config["project"]["name"], "warm")
+    return {lead: entry for lead, entry in held.items() if isinstance(entry, dict)}
+
+
+def write_warm(config: dict, held: dict[str, dict]) -> None:
+    wait.write_json(state(config["project"]["name"], "warm"), {lead: entry for lead, entry in held.items() if entry})
+
+
+def warm_wanted(config: dict, lead: str) -> int:
+    """How many warm helpers the lead keeps: its session's `colony helpers --warm <n>`, else [pool] warm."""
+    want = warm_state(config).get(lead, {}).get("want")
+    return want if isinstance(want, int) and not isinstance(want, bool) and want >= 0 else policy(config).warm
+
+
+def is_warm(status) -> bool:
+    """Whether a status shows a helper holding on "warm": open and primed, with no card yet."""
+    from colony import watch
+
+    return status.kind == "helper" and status.watch.get("intent") == "holding" and status.watch.get("why") == watch.WARM
+
+
+def warm_helpers(config: dict, lead: str, alive: list, busy=(), now: float | None = None) -> list[str]:
+    """The lead's warm helpers now, oldest first: the ones its pool opened that took no card yet. One counts while its
+    status holds on "warm", or shows no intent yet as it primes, and with no status for WARM_PRIMING after it opened.
+    It leaves the pool once its status shows other work, such as the working `colony take` sets, once a card In
+    progress names it (`busy`), or when no status shows it in time; the note forgets the ones that left."""
+    now = time.time() if now is None else now
+    held = warm_state(config)
+    entry = held.get(lead) or {}
+    names = entry.get("names") if isinstance(entry.get("names"), dict) else {}
+    statuses = {status.name.lower(): status for status in alive if status.kind == "helper"}
+    busy = {name.lower() for name in busy}
+    kept = {}
+    for name, at in names.items():
+        status = statuses.get(name)
+        if name in busy or (status is not None and status.watch.get("intent") and not is_warm(status)):
+            continue
+        if status is None and (not isinstance(at, (int, float)) or now - at > WARM_PRIMING):
+            continue
+        kept[name] = at
+    if kept != names:
+        held[lead] = {**entry, "names": kept}
+        write_warm(config, held)
+    return sorted(kept, key=lambda name: kept[name])
+
+
+def set_warm(config: dict, lead: str, count: int) -> None:
+    """`colony helpers --warm <n>`: the lead keeps `count` warm helpers for the rest of its session."""
+    held = warm_state(config)
+    held[lead] = {**held.get(lead, {}), "want": count}
+    write_warm(config, held)
+
+
+def drop_warm(config: dict, lead: str) -> list[str]:
+    """Forget the lead's warm pool, as `colony stop` and `plan done` close the lead: the names it still held."""
+    held = warm_state(config)
+    entry = held.pop(lead, None) or {}
+    write_warm(config, held)
+    names = entry.get("names") if isinstance(entry.get("names"), dict) else {}
+    return sorted(names)
+
+
+def take_warm(config: dict, name: str) -> str:
+    """A warm helper took a card: it leaves its pool. The lead whose pool held it, or "" when none did."""
+    held = warm_state(config)
+    for lead, entry in held.items():
+        if isinstance(entry.get("names"), dict) and entry["names"].pop(name.lower(), None) is not None:
+            write_warm(config, held)
+            return lead
+    return ""
+
+
+def fill_warm(config: dict, lead: str, args=None, busy=(), alive: list | None = None) -> tuple[list[str], str]:
+    """Open warm helpers until the lead keeps as many as it wants (warm_wanted), as any wave opens helpers: each on an
+    account under its cap and while this computer or a host has room (open_wave), so a warm helper counts against its
+    account's cap like any other. Returns the names it opened, and why it opened fewer, or ""."""
+    alive = live_statuses(config) if alive is None else alive
+    have = warm_helpers(config, lead, alive, busy)
+    missing = warm_wanted(config, lead) - len(have)
+    if missing <= 0:
+        return [], ""
+    opening = argparse.Namespace(person=getattr(args, "person", None), account=getattr(args, "account", None),
+                                 dry_run=bool(getattr(args, "dry_run", False)), lead_name=lead, warm=True)
+    taken = set(have)
+    opened, why = open_wave(config, opening, missing, taken)
+    new = sorted(taken - set(have))[:opened] if opened else []
+    if opened < missing and not why:  # the wave took fewer than asked: the accounts' caps held it to its room
+        why = f"room for {opened} now, under the accounts' caps of busy helpers"
+    if new and not opening.dry_run:
+        held = warm_state(config)
+        entry = held.get(lead, {})
+        names = entry.get("names") if isinstance(entry.get("names"), dict) else {}
+        held[lead] = {**entry, "names": {**names, **{name: time.time() for name in new}}}
+        write_warm(config, held)
+    return new, why
+
+
+def took_card(config: dict, helper: str, busy=()) -> str:
+    """After a card went to `helper`: when it was warm, it leaves its pool and the pool opens another in its place
+    (fill_warm). One line saying what happened, or "" when the helper wasn't warm."""
+    lead = take_warm(config, helper)
+    if not lead:
+        return ""
+    try:
+        new, why = fill_warm(config, lead, busy={*busy, helper.lower()})
+    except (cli.ColonyError, OSError, ValueError, KeyError, subprocess.SubprocessError) as e:
+        return f"{helper} was warm; no warm helper opened in its place: {e}"
+    if new:
+        return f"{helper} was warm; {names_text(new)} opened warm in its place"
+    return f"{helper} was warm" + (f"; none opened in its place: {why}" if why else "")
+
+
+def warm_command(config: dict, args, lead: str) -> int:
+    """`colony helpers --warm [<n>]`: keep n warm helpers for this lead's session, [pool] warm when no n is given, and
+    open the ones missing now. A smaller n closes the newest idle warm helpers past it."""
+    if args.warm is not None and args.warm >= 0:
+        set_warm(config, lead, args.warm)
+    want, alive = warm_wanted(config, lead), live_statuses(config)
+    have = warm_helpers(config, lead, alive)
+    if len(have) > want and not args.dry_run:
+        from colony import stop
+
+        extra = have[want:]
+        held = warm_state(config)
+        for name in extra:
+            held.get(lead, {}).get("names", {}).pop(name, None)
+        write_warm(config, held)
+        stopped, _ = stop.close(config, extra, missing_ok=True)
+        print(f"Closed {len(stopped)} warm helper{'s' if len(stopped) != 1 else ''} past {want}.")
+        have = have[:want]
+    new, why = fill_warm(config, lead, args, alive=alive)
+    warm = have + new
+    print(f"{lead} keeps {want} warm helper{'s' if want != 1 else ''}"
+          + (f": {names_text(warm)}" if warm else "")
+          + (f"; opened {names_text(new)} now" if new else "")
+          + (f"; {want - len(warm)} wait: {why}" if why and len(warm) < want else "") + ".")
     return 0
 
 
@@ -2216,7 +2390,10 @@ def lock_command(config: dict, args) -> int:
     minutes = LOCK_WAIT_MINUTES if args.wait is None else args.wait
     text = command[0] if len(command) == 1 else shlex.join(command)
     note = {"pid": os.getpid(), "session": os.environ.get(cli.SESSION_ENV, ""), "command": text}
-    with hold(args.name, count, minutes, note) as slot:
+    from colony import improve  # the self-improving agent times the wait, and a test run, as steps of the task
+
+    asked = time.time()
+    with hold(args.name, count, minutes, note) as slot, improve.timed(config, args.name, asked):
         env = {**os.environ, SLOT_ENV: str(slot)}
         if len(command) == 1:  # one string: a shell line, such as "pytest -q && npm test"
             run_args, use_shell, env = portable.shell(command[0], env)

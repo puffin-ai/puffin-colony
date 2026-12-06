@@ -241,6 +241,34 @@ It has one row per card: builder, size, how the card ended, predicted time, wall
 - Tokens and active minutes come from that builder's Claude Code transcripts on this computer, inside the window: input, cache and output tokens, and only gaps of 2 minutes or less as active time.
 - The lead uses the table to predict the next cards better.
 
+`colony stats --steps [--card N …]` prints the self-improving agent's table for the finished tasks in this clone's history: for each step, the expected, ideal and actual time, with a total row per task.
+
+## Self-improve
+
+Colony watches its own speed and files issues against itself. It runs while the person's profile has `improve.enabled` on, which setup asks once, with `on` as the default ([profiles.md](profiles.md)). Its settings are `[improve]` in `colony.toml` ([configuration.md](configuration.md#improve)).
+
+**The history.** Each clone keeps one file, `.colony/improve/history.jsonl` in its main checkout, which the clone's exclude file keeps out of commits. A task opens at `colony take` and ends at its helper's `done` line. Then its minutes by step land in the history and in a "Colony's own speed" section on the status page. The steps are open, startup reading, edit, tests, lock waits, review, merge, release and upgrade. `colony lock` times its wait as `lock waits`, and a run under a lock named for tests as `tests`. `colony improve step <step> <minutes>` logs any other step. Time that no step accounts for counts as `edit`.
+
+**Predictions.** Each task's time is predicted per step, with no model call and no network:
+
+- **Similar tasks.** A task is described by a few plain features: its tier (TINY, S, M or L), its area, how many files and lines it changes, and whether it touches tests or a screen. At `colony take`, these come from the card's `Folders:` and `Files:` lines. At the done line, they come from the branch's diff. Each step's prediction is the median of the nearest `similar` past tasks, weighted toward the recent ones. The task's prediction is the sum of its steps.
+- **Two numbers.** Each prediction gives two numbers. `expected` is the one learned from the history. `ideal` is what a frontier agent needs with no waiting: the tier's agent-pace edit time plus the similar tasks' own test run time.
+- **Overhead.** The gap between `expected` and `ideal`, step by step, is Colony's overhead. The improver attacks it first, so a slow history never becomes the normal.
+- **No history yet.** A task with no similar past task takes the card's own `predicted:` time.
+
+Each finished task joins the history, so the next prediction counts it. Short times read in seconds.
+
+**Colony bugs.** Each of these is logged as a Colony bug, with the slowest step of its task:
+
+- a task past `bug_factor` (1.5) times its expected time;
+- a refused `colony` command;
+- a check run again with `--again` on code it already passed on;
+- a stuck wait, which is a `stale:` line in the lead's wait.
+
+`colony improve bug <cause>` logs another bug by hand.
+
+**Rounds.** A round runs after each batch, and in the lead's wait once every `every_minutes` while bugs come in. It groups the bugs since the last round by cause. For each of the `top` causes, it files one issue in `[improve] repo`, titled `improve: <cause>`, or adds a comment to the open issue with that title. An issue holds causes, counts, tiers, minutes and steps, and never a card title, a path, a command's output or the project's name. The orchestrator gets one line, such as "3 Colony bugs this hour: top cause slow task: lock waits (2), fix #251 for a lead's helper; overhead lock waits 4 min a task". With no orchestrator alive, the line goes to the lead that ran the round. A lead's helper builds each fix, opened through `colony helpers`. `colony improve round [--dry-run]` runs a round at once, and `colony improve` shows the last tasks and the bugs since the last round.
+
 ## Retro
 
 ```sh

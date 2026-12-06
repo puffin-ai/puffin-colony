@@ -1,0 +1,555 @@
+"""The self-improving agent: Colony logs each finished task's steps and each of its own bugs, and files issues in its own
+repo for the top causes, so a slow or refused path gets fixed instead of repeated.
+
+- **On or off.** The person's profile key `improve.enabled`, asked once at setup with `on` as the default (profile.py).
+  With it off, nothing here writes or files anything.
+- **Predictions.** A task's time is measured from `colony take` to its `done` line, against a prediction per step
+  from similar past tasks in the history (predict.py): `expected`, learned, and `ideal`, at frontier speed with no
+  waiting. Every finished task is in the history the next prediction reads, so each one recalibrates them. A card's
+  tier is its prediction line's, `predicted: S, …` (S, M or L), and TINY when the card says TINY. Short times read in
+  seconds, such as 45 s (cycle.duration_text).
+- **The history.** One file per clone, `.colony/improve/history.jsonl` in the main checkout, which the clone's exclude
+  file keeps out of commits. Each line is one JSON record: `open` when a helper takes a card, with its prediction,
+  `step` for a step Colony timed or an agent logged, `task` when the card is done, with its features, its minutes by
+  step and its prediction's, `bug`, and `round`.
+- **The steps.** open, startup reading, edit, tests, lock waits, review, merge, release and upgrade. `colony lock`
+  times its wait as `lock waits`, and a command under a lock named for tests as `tests`; `colony improve step` logs any
+  other. What no step accounts for counts as `edit`.
+- **Bugs.** Each of these counts as a Colony bug, logged with the slowest step of its task: a task past
+  `[improve] bug_factor` (1.5) times its prediction, a refused `colony` command, a check run again with `--again` on code
+  it passed on, and a stuck wait, which the lead's `stale:` line names.
+- **Rounds.** After each batch, and in the lead's wait once `[improve] every_minutes` (60) passed while bugs came in,
+  the improver groups the bugs since the last round by cause, and for each of the `[improve] top` (3) causes files one
+  issue in `[improve] repo` (Colony's own), or adds to the open one with the same title. The issue holds causes,
+  counts, sizes and minutes only: never a card title, a path, a command's output or the project's name. The
+  orchestrator gets one line, such as "3 Colony bugs this hour: top cause slow task: lock waits (2), fix #251 for a
+  lead's helper; overhead lock waits 4 min a task", the step whose expected time is furthest above its ideal over the
+  last tasks; with no orchestrator alive, the lead that ran the round gets it. A lead's helper builds each fix,
+  opened through `colony helpers`, never the orchestrator.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import sys
+import time
+from collections import Counter
+from contextlib import contextmanager
+from pathlib import Path
+
+from colony import cli, portable, wait
+
+STEPS = ("open", "startup reading", "edit", "tests", "lock waits", "review", "merge", "release", "upgrade")
+DEFAULTS = {"similar": 10, "bug_factor": 1.5, "every_minutes": 60, "top": 3, "repo": "puffin-ai/puffin-colony"}
+HISTORY = Path(cli.DIR) / "improve" / "history.jsonl"
+TITLE = "improve: "  # each issue's title: `improve: <cause>`
+TINY = re.compile(r"\bTINY\b")
+
+
+def settings(config: dict) -> dict:
+    """[improve] over its defaults, checked: similar and top whole numbers above 0, bug_factor above 1,
+    every_minutes above 0, and repo as owner/name."""
+    table = config.get("improve") or {}
+    if not isinstance(table, dict):
+        raise cli.ColonyError("[improve] is a table, such as bug_factor = 1.5")
+    for key in table:
+        if key not in DEFAULTS:
+            raise cli.ColonyError(f"[improve] has no key {key!r}: its keys are {', '.join(DEFAULTS)}")
+    found = {**DEFAULTS, **table}
+    for key in ("similar", "top"):
+        if isinstance(found[key], bool) or not isinstance(found[key], int):
+            raise cli.ColonyError(f"[improve] {key} is a whole number above 0")
+    for key, low in (("similar", 0), ("bug_factor", 1), ("every_minutes", 0), ("top", 0)):
+        value = found[key]
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= low:
+            raise cli.ColonyError(f"[improve] {key} is a number above {low}")
+    if not isinstance(found["repo"], str) or not re.fullmatch(r"[\w.-]+/[\w.-]+", found["repo"]):
+        raise cli.ColonyError("[improve] repo is owner/name, such as puffin-ai/puffin-colony")
+    return found
+
+
+def enabled(config: dict) -> bool:
+    """Whether the person's profile has self-improvement on, `improve.enabled`, on by default. A profile that can't be
+    read counts as on, the default."""
+    from colony import profile
+
+    try:
+        return profile.load(config=config).value("improve.enabled", "on") != "off"
+    except (cli.ColonyError, OSError, ValueError):
+        return True
+
+
+def tier_of(text: str) -> str:
+    """A card's tier from its text: TINY when it says so, else its prediction line's S, M or L, else S."""
+    from colony import cycle, predict
+
+    if TINY.search(text or ""):
+        return "TINY"
+    found = cycle.prediction_of(text or "")
+    return found.size if found and found.size in predict.TIERS else "S"
+
+
+# The history file
+
+
+def history_path() -> Path:
+    """The clone's history file, in its main checkout, kept out of commits by the clone's exclude file."""
+    from colony import folders
+
+    root = folders.main_checkout() or cli.repo_root()
+    try:
+        folders.exclude(f"/{HISTORY.parent.as_posix()}/")
+    except (cli.ColonyError, OSError):
+        pass  # outside a clone the file is still written
+    return Path(root) / HISTORY
+
+
+def read(path: Path | None = None) -> list[dict]:
+    """Every record the history holds, oldest first; a broken line is skipped."""
+    path = path or history_path()
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return []
+    records = []
+    for line in text.splitlines():
+        try:
+            record = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(record, dict) and isinstance(record.get("kind"), str):
+            records.append(record)
+    return records
+
+
+def append(record: dict, path: Path | None = None) -> dict:
+    """Add one record, stamped now unless it has a time, under the history's lock."""
+    path = path or history_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    record = {"at": time.time(), **record}
+    with open(path.with_suffix(".lock"), "a") as handle, portable.lock(handle):
+        with open(path, "a", encoding="utf-8") as out:
+            out.write(json.dumps(record, sort_keys=True) + "\n")
+    return record
+
+
+def session() -> str:
+    return os.environ.get(wait.LEAD_ENV, "") or os.environ.get(cli.SESSION_ENV, "")
+
+
+def open_task(records: list[dict], who: str = "", card: int | None = None) -> dict | None:
+    """The newest `open` record of this session, or of this card, with no `task` record after it."""
+    done: set[int] = set()
+    for record in reversed(records):
+        if record["kind"] == "task":
+            done.add(record.get("card"))
+        elif record["kind"] == "open" and record.get("card") not in done:
+            if (card is not None and record.get("card") == card) or (card is None and record.get("session") == who):
+                return record
+    return None
+
+
+def steps_of(records: list[dict], opened: dict) -> dict[str, float]:
+    """The minutes by step logged for a task since it opened."""
+    found: dict[str, float] = {}
+    for record in records:
+        if record["kind"] == "step" and record.get("card") == opened.get("card") and \
+                float(record.get("at", 0)) >= float(opened.get("at", 0)):
+            found[record["step"]] = found.get(record["step"], 0.0) + float(record.get("minutes", 0))
+    return found
+
+
+def slowest(steps: dict[str, float]) -> str:
+    return max(steps, key=lambda step: steps[step]) if steps else ""
+
+
+def tasks_of(records: list[dict]) -> list[dict]:
+    return [r for r in records if r["kind"] == "task"]
+
+
+def forecast_for(config: dict, features: dict, fallback: float | None, records: list[dict]):
+    """The prediction for a task with these features, from the finished tasks in the history."""
+    from colony import predict
+
+    return predict.forecast(tasks_of(records), features, int(settings(config)["similar"]), fallback)
+
+
+# What other commands call: each never raises, and does nothing with improve.enabled off
+
+
+def quietly(work):
+    """Run one logging step; a failure says so on stderr and never stops the command that called it."""
+    def run(config: dict, *args, **kwargs):
+        try:
+            if config and enabled(config):
+                return work(config, *args, **kwargs)
+        except Exception as e:  # a logging step never stops the command that called it, whatever went wrong
+            print(f"{cli.NAME}: self-improve logged nothing: {e}", file=sys.stderr)
+        return None
+    run.__doc__ = work.__doc__
+    return run
+
+
+@quietly
+def task_open(config: dict, card: int, text: str = "", now: float | None = None) -> dict:
+    """`colony take`'s part: the task opens now, with its card's features and its prediction from similar past
+    tasks: expected and ideal minutes by step."""
+    from colony import cards, cycle, predict
+
+    tier = tier_of(text)
+    features = predict.features(tier, cards.planned_paths(text or ""), text=text or "")
+    own = cycle.prediction_of(text or "")
+    found = forecast_for(config, features, own.minutes if own else None, read())
+    basis = f"from {found.similar} similar past task{'s' if found.similar != 1 else ''}" if found.similar else \
+        "from the card's own prediction, with no similar past task yet"
+    print(f"Self-improve expects #{card} to take {cycle.duration_text(found.total)} {basis}; at frontier speed "
+          f"{cycle.duration_text(found.ideal_total)}.")
+    return append({"kind": "open", "card": int(card), "tier": tier, "features": features, "expected": found.expected,
+                   "ideal": found.ideal, "similar": found.similar, "session": session(),
+                   "at": time.time() if now is None else now})
+
+
+@quietly
+def step(config: dict, name: str, minutes: float, card: int | None = None, now: float | None = None) -> dict | None:
+    """Log minutes spent on one step of a task: the card's, else this session's open task's. With no task open it logs
+    nothing."""
+    if name not in STEPS:
+        raise cli.ColonyError(f"{name!r} is not a step: the steps are {', '.join(STEPS)}")
+    opened = open_task(read(), session(), card)
+    if opened is None:
+        return None
+    return append({"kind": "step", "card": opened["card"], "step": name, "minutes": round(float(minutes), 2),
+                   "at": time.time() if now is None else now})
+
+
+@quietly
+def task_done(config: dict, card: int | None, now: float | None = None) -> dict | None:
+    """A helper's `done` line's part: the task ends now. Its minutes by step land in the history, what no step
+    accounts for as `edit`, with its features as its branch's diff gives them, so the next prediction counts it; and a
+    task past bug_factor times its expected time is a bug, with its slowest step."""
+    from colony import cycle, predict
+
+    now = time.time() if now is None else now
+    records = read()
+    opened = open_task(records, session(), card)
+    if opened is None:
+        return None
+    minutes = max(0.0, (now - float(opened["at"])) / 60)
+    steps = steps_of(records, opened)
+    steps["edit"] = steps.get("edit", 0.0) + max(0.0, minutes - sum(steps.values()))
+    steps = {name: round(value, 3) for name, value in steps.items() if value > 0 or name == "edit"}
+    tier, features = opened.get("tier", "S"), dict(opened.get("features") or {})
+    if diff := predict.changed(f"origin/{config['project'].get('base', 'main')}"):  # what the branch really changed
+        planned_screen = bool(features.get("screen"))
+        features = predict.features(tier, *diff)
+        features["screen"] = features["screen"] or planned_screen  # a card that said screen keeps it
+    expected = opened.get("expected") or {"edit": predict.agent_edit(tier)}
+    total = sum(expected.values())
+    task = append({"kind": "task", "card": opened["card"], "tier": tier, "features": features, "expected": expected,
+                   "ideal": opened.get("ideal") or {}, "minutes": round(minutes, 3), "steps": steps,
+                   "slowest": slowest(steps), "at": now})
+    if minutes > settings(config)["bug_factor"] * total:
+        top = task["slowest"]
+        append({"kind": "bug", "cause": f"slow task: {top}", "card": opened["card"], "slowest": top,
+                "what": f"a {tier} task took {cycle.duration_text(minutes)} against its expected "
+                        f"{cycle.duration_text(total)}, {cycle.duration_text(steps[top])} of it on {top}", "at": now})
+    return task
+
+
+@quietly
+def bug(config: dict, cause: str, what: str = "", card: int | None = None, slowest_step: str = "",
+        now: float | None = None) -> dict:
+    """Log one Colony bug by its cause, with the slowest step of the task it happened in: the one given, else that
+    task's slowest so far, else none."""
+    records = read()
+    opened = open_task(records, session(), card)
+    if not slowest_step and opened is not None:
+        slowest_step = slowest(steps_of(records, opened))
+    return append({"kind": "bug", "cause": cause, "what": what, "slowest": slowest_step,
+                   "card": card if card is not None else (opened or {}).get("card"),
+                   "at": time.time() if now is None else now})
+
+
+TESTS_LOCK = re.compile(r"test", re.IGNORECASE)
+
+
+@contextmanager
+def timed(config: dict, lock: str, asked: float):
+    """`colony lock`'s part, entered once the lock is held: the minutes since `asked` are `lock waits`, and the run
+    under a lock named for tests, such as colony-tests, is `tests`. Both go on this session's open task."""
+    held = time.time()
+    try:
+        yield
+    finally:
+        if held - asked >= 1:
+            step(config, "lock waits", (held - asked) / 60)
+        if TESTS_LOCK.search(lock):
+            step(config, "tests", (time.time() - held) / 60)
+
+
+def refused(config: dict, command: str | None) -> None:
+    """A `colony` command refused: a bug named for the command, never its message, which may hold a path."""
+    if config:
+        bug(config, f"refused: {cli.NAME} {command or '(no command)'}", f"`{cli.NAME} {command or ''}` refused")
+
+
+# Rounds: group the bugs, file an issue per top cause, and send one line
+
+
+def since_round(records: list[dict]) -> list[dict]:
+    """The bugs logged since the last round."""
+    last = max((float(r.get("at", 0)) for r in records if r["kind"] == "round"), default=0.0)
+    return [r for r in records if r["kind"] == "bug" and float(r.get("at", 0)) > last]
+
+
+def issue_body(cause: str, bugs: list[dict], label: str) -> str:
+    """An issue's text: the cause, how many times, each bug's size and minutes and slowest step. No card title, path,
+    output or project name, since Colony's repo may be public and the project's may not."""
+    steps = Counter(b.get("slowest") or "none" for b in bugs)
+    lines = [f"Colony's self-improving agent logged {len(bugs)} bug{'s' if len(bugs) != 1 else ''} with the cause "
+             f"`{cause}` {label}.", "", "Slowest steps: " + ", ".join(f"{step} ({n})" for step, n in steps.most_common())
+             + ".", ""]
+    lines += [f"- {short(b.get('what')) or cause}" for b in bugs[:20]]
+    lines += ["", "A lead's helper builds the fix, opened through `colony helpers`. Filed by `colony improve round`."]
+    return "\n".join(lines)
+
+
+def short(text) -> str:
+    from colony import watch
+
+    return watch.short_text(text, 200)
+
+
+def file_issue(config: dict, cause: str, bugs: list[dict], label: str) -> int:
+    """The open issue for this cause in [improve] repo, with these bugs added as a comment, or a new one."""
+    repo, title = settings(config)["repo"], f"{TITLE}{cause}"
+    body = issue_body(cause, bugs, label)
+    listed = json.loads(wait.gh("issue", "list", "--repo", repo, "--state", "open", "--search", f'"{title}" in:title',
+                                "--json", "number,title", "--limit", "20") or "[]")
+    found = sorted(item["number"] for item in listed if item.get("title") == title)
+    if found:
+        wait.gh("issue", "comment", str(found[-1]), "--repo", repo, "--body", body)
+        return found[-1]
+    url = wait.gh("issue", "create", "--repo", repo, "--title", title, "--body", body)
+    return int(url.strip().rstrip("/").rsplit("/", 1)[-1])
+
+
+def round_line(bugs: list[dict], top: list[tuple[str, int]], issues: dict[str, int], label: str,
+               overhead: dict[str, float] | None = None) -> str:
+    """The one line for the orchestrator, ending on the step with the most overhead, expected above ideal."""
+    from colony import cycle
+
+    first, count = top[0]
+    more = "; ".join(f"{cause} ({n}), #{issues[cause]}" for cause, n in top[1:] if cause in issues)
+    worst = next(iter(overhead or {}), "")
+    return (f"{len(bugs)} Colony bug{'s' if len(bugs) != 1 else ''} {label}: top cause {first} ({count}), fix "
+            f"#{issues[first]} for a lead's helper" + (f"; then {more}" if more else "")
+            + (f"; overhead {worst} {cycle.duration_text(overhead[worst])} a task" if worst else ""))
+
+
+def overhead(config: dict, records: list[dict]) -> dict[str, float]:
+    """Colony's overhead by step, expected above ideal, over the last `similar` finished tasks, largest first."""
+    from colony import predict
+
+    return predict.gaps(tasks_of(records)[-int(settings(config)["similar"]):])
+
+
+def orchestrator(config: dict) -> str:
+    """The live orchestrator who hears the round's line: none when this session is one, or none is alive."""
+    from colony import presence
+
+    me = session().lower()
+    if cli.orchestrator_named(me):
+        return ""
+    try:
+        alive, _, _ = presence.everyone(config)
+    except (cli.ColonyError, OSError, ValueError):
+        return ""
+    names = sorted(s.name for s in alive if s.kind == "lead" and cli.orchestrator_named(s.name))
+    return names[0] if names else ""
+
+
+def run_round(config: dict, label: str, now: float | None = None, dry_run: bool = False) -> list[str]:
+    """Group the bugs since the last round by cause, file one issue per top cause, record the round, and send its one
+    line: to the live orchestrator, else back as this session's own line. [] with no bug since the last round."""
+    from colony import folders
+
+    now = time.time() if now is None else now
+    records = read()
+    bugs = since_round(records)
+    if not bugs:
+        return []
+    s = settings(config)
+    top = Counter(b.get("cause") or "unknown" for b in bugs).most_common(int(s["top"]))
+    if dry_run:
+        return [f"This would file {len(top)} issue{'s' if len(top) != 1 else ''} in {s['repo']}, for "
+                + ", ".join(f"{cause} ({n})" for cause, n in top) + ". Nothing ran."]
+    append({"kind": "round", "label": label, "bugs": len(bugs), "at": now})  # first, so a second lead finds it done
+    issues = {cause: file_issue(config, cause, [b for b in bugs if (b.get("cause") or "unknown") == cause], label)
+              for cause, _ in top}
+    line = round_line(bugs, top, issues, label, overhead(config, records))
+    if to := orchestrator(config):
+        folders.tell(config, to, line, session() or cli.LEAD)
+        return []
+    return [line]
+
+
+def hourly(config: dict, now: float | None = None) -> list[str]:
+    """The lead's wait's part, with its stale check: a round once [improve] every_minutes passed since the last one
+    and bugs came in. It never raises."""
+    now = time.time() if now is None else now
+    try:
+        if not enabled(config):
+            return []
+        records = read()
+        bugs = since_round(records)
+        if not bugs:
+            return []
+        last = max((float(r.get("at", 0)) for r in records if r["kind"] == "round"),
+                   default=min(float(b.get("at", 0)) for b in bugs))  # the first hour starts at the first bug
+        if now - last < float(settings(config)["every_minutes"]) * 60:
+            return []
+        return run_round(config, "this hour", now)
+    except (cli.ColonyError, OSError, ValueError, KeyError, TypeError) as e:
+        print(f"{cli.NAME}: the self-improve round did not run: {e}", file=sys.stderr)
+        return []
+
+
+STALE = re.compile(r"^#(\d+) stale: ")
+
+
+def lead_check(config: dict, stale: list[str], now: float | None = None) -> list[str]:
+    """The lead's wait's part, after each stale check: each `stale:` line is a stuck wait, logged as a Colony bug, and
+    the hourly round runs when it is due. It never raises."""
+    try:
+        if not enabled(config):
+            return []
+        for line in stale:
+            if found := STALE.match(line):
+                bug(config, "stuck wait", "a card in progress showed no update past [cycle] stale_hours",
+                    int(found[1]), now=now)
+    except (cli.ColonyError, OSError, ValueError, KeyError, TypeError) as e:
+        print(f"{cli.NAME}: self-improve logged nothing: {e}", file=sys.stderr)
+    return hourly(config, now)
+
+
+def after_batch(config: dict, name: str) -> list[str]:
+    """`colony batch`'s part, once it has run: a round for its bugs. It never raises."""
+    try:
+        return run_round(config, f"in batch {name}") if enabled(config) else []
+    except (cli.ColonyError, OSError, ValueError, KeyError, TypeError) as e:
+        print(f"{cli.NAME}: the self-improve round did not run: {e}", file=sys.stderr)
+        return []
+
+
+# The status page's section
+
+
+def page_lines(config: dict, now: float, shown: int = 10) -> list[str]:
+    """The status page's section: the last finished tasks with their steps, and the bugs since the last round by
+    cause. [] with improve off or nothing logged."""
+    if not enabled(config):
+        return []
+    records = read()
+    tasks = [r for r in records if r["kind"] == "task"][-shown:]
+    bugs = since_round(records)
+    if not tasks and not bugs:
+        return []
+    from colony import cycle
+
+    lines = ["## Colony's own speed", "", "Self-improve is on: each finished task's time against the one expected "
+             "from similar past tasks and the ideal at frontier speed; past "
+             f"{settings(config)['bug_factor']:g} times the expected it is a Colony bug.", ""]
+    if tasks:
+        lines += ["| Card | Tier | Time | Expected | Ideal | Slowest step | Steps |",
+                  "| --- | --- | --- | --- | --- | --- | --- |"]
+        for task in reversed(tasks):
+            held = task.get("steps") or {}
+            steps = ", ".join(f"{name} {cycle.duration_text(held[name])}" for name in STEPS if name in held)
+            lines.append(f"| #{task.get('card')} | {task.get('tier')} | {cycle.duration_text(task.get('minutes', 0))} "
+                         f"| {cycle.duration_text(sum((task.get('expected') or {}).values()))} | "
+                         f"{cycle.duration_text(sum((task.get('ideal') or {}).values()))} | "
+                         f"{task.get('slowest') or '-'} | {steps or '-'} |")
+    if gap := overhead(config, records):
+        lines += ["", "Colony's overhead, expected above ideal a task: " + ", ".join(
+            f"{step} {cycle.duration_text(minutes)}" for step, minutes in gap.items()) + "."]
+    if bugs:
+        lines += ["", "Colony bugs since the last round: " + ", ".join(
+            f"{cause} ({n})" for cause, n in Counter(b.get("cause") or "unknown" for b in bugs).most_common()) + "."]
+    return lines
+
+
+def status_lines(config: dict, now: float) -> list[str]:
+    """The status page's part: page_lines, or [] and a note on stderr when the history can't be read."""
+    try:
+        return page_lines(config, now)
+    except (cli.ColonyError, OSError, ValueError, KeyError, TypeError) as e:
+        print(f"{cli.NAME}: the status page shows no self-improve section: {e}", file=sys.stderr)
+        return []
+
+
+# colony improve
+
+
+def show(config: dict, args) -> int:
+    """`colony improve`: whether it is on, the last tasks with their steps, and the bugs since the last round."""
+    if not enabled(config):
+        print(f"Self-improve is off (improve.enabled): `{cli.NAME} profile set improve.enabled on` turns it on.")
+        return 0
+    lines = page_lines(config, time.time())
+    print("\n".join(lines[2:]) if lines else f"Self-improve is on, and has logged nothing yet in {HISTORY.as_posix()}.")
+    return 0
+
+
+def step_cmd(config: dict, args) -> int:
+    """`colony improve step <step> <minutes> [--card n]`: log a step Colony doesn't time itself."""
+    if not enabled(config):
+        print("Self-improve is off: nothing was logged.")
+        return 0
+    if args.step not in STEPS:
+        raise cli.ColonyError(f"{args.step!r} is not a step: the steps are {', '.join(STEPS)}")
+    logged = step(config, args.step, args.minutes, args.card)
+    print(f"Logged {args.minutes:g} min of {args.step} on #{logged['card']}." if logged else
+          "No task is open for this session or that card: nothing was logged.")
+    return 0
+
+
+def bug_cmd(config: dict, args) -> int:
+    """`colony improve bug <cause> [what]`: log a Colony bug by hand, such as a stuck wait."""
+    logged = bug(config, args.cause, " ".join(args.what), args.card)
+    print(f"Logged a Colony bug: {args.cause}." if logged else "Self-improve is off: nothing was logged.")
+    return 0
+
+
+def round_cmd(config: dict, args) -> int:
+    """`colony improve round [--dry-run]`: run a round now."""
+    if not enabled(config):
+        print("Self-improve is off: no round ran.")
+        return 0
+    lines = run_round(config, args.label, dry_run=args.dry_run)
+    print("\n".join(lines) if lines else "No Colony bug since the last round, or its line went to the orchestrator.")
+    return 0
+
+
+def register(sub) -> None:
+    """cli.py's route to this module: `colony improve` and its actions."""
+    p = sub.add_parser("improve", help="the self-improving agent: the last tasks' steps and Colony's bugs; log a step "
+                                       "or a bug; or run a round that files issues for the top causes")
+    p.set_defaults(run=show)
+    actions = p.add_subparsers(dest="action", metavar="action")
+    a = actions.add_parser("step", help="log minutes of one step of a task: " + ", ".join(STEPS))
+    a.add_argument("step", help="the step, in quotes when it has a space, such as \"startup reading\"")
+    a.add_argument("minutes", type=float, help="how many minutes it took")
+    a.add_argument("--card", type=int, help="the card, by default this session's open task")
+    a.set_defaults(run=step_cmd)
+    a = actions.add_parser("bug", help="log a Colony bug by its cause, such as \"stuck wait\"")
+    a.add_argument("cause", help="the cause, a few words that group like bugs")
+    a.add_argument("what", nargs="*", help="what happened, without paths or output")
+    a.add_argument("--card", type=int, help="the card it happened on")
+    a.set_defaults(run=bug_cmd)
+    a = actions.add_parser("round", help="group the bugs since the last round by cause, file an issue per top cause, "
+                                         "and send the orchestrator one line")
+    a.add_argument("--label", default="now", help="how the line names the round, such as \"this hour\"")
+    a.add_argument("--dry-run", action="store_true", help="say what it would file, and file nothing")
+    a.set_defaults(run=round_cmd)

@@ -103,8 +103,10 @@ def plain_state_folder(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def no_cmux_app(monkeypatch, tmp_path):
-    """The machine running the suite may have the cmux app, so cmux is found only where a test puts it."""
+    """The machine running the suite may have the cmux app, and may run it inside a cmux workspace, so cmux is found,
+    and a workspace named, only where a test puts them: no test renames the workspace the suite runs in."""
     monkeypatch.setattr(cli, "CMUX_APP", tmp_path / "no-cmux-app" / "cmux")
+    monkeypatch.delenv(cli.CMUX_WORKSPACE_ENV, raising=False)
 
 
 @pytest.fixture(autouse=True)
@@ -165,6 +167,16 @@ def own_locks(monkeypatch, tmp_path):
     test waits on another's slot or writes to the real ~/.colony/locks."""
     from colony import capacity
     monkeypatch.setattr(capacity, "locks_dir", lambda: tmp_path / "colony-locks")
+
+
+@pytest.fixture(autouse=True)
+def own_improve_history(monkeypatch, tmp_path):
+    """Each test keeps the self-improving agent's history in its own file, so no test writes to the clone's real
+    .colony/improve. It returns the real history_path, for the test of it."""
+    from colony import improve
+    real = improve.history_path
+    monkeypatch.setattr(improve, "history_path", lambda: tmp_path / "improve" / "history.jsonl")
+    return real
 
 
 @pytest.fixture(autouse=True)

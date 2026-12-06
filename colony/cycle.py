@@ -912,7 +912,15 @@ def calibration_line(config: dict, size: str, prediction: Prediction | None) -> 
 
 def stats(config: dict, args) -> int:
     """`colony stats --card N[=BRANCH] ...`: print the cards' table, or with --calibrate the median actual minutes
-    per size over the last CALIBRATE_CARDS cards."""
+    per size over the last CALIBRATE_CARDS cards, or with --steps each finished task's time per step (predict.py)."""
+    if getattr(args, "steps", False):
+        from colony import improve, predict
+
+        wanted = {int(number) for number, _ in args.card or []}
+        tasks = [t for t in improve.tasks_of(improve.read()) if not wanted or t.get("card") in wanted]
+        print("\n".join(predict.step_table(tasks[-20:])) if tasks else
+              "No finished task in this clone's self-improve history yet.")
+        return 0
     if args.calibrate:
         found = calibration(config)
         print(f"Median actual time per size (wall, less waits on an answer), over the last {CALIBRATE_CARDS} closed "
@@ -1096,7 +1104,7 @@ def stale_lines(config: dict, now) -> list[str]:
     wait.write_json(path, reported)
     from colony import cards
 
-    for check in (cards.lead_lines, cards.done_lines):
+    for check in (cards.lead_lines, cards.done_lines, cards.warm_lines):
         try:
             lines += check(config, items, now)
         except (cli.ColonyError, OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as e:
@@ -1135,6 +1143,9 @@ def add_commands(sub) -> None:
     p.add_argument("--base", help="the branch the cards' branches are measured against, origin/<base> by default")
     p.add_argument("--calibrate", action="store_true",
                    help=f"print the median actual minutes per size over the last {CALIBRATE_CARDS} cards instead")
+    p.add_argument("--steps", action="store_true",
+                   help="print the self-improving agent's expected, ideal and actual time per step of each finished "
+                        "task in this clone's history instead; with --card, only those cards")
     p.set_defaults(run=stats)
 
     p = sub.add_parser("retro", help="after a batch: an agent turns its lessons into rules and checks, in a PR")

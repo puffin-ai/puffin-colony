@@ -328,7 +328,7 @@ What `colony tidy` may change besides the cards and worktrees. See [cycle.md](cy
 
 ## Standing orders
 
-How a session works for its person and the team, such as how much a lead decides alone or when the full suite runs, lives in profiles, not in `colony.toml`: your personal profile, the team profile `.colony/team.toml`, and session settings. [profiles.md](profiles.md) has the format and how they combine. How a batch checks changed screens, `here`, `once` or `loop`, is one of them, `checks.screens`, which `colony checks` sets in your personal profile.
+How a session works for its person and the team, such as how much a lead decides alone or when the full suite runs, lives in profiles, not in `colony.toml`: your personal profile, the team profile `.colony/team.toml`, and session settings. [profiles.md](profiles.md) has the format and how they combine. How a batch checks changed screens, `here`, `once` or `loop`, is one of them, `checks.screens`, which `colony checks` sets in your personal profile. Who writes a small change, `self` or `helper`, is another, `changes.small`, which `colony small` sets.
 
 | Name | Example | What it does |
 | --- | --- | --- |
@@ -356,6 +356,7 @@ Optional. The team's rules for its pool of accounts. Every key has a default. Se
 | `near_hours` | `1` | How far off a reset must be for `near_at` to skip the account. |
 | `reserve` | `[]` | Accounts kept free: never picked, used only when named with `--account`. A session that runs on one anyway is named to its lead. |
 | `max_busy` | `3` | The most helpers one account runs at once, on every computer together. `colony helpers`, `colony open` and `colony join` open no helper past it, on an account named with `--account` too. |
+| `warm` | `0` | How many warm helpers each lead keeps open: primed with its role's guide and the project summary, holding `"warm"`, ready for the next card. Each counts against its account's `max_busy`. `colony helpers --warm <n>` sets it for one session. See [capacity.md](capacity.md#warm-helpers). |
 | `wave` | `3` | How many helpers `colony helpers <n> --open` opens at once. The rest open in later waves. |
 | `wave_seconds` | `60` | The pause between waves. |
 | `stale_minutes` | `15` | A usage reading older than this never places a session: its account's room counts as unknown, and its old numbers are not used. An account with no reading, or one this old, takes no helper. At least 10, since a reading is fetched again once it is 10 minutes old. See [capacity.md](capacity.md#fresh-readings). |
@@ -452,6 +453,22 @@ Which Colony code runs for the repo on this computer. Colony reads it only from 
 | Key | Default | What it does |
 | --- | --- | --- |
 | `source` | none | A Puffin Colony checkout on this computer, such as `"~/Coding/Puffin/puffin-colony"`, whose `main` runs in place of the pinned release, so a change that lands there works on the next command. The repo's launcher, `.colony/bin/colony`, runs that checkout's code with the pinned install's Python, and your own `colony` hands the command to it the same way (see [install.md](install.md#the-repo-carries-colony)). The checkout must exist and be on `main`. When it isn't, the command says why in one line, such as `colony: [colony] source ~/Coding/Puffin/puffin-colony is on feature, not main, so this runs the pinned v0.8.0`, and runs the pin. `colony config` and the lead's briefing name the code in force. |
+
+## `[improve]`
+
+Optional. The self-improving agent's settings, used while the person's profile has `improve.enabled` on ([profiles.md](profiles.md), [cycle.md](cycle.md#self-improve)). There are no fixed time budgets: each task's time is predicted per step from similar past tasks in the clone's history.
+
+- `similar`, 10 by default: how many of the nearest past tasks a prediction counts.
+- `bug_factor`, 1.5 by default: a task that takes longer than this many times its expected time is a Colony bug. It must be above 1.
+- `every_minutes`, 60 by default: how often the lead's wait runs a round while bugs come in. A batch runs one when it ends, too.
+- `top`, 3 by default: how many of the most frequent causes a round files an issue for.
+- `repo`, `puffin-ai/puffin-colony` by default: the repo, as owner/name, that the issues go to.
+
+```toml
+[improve]
+bug_factor = 1.5
+top = 3
+```
 
 ## `[safety]`
 

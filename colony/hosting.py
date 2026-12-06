@@ -580,7 +580,7 @@ def launch_file(config: dict, title: str, argv: list[str], env: dict[str, str], 
     status = path.with_suffix(".status.json")
     status.unlink(missing_ok=True)
     claim_path(status).unlink(missing_ok=True)
-    path.write_text(json.dumps({"argv": argv, "env": env, "drop": drop, "status": str(status)}))
+    path.write_text(json.dumps({"argv": argv, "env": env, "drop": drop, "status": str(status)}), newline="\n")
     return path, status
 
 

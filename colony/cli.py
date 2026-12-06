@@ -49,6 +49,9 @@ LEAN_PROMPT = ("You are {builder}, on card #{card}, a small card. Start the wait
                "and the repo map unless the card or a check sends you there. When it is done, run `{name} fast-check`, "
                "commit, push as `git push -u origin HEAD:refs/heads/{builder}/{card}`, and post `{name} post {card} "
                "lead \"done, {builder}/{card} pushed, <the fast check's last line>\"`.")
+WARM_PROMPT = ("You open warm, with no card yet: read your role's skill and the project summary, `{name} summary`, "
+               "now, then run `{name} intent holding \"warm\"` and wait for a start line. A card then starts in "
+               "seconds.")
 RENAME = ("Rename this session in the app's sidebar to {name}, with the app's own rename tool when you have one; "
           "when you have none, skip this quietly.")
 SESSION_NAME = re.compile(r"[a-z0-9][a-z0-9.-]*")
@@ -705,7 +708,7 @@ def cmux_launcher(config: dict, title: str, command: list[str]) -> Path:
     command, prompt and settings included, and the line cmux types stays far below the limit whatever the prompt holds.
     """
     path = launch_path(config, title, ".sh")
-    path.write_text("#!/bin/sh\nexec " + shlex.join(command) + "\n")
+    path.write_text("#!/bin/sh\nexec " + shlex.join(command) + "\n", newline="\n")
     return path
 
 
@@ -1005,6 +1008,14 @@ def rename_line(name: str) -> str:
     return RENAME.replace("{name}", name)
 
 
+def take_name(name: str) -> str:
+    """Give this session its new name where it shows: inside cmux, rename the workspace it runs in, and say so; with
+    no cmux, or when cmux refuses, the line that tells the session to rename itself (rename_line)."""
+    if rename_workspace(os.environ.get(CMUX_WORKSPACE_ENV, ""), name):
+        return f"Renamed this cmux workspace to {name}."
+    return rename_line(name)
+
+
 def lead_pairs(config: dict, args, name: str, token: str) -> list[tuple[str, str]]:
     """A claimed lead's identity: its session, name, person and token."""
     from colony import wait
@@ -1030,7 +1041,7 @@ def claim(config: dict, args) -> int:
         print(f"This session would lead {name}, over {over}. Nothing ran.")
         return 0
     print(f"This session leads {name}, over {', '.join(presence.claimed(name)) or 'the rest of the repo'}.")
-    print(rename_line(name))
+    print(take_name(name))
     print(f"{identity_note(*lead_pairs(config, args, name, token)).capitalize()}, and start `{NAME} wait` in the "
           "background within 2 minutes: it keeps the heartbeat and the status comment that hold the lead. The claim "
           "needs no commit: every worktree of this clone reads it, and every computer reads the status comment.")
@@ -1158,7 +1169,7 @@ def here(args) -> int:
             print(f"No other lead is alive, so this session would lead {name}, over the whole repo. Nothing ran.")
             return 0
         print(f"No other lead is alive, so this session leads {name}, over the whole repo.")
-        print(rename_line(name))
+        print(take_name(name))
         print(f"Next: {identity_note(*lead_pairs(config, args, name, token))}; start `{NAME} wait` in "
               "the background within 2 minutes, load the colony-lead skill, and follow the briefing's next step.")
         from colony import boot  # the startup routine, without being asked
@@ -1240,7 +1251,7 @@ def become_orchestrator(config: dict, args, person: str, area: str) -> int:
         return 0
     print(f"This session {'resumes' if known else 'is'} the orchestrator {name}, over no folders: its group leads "
           "claim them.")
-    print(rename_line(name))
+    print(take_name(name))
     print(f"Next: {identity_note(*lead_pairs(config, args, name, token))}; start `{NAME} wait` in the background "
           f"within 2 minutes, load the colony-lead skill, and follow the Orchestrator section of {DIR}/playbook.md.")
     from colony import boot  # the startup routine, without being asked
@@ -1337,7 +1348,7 @@ def rename_orchestrator(config: dict, args) -> int:
     if mine == old:
         token = os.environ.get(wait.TOKEN_ENV, "")
         print(f"Next: {identity_note(*lead_pairs(config, args, new, token))}; stop your `{NAME} wait` and start it "
-              f"again in the background, so it reads the lines for {new}. {rename_line(new)}")
+              f"again in the background, so it reads the lines for {new}. {take_name(new)}")
     elif any(status.name == old for status in alive):
         registry.tell(config, old, f"urgent: you are now {new}: stop your `{NAME} wait` and start it again in the "
                       f"background, so it reads the lines for {new}", new)
@@ -1487,7 +1498,7 @@ def first_run() -> None:
             _copy_tree(resources.files(__package__).joinpath("skills", SETUP_SKILL), target)
             print(f"{NAME}: installed the {SETUP_SKILL} skill in {target}/, so a hi in any repo can set {DISPLAY} up",
                   file=sys.stderr)
-        marker.write_text(f"{__version__}\n")
+        marker.write_text(f"{__version__}\n", newline="\n")
     except OSError:
         pass  # a settings folder we cannot write to never stops the command the person ran
 
@@ -1518,7 +1529,7 @@ def merge_mcp(path: Path, names: list[str]) -> list[str]:
     for name in added:
         data["mcpServers"][name] = json.loads(json.dumps(MCP_SERVERS[name]))
     if added:
-        path.write_text(json.dumps(data, indent=2) + "\n")
+        path.write_text(json.dumps(data, indent=2) + "\n", newline="\n")
     return added
 
 
@@ -1664,6 +1675,13 @@ def builder_prompt(name: str, config: dict, orders: str = "", card=None) -> str:
     return with_orders(prompt, orders)
 
 
+def warm_prompt(name: str, config: dict, orders: str = "") -> str:
+    """A warm builder's first prompt: the builder's, and the steps that prime it and hold it on "warm" until a card
+    comes (capacity.fill_warm)."""
+    prompt = builder_prompt(name, config) + " " + WARM_PROMPT.replace("{name}", NAME)
+    return with_orders(prompt, orders)
+
+
 def open_builder(config: dict, args) -> int:
     """Open a builder on this computer in a new cmux workspace (the lead runs this). A named lead's wait then expects
     its status comment (wait.expect_status)."""
@@ -1716,11 +1734,11 @@ def write_local(values: dict) -> None:
     """Write .colony/local.toml, and make sure git ignores it."""
     path = local_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("".join(f"{key} = {json.dumps(value)}\n" for key, value in sorted(values.items())))
+    path.write_text("".join(f"{key} = {json.dumps(value)}\n" for key, value in sorted(values.items())), newline="\n")
     ignore = path.parent / ".gitignore"
     lines = ignore.read_text().splitlines() if ignore.exists() else []
     if LOCAL not in lines:
-        ignore.write_text("\n".join([*lines, LOCAL]) + "\n")
+        ignore.write_text("\n".join([*lines, LOCAL]) + "\n", newline="\n")
 
 
 def helpers(config: dict, args) -> int:
@@ -1734,6 +1752,16 @@ def helpers(config: dict, args) -> int:
     from colony import wait
 
     lead = wait.lead_name(config, args)
+    if getattr(args, "warm", None) is not None:
+        if args.warm < -1:
+            raise ColonyError(f"--warm takes a count of 0 or more, not {args.warm}")
+        from colony import capacity
+
+        capacity.warm_command(config, args, lead)
+        if args.count is None:
+            return 0
+    if args.count is None:
+        raise ColonyError(f"`{NAME} helpers` needs a count, such as `{NAME} helpers 2`, or --warm")
     last = read_local().get("helpers_answer", OPEN)
     answer = OPEN if args.open else PASTE if args.paste else None
     if answer is None:
@@ -1904,6 +1932,18 @@ def cmux_workspaces() -> list[dict]:
     return [{"id": str(space["id"]), "title": str(space.get("custom_title") or space.get("title") or ""),
              "cwd": str(space.get("current_directory") or "")}
             for space in listed if isinstance(space, dict) and space.get("id")]
+
+
+def rename_workspace(workspace: str, name: str) -> bool:
+    """Rename one cmux workspace by its id, as its sidebar shows it; whether cmux renamed it."""
+    cmux = cmux_command()
+    if cmux is None or not workspace:
+        return False
+    try:
+        return subprocess.run([cmux, "rename-workspace", "--workspace", workspace, "--", name], capture_output=True,
+                              timeout=10).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
 
 
 def close_workspace(workspace: str) -> bool:
@@ -2335,6 +2375,9 @@ def take(config: dict, args) -> int:
     from colony import watch
 
     watch.note_take(config, args.card)  # its intent: working on the card
+    from colony import improve
+
+    improve.task_open(config, args.card, card.get("body") or "")  # the self-improving agent times the task from here
     start = f"origin/{config['project']['base']}"
     if subprocess.run(["git", "rev-parse", "--verify", "--quiet", f"origin/{card_branch(args.card)}"],
                       capture_output=True).returncode == 0:
@@ -2517,7 +2560,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(run=open_builder)
     p = sub.add_parser("helpers", help="the lead needs n helpers: ask open-or-paste with the last answer as the "
                                        "default, then --open them here or --paste join lines")
-    p.add_argument("count", type=int, help="how many helpers")
+    p.add_argument("count", type=int, nargs="?", help="how many helpers")
+    p.add_argument("--warm", type=int, nargs="?", const=-1, metavar="N",
+                   help="keep N helpers open, idle and primed for this lead's session, and open the missing ones now; "
+                        "with no N, [pool] warm's or the last --warm's count")
     answer = p.add_mutually_exclusive_group()
     answer.add_argument("--open", action="store_true", help="open them on this computer")
     answer.add_argument("--paste", action="store_true", help="print one `colony join <lead>` per helper to paste")
@@ -2737,6 +2783,8 @@ def build_parser() -> argparse.ArgumentParser:
     testers.register(sub)
     from colony import repos  # the remembered repos: `colony repos`
     repos.register(sub)
+    from colony import improve  # the self-improving agent: `colony improve`
+    improve.register(sub)
     return parser
 
 
@@ -2758,6 +2806,7 @@ def main(argv=None) -> int:
     load_identity()
     if not getattr(args, "dry_run", False):
         first_run()
+    config = None
     try:
         if args.command not in repos.ANYWHERE:  # outside a repo, run in a remembered one (repos.py)
             moved = repos.run_there(sys.argv[1:] if argv is None else list(argv))
@@ -2771,7 +2820,7 @@ def main(argv=None) -> int:
             return setup(args)
         if args.command in ("tools", "setup", "skill-install", "fix-links"):  # each runs before colony.toml exists
             return args.run(args)
-        if args.command in ("profile", "prefer", "checks", "repos"):  # these work in any folder (profile.py, repos.py)
+        if args.command in ("profile", "prefer", "checks", "small", "repos"):  # these work in any folder (profile.py, repos.py)
             return args.run(args)
         config = load_config()
         repos.remember()
@@ -2784,4 +2833,7 @@ def main(argv=None) -> int:
             return args.run(config, args) or 0
     except ColonyError as e:
         print(f"{NAME}: {e}", file=sys.stderr)
+        if config:  # a refused command is a Colony bug for the self-improving agent
+            from colony import improve
+            improve.refused(config, args.command)
         return 2

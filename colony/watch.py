@@ -57,6 +57,7 @@ INTENTS = ("working", "waiting", "holding", "done")
 NEEDS_WHY = ("waiting", "holding")
 WAITS = ("waiting", "holding")
 BUSY = ("working", "waiting", "holding", "prompt", "limited")  # a helper in one of these keeps its lead waiting
+WARM = "warm"  # a warm helper's reason to hold: open and primed, with no card yet (capacity.warm_helpers)
 
 
 def transcript() -> Path | None:
@@ -318,6 +319,9 @@ def note_done(config: dict, card: int | None, lead: str) -> None:
         set_intent(config["project"]["name"], session_name(), "waiting", what, on=lead if lead != cli.LEAD else "")
     except (cli.ColonyError, OSError) as e:
         print(f"{cli.NAME}: the intent was not noted: {e}", file=sys.stderr)
+    from colony import improve
+
+    improve.task_done(config, card)  # the self-improving agent closes the task, with its steps
 
 
 def describe_intent(held: dict, now: float) -> str:
@@ -609,10 +613,16 @@ def standing(member: Member, s: Settings, now: float, team: dict[str, Member] | 
     return "idle", quiet + ", with no reason given"
 
 
+def warm(member: Member) -> bool:
+    """Whether a member is a warm helper, holding on "warm" until its lead hands it a card."""
+    return member.kind == "helper" and member.intent == "holding" and member.why == WARM
+
+
 def busy_helpers(lead: str, team: dict[str, Member], s: Settings, now: float) -> list[str]:
-    """The helpers of a lead that work, wait or hold on purpose, or wait on a prompt."""
+    """The helpers of a lead that work, wait or hold on purpose, or wait on a prompt. A warm helper waits for work, so
+    it keeps no lead busy."""
     return [m.name for m in team.values() if m.kind == "helper" and m.lead == lead and m.name != lead
-            and standing(m, s, now)[0] in BUSY]
+            and not warm(m) and standing(m, s, now)[0] in BUSY]
 
 
 @dataclass(frozen=True)
@@ -628,8 +638,11 @@ class Finding:
 def findings(member: Member, s: Settings, now: float, team: dict[str, Member]) -> list[Finding]:
     """What is worth a line about one member: idle with no reason, a missed reporting rhythm, a wait or hold past its
     end, a wait on a session that is gone, limited or done, or a helper agent past twice its limit. A session gone,
-    done, limited or on a prompt raises nothing here: other checks name those."""
+    done, limited or on a prompt raises nothing here: other checks name those, and nor does a warm helper, which
+    holds on purpose for as long as its lead keeps it."""
     word, _ = standing(member, s, now, team)
+    if warm(member) and word == "holding":
+        return []
     found = []
     for agent in member.agents:
         ran = now - agent.get("started", now)

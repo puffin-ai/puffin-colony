@@ -1,7 +1,7 @@
 """The status page: one pinned issue, `Colony: status`, whose body the watchdog keeps current, so a person has one link
 that opens on a phone.
 
-The page shows the person's screen checks (`colony checks`), what is worth a look, the cards' progress against their
+The page shows the person's switches (`colony checks`, `colony small`), what is worth a look, the cards' progress against their
 predictions with when the work left ends, each account read on the watchdog's computer with when it was read and its
 forecast, and each lead and helper with what it does and why, its last report and its helper agents. It holds what
 the status comments already hold, plus card numbers and titles: never a path on a computer, a command's output, or a secret.
@@ -41,7 +41,7 @@ def render(config: dict, team: dict, s, now: float, cards: list | None = None, n
     lines = [f"# {config['project']['name']}: team status", "",
              f"{STAMP_LINE}{stamp} from {presence.computer()}. While a watchdog runs, this page changes at most every "
              f"{s.page_minutes:g} minutes, and is stamped at least every {REFRESH // 60} minutes.", "",
-             f"Screen checks: {profile.screen_checks(config)}", "", "## Worth a look", ""]
+             *profile.switch_lines(config), "", "## Worth a look", ""]
     found = [item for member in team.values() for item in watch.findings(member, s, now, team)]
     lines += [f"- {line}" for line in watch.lines_of(found, s)] or \
         ["Nothing: every session works, waits on purpose, or is done."]
@@ -57,6 +57,10 @@ def render(config: dict, team: dict, s, now: float, cards: list | None = None, n
                          f"{cell(card.title[:80])} |")
         if len(cards) > CARDS_SHOWN:
             lines.append(f"\n{len(cards) - CARDS_SHOWN} more cards are on the board.")
+    from colony import improve  # the self-improving agent's finished tasks, by step, and Colony's bugs
+
+    if speed := improve.status_lines(config, now):
+        lines += ["", *speed]
     from colony import forecast  # each account's room, when it was read, and its forecast (the team workstream)
 
     lines += ["", "## Accounts", "", f"Read on {presence.computer()}; a reading past [pool] stale_minutes says so, and "
