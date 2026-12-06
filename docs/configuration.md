@@ -131,6 +131,7 @@ Optional. It lets a batch check only the areas a change touches. Without `areas`
 | `skip` | no | `["docs/", "*.md"]` | Paths whose change runs no check, such as docs. A round that changes only these skips the checks. |
 | `rerun` | no | `"cd apps/backend && uv run pytest {test}"` | A failing test whose every failure reason names a timeout or a time limit runs once more by itself with this command, `{test}` its id as the output named it. It counts only when it fails again, and the round passes on its reruns only when nothing else in the output failed. Empty reruns nothing. |
 | `minutes` | no | `41` | A run of every area's minutes, the yardstick for the minutes `minutes.md` says a narrowed round saved. Without it, the batch's own run of every area. |
+| `scripts` | no | `["tools/agent_checks.py", "tools/docs_checks.py"]` | The check scripts whose newer copy on the base means a batch round merges the base before its checks, so a round never runs a stale copy that may refuse to run. Without it, the files of the repo that `[project] checks` and `fast_check` name, such as `tools/checks.py` in `python3 tools/checks.py {areas}`. A batch made from another start with `--from`, or a merge that conflicts, merges nothing. |
 
 These keys make checks proportional, fast and never repeated. [checks.md](checks.md) says how each works. Every one is optional, and a config with none of them checks the way it always did.
 

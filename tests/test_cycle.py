@@ -269,6 +269,20 @@ def test_docs_tests_and_reports_stay_off_the_risk_list():
     assert result.risks == [] and result.tier == "TINY"
 
 
+@pytest.mark.parametrize("line, mark", [
+    ('raise SystemExit("no owner")', None), ("sys.exit(1)", None), ("  xit('waits for the owner', () => {})", "xit("),
+    ("it.skip('later')", ".skip("), ("@pytest.mark.skipif(True, reason='x')", "pytest.mark.skip"),
+    ("x = 1  # noqa: E501", "noqa"), ("assert proxfail()", None), ("@pytest.mark.xfail(reason='x')", "xfail"),
+    ("pytest.xfail('x')", "xfail"), ("describe.xit('later')", "xit("),
+])
+def test_a_skip_mark_that_starts_with_a_letter_counts_only_at_a_word_start(line, mark):
+    """Regression (puffin-calendar batches console-fixes-3, -4 and -11): `xit(` matched inside `SystemExit(`, so a
+    plain exit in a test helper went on the risk list as a skipped test in every round."""
+    risks = verdict(change("apps/ops/e2e/support/owner.py", lines=[line])).risks
+    flagged = [risk for risk in risks if "skip mark" in risk]
+    assert flagged == ([f"checks: apps/ops/e2e/support/owner.py, adds the skip mark `{mark}`"] if mark else []), risks
+
+
 def test_a_test_with_a_real_looking_secret_is_still_flagged():
     result = verdict(change("tests/test_client.py", lines=['token = "ghp_' + "a" * 36 + '"']))
     assert [risk.split(",")[0] for risk in result.risks] == ["secrets: tests/test_client.py"]

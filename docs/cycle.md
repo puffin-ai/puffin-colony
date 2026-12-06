@@ -29,7 +29,7 @@ The lead picks a tier for each request before it writes a card:
 
 `colony tier --head origin/<branch> --why` prints the lowest tier a branch's diff allows, the reasons, and the risk list. Tests, lockfiles and generated files don't count toward the line limits.
 
-The risk list names each changed file that touches one of these: auth, payments, migrations, secrets, deletion, public API, dependencies, config, and checks (a skip mark, a suppression, or a deleted test). A file gets on it by its path or by an added line, such as `DROP TABLE` or a key-shaped string. Anything on the list makes a change at least SMALL. `colony batch` reads the list again at each round's head and gives it to the reviewer, who reads those places first. A place on the list is not a finding by itself.
+The risk list names each changed file that touches one of these: auth, payments, migrations, secrets, deletion, public API, dependencies, config, and checks (a skip mark, a suppression, or a deleted test). A skip mark that starts with a letter, such as `xit(`, counts only at the start of a word, so `SystemExit(` is not one. A file gets on it by its path or by an added line, such as `DROP TABLE` or a key-shaped string. Anything on the list makes a change at least SMALL. `colony batch` reads the list again at each round's head and gives it to the reviewer, who reads those places first. A place on the list is not a finding by itself.
 
 When a done card's branch prints a higher tier than the lead picked, a FEATURE with no approved spec goes to the spec agent before its next card. The board keeps no Tier: the tier is the lead's call at the card's start, and `colony tier` reads it again from the branch.
 

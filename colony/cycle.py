@@ -86,6 +86,9 @@ RISK_LINES = {
 SKIP_MARKS = ("pytest.mark.skip", "xfail", ".skip(", ".skipIf(", ".only(", ".fixme(", ".todo(", "xit(", "t.Skip(",
               "#[ignore]", "@Disabled", "@ts-ignore", "@ts-expect-error", "eslint-disable", "biome-ignore", "noqa",
               "type: ignore", "nolint")
+# A mark that starts with a letter counts only at the start of a word, so `xit(` never matches inside `SystemExit(`.
+SKIP_PATTERNS = tuple((mark, re.compile((r"(?<!\w)" if mark[0].isalpha() else "") + re.escape(mark)))
+                      for mark in SKIP_MARKS)
 RISK_ORDER = ("auth", "payments", "migrations", "secrets", "deletion", "public API", "dependencies", "config", "checks")
 AGENT_FILES = ("agents.md", "claude.md")
 
@@ -255,7 +258,7 @@ def risks_of(change: FileChange, config: dict) -> list[tuple[str, str]]:
             hit = next((line.strip() for line in change.added if pattern.search(line)), None)
             if hit is not None:
                 found.append((kind, f"adds `{hit[:60]}`"))
-        mark = next((m for line in change.added for m in SKIP_MARKS if m in line), None)
+        mark = next((m for line in change.added for m, pattern in SKIP_PATTERNS if pattern.search(line)), None)
         if mark:
             found.append(("checks", f"adds the skip mark `{mark}`"))
     if change.status in ("D", "R") and is_test(change.old_path):
