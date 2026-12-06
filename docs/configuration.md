@@ -530,7 +530,7 @@ Optional. How the team watch, the reporting rhythm, the watchdog and the status 
 | `page` | `true` | Whether the watchdog keeps the status page, the pinned `Colony: status` issue. |
 | `page_minutes` | `5` | How often the status page may change. |
 | `watchdog` | `true` | Whether the lead's wait starts the watchdog when none runs on its computer. |
-| `escalate_minutes` | `60` | A lead idle with no helper busy and no reason given, this long past `idle_minutes`, has its person mentioned on GitHub. |
+| `escalate_minutes` | `60` | A lead or an orchestrator whose wait or hold is this long past due, or that has sat idle with no helper busy and no reason given this long past `idle_minutes`, has its person mentioned on GitHub and an urgent line on the status page. See [watch.md](watch.md#who-hears-a-silent-lead). |
 | `quit_hours` | `24` | A watchdog started without `--stay` ends after this long with no session alive on its computer. |
 
 ```toml
