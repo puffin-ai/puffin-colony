@@ -292,8 +292,8 @@ def limited_reason(which: str) -> str:
     """The merge guard's reason when a lookup for `which` met GitHub's rate limit, else ""."""
     if not LIMITED:
         return ""
-    return (f"rate-limited, retry after {round(LIMITED['seconds'])} s: GitHub refused the guard's lookups for "
-            f"{which} for its rate limit, so the guard can't check it yet")
+    return (f"rate-limited, retry after {round(LIMITED['seconds'])} s: GitHub refused a lookup of the guard's for "
+            f"its rate limit, so the guard can't check {which} yet")
 
 
 def limit_line(refusals: list[str]) -> list[str]:

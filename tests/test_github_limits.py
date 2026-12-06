@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from colony import cli, wait
+from colony import board, cli, wait
 
 
 class Clock:
@@ -56,20 +56,47 @@ def most_in_a_minute(times: list[float]) -> int:
 
 
 def test_fifteen_sessions_on_one_computer_stay_within_its_budget_of_calls_a_minute(shared):
-    budget = wait.GITHUB["calls_per_minute"]
+    budget, longest = wait.GITHUB["calls_per_minute"], wait.GITHUB["max_wait"]
     assert budget == 60  # the default docs/configuration.md names
-    clock = shared.clock
+    clock, waits = shared.clock, []
+
+    def ask(*args):
+        asked = clock.now()
+        wait.gh(*args)
+        waits.append(clock.now() - asked)
+
     for tick in range(40):  # ten minutes, each session acting every 15 seconds
         for session in range(15):
-            wait.gh("api", "repos/acme/demo/issues/1/comments")  # what every session reads: the coordination issue
-            wait.gh("pr", "list", "--repo", "acme/demo", "--head", f"builder-{session}/{tick}")  # its own reading
+            ask("api", "repos/acme/demo/issues/1/comments")  # what every session reads: the coordination issue
+            ask("api", "graphql", "-f", f"query={board.ITEMS_QUERY}", "-f", "id=PVT_1")  # and the board
+            if tick % 4 == session % 4:  # its own pull requests, every minute
+                ask("pr", "list", "--repo", "acme/demo", "--head", f"builder-{session}/{tick}")
             if tick % 20 == session % 20:  # its status, about every five minutes
-                wait.gh("api", "-X", "PATCH", f"repos/acme/demo/issues/comments/{session}", "-f", "body=x")
+                ask("api", "-X", "PATCH", f"repos/acme/demo/issues/comments/{session}", "-f", "body=x")
         clock.sleep(15)
     times = [at for at, _ in shared.calls]
     assert most_in_a_minute(times) <= budget
-    shared_reads = [at for at, args in shared.calls if args == ["api", "repos/acme/demo/issues/1/comments"]]
-    assert len(shared_reads) < 40 * 2  # 600 asks, at most one read per read_ttl, and again after each write
+    assert max(waits) <= longest  # the budget fits: no session's call waits past max_wait, so none fails
+    for read in (["api", "repos/acme/demo/issues/1/comments"], ["api", "graphql", "-f", f"query={board.ITEMS_QUERY}",
+                                                                 "-f", "id=PVT_1"]):
+        assert len([at for at, args in shared.calls if args == read]) < 40 * 2  # 600 asks: a read per read_ttl,
+        # and again after each write
+
+
+def test_board_reads_are_shared_and_leave_the_other_copies_but_a_board_write_drops_them(shared):
+    item = {"id": "I_1", "content": {"number": 5}, "fieldValues": {"nodes": []}}
+    page = {"data": {"node": {"items": {"pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": [item]}}}}
+    shared.answer = lambda args: subprocess.CompletedProcess(args, 0, json.dumps(
+        page if args[1] == "graphql" else {"data": {}}), "")
+    wait.gh("issue", "view", "5", "--repo", "acme/demo")
+    assert [card["number"] for card in board.items({"id": "PVT_1"})] == [5]
+    assert [card["number"] for card in board.items({"id": "PVT_1"})] == [5]  # another session's read: no call
+    wait.gh("issue", "view", "5", "--repo", "acme/demo")  # still shared after the board reads
+    assert len(shared.calls) == 2
+    board.graphql("mutation($field: ID!) { updateProjectV2Field(input: {fieldId: $field}) { clientMutationId } }",
+                  field="F_1")
+    board.items({"id": "PVT_1"})  # after a board write, read afresh
+    assert len(shared.calls) == 4
 
 
 def test_a_read_is_shared_until_its_ttl_or_a_write_and_a_write_is_never_cached(shared):
@@ -83,9 +110,21 @@ def test_a_read_is_shared_until_its_ttl_or_a_write_and_a_write_is_never_cached(s
     wait.gh("issue", "view", "5", "--repo", "acme/demo")  # after a write, read afresh
     assert len(shared.calls) == 5
     for write in (("api", "-X", "PATCH", "repos/a/b/issues/1"), ("api", "repos/a/b/issues/1/comments", "-f", "body=x"),
-                  ("api", "graphql", "-f", "query=q"), ("pr", "merge", "5"), ("pr", "checks", "5", "--watch")):
+                  ("api", "graphql", "-f", "query= mutation { x }"), ("api", "--method=POST", "repos/a/b/labels"),
+                  ("api", "repos/a/b/issues", "--raw-field=title=x"), ("api", "graphql", "--input", "q.json"),
+                  ("pr", "merge", "5"), ("pr", "checks", "5", "--watch")):
         assert wait.read_key(write) is None, write
-    assert wait.read_key(("api", "repos/a/b/pulls")) == wait.read_key(("api", "repos/a/b/pulls"))
+    for read in (("api", "repos/a/b/pulls"), ("api", "graphql", "-f", "query={ viewer { login } }"),
+                 ("api", "-X", "GET", "search/issues", "-f", "q=repo:a/b")):
+        assert wait.read_key(read) is not None and wait.read_key(read) == wait.read_key(read), read
+    assert wait.read_key(("api", "repos/{owner}/{repo}/pulls")) != wait.read_key(("api", "repos/a/b/pulls"))
+
+
+def test_a_read_kept_as_bytes_leaves_the_other_copies(shared):
+    wait.gh("issue", "view", "5", "--repo", "acme/demo")
+    wait.gh("api", "repos/acme/demo/contents/colony.toml", binary=True)  # a read, though not kept
+    wait.gh("issue", "view", "5", "--repo", "acme/demo")
+    assert len(shared.calls) == 2
 
 
 def test_a_rate_limited_call_waits_for_the_reset_and_runs_again_so_it_is_not_lost(shared):

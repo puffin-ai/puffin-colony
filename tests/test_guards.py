@@ -836,8 +836,8 @@ def test_a_merge_whose_lookups_github_rate_limits_says_retry_after_n_s_not_a_wro
                                               'echo "GraphQL: API rate limit already exceeded for user ID 1." >&2\n'
                                               'exit 1\n')
     run = push_guard("gh pr merge 5 -R acme/demo", hosted, path=stub)
-    assert merge_refused(run, "rate-limited, retry after 60 s: GitHub refused the guard's lookups for this pull "
-                              "request for its rate limit"), run.stderr
+    assert merge_refused(run, "rate-limited, retry after 60 s: GitHub refused a lookup of the guard's for its rate "
+                              "limit, so the guard can't check this pull request yet"), run.stderr
     assert "could not say which branch" not in run.stderr
     # While this computer waits out a limit a session met, the guard asks GitHub nothing and says how long is left.
     calls = Path(os.environ["COLONY_GH_HOME"]) / "calls.json"

@@ -611,6 +611,7 @@ GH_READS = {"issue": {"view", "list", "status"}, "pr": {"view", "list", "checks"
             "project": {"view", "list", "item-list", "field-list"}, "run": {"view", "list"},
             "repo": {"view"}, "label": {"list"}, "release": {"view", "list"}}
 GH_FIELDS = {"-f", "--raw-field", "-F", "--field", "--input"}
+GH_PLACEHOLDER = re.compile(r"\{(owner|repo|branch)\}")  # what gh api fills in from the folder's repo
 
 
 def github_settings(config: dict) -> dict:
@@ -721,17 +722,30 @@ def backoff(attempt: int) -> float:
 
 
 def read_key(args: tuple[str, ...]) -> str | None:
-    """The cache key of a gh command that only reads, else None. A read that names no repo reads the one of the
-    folder it runs in, which its key then holds."""
+    """The cache key of a gh command that only reads, else None, for a write. A `gh api` call reads when its method
+    is GET: named with -X, or by default when it sends no fields. A GraphQL call reads when its query isn't a
+    mutation. A read that names no repo, or an api call with an {owner}, {repo} or {branch} for gh to fill in, reads
+    the one of the folder it runs in, which its key then holds."""
     if not args:
         return None
     if args[0] == "api":
-        method = next((args[i + 1] for i, arg in enumerate(args[:-1]) if arg in ("-X", "--method")), "GET")
-        if method.upper() != "GET" or "-i" in args or any(arg.split("=")[0] in GH_FIELDS for arg in args):
+        args = tuple(part for arg in args for part in (arg.split("=", 1) if arg[:2] == "--" and "=" in arg else [arg]))
+        if "-i" in args or "--include" in args or "--input" in args:
             return None
+        fields = [args[i + 1] for i, arg in enumerate(args[:-1]) if arg in GH_FIELDS]
+        if len(args) > 1 and args[1] == "graphql":
+            query = next((field.split("=", 1)[1] for field in fields if field.startswith("query=")), "")
+            if not query.strip() or query.lstrip().startswith("mutation"):
+                return None
+        else:
+            method = next((args[i + 1] for i, arg in enumerate(args[:-1]) if arg in ("-X", "--method")), None)
+            if (method or ("POST" if fields else "GET")).upper() != "GET":
+                return None
+        here = [os.getcwd()] if any(GH_PLACEHOLDER.search(arg) for arg in args) else []
     elif len(args) < 2 or args[1] not in GH_READS.get(args[0], ()) or "--watch" in args:
         return None
-    here = [] if args[0] == "api" and not any("{" in arg for arg in args) else [os.getcwd()]
+    else:
+        here = [os.getcwd()]
     return hashlib.sha1(json.dumps([*here, *args]).encode()).hexdigest()
 
 
@@ -774,7 +788,8 @@ def gh(*args: str, input_text: str | None = None, binary: bool = False, timeout:
     session's copy under [github] read_ttl old, each call waits its turn in this computer's budget, and a call GitHub
     refuses for a rate limit waits it out and runs again, within [github] max_wait, else raises RateLimited:
     `rate-limited, retry after N s`."""
-    key = read_key(args) if GH_SHARED and input_text is None and not binary else None
+    reads = read_key(args) if GH_SHARED else None
+    key = reads if input_text is None and not binary else None  # a read kept for the others; bytes aren't kept
     if key and (out := cached_read(key)) is not None:
         return out
     waited, attempt = 0.0, 0
@@ -799,8 +814,8 @@ def gh(*args: str, input_text: str | None = None, binary: bool = False, timeout:
         attempt += 1
     if key:
         keep_read(key, run.stdout, started, written)
-    elif GH_SHARED:
-        gh_wrote()
+    elif GH_SHARED and not reads:
+        gh_wrote()  # only a write drops the copies: a read that isn't kept leaves them
     return run.stdout
 
 
