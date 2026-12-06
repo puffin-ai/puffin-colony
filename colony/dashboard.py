@@ -78,7 +78,6 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer
-from pathlib import Path
 
 from colony import __version__, cli, wait
 
@@ -1287,7 +1286,7 @@ def speed(config: dict) -> Speed | None:
 
 
 def card_cost(config: dict, number: str) -> Cost:
-    """A card's tokens as `colony stats` counts them (cycle.card_window, transcripts, measure): the tokens its
+    """A card's tokens as `colony stats` counts them (cycle.card_window, card_tokens): the tokens its
     helper's Claude Code transcripts in this computer's account folders spent between its start and done lines, else
     the tokens its prediction line names. One `gh issue view`; it raises cli.ColonyError when gh fails."""
     from colony import cycle
@@ -1295,16 +1294,8 @@ def card_cost(config: dict, number: str) -> Cost:
     card = json.loads(wait.gh("issue", "view", number, "--repo", config["project"]["repo"], "--json",
                               "title,body,comments"))
     window = cycle.card_window(card)
-    if window.start is not None and window.end is not None:
-        homes = [Path(a["config_dir"]).expanduser() for a in (config.get("accounts") or {}).values()
-                 if isinstance(a, dict) and a.get("config_dir")]
-        used = cycle.measure(cycle.transcripts(window.builder, homes, cycle.main_root(), window.start), window.start,
-                             window.end)
-        if used.calls:
-            return Cost(float(used.tokens), "measured")
-    if window.prediction is not None and window.prediction.tokens:
-        return Cost(window.prediction.tokens, "predicted")
-    return Cost(None, "none")
+    return Cost(*cycle.card_tokens(config, window.builder, window.start, window.end,
+                                   window.prediction.tokens if window.prediction else None))
 
 
 def cost_words(cards: list[str], costs: dict[str, Cost]) -> str:
@@ -2471,9 +2462,10 @@ def speed_html(shown: Speed) -> str:
     if shown.cases:
         body += ('<div class="legend">Quality: the review\'s open count, the fix rounds, a failed walk and a reopen '
                  "after merge of each case's card, from the self-improving agent's history on this computer.</div>")
-        body += ('<div class="legend">Cost: the tokens of each case\'s card, measured in its helper\'s Claude Code '
+        body += ('<div class="legend">Tokens: each case\'s card\'s, measured in its helper\'s Claude Code '
                  "transcripts on this computer as colony stats counts them, else the tokens its prediction line "
-                 "names. Colony records no dollars per card.</div>")
+                 "names. Colony records no dollars per card: it has no real per-token price, so it shows no cost."
+                 "</div>")
     if not shown.run:
         body = f'<div class="empty">No full bench run is in {e(shown.where)} yet.</div>'
     rows = [f'<div class="row failed"><span class="tag">{e(f.at)}</span><span class="x" title="{e(f.why)}"><b>'

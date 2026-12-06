@@ -782,6 +782,27 @@ def measure(files: Iterable[Path], start: datetime, end: datetime) -> Usage:
     return usage
 
 
+def account_homes(config: dict) -> list[Path]:
+    """The account folders `[accounts.<name>] config_dir` names, where Claude Code keeps each one's transcripts."""
+    return [Path(a["config_dir"]).expanduser() for a in (config.get("accounts") or {}).values()
+            if isinstance(a, dict) and a.get("config_dir")]
+
+
+def card_tokens(config: dict, builder: str, start: datetime | None, end: datetime | None,
+                predicted: float | None, root: Path | None = None) -> tuple[float | None, str]:
+    """A card's tokens as `colony stats` counts them, and where they come from: "measured", the tokens the builder's
+    Claude Code transcripts in this computer's account folders spent between start and end (transcripts, measure);
+    else "predicted", the tokens its prediction line names; else (None, "none"). The dashboard's Speed panel and the
+    self-improving agent's task record both read this one count."""
+    if builder and start is not None and end is not None:
+        used = measure(transcripts(builder, account_homes(config), root or main_root(), start), start, end)
+        if used.calls:
+            return float(used.tokens), "measured"
+    if predicted:
+        return float(predicted), "predicted"
+    return None, "none"
+
+
 def diff_lines(base: str, branch: str, cwd) -> str:
     """A branch's `+added -removed` lines against the base, or - when git can't tell."""
     try:

@@ -897,6 +897,7 @@ def test_speeds_cost_is_each_cards_measured_or_predicted_tokens_named_as_such_an
                                              "no tokens recorded on this computer", "no card, no cost recorded"]
     speed = html.unescape(dashboard.speed_html(shown))
     assert '<span class="cost">1.5M tokens measured</span>' in speed and "Colony records no dollars per card" in speed
+    assert "it has no real per-token price, so it shows no cost" in speed and "Cost:" not in speed
 
 
 def test_commits_come_from_the_local_branch_work_merges_into_and_link_to_github(home, monkeypatch):
