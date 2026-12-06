@@ -770,6 +770,7 @@ class Batch:
     lead: str = ""  # the lead that runs the batch, which a host checks is live before it runs a round's checks
     on: str = ""  # `colony batch --on <computer>`: the host its rounds' checks run on (remote_checks.place)
     here: bool = False  # `colony batch --here`: its checks run here unless no test slot is free
+    keep_open: set = field(default_factory=set)  # `colony batch --keep-open N`: cards the merge must not close
     limited: set = field(default_factory=set)  # the accounts that hit their rate limit in this batch
     lock: threading.RLock = field(default_factory=threading.RLock)
     procs: set = field(default_factory=set)  # the agents, checks and reruns running now, each in its own group
@@ -830,6 +831,11 @@ class Batch:
             raise SystemExit("colony batch takes --on <computer> or --here, not both")
         if b.on:
             live_host(config, b.on)
+        b.keep_open = {str(n).strip("# ") for n in getattr(args, "keep_open", None) or []}
+        stray = sorted(b.keep_open - set(cards), key=lambda n: (len(n), n))
+        if stray:
+            raise SystemExit(f"colony batch --keep-open {stray[0]}: the batch carries no card #{stray[0]}; its cards "
+                             f"are {', '.join(card_lines.label(n) for n in cards)}")
         if demo:
             b.sender = wait.lead_name(config, args)
         return b
@@ -1426,7 +1432,7 @@ def assemble(b: Batch) -> None:
         b.cards[card] = card_ref(b, card, branch)
     _git(b.root, *folders.worktree_arguments(b.root, b.wt, "--no-track", "-b", b.branch, start=b.start))
     b.reports.mkdir(parents=True, exist_ok=True)
-    b.state.update(batch=b.name, branch=b.branch, cards=b.cards, pid=os.getpid())
+    b.state.update(batch=b.name, branch=b.branch, cards=b.cards, pid=os.getpid(), keep_open=sorted(b.keep_open))
     for ref in b.cards.values():
         merge_into_batch(b, ref)
     b.minute("assemble", (time.time() - started) / 60, clock=clock)
@@ -1450,6 +1456,7 @@ def resume(b: Batch) -> None:
     started, clock = time.time(), time.strftime("%H:%M")
     b.state = {**b.state, **saved, "running": {}, "pid": os.getpid()}
     b.state.pop("result", None)
+    b.state["keep_open"] = sorted(b.keep_open | set(saved.get("keep_open") or []))  # a resume keeps the first run's too
     _git(b.root, "fetch", "origin")
     for card, branch in b.cards.items():
         b.cards[card] = card_ref(b, card, branch)
@@ -2544,8 +2551,19 @@ def checks_line(x: dict) -> str:
     return f"- Round {x['round']}: `{x['checks_cmd']}` {x['checks']}: {x['checks_line']}"
 
 
+def pr_card_lines(b: Batch) -> list[str]:
+    """The pull request's card lines: `Closes #N`, so the merge closes the card, or `Refs #N` for a card
+    `--keep-open` names, whose done-when only a run after the merge can show, so the merge leaves it open. Cardless
+    work is listed by its branch, with neither."""
+    kept = b.keep_open | set(b.state.get("keep_open") or [])
+    return [f"- cardless, from `{ref}`" if card_lines.is_cardless(n) else
+            f"- Refs #{n}, from `{ref}`: it stays open, since a run after the merge decides it" if n in kept
+            else f"- Closes #{n}, from `{ref}`" for n, ref in b.cards.items()]
+
+
 def pr_body(b: Batch) -> str:
-    """The pull request body: the cards, each as `Closes #N` so the merge closes it, the findings the last round left
+    """The pull request body: the cards (pr_card_lines), each as `Closes #N` so the merge closes it, or `Refs #N` for a
+    card `--keep-open` names, the findings the last round left
     open as cards of their own (carry_over), the open problems by round, the check results, the account switches, the
     removed tests, the minutes, and the card stats."""
     rounds, carried, switches = b.state["rounds"], b.state.get("carried", []), b.state.get("switches", [])
@@ -2553,8 +2571,7 @@ def pr_body(b: Batch) -> str:
     return "\n".join([
         *(["gate: fast", ""] if b.checks_only else []),
         *(["gate: tiny", ""] if b.tiny else []),
-        "## Cards", *[f"- cardless, from `{ref}`" if card_lines.is_cardless(n) else f"- Closes #{n}, from `{ref}`"
-                      for n, ref in b.cards.items()], "",
+        "## Cards", *pr_card_lines(b), "",
         *(["## Left open, now cards", f"Round {len(rounds)}, the last, left these open; the merge leaves them open.",
            *carried, ""] if carried else []),
         "## Open problems by round", " → ".join(str(x["open"]) for x in rounds), "",

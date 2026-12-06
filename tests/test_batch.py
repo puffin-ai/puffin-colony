@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from colony import batch, checks, cli, configs, portable, transport, wait
+from colony import batch, cards, checks, cli, configs, portable, transport, wait
 from colony.batch import Finding
 
 RUBRIC = ["bugs", "security and privacy", "data loading", "contract and write path",
@@ -882,6 +882,22 @@ def test_every_batch_that_runs_ends_with_tidy_whether_it_opens_its_pr_or_stops(r
     assert stubs["tidy"].read_text() == "b1\nb2\n"  # a dry run runs nothing, tidy included
     body = (Path(config["project"]["worktrees"]) / "demo-batch-b1" / ".colony" / "reports" / "b1" / "pr.md").read_text()
     assert body.startswith("## Cards\n- Closes #11, from `card/a`\n- Closes #12, from `card/b`\n")
+
+
+def test_a_card_named_by_keep_open_is_referenced_not_closed_and_a_stray_one_is_refused(repo, config, stubs):
+    """Regression (puffin-calendar batches console-fixes-11 and -12): every card was written as `Closes #N`, so the
+    merge twice closed a card whose done-when only a run on the base after the merge could show."""
+    args = batch_args(repo, "11=card/a", "12=card/b")
+    args.keep_open = ["#12"]
+    assert batch.run_batch(config, args) == 0
+    body = (Path(config["project"]["worktrees"]) / "demo-batch-b1" / ".colony" / "reports" / "b1" / "pr.md").read_text()
+    assert body.startswith("## Cards\n- Closes #11, from `card/a`\n- Refs #12, from `card/b`: it stays open, since "
+                           "a run after the merge decides it\n")
+    assert cards.finishing([{"body": body, "state": "MERGED"}]).keys() == {11}  # tidy closes #11 alone
+    args = batch_args(repo, "11=card/a")
+    args.keep_open = ["13"]
+    with pytest.raises(SystemExit, match="--keep-open 13: the batch carries no card #13; its cards are #11"):
+        batch.Batch.from_args(config, args)
 
 
 def test_tidy_at_the_end_runs_colony_tidy_on_the_repo_and_a_failure_never_changes_the_batch(repo, config, capsys,
