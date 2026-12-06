@@ -435,6 +435,7 @@ def test_a_run_whose_state_windows_refuses_to_read_for_a_moment_still_counts_as_
     same check on the same code started again instead of joining it: about 1 in 30 runs of the join test under
     load. A read refused a few times now tries again; off Windows a refused read is a real one, answered at once."""
     monkeypatch.setattr(wait.portable, "WINDOWS", windows)
+    monkeypatch.setattr(checks, "alive", lambda pid: True)  # its Windows path calls ctypes.windll, which Linux lacks
     folder = checks.runs_dir(config)
     folder.mkdir(parents=True, exist_ok=True)
     path, _, _ = checks.run_files(folder, "fast-busy")
