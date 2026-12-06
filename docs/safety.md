@@ -12,7 +12,7 @@ Some guarantees are locks in Colony's code. Some are hooks Claude Code runs on e
 - **The gate's agents never bill an API key.** The reviewer, walker, fixers and retro run with `ANTHROPIC_API_KEY` removed from their environment, so they always run on your Claude Code login. The lead and builders drop it too, unless `use_api_key = true`.
 - **Your checks get no provider keys at a zero budget.** While `provider_dollars` is 0, the checks run without `ANTHROPIC_API_KEY` and `OPENAI_API_KEY`, so your app's own evals can't spend.
 - **A batch can't loop for ever.** It stops after `max_rounds`, when the checks fail the same way twice in a row, when a fixer commits nothing, or when an agent fails twice.
-- **Removed tests are shown.** The PR body lists every test file the batch deletes, so a test can't vanish without you seeing it. `colony tier` puts a deleted test, a skip mark or a new suppression on the risk list.
+- **Removed and weakened tests are shown.** The PR body lists every test file the batch deletes, every test a commit of the batch names on a `Removed-tests:` or `Weakened-tests:` line, with the commit, and every test file that gains a skip mark, so a test can't vanish or loosen without you seeing it. `colony tier` puts a deleted test, a skip mark or a new suppression on the risk list.
 - **Only the lead asks you.** `colony needs`, `colony handover` and `colony say` refuse to run outside the lead's session.
 - **Setup reads settings folders by name only.** It never reads the files inside them.
 
@@ -225,7 +225,7 @@ The core and the stop list are instructions, not locks: a model can still get on
 - **Start `colony` from a shell without `ANTHROPIC_API_KEY`.**
 - **Keep `.env` files and `check_env_file` out of git.**
 - **Run `--dry-run` first,** for setup and for your first batch.
-- **Read the PR's "Removed tests" section** before you merge.
+- **Read the PR's "Removed and weakened tests" section** before you merge.
 
 ## What leaves your machine
 

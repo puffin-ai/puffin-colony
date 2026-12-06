@@ -2525,10 +2525,32 @@ def commit_reports(b: Batch, result: str) -> None:
         b.git("commit", "-m", f"docs(colony): batch {b.name} reports\n\n{b.trailer}")
 
 
+# A commit message's line that names the tests it cut or loosened, such as `Removed-tests: test_old_login`.
+NAMED_TESTS = re.compile(r"^\s*(Removed|Weakened)-tests:[ \t]*(.+?)\s*$", re.I | re.M)
+
+
 def removed_tests(b: Batch) -> list[str]:
-    """List the test files the batch deletes, from `git diff --name-status` against the base."""
-    out = b.git("diff", "--name-status", f"origin/{b.project['base']}...HEAD")
-    return [line.split("\t")[1] for line in out.splitlines() if line.startswith("D") and TEST_PATH.search(line.split("\t")[1])]
+    """The pull request's removed and weakened tests, one line each: every test file the batch deletes, every test a
+    commit of the batch names on a `Removed-tests:` or `Weakened-tests:` line, with the commit, and every test file
+    whose added lines hold a skip mark (cycle.SKIP_PATTERNS). A line that only says none is left out."""
+    from colony import cycle
+
+    base = f"origin/{b.project['base']}"
+    out = b.git("diff", "--name-status", f"{base}...HEAD")
+    found = [f"`{line.split(chr(9))[1]}`, deleted" for line in out.splitlines()
+             if line.startswith("D") and TEST_PATH.search(line.split("\t")[1])]
+    for entry in b.git("log", "--reverse", "--format=%h%x00%B%x1e", f"{base}..HEAD").split("\x1e"):
+        sha, _, message = entry.strip().partition("\0")
+        for kind, names in NAMED_TESTS.findall(message):
+            if names.strip(" .").lower() not in ("none", "no", "-"):
+                found.append(f"{names} ({kind.capitalize()}-tests in {sha})")
+    diff = b.git("diff", "--no-color", "--no-ext-diff", "-U0", f"{base}...HEAD")
+    for change in cycle.parse_diff(diff):
+        if TEST_PATH.search(change.path):
+            mark = next((m for line in change.added for m, pattern in cycle.SKIP_PATTERNS if pattern.search(line)), "")
+            if mark:
+                found.append(f"`{change.path}` adds the skip mark `{mark}`")
+    return list(dict.fromkeys(found))
 
 
 def card_stats(b: Batch) -> str:
@@ -2565,7 +2587,7 @@ def pr_body(b: Batch) -> str:
     """The pull request body: the cards (pr_card_lines), each as `Closes #N` so the merge closes it, or `Refs #N` for a
     card `--keep-open` names, the findings the last round left
     open as cards of their own (carry_over), the open problems by round, the check results, the account switches, the
-    removed tests, the minutes, and the card stats."""
+    removed and weakened tests, the minutes, and the card stats."""
     rounds, carried, switches = b.state["rounds"], b.state.get("carried", []), b.state.get("switches", [])
     minutes = (b.reports / "minutes.md").read_text().splitlines() if (b.reports / "minutes.md").exists() else []
     return "\n".join([
@@ -2583,7 +2605,7 @@ def pr_body(b: Batch) -> str:
                                     f"{s['to']}" for s in switches], ""] if switches else []),
         *(["## Fixers stopped as silent", *stopped_lines(b), ""] if stopped_lines(b) else []),
         *(["## Fixes held back", *held_lines(b), ""] if held_lines(b) else []),
-        "## Removed tests", *([f"- `{p}`" for p in removed_tests(b)] or ["None."]), "",
+        "## Removed and weakened tests", *([f"- {line}" for line in removed_tests(b)] or ["None."]), "",
         "## Minutes", minutes_table(minutes), "", priced_use_line(b), "",
         "## Card stats", card_stats(b), "",
         f"The round reports are in `{REPORTS}/{b.name}/`.", "", b.trailer, ""])

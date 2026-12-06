@@ -884,6 +884,30 @@ def test_every_batch_that_runs_ends_with_tidy_whether_it_opens_its_pr_or_stops(r
     assert body.startswith("## Cards\n- Closes #11, from `card/a`\n- Closes #12, from `card/b`\n")
 
 
+def test_the_pr_lists_tests_a_commit_names_as_removed_or_weakened_and_added_skip_marks(repo, config, stubs):
+    """Regression (puffin-calendar batches console-fixes-3 and 2026-12-03-routine-weeks): "Removed tests" listed only
+    deleted test files, so a test a commit cut or loosened, and named on a `Removed-tests:` or `Weakened-tests:` line,
+    never reached the pull request the person merges, which said "None."."""
+    commit(repo, {"tests/test_old.py": "def test_old(): pass\n", "tests/test_keep.py": "def test_keep(): pass\n"},
+           "tests")
+    git(repo, "push", "-q", "origin", "main")
+    git(repo, "checkout", "-q", "-b", "card/d")
+    commit(repo, {"tests/test_keep.py": "def test_keep(): assert 2 <= 3\n", "tests/login.spec.ts": "xit('later')\n"},
+           "loosen\n\nRemoved-tests: none\nWeakened-tests: test_keep, its bound is now <= 3")
+    commit(repo, {"a.txt": "d\n"}, "cut\n\nRemoved-tests: test_roles_page in roles.spec.mts")
+    git(repo, "rm", "-q", "tests/test_old.py")
+    git(repo, "commit", "-qm", "drop the old test")
+    git(repo, "checkout", "-q", "main")
+    assert batch.run_batch(config, batch_args(repo, "14=card/d")) == 0
+    body = (Path(config["project"]["worktrees"]) / "demo-batch-b1" / ".colony" / "reports" / "b1" / "pr.md").read_text()
+    section = body.split("## Removed and weakened tests\n")[1].split("\n\n")[0].splitlines()
+    loosen, cut = git(repo, "log", "-2", "--format=%h", "card/d~1").splitlines()[::-1]
+    assert section == ["- `tests/test_old.py`, deleted",
+                       f"- test_keep, its bound is now <= 3 (Weakened-tests in {loosen})",
+                       f"- test_roles_page in roles.spec.mts (Removed-tests in {cut})",
+                       "- `tests/login.spec.ts` adds the skip mark `xit(`"], body
+
+
 def test_a_card_named_by_keep_open_is_referenced_not_closed_and_a_stray_one_is_refused(repo, config, stubs):
     """Regression (puffin-calendar batches console-fixes-11 and -12): every card was written as `Closes #N`, so the
     merge twice closed a card whose done-when only a run on the base after the merge could show."""
