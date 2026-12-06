@@ -532,7 +532,7 @@ Optional. Where the dashboard reads a speed bench's results. See [watch.md](watc
 
 | Key | Example | What it does |
 | --- | --- | --- |
-| `results` | `"tools/bench/results"` | The folder of bench result files, from the repo top. Each JSON file with `kind` `"run"` or `"baseline"` and its `cases` counts. The dashboard's Speed panel shows each case of the latest full run beside the newest baseline and the full run before, and each newer run with an untimed case as a failed run. Unset, the panel is hidden. |
+| `results` | `"tools/bench/results"` | The folder of bench result files, from the repo top. Each JSON file with `kind` `"run"` or `"baseline"` and its `cases` counts. The dashboard's Speed panel shows each case of the latest full run beside the newest baseline and the full run before, and each newer run with an untimed case as a failed run. Each case's cost is its card's tokens, measured on this computer or predicted, read once per card. Unset, the panel is hidden. |
 
 ## Layers
 

@@ -574,8 +574,9 @@ def timed(m) -> dict:
     return {"median": m, "min": m, "max": m, "samples": 0 if m is None else 1, "sources": []}
 
 
-def bench_case(total, steps=None, **more) -> dict:
-    return {"total": {**timed(total), "partial": int(any(m is None for m in (steps or {}).values())), "gaps": {}},
+def bench_case(total, steps=None, sources=(), **more) -> dict:
+    return {"total": {**timed(total), "sources": list(sources),
+                      "partial": int(any(m is None for m in (steps or {}).values())), "gaps": {}},
             "steps": {name: timed(m) for name, m in (steps or {}).items()}, **more}
 
 
@@ -596,8 +597,9 @@ def test_speed_shows_the_latest_full_bench_run_against_the_baseline_and_marks_a_
                                                               "simple-question": bench_case(0.4)}, kind="baseline")
     bench_result(results, "2026-12-02-1", "2026-12-02T08:00:00Z", {"one-line-fix": bench_case(3.2, steps),
                                                                   "simple-question": bench_case(0.2)})
-    bench_result(results, "2026-12-02-6", "2026-12-02T21:00:00Z", {"one-line-fix": bench_case(14.3, steps),
-                                                                  "simple-question": bench_case(2.4)},
+    bench_result(results, "2026-12-02-6", "2026-12-02T21:00:00Z", {
+        "one-line-fix": bench_case(14.3, steps, sources=["card #2835"]),
+        "simple-question": bench_case(2.4, sources=["simple-question"])},
                  colony_version="0.7.9")
     bench_result(results, "2026-12-03-1", "2026-12-03T04:00:00Z", {
         "one-line-fix": bench_case(0.3, {"plan": 0.3, "helper_open": None}, failed_step="helper_open",
@@ -607,6 +609,7 @@ def test_speed_shows_the_latest_full_bench_run_against_the_baseline_and_marks_a_
     (results / "broken.json").write_text("{", encoding="utf-8")
 
     shown = dashboard.speed(config)
+    assert [c.cards for c in shown.cases] == [["2835"], []]  # a case's cards come from its sources
     page = dashboard.render(dashboard.View("demo", "acme/demo", noon(), speed=shown))
     speed = html.unescape(part(page, "speed"))
     assert "Latest full run · 2026-12-02-6 · 2 Dec 2026 · Colony 0.7.9" in speed
@@ -627,6 +630,54 @@ def test_speed_shows_the_latest_full_bench_run_against_the_baseline_and_marks_a_
     assert dashboard.case_words(newer.cases[0]) == "One line fix: 6.1 min, was 49 at the start and 14 the run before"
     assert dashboard.speed(CONFIG) is None and 'id="speed"' not in dashboard.render(
         dashboard.View("demo", "acme/demo", noon()))
+
+
+def test_speeds_cost_is_each_cards_measured_or_predicted_tokens_named_as_such_and_never_invented(home, monkeypatch):
+    from colony import cycle
+
+    root, account = home / "repo", home / "acct"
+    root.mkdir()
+    monkeypatch.setattr(cycle, "main_root", lambda: root)
+    config = {**CONFIG, "accounts": {"main": {"config_dir": str(account)}}}
+
+    def card(builder: str, body: str) -> dict:
+        return {"title": f"{builder}: a bench card", "body": body, "comments": [
+            {"createdAt": "2026-12-02T10:00:00Z", "body": f"for {builder}: start this card (from lead)"},
+            {"createdAt": "2026-12-02T10:30:00Z", "body": f"for lead: done, {builder}/1 pushed (from {builder})"}]}
+    cards = {"11": card("builder-1", "predicted: S, 3 min, 9M tokens"), "12": card("builder-2", "predicted: S, 3 min, "
+             "2M tokens"), "13": card("builder-3", "predicted: S, 10 min")}
+    asked: list[str] = []
+
+    def gh(*args):
+        asked.append(args[2])
+        return json.dumps(cards[args[2]])
+    monkeypatch.setattr(dashboard.wait, "gh", gh)
+    folder = account / "projects" / cycle.project_folder(root)
+    folder.mkdir(parents=True)
+    lines = [{"type": "user", "timestamp": "2026-12-02T09:59:00Z", "message": {"content": "You are builder-1."}},
+             {"type": "assistant", "timestamp": "2026-12-02T10:05:00Z", "requestId": "r1",
+              "message": {"id": "a", "usage": {"input_tokens": 1_200_000, "output_tokens": 300_000}}},
+             {"type": "assistant", "timestamp": "2026-12-02T11:05:00Z", "requestId": "r2",  # after its done line
+              "message": {"id": "b", "usage": {"input_tokens": 5_000_000}}}]
+    (folder / "s1.jsonl").write_text("\n".join(json.dumps(line) for line in lines) + "\n", encoding="utf-8")
+
+    reader = dashboard.Reader(config, clock=noon)
+    shown = dashboard.Speed("bench/results", "2026-12-02-6", cases=[
+        dashboard.Case("one-line-fix", 14.3, cards=["11"]), dashboard.Case("small-bug-fix", 5.6, cards=["12"]),
+        dashboard.Case("hard-fix", 30.0, cards=["13"]), dashboard.Case("simple-question", 2.4)])
+    start = noon()
+    reader.bench_costs(shown, start)
+    reader.bench_costs(shown, start + 30)  # within the minute: no second read
+    assert asked == ["11"] and [c.cost for c in shown.cases] == [
+        "1.5M tokens measured", "cost not read yet", "cost not read yet", "no card, no cost recorded"]
+    reader.bench_costs(shown, start + 60)
+    reader.bench_costs(shown, start + 120)
+    reader.bench_costs(shown, start + 180)  # every card read: nothing more
+    assert asked == ["11", "12", "13"]
+    assert [c.cost for c in shown.cases] == ["1.5M tokens measured", "2.0M tokens predicted",
+                                             "no tokens recorded on this computer", "no card, no cost recorded"]
+    speed = html.unescape(dashboard.speed_html(shown))
+    assert '<span class="cost">1.5M tokens measured</span>' in speed and "Colony records no dollars per card" in speed
 
 
 def test_commits_come_from_the_local_branch_work_merges_into_and_link_to_github(home, monkeypatch):

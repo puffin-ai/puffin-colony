@@ -26,8 +26,9 @@ The page shows rather than tells, top to bottom, on Puffin's glass look:
    A lane Colony can't place is left out, never guessed.
 8. The plan as stacked bars of each group's cards, and the decisions of the last DECIDED_HOURS.
 9. Speed, only when `[bench] results` names a folder of bench results (speed): each case of the latest full run in
-   words beside the baseline and the full run before, a click opening its steps as one bar, and each newer run with
-   an untimed case marked "failed run, not timed" with why, never shown as a time.
+   words beside the baseline and the full run before, with its card's tokens, measured or predicted (card_cost), a
+   click opening its steps as one bar, and each newer run with an untimed case marked "failed run, not timed" with
+   why, never shown as a time. Each bench card is read on GitHub once, at most one per GITHUB_EVERY (bench_costs).
 
 Every card, pull request, issue, decision, branch and commit links to GitHub and opens in a new tab. Each session's
 Open button, and a click on a lead or a helper whose session saved its cmux ids (watch.cmux_of), brings its terminal
@@ -66,6 +67,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
 
 from colony import __version__, cli, wait
 
@@ -806,6 +808,17 @@ class Case:
     baseline: float | None = None
     before: float | None = None
     steps: list[tuple[str, float]] = field(default_factory=list)
+    cards: list[str] = field(default_factory=list)  # the card numbers its result names as its sources
+    cost: str = ""  # its cards' tokens in words, and where they come from (cost_words)
+
+
+@dataclass(frozen=True)
+class Cost:
+    """A card's tokens and where they come from: "measured" in its helper's transcripts on this computer,
+    "predicted" by its prediction line, or "none" when neither holds them."""
+
+    tokens: float | None
+    how: str
 
 
 @dataclass
@@ -905,9 +918,48 @@ def speed(config: dict) -> Speed | None:
         steps = case.get("steps") if isinstance(case.get("steps"), dict) else {}
         timed = [(STEP_WORDS.get(step, step.replace("_", " ")), m) for step, part in steps.items()
                  if (m := median(part))]
+        sources = (case.get("total") or {}).get("sources") or []
+        cards = [found[1] for s in sources if str(s).startswith("card ") and (found := CARD.search(str(s)))]
         shown.cases.append(Case(name, median(case.get("total")), median((base.get(name) or {}).get("total")),
-                                median((before.get(name) or {}).get("total")), timed))
+                                median((before.get(name) or {}).get("total")), timed, cards))
     return shown
+
+
+def card_cost(config: dict, number: str) -> Cost:
+    """A card's tokens as `colony stats` counts them (cycle.card_window, transcripts, measure): the tokens its
+    helper's Claude Code transcripts in this computer's account folders spent between its start and done lines, else
+    the tokens its prediction line names. One `gh issue view`; it raises cli.ColonyError when gh fails."""
+    from colony import cycle
+
+    card = json.loads(wait.gh("issue", "view", number, "--repo", config["project"]["repo"], "--json",
+                              "title,body,comments"))
+    window = cycle.card_window(card)
+    if window.start is not None and window.end is not None:
+        homes = [Path(a["config_dir"]).expanduser() for a in (config.get("accounts") or {}).values()
+                 if isinstance(a, dict) and a.get("config_dir")]
+        used = cycle.measure(cycle.transcripts(window.builder, homes, cycle.main_root(), window.start), window.start,
+                             window.end)
+        if used.calls:
+            return Cost(float(used.tokens), "measured")
+    if window.prediction is not None and window.prediction.tokens:
+        return Cost(window.prediction.tokens, "predicted")
+    return Cost(None, "none")
+
+
+def cost_words(cards: list[str], costs: dict[str, Cost]) -> str:
+    """A case's cost in words from its cards' Costs, inventing no figure: measured tokens, predicted tokens, or why
+    there are none."""
+    from colony import cycle
+
+    if not cards:
+        return "no card, no cost recorded"
+    if any(n not in costs for n in cards):
+        return "cost not read yet"
+    found = [costs[n] for n in cards]
+    if any(c.tokens is None for c in found):
+        return "no tokens recorded on this computer"
+    total = cycle.tokens_text(sum(c.tokens for c in found))
+    return f"{total} tokens measured" if all(c.how == "measured" for c in found) else f"{total} tokens predicted"
 
 
 def watch_text(words: str) -> str:
@@ -1052,6 +1104,23 @@ class Reader:
         self.page, self.page_at = "", float("-inf")
         self.branch = branch()
         self.token = secrets.token_urlsafe(32)
+        self.costs: dict[str, Cost] = {}  # each bench card's cost, read once: a finished card's tokens don't change
+        self.cost_at = float("-inf")
+
+    def bench_costs(self, shown: Speed | None, now: float) -> None:
+        """Fill each Speed case's cost from its cards, reading at most one card not read yet per GITHUB_EVERY, and
+        keeping what it read for the life of the server. A card gh failed to read is tried again a minute later."""
+        if shown is None:
+            return
+        wanted = [n for case in shown.cases for n in case.cards if n not in self.costs]
+        if wanted and now - self.cost_at >= GITHUB_EVERY:
+            self.cost_at = now
+            try:
+                self.costs[wanted[0]] = card_cost(self.config, wanted[0])
+            except (cli.ColonyError, OSError, ValueError, KeyError):
+                pass  # no cost yet: the case says "cost not read yet", and the next minute tries again
+        for case in shown.cases:
+            case.cost = cost_words(case.cards, self.costs)
 
     def github(self, now: float) -> None:
         """At most one GitHub reading per GITHUB_EVERY, of the stalest source; a page load between reads none."""
@@ -1113,6 +1182,8 @@ class Reader:
         machines, pills, gone = floor(self.config, team, cards, held_plans, s, now, self.statuses)
         done, progress, todo = work(self.config, cards, team, self.statuses, s, now)
         found_ideas, ideas_link = ideas(self.config)
+        shown_speed = speed(self.config)
+        self.bench_costs(shown_speed, now)
         return View(self.config["project"]["name"], repo, now, self.branch, __version__, rings(self.config, now),
                     needs(self.config, team, held_plans, cards, s, now), machines, pills, gone,
                     lanes(team, cards, held_plans, self.merged, s, now, people), plan_groups(held_plans, cards),
@@ -1121,7 +1192,7 @@ class Reader:
                      for pr in self.merged if isinstance(pr.get("number"), int)],
                     decided(self.config, now), notes, self.token, accounts_of(self.config, self.statuses, now), done,
                     commits(self.config), progress, todo, found_ideas, ideas_link, self.good_at,
-                    speed(self.config))
+                    shown_speed)
 
     def html(self) -> str:
         now = self.clock()
@@ -1492,6 +1563,8 @@ details.case .stack{margin-top:8px}
 .s0{background:var(--work)}.s1{background:var(--success)}.s2{background:var(--waiting)}.s3{background:var(--info)}
 .s4{background:var(--grey)}
 .row.failed b{color:var(--danger)}
+#speed .cost{flex:none;margin-left:10px;font-size:12px;color:var(--ink-muted);white-space:nowrap;
+font-variant-numeric:tabular-nums}
 footer{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;margin-top:28px;font-size:12px;
 color:var(--ink-faint)}
 footer .mark{display:inline-flex;align-items:center;gap:6px;color:var(--ink-muted);font-weight:600}
@@ -1917,20 +1990,25 @@ def speed_html(shown: Speed) -> str:
     steps as one bar; then each newer run that failed, marked "failed run, not timed" with why."""
     def case_html(case: Case) -> str:
         words = e(case_words(case))
+        cost = f'<span class="cost">{e(case.cost)}</span>' if case.cost else ""
         total = sum(m for _, m in case.steps)
         if not total:
-            return f'<div class="row"><span class="x" title="{words}">{words}</span></div>'
+            return f'<div class="row"><span class="x" title="{words}">{words}</span>{cost}</div>'
         bar = "".join(f'<i class="s{i % 5}" style="width:{m / total * 100:.1f}%" title="{e(w)}: {minutes(m)} min">'
                       "</i>" for i, (w, m) in enumerate(case.steps))
         key = "".join(f'<span><i class="s{i % 5}"></i>{e(w)} {minutes(m)}</span>'
                       for i, (w, m) in enumerate(case.steps))
-        return (f'<details class="case"><summary><span class="x" title="{words}">{words}</span></summary>'
+        return (f'<details class="case"><summary><span class="x" title="{words}">{words}</span>{cost}</summary>'
                 f'<div class="stack">{bar}</div><div class="legend steps">{key}</div></details>')
     head = ""
     if shown.run:
         head = f'<h3 class="sub">Latest full run · {e(shown.run)}' + (f" · {e(shown.at)}" if shown.at else "") + (
             f" · Colony {e(shown.version)}" if shown.version else "") + "</h3>"
     body = "".join(case_html(c) for c in shown.cases)
+    if shown.cases:
+        body += ('<div class="legend">Cost: the tokens of each case\'s card, measured in its helper\'s Claude Code '
+                 "transcripts on this computer as colony stats counts them, else the tokens its prediction line "
+                 "names. Colony records no dollars per card.</div>")
     if not shown.run:
         body = f'<div class="empty">No full bench run is in {e(shown.where)} yet.</div>'
     rows = [f'<div class="row failed"><span class="tag">{e(f.at)}</span><span class="x" title="{e(f.why)}"><b>'
