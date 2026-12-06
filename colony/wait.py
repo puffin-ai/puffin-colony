@@ -196,14 +196,21 @@ def state_path(project: str, name: str) -> Path:
 
 
 def read_json(path: Path, default):
-    """A JSON file's value, or `default` when it is missing or unreadable."""
-    try:
-        return json.loads(path.read_text())
-    except (OSError, ValueError):
-        return default
+    """A JSON file's value, or `default` when it is missing or unreadable. On Windows a read refused for access, as
+    while write_json replaces the file, tries again for about a second: taken as `default`, a check run's state
+    being replaced read as no run at all, so the same check on the same code started again instead of joining it."""
+    for attempt in range(REPLACE_TRIES):
+        try:
+            return json.loads(Path(path).read_text())
+        except PermissionError:
+            if not portable.WINDOWS or attempt == REPLACE_TRIES - 1:
+                return default
+            time.sleep(0.01 * (attempt + 1))
+        except (OSError, ValueError):
+            return default
 
 
-REPLACE_TRIES = 20  # Windows refuses a replace while another process replaces or reads the file (WinError 5)
+REPLACE_TRIES = 20  # Windows refuses a replace or a read while another process replaces the file (WinError 5)
 LEFTOVER_AGE = 60.0  # seconds after which a temp file no write is still using is a failed write's leftover
 
 

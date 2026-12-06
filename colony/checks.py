@@ -582,14 +582,6 @@ def _locked(folder: Path):
         yield
 
 
-def read_json(path: Path, default):
-    """A JSON file's value, or `default` when it is missing or unreadable."""
-    try:
-        return json.loads(Path(path).read_text())
-    except (OSError, ValueError):
-        return default
-
-
 def ledger_path(folder: Path) -> Path:
     """The ledger's file in a project's checks folder."""
     return folder / "ledger.json"
@@ -598,7 +590,7 @@ def ledger_path(folder: Path) -> Path:
 def record(folder: Path, key: str, entry: dict) -> None:
     """Keep one result in the ledger, the newest LEDGER_KEPT of them."""
     with _locked(folder):
-        found = read_json(ledger_path(folder), {})
+        found = wait.read_json(ledger_path(folder), {})
         found = found if isinstance(found, dict) else {}
         found[key] = {**entry, "at": entry.get("at") or time.time()}
         if len(found) > LEDGER_KEPT:
@@ -608,7 +600,7 @@ def record(folder: Path, key: str, entry: dict) -> None:
 
 def lookup(folder: Path, key: str) -> dict | None:
     """One result the ledger keeps, or None."""
-    found = read_json(ledger_path(folder), {})
+    found = wait.read_json(ledger_path(folder), {})
     entry = found.get(key) if isinstance(found, dict) else None
     return entry if isinstance(entry, dict) else None
 
@@ -701,7 +693,7 @@ def stop_pid_group(pid) -> None:
 def load(path: Path) -> dict:
     """A run's state as a reader sees it: a run whose runner is gone without a result counts as stopped, or as
     cancelled when it was asked to stop."""
-    state = read_json(path, {})
+    state = wait.read_json(path, {})
     if not isinstance(state, dict) or not state:
         return {}
     if state.get("status") in RUNNING:
@@ -757,7 +749,7 @@ def tidy_runs(folder: Path) -> None:
     """Remove the files of ended runs past the newest RUNS_KEPT."""
     ended = []
     for path in folder.glob("*.json"):
-        state = read_json(path, {})
+        state = wait.read_json(path, {})
         if isinstance(state, dict) and state.get("status") in ENDED:
             ended.append((state.get("created", 0), state.get("id", path.stem)))
     for _, run_id in sorted(ended)[:-RUNS_KEPT]:
@@ -838,7 +830,7 @@ def runner(state_path: str) -> int:
     from colony import capacity
 
     path = Path(state_path)
-    state = read_json(path, {})
+    state = wait.read_json(path, {})
     _, log, mark = run_files(path.parent, state["id"])
     state.update(status="running", pid=os.getpid(), started=time.time())
     wait.write_json(path, state)
@@ -1192,7 +1184,7 @@ def check_status(config: dict, args) -> int:
         commit, tree, dirty = code_id(root)
     except (cli.ColonyError, batch.Stop, subprocess.CalledProcessError):
         return 0
-    found = read_json(ledger_path(colony_home(config)), {})
+    found = wait.read_json(ledger_path(colony_home(config)), {})
     found = found if isinstance(found, dict) else {}
     mine = [e for e in found.values() if isinstance(e, dict) and e.get("tree") == tree]
     for e in sorted(mine, key=lambda e: e.get("at", 0)):
