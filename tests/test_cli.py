@@ -778,3 +778,28 @@ def test_account_reaches_the_lead_from_the_command_line(home, host, capsys):
     assert cli.main(["--dry-run", "--person", "ana", "--account", "admin"]) == 0
     assert "dry run: demo-lead on account admin" in capsys.readouterr().out
 
+
+def test_a_small_cards_first_prompt_carries_only_the_card_its_paths_and_their_rule_lines(tmp_path, monkeypatch):
+    from colony import wait
+
+    (tmp_path / "apps" / "web").mkdir(parents=True)
+    (tmp_path / "apps" / "web" / "AGENTS.md").write_text("# Web\n\nIntro.\n\n1. You must keep glass.\n2. You must not.\n")
+    (tmp_path / ".claude" / "rules").mkdir(parents=True)
+    (tmp_path / ".claude" / "rules" / "accessibility.md").write_text(
+        '---\npaths:\n  - "**/apps/{web,site}/src/**/*.{tsx,css}"\n---\n# Accessibility\n')
+    (tmp_path / ".claude" / "rules" / "database.md").write_text('---\npaths:\n  - "apps/backend/**"\n---\n')
+    cards = {41: {"title": "builder-2: fix the save label", "body": "Fix it.\nFiles: apps/web/src/save.tsx\n"
+                                                                  "Folders: apps/web/\npredicted: S, 10 min"},
+             42: {"title": "builder-2: the export", "body": "Folders: apps/web/\npredicted: M, 60 min"}}
+    monkeypatch.setattr(wait, "gh", lambda *args: json.dumps(cards[int(args[2])]))
+    monkeypatch.setattr(cli, "repo_root", lambda: tmp_path)
+    config = {"project": {"repo": "acme/demo", "name": "demo"}}
+    lean = cli.builder_prompt("builder-2", config, "Orders: none.", card=41)
+    assert lean.startswith("You are builder-2, on card #41, a small card.") and "skip .colony/playbook.md" in lean
+    assert "Builder section" not in lean and lean.endswith("Orders: none.")
+    assert "Card #41: builder-2: fix the save label\n\nFix it." in lean
+    assert "Its paths: apps/web/, apps/web/src/save.tsx" in lean
+    assert "The lines from apps/web/AGENTS.md that bind them:\n1. You must keep glass.\n2. You must not." in lean
+    assert "load when you open their files: .claude/rules/accessibility.md\n" in lean  # never database.md
+    assert cli.builder_prompt("builder-2", config, card=42) == cli.builder_prompt("builder-2", config)  # size M
+

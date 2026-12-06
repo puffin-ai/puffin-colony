@@ -688,7 +688,9 @@ def card_window(card: dict, first_commit: datetime | None = None) -> Window:
                               found[2].lower()))
     head = (card.get("title") or "").partition(":")
     titled = head[0].strip().lower() if head[1] and cli.SESSION_NAME.fullmatch(head[0].strip().lower()) else ""
-    starts = [(at, to) for at, to, _, sentence in lines if START_LINE.search(sentence)]
+    # cardless work's start line is its task, `start: <task>` (cards.cardless_card), never `start: this card`
+    started = wait.START.match if card.get("cardless") else START_LINE.search
+    starts = [(at, to) for at, to, _, sentence in lines if started(sentence)]
     dones = [sender for _, _, sender, sentence in lines if sender and wait.DONE.match(sentence)]
     builder = titled or (starts[0][1] if starts else dones[0] if dones else "")
     start = next((at for at, to in starts if to == builder), first_commit)
@@ -825,9 +827,15 @@ def stats_table(config: dict, cards: dict[str, str | None], base: str | None = N
     header = ["Card", "Builder", "Size", "Ends by", "Predicted time", "Wall time", "Active time", "Predicted tokens",
               "Tokens", "Lines"]
     rows, total = [], {"predicted": 0.0, "wall": 0.0, "active": 0.0, "predicted_tokens": 0.0, "tokens": 0}
+    from colony import cards as card_lines
+
     for number, branch in cards.items():
-        card = json.loads(wait.gh("issue", "view", str(number), "--repo", config["project"]["repo"], "--json",
-                                  "title,body,comments"))
+        if card_lines.is_cardless(number):  # cardless work, keyed by its branch: its lines on the coordination issue
+            branch = branch or number
+            card = card_lines.cardless_card(config, branch)
+        else:
+            card = json.loads(wait.gh("issue", "view", str(number), "--repo", config["project"]["repo"], "--json",
+                                      "title,body,comments"))
         window, used = card_window(card, first_commit(base, branch, root) if branch else None), None
         if window.start is not None:
             used = measure(transcripts(window.builder, homes, root, window.start), window.start, window.end or now)
@@ -838,7 +846,7 @@ def stats_table(config: dict, cards: dict[str, str | None], base: str | None = N
         total["wall"] += wall or 0
         total["active"] += used.active if used else 0
         total["tokens"] += used.tokens if used else 0
-        rows.append([f"#{number}", window.builder or NONE, guess.size if guess else NONE, window.ends_by,
+        rows.append([card_lines.label(number), window.builder or NONE, guess.size if guess else NONE, window.ends_by,
                      duration_text(guess.minutes) if guess else NONE,
                      duration_text(wall) if wall is not None else NONE,
                      duration_text(used.active) if used else NONE, tokens_text(guess.tokens if guess else None),
@@ -851,10 +859,13 @@ def stats_table(config: dict, cards: dict[str, str | None], base: str | None = N
 
 
 def stats_card(value: str) -> tuple[str, str | None]:
-    """A --card value, N or N=BRANCH, as (number, branch or None)."""
-    number, _, branch = value.partition("=")
+    """A --card value, N or N=BRANCH, as (number, branch or None); or BRANCH alone, `<builder>/<slug>`, for cardless
+    work handed out as one start line, as (branch, branch)."""
+    number, sep, branch = value.partition("=")
+    if not sep and "/" in value and not value.lstrip("#").isdigit():
+        return value, value
     if not number.lstrip("#").isdigit():
-        raise argparse.ArgumentTypeError(f"{value!r} is not N or N=BRANCH")
+        raise argparse.ArgumentTypeError(f"{value!r} is not N, N=BRANCH or a cardless BRANCH such as builder-2/typo")
     return number.lstrip("#"), branch or None
 
 

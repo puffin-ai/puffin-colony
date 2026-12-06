@@ -139,6 +139,33 @@ A start line and `colony take` refuse a card with no prediction line and no Size
 
 Cards that touch the same folders go to the same builder, which keeps conflicts down. A batch's pull request says `Closes #<n>` for each card, so the merge closes them. GitHub closes them only when the pull request merges into the repo's default branch; on another base, such as an integration branch, `colony tidy` closes them (see [Tidy](#tidy)).
 
+### Small cards start lean
+
+A small card is one of size S, with a `predicted: S` line, or with a `Tier: TINY` or `Tier: SMALL` line. Its builder reads only the card and the files it names at startup, and skips the playbook, the rules and the repo map unless the card or a check sends it there. `colony open <builder> --card <n>` gives a new builder a first prompt that already holds what it needs, so it starts with no reading calls:
+
+- the card's number, title and body;
+- its paths, from its `Folders:` and `Files:` lines;
+- the numbered lines that bind them, from the nearest `AGENTS.md` or `CLAUDE.md` below the repo's top, or `.colony/rules/essentials.md`;
+- the path rules in `.claude/rules/` whose `paths:` match them, which load when the builder opens their files.
+
+Any other card, and a card gh can't read, gets the usual first prompt. An open on a host passes `--card` on.
+
+### Small work with no card
+
+Small work that one sentence says in full, in one area, with nothing for anyone else to check, needs no card and no tracking issue. The lead hands it as one line:
+
+```sh
+colony post builder-2 "start: rename the Save label to Done in the settings sheet"
+```
+
+With no card, the line goes on the coordination issue, which every wait reads, so it reaches the builder. The builder runs `colony ack`, builds on `builder-2/<slug>`, a short slug of the task, and posts its done line with no card, which goes on the coordination issue too:
+
+```sh
+colony post lead "done, builder-2/save-label pushed, fast check: passed …"
+```
+
+The lead's wait takes it like any done line. `colony batch` and `colony stats` take the work by its branch, `--card builder-2/save-label`: the batch's pull request lists it as cardless, with no `Closes`, and its stats row opens at the builder's last cardless start line before that done line. Work that borrows folders, waits on a card, or has more than one result to check gets a card.
+
 ### Cards that touch the same files
 
 A card's body names its folders on a `Folders:` line, and, when the lead knows them, its files on a `Files:` line, such as `Files: src/auth/login.ts, tests/test_login.py`. When `colony card new` makes a card, it reads every open card's lines and prints one `overlap:` line for each card that plans to touch the same paths: the same file, or a folder that holds the other's file or folder. Then it says what to do: give the overlapping cards to one helper, or make the new card wait for the other. `colony card overlaps` lists every such pair among the open cards at any time. Two cards where one waits for the other are not an overlap, since their work never runs at once.
@@ -203,8 +230,10 @@ That posts a comment on `Colony: coordination` with the lead's name, the time, t
 Each batch's PR body ends with a Card stats table, and the lead can print it any time:
 
 ```sh
-colony stats --card 41=builder-2/41 --card 42=builder-3/42
+colony stats --card 41=builder-2/41 --card 42=builder-3/42 --card builder-2/save-label
 ```
+
+A bare branch is cardless work (see [Small work with no card](#small-work-with-no-card)), and its row is named by the branch.
 
 It has one row per card: builder, size, how the card ended, predicted time, wall time, active time, predicted tokens, tokens, and lines changed, with a total row.
 

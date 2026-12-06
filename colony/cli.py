@@ -42,6 +42,13 @@ ORCHESTRATOR = "orchestrator"  # an orchestrator's name is <person>-<area>-orche
 LEAD_PROMPT = "Run `colony` and do what it prints, then read {dir}/playbook.md, {section} section, and start."
 BUILDER_PROMPT = ("Read {dir}/playbook.md, {section} section. You are {builder}. Start the wait. Before you change "
                   "anything on a card, study its files and the pages that decide them.")
+# A small card's first prompt (cards.starts_lean): the card, its paths and their rule lines follow it, so the builder
+# starts with no reading call.
+LEAN_PROMPT = ("You are {builder}, on card #{card}, a small card. Start the wait, run `{name} take {card}` and make "
+               "the worktree it prints. Read only this card and the files it names: skip {dir}/playbook.md, the rules "
+               "and the repo map unless the card or a check sends you there. When it is done, run `{name} fast-check`, "
+               "commit, push as `git push -u origin HEAD:refs/heads/{builder}/{card}`, and post `{name} post {card} "
+               "lead \"done, {builder}/{card} pushed, <the fast check's last line>\"`.")
 RENAME = ("Rename this session in the app's sidebar to {name}, with the app's own rename tool when you have one; "
           "when you have none, skip this quietly.")
 SESSION_NAME = re.compile(r"[a-z0-9][a-z0-9.-]*")
@@ -1633,8 +1640,26 @@ def with_orders(prompt: str, orders: str) -> str:
     return f"{prompt}\n\n{orders}" if orders else prompt
 
 
-def builder_prompt(name: str, config: dict, orders: str = "") -> str:
-    """A builder's first prompt, with the standing orders its lead passes it (boot.helper_brief) after it."""
+def builder_prompt(name: str, config: dict, orders: str = "", card=None) -> str:
+    """A builder's first prompt, with the standing orders its lead passes it (boot.helper_brief) after it. Opened for
+    a small card (`colony open <name> --card <n>`, cards.starts_lean), it is the lean prompt instead: the card's body,
+    its paths and the rule lines that bind them (cards.lean_brief), with no playbook to read first. A card that can't
+    be read, or isn't small, gets the usual prompt."""
+    if card not in (None, "") and mode(config) != "hack":
+        from colony import cards, wait
+
+        try:
+            found = json.loads(wait.gh("issue", "view", str(card), "--repo", config["project"]["repo"], "--json",
+                                       "title,body") or "{}")
+        except (ColonyError, OSError, ValueError, KeyError) as e:
+            print(f"{NAME}: card #{card} could not be read, so {name} starts with the usual prompt: {e}",
+                  file=sys.stderr)
+            found = {}
+        body = found.get("body") or ""
+        if found and cards.starts_lean(body):
+            prompt = LEAN_PROMPT.format(builder=name, card=card, name=NAME, dir=DIR)
+            brief = cards.lean_brief(repo_root(), int(card), found.get("title") or "", body)
+            return with_orders(f"{prompt}\n\n{brief}", orders)
     prompt = BUILDER_PROMPT.replace("{dir}", DIR).replace("{section}", section(config, "Builder")).replace("{builder}", name)
     return with_orders(prompt, orders)
 
@@ -1667,7 +1692,8 @@ def open_builder(config: dict, args) -> int:
         wait.expect_status(config["project"]["name"], lead, args.name)
     from colony import boot
 
-    return launch(config, args, args.name, "builder", builder_prompt(args.name, config, boot.helper_brief(config)))
+    return launch(config, args, args.name, "builder", builder_prompt(args.name, config, boot.helper_brief(config),
+                                                                     card=getattr(args, "card", None)))
 
 
 LOCAL = "local.toml"  # this computer's own answers, such as the last helpers answer; git-ignored
@@ -2432,10 +2458,13 @@ def sync(config: dict, args) -> int:
 
 
 def card(value: str) -> str:
-    """Check that a --card value has the shape N=BRANCH, and return it unchanged."""
-    number, _, branch = value.partition("=")
+    """Check that a --card value has the shape N=BRANCH, or BRANCH alone, `<builder>/<slug>`, for cardless work handed
+    out as one start line, and return it unchanged."""
+    number, sep, branch = value.partition("=")
+    if not sep and "/" in value and not value.isdigit():
+        return value
     if not number.isdigit() or not branch:
-        raise argparse.ArgumentTypeError(f"{value!r} is not N=BRANCH")
+        raise argparse.ArgumentTypeError(f"{value!r} is not N=BRANCH, or a cardless BRANCH such as builder-2/typo")
     return value
 
 
@@ -2481,6 +2510,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--account", metavar="NAME", help=ACCOUNT_HELP)
     p.add_argument("--on", metavar="COMPUTER", help="open it on this live host, or on this computer by its name")
     p.add_argument("--queue", action="store_true", help=QUEUE_HELP)
+    p.add_argument("--card", type=int, metavar="N",
+                   help="the card it opens for: a small card's builder starts lean, its first prompt carrying the "
+                        "card, its paths and their rule lines")
     p.add_argument("--dry-run", action="store_true", help="print the command and the env names, and run nothing")
     p.set_defaults(run=open_builder)
     p = sub.add_parser("helpers", help="the lead needs n helpers: ask open-or-paste with the last answer as the "

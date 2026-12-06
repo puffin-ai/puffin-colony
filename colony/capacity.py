@@ -764,7 +764,8 @@ def open_wave(config: dict, args, count: int, taken: set[str]) -> tuple[int, str
                                         "hosts": asks, "here_left": here_left,
                                         "account_why": why})
         sent = sum(map(len, hosting.planned.values()))
-        code = cli.launch(config, opening, name, "builder", cli.builder_prompt(name, config, orders))
+        code = cli.launch(config, opening, name, "builder",
+                          cli.builder_prompt(name, config, orders, card=getattr(args, "card", None)))
         if code and pinned is not None and getattr(args, "queue", False):  # the host said no: wait for its next slot
             return opened, f"{pinned.computer} did not open {name}"
         if code:

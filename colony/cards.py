@@ -280,6 +280,130 @@ def is_small(body: str) -> bool:
     return guess is not None and guess.size == "S"
 
 
+TIER_LINE = re.compile(r"^\W*tier\W*:\s*(TINY|SMALL)\b", re.I | re.M)  # a card body's `Tier: SMALL` line
+NUMBERED = re.compile(r"^\d+\.\s+\S")  # an area file's numbered must-line, such as `1. You must ...`
+AREA_FILES = ("AGENTS.md", "CLAUDE.md")
+RULE_PATHS = re.compile(r"^paths:\s*\n((?:\s+-\s*.+\n?)+)", re.M)  # a path-scoped rule's `paths:` list
+
+
+def starts_lean(body: str, size: str = "") -> bool:
+    """Whether a card is small enough that its builder starts lean: size S, by its prediction or its board `size`, or
+    a `Tier: TINY` or `Tier: SMALL` line. Its builder reads only the card and the files it names at startup, and its
+    first prompt carries them (lean_brief)."""
+    return is_small(body) or size.upper() == "S" or TIER_LINE.search(body or "") is not None
+
+
+def area_lines(root: Path, path: str) -> tuple[str, list[str]]:
+    """The numbered must-lines that bind a path, and the file they come from: the nearest AGENTS.md or CLAUDE.md in
+    its folder or a folder above it, below the repo's root, else `.colony/rules/essentials.md`; ("", []) for none.
+    The root's own AGENTS.md and core load in every session already, so they never repeat here."""
+    folder = (root / path.rstrip("/"))
+    folder = folder if path.endswith("/") or folder.is_dir() else folder.parent
+    while folder != root and root in folder.parents:
+        for name in AREA_FILES:
+            if (folder / name).is_file():
+                found = folder / name
+                lines = [line.strip() for line in found.read_text(encoding="utf-8", errors="replace").splitlines()
+                         if NUMBERED.match(line.strip())]
+                if lines:
+                    return found.relative_to(root).as_posix(), lines
+        folder = folder.parent
+    essentials = root / cli.DIR / "rules" / "essentials.md"
+    if essentials.is_file():
+        lines = [line.strip() for line in essentials.read_text(encoding="utf-8", errors="replace").splitlines()
+                 if NUMBERED.match(line.strip())]
+        return f"{cli.DIR}/rules/essentials.md", lines
+    return "", []
+
+
+def braces(pattern: str) -> list[str]:
+    """A glob with `{a,b}` choices as the plain globs it stands for, such as `*.{ts,tsx}` as `*.ts` and `*.tsx`."""
+    found = re.search(r"\{([^{}]*)\}", pattern)
+    if not found:
+        return [pattern]
+    return [glob for choice in found[1].split(",")
+            for glob in braces(pattern[:found.start()] + choice + pattern[found.end():])]
+
+
+def path_rules(root: Path, paths: list[str]) -> list[str]:
+    """The path-scoped rules under `.claude/rules/` whose `paths:` globs match one of `paths`, by their file names.
+    Claude Code loads each one itself when the builder opens a matching file, so the brief names them and no more."""
+    from fnmatch import fnmatch
+
+    found = []
+    for rule in sorted((root / ".claude" / "rules").glob("*.md")):
+        listed = RULE_PATHS.search(rule.read_text(encoding="utf-8", errors="replace"))
+        globs = [glob for line in (listed[1].splitlines() if listed else [])
+                 for glob in braces(line.strip().lstrip("-").strip().strip("\"'"))]
+        # fnmatch's `*` crosses slashes, so `**/` is any folders already; this adds the case of none
+        globs += [variant for glob in globs if "**/" in glob
+                  for variant in {glob.removeprefix("**/"), glob.replace("/**/", "/"),
+                                  glob.removeprefix("**/").replace("/**/", "/")}]
+        if any(fnmatch(path.rstrip("/"), glob) or fnmatch(path.rstrip("/") + "/x", glob)
+               for path in paths for glob in globs):
+            found.append(rule.relative_to(root).as_posix())
+    return found
+
+
+def lean_brief(root: Path, number: int, title: str, body: str) -> str:
+    """A small card's part of its builder's first prompt: the card's title and body, the paths it names, and the rule
+    lines that bind them (area_lines, path_rules), so the builder starts with no reading call."""
+    paths = planned_paths(body)
+    parts = [f"Card #{number}: {title}", "", body.strip()]
+    if paths:
+        parts += ["", "Its paths: " + ", ".join(paths)]
+    by_file: dict[str, list[str]] = {}
+    for path in paths:
+        source, lines = area_lines(root, path)
+        if source:
+            by_file.setdefault(source, lines)
+    for source, lines in by_file.items():
+        parts += ["", f"The lines from {source} that bind them:", *lines]
+    if rules := path_rules(root, paths):
+        parts += ["", "These path rules load when you open their files: " + ", ".join(rules)]
+    return "\n".join(parts)
+
+
+def is_cardless(key: str) -> bool:
+    """Whether a batch or stats entry is cardless work, keyed by its branch, rather than a card's number."""
+    return not str(key).lstrip("#").isdigit()
+
+
+def label(key: str) -> str:
+    """A batch or stats entry as a person reads it: `#12` for a card, or the branch in backticks for cardless work."""
+    return f"`{key}`" if is_cardless(key) else f"#{str(key).lstrip('#')}"
+
+
+def cardless_card(config: dict, branch: str) -> dict:
+    """Cardless work as a card, in the shape `gh issue view --json title,body,comments` gives, for cycle.card_window
+    and the batch's fast-check read: the newest done line on the coordination issue that names `branch`, signed by the
+    builder the branch is named after (`<builder>/<slug>`), and the last start line for that builder before it. The
+    title names the builder and the body is the start's sentence, which carries its prediction when it has one."""
+    builder = branch.removeprefix("origin/").partition("/")[0].lower()
+    repo = config["project"]["repo"]
+    number = wait.coordination_issue(repo, config["project"]["name"])
+    found = json.loads(wait.gh("issue", "view", str(number), "--repo", repo, "--json", "comments") or "{}")
+    comments = sorted(found.get("comments") or [], key=lambda c: c.get("createdAt") or "")
+    name = branch.removeprefix("origin/")
+
+    def lines(comment: dict) -> list[tuple[str, str, str]]:
+        said = []
+        for raw in wait.strip_extras(comment.get("body") or "").splitlines():
+            text = wait.MARKUP.sub("", wait.PREFIX.sub("", wait.MARKUP.sub("", raw)))
+            line, signed = wait.LINE.match(text), wait.SIGNED.search(text)
+            if line and not text.startswith(wait.WITHDRAWN):
+                said.append((line[1].lower(), signed[1].lower() if signed else "", line[2]))
+        return said
+
+    done = next((c for c in reversed(comments) for _, sender, sentence in lines(c)
+                 if sender == builder and wait.DONE.match(sentence) and name in sentence), None)
+    before = [c for c in comments if done is None or (c.get("createdAt") or "") <= (done.get("createdAt") or "")]
+    start, sentence = next(((c, s) for c in reversed(before) for to, sender, s in lines(c)
+                            if to == builder and sender != builder and wait.START.match(s)), (None, ""))
+    return {"title": f"{builder}: {sentence or name}", "body": wait.SIGNED.sub("", sentence).strip(),
+            "comments": [c for c in (start, done) if c is not None], "cardless": True}
+
+
 def tiny_reasons(config: dict, body: str, ref: str, cwd=None) -> list[str]:
     """Why a card's branch `ref` is no TINY card, or [] when it is one: a TINY card counts only by its predicted
     size, S, and the lines its branch changes, a TINY diff against origin/<base> (cycle.tier_of)."""
@@ -689,11 +813,11 @@ def card_head(cwd, helper: str, card: int) -> str:
     return "HEAD" if remote.returncode else f"origin/{own}"
 
 
-def done_files(config: dict, card: int, text: str, cwd=None) -> str:
+def done_files(config: dict, card: int | None, text: str, cwd=None) -> str:
     """A helper's done comment with its branch's changed files attached, read from its diff against the base, so the
     lead never relies on a list the helper typed. The branch is the folder's HEAD, or the pushed card branch when the
-    helper posts from another folder (card_head). Outside a clone of the repo, or when git can't tell, the comment
-    goes as it is, and stderr says why."""
+    helper posts from another folder (card_head); for cardless work, with no card, it is the folder's HEAD. Outside a
+    clone of the repo, or when git can't tell, the comment goes as it is, and stderr says why."""
     from colony import transport
 
     cwd = cwd or Path.cwd()
@@ -701,11 +825,12 @@ def done_files(config: dict, card: int, text: str, cwd=None) -> str:
         if not same_repo(config, cwd):
             return text
         try:
-            card_body = json.loads(wait.gh("issue", "view", str(card), "--repo", config["project"]["repo"], "--json",
-                                           "body") or "{}").get("body") or ""
+            card_body = "" if card is None else json.loads(wait.gh(
+                "issue", "view", str(card), "--repo", config["project"]["repo"], "--json", "body") or "{}"
+            ).get("body") or ""
         except (cli.ColonyError, ValueError, AttributeError):
             card_body = ""
-        head = card_head(cwd, os.environ.get(cli.SESSION_ENV, "").lower(), card)
+        head = "HEAD" if card is None else card_head(cwd, os.environ.get(cli.SESSION_ENV, "").lower(), card)
         _, label, listing = files_report(config, cwd, head=head, body=card_body)
     except (cli.ColonyError, OSError, subprocess.SubprocessError) as e:
         print(f"{cli.NAME} post: the done line goes without its changed files: {e}", file=sys.stderr)

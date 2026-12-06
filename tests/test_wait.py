@@ -404,6 +404,17 @@ def test_a_done_line_returns_at_once_while_no_batch_runs(gh, capsys, monkeypatch
     assert code == 0 and clock.naps == [] and out == "#1300 for lead: done, builder-1/1300 pushed (from builder-1)\n"
 
 
+def test_a_cardless_start_reaches_its_builder_and_the_leads_wait_takes_its_done(gh, capsys, monkeypatch):
+    # Small work goes out as one start line on the coordination issue, #5, with no card.
+    gh.answer(ok(comment(1, "for builder-1: start: fix the typo in README.md (from lead)", issue=5)))
+    code, out, clock = run_as("builder-1", capsys, monkeypatch)
+    assert code == 0 and out == "#5 for builder-1: start: fix the typo in README.md (from lead)\n"
+    gh.answer(ok(comment(2, "for lead: done, builder-1/typo pushed (from builder-1)", issue=5,
+                         updated="2026-11-05T10:01:00Z")))
+    code, out, clock = run_as("lead", capsys, monkeypatch, waiting_on=[])
+    assert code == 0 and clock.naps == [] and out == "#5 for lead: done, builder-1/typo pushed (from builder-1)\n"
+
+
 def test_a_done_line_returns_at_once_for_a_card_the_batch_waits_on(gh, capsys, monkeypatch, tmp_path):
     gh.answer(ok(comment(1, "for lead: done, builder-1/1251 pushed (from builder-1)", issue=1251)))
     code, out, clock = run_as("lead", capsys, monkeypatch, waiting_on=[1251, 1252])

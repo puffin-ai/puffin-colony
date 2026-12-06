@@ -189,6 +189,31 @@ def batch_args(repo, *cards, dry_run=False):
     return Namespace(name="b1", card=list(cards), from_branch=None, dry_run=dry_run, repo=str(repo))
 
 
+def test_batch_and_stats_take_cardless_work_by_its_branch(repo, config, monkeypatch):
+    from colony import cards, cycle, wait
+
+    b = batch.Batch.from_args(config, batch_args(repo, "11=card/a", "builder-1/typo"))
+    assert b.cards == {"11": "card/a", "builder-1/typo": "builder-1/typo"}
+    assert b.fix_names("builder-1/typo", 1)[0].endswith("/fix-b1-builder-1-typo-r1")
+    b.state["rounds"] = []
+    monkeypatch.setattr(batch, "removed_tests", lambda b: [])
+    monkeypatch.setattr(batch, "card_stats", lambda b: "")
+    body = batch.pr_body(b)
+    assert "- Closes #11, from `card/a`" in body and "- cardless, from `builder-1/typo`" in body
+    assert "Closes #builder" not in body
+    # Its lines are on the coordination issue: the start for its builder, then the done that names its branch.
+    said = [("2026-11-05T10:00:00Z", "for builder-1: start: fix the typo, predicted: S, 5 min (from lead)"),
+            ("2026-11-05T10:01:00Z", "for builder-2: start: the export (from lead)"),
+            ("2026-11-05T10:04:00Z", "for lead: done, builder-1/typo pushed, fast check: passed (from builder-1)")]
+    comments = {"comments": [{"createdAt": at, "body": text} for at, text in said]}
+    monkeypatch.setattr(wait, "coordination_issue", lambda repo, project: 5)
+    monkeypatch.setattr(wait, "gh", lambda *args: json.dumps(comments) if args[:3] == ("issue", "view", "5") else "")
+    window = cycle.card_window(cards.cardless_card(config, "builder-1/typo"))
+    assert (window.builder, window.ends_by, window.prediction.size) == ("builder-1", "done line", "S")
+    assert (window.end - window.start).total_seconds() == 240
+    assert cycle.stats_card("builder-1/typo") == ("builder-1/typo", "builder-1/typo")
+
+
 def test_fill_replaces_every_placeholder_and_refuses_a_missing_one():
     assert batch.fill("{a} and {b}", a=1, b="two") == "1 and two"
     with pytest.raises(KeyError, match="b"):

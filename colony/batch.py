@@ -69,6 +69,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import NamedTuple
 
+from colony import cards as card_lines
 from colony import cli, configs, folders, portable, remote_checks
 
 REPORTS = f"{cli.DIR}/reports"  # each batch's reports folder, inside its worktree
@@ -788,8 +789,10 @@ class Batch:
         cards = {}
         for item in getattr(args, "card", None) or []:
             number, sep, branch = item.partition("=")
-            if not sep or not number.strip("# ") or not branch.strip():
-                raise SystemExit(f"--card wants N=BRANCH, got {item!r}")
+            if not sep and "/" in item and card_lines.is_cardless(item.strip()):
+                number, branch = item.strip(), item.strip()  # cardless work, keyed by its branch
+            elif not sep or not number.strip("# ") or not branch.strip():
+                raise SystemExit(f"--card wants N=BRANCH, or a cardless BRANCH, got {item!r}")
             cards[number.strip("# ")] = branch.strip()
         demo = not cards and cli.mode(config) == "hack" and bool(getattr(args, "review", False))
         if not cards and not demo:
@@ -853,7 +856,9 @@ class Batch:
         self.trailer = trailer(self.config)
 
     def fix_names(self, card: str, r: int) -> tuple[str, Path]:
-        """The fix branch and worktree for one card in one round."""
+        """The fix branch and worktree for one card in one round; cardless work's branch, as its key, with its slashes
+        made dashes."""
+        card = re.sub(r"[^\w.-]", "-", str(card))
         return f"{self.tag}/fix-{self.name}-{card}-r{r}", self.worktrees / f"{self.tag}-fix-{self.name}-{card}-r{r}"
 
     def git(self, *args: str, check: bool = True) -> str:
@@ -1063,7 +1068,7 @@ def _account(config: dict, args) -> tuple[str, str]:
 
 def _cards_text(b: Batch) -> str:
     """List the cards with their branches for a prompt."""
-    return ", ".join(f"#{n} (`{ref}`)" for n, ref in b.cards.items())
+    return ", ".join(f"{card_lines.label(n)} (`{ref}`)" for n, ref in b.cards.items())
 
 
 def risk_list(b: Batch, head: str) -> str:
@@ -1336,20 +1341,20 @@ def card_ref(b: Batch, card: str, branch: str) -> str:
     remote = sha(f"refs/remotes/origin/{name}")
     if branch.startswith("origin/"):
         if not remote:
-            raise Stop(f"card #{card}'s branch {branch} is not on origin")
+            raise Stop(f"card {card_lines.label(card)}'s branch {branch} is not on origin")
         return branch
     local = sha(f"refs/heads/{branch}")
     if not local and not remote:
-        raise Stop(f"card #{card}'s branch {branch} is neither a local branch nor on origin")
+        raise Stop(f"card {card_lines.label(card)}'s branch {branch} is neither a local branch nor on origin")
     if not local:
         return f"origin/{branch}"
     if not remote or behind(remote, local):
         return branch
     if behind(local, remote):
-        print(f"colony batch {b.name}: card #{card}'s local {branch} at {local[:10]} is behind origin; it merges "
+        print(f"colony batch {b.name}: card {card_lines.label(card)}'s local {branch} at {local[:10]} is behind origin; it merges "
               f"origin/{branch} at {remote[:10]}", flush=True)
         return f"origin/{branch}"
-    raise Stop(f"card #{card}'s local {branch} at {local[:10]} and origin/{branch} at {remote[:10]} have diverged; "
+    raise Stop(f"card {card_lines.label(card)}'s local {branch} at {local[:10]} and origin/{branch} at {remote[:10]} have diverged; "
                f"bring them together, or take origin's with --card {card}=origin/{branch}")
 
 
@@ -1392,21 +1397,23 @@ def unchecked(line: str) -> str:
 def refuse_unchecked_cards(b: Batch) -> None:
     """`colony batch`'s check before it assembles: refuse each card whose newest done line says its fast check failed,
     or did not run on a change with code to check, naming the card, the line and the one step that clears it. A card
-    whose done line can't be read, or has none, goes in, with a note when the read failed."""
+    whose done line can't be read, or has none, goes in, with a note when the read failed. Cardless work's done line
+    is the one on the coordination issue that names its branch (cards.cardless_card)."""
     from colony import wait
 
     refused = []
     for card in b.cards:
         try:
-            found = json.loads(wait.gh("issue", "view", card, "--repo", b.project["repo"], "--json", "comments") or "{}")
+            found = card_lines.cardless_card(b.config, card) if card_lines.is_cardless(card) else \
+                json.loads(wait.gh("issue", "view", card, "--repo", b.project["repo"], "--json", "comments") or "{}")
         except (cli.ColonyError, ValueError, OSError) as e:
-            print(f"colony batch {b.name}: card #{card}'s done line could not be read, so its fast check goes "
-                  f"unchecked: {e}", flush=True)
+            print(f"colony batch {b.name}: card {card_lines.label(card)}'s done line could not be read, so its fast "
+                  f"check goes unchecked: {e}", flush=True)
             continue
         line = fast_check_line(found.get("comments") or [])
         why = unchecked(line)
         if why:
-            refused.append(f"card #{card}'s fast check {why}, as its done line says: \"{line}\"")
+            refused.append(f"card {card_lines.label(card)}'s fast check {why}, as its done line says: \"{line}\"")
     if refused:
         raise cli.ColonyError(f"colony batch {b.name} refuses {'; '.join(refused)}. To clear it, {RERUN_STEP}")
 
@@ -1473,7 +1480,7 @@ def send_back(b: Batch, r: int, findings: list[Finding]) -> None:
         path = _resolve(b, f.path) if f.path else ""
         touched = path and any(b.git("log", "-1", "--format=%h", f"{b.start}..{ref}", "--", path, check=False)
                                for ref in b.cards.values())
-        card = f"#{owner_of(path, b.cards, b.wt, b.start)}" if touched else "every card"
+        card = card_lines.label(owner_of(path, b.cards, b.wt, b.start)) if touched else "every card"
         blamed.setdefault(card, []).append(f.text)
     if not blamed:
         return
@@ -2284,7 +2291,7 @@ def check_fix(b: Batch, r: int, card: str, cmd: str, path: Path) -> str:
     log = b.reports / f"fix-check-r{r}-{card}.log"
     step, started, clock = f"fix-check-r{r}-{card}", time.time(), time.strftime("%H:%M")
     with contextlib.ExitStack() as slots:
-        slot_env = hold_slots(b, f"the check of round {r}'s fix for #{card}", slots)
+        slot_env = hold_slots(b, f"the check of round {r}'s fix for {card_lines.label(card)}", slots)
         b.running(step, True)
         with log.open("ab") as out:
             start = out.tell()
@@ -2332,7 +2339,7 @@ def fix_card(b: Batch, r: int, card: str, items: list[Finding], head: str) -> tu
     except Silent as e:
         if _git(path, "rev-list", "--count", f"{head}..HEAD") != "0":
             raise
-        print(f"colony batch {b.name}: the fixer for #{card} in round {r} was stopped: {e}. It starts again now.",
+        print(f"colony batch {b.name}: the fixer for {card_lines.label(card)} in round {r} was stopped: {e}. It starts again now.",
               flush=True)
         with b.lock:
             b.state["rounds"][-1].setdefault("restarted_fixers", []).append(card)
@@ -2340,14 +2347,14 @@ def fix_card(b: Batch, r: int, card: str, items: list[Finding], head: str) -> tu
         run_agent(b, "fixer", prompt, path, step, add_dirs=[b.reports], silent=FIXER_SILENT_SECONDS, moved=moved,
                   label=f"{step}-restart")
     if _git(path, "rev-list", "--count", f"{head}..HEAD") == "0":
-        raise Stop(f"the fixer for #{card} in round {r} committed nothing")
+        raise Stop(f"the fixer for {card_lines.label(card)} in round {r} committed nothing")
     touched = _git(path, "diff", "--name-only", f"{head}..HEAD").splitlines()
     if checks.round_plan(b, touched, round_areas(b, None, touched)).cmd is None:
         return branch, path, ""  # the fix touches no check area, so a round would run no check on it either
     cmd = fixer_check(b, items)
     failing = check_fix(b, r, card, cmd, path)
     if failing:
-        print(f"colony batch {b.name}: the fix for #{card} in round {r} fails its check, so it goes back to its fixer: "
+        print(f"colony batch {b.name}: the fix for {card_lines.label(card)} in round {r} fails its check, so it goes back to its fixer: "
               f"{failing}", flush=True)
         run_agent(b, "fixer", f"{prompt}\n\nColony ran `{cmd}` on your commits, and it failed: {failing}. Fix that, "
                               "commit, and run the check again until it passes.", path, step, add_dirs=[b.reports],
@@ -2363,7 +2370,7 @@ def keep_edits(b: Batch, path: Path, card: str, r: int) -> bool:
     if not _git(path, "status", "--porcelain", check=False):
         return False
     _git(path, "add", "-A")
-    _git(path, "commit", "-q", "-m", f"fix: the stopped fixer's uncommitted edits for #{card}, round {r}\n\n"
+    _git(path, "commit", "-q", "-m", f"fix: the stopped fixer's uncommitted edits for {card_lines.label(card)}, round {r}\n\n"
                                      f"Colony committed them when it stopped the fixer as silent.\n\n{b.trailer}")
     return True
 
@@ -2397,11 +2404,11 @@ def fix_round(b: Batch, r: int, findings: list[Finding]) -> None:
             b.save()
             if commits:  # it committed, then waited, such as on a background check: its commits still count
                 fixed.append((card, branch, path, ""))
-                print(f"colony batch {b.name}: the fixer for #{card} in round {r} was stopped: {e}. Its {commits} "
+                print(f"colony batch {b.name}: the fixer for {card_lines.label(card)} in round {r} was stopped: {e}. Its {commits} "
                       "commit(s) merge into the batch, and the next round reviews them.", flush=True)
                 continue
             _git(b.root, "worktree", "remove", "--force", str(path), check=False)
-            print(f"colony batch {b.name}: the fixer for #{card} in round {r} was stopped: {e}. The round goes on, and "
+            print(f"colony batch {b.name}: the fixer for {card_lines.label(card)} in round {r} was stopped: {e}. The round goes on, and "
                   f"its {len(groups[card])} findings stay open.", flush=True)
     for card, branch, path, failing in fixed:
         if failing:
@@ -2410,7 +2417,7 @@ def fix_round(b: Batch, r: int, findings: list[Finding]) -> None:
                 {"card": card, "why": f"it still fails its own check after one more try: {failing}",
                  "log": str(log.relative_to(b.wt)), "findings": [f.text for f in groups[card]]})
             b.save()
-            print(f"colony batch {b.name}: the fix for #{card} in round {r} still fails its own check after one more "
+            print(f"colony batch {b.name}: the fix for {card_lines.label(card)} in round {r} still fails its own check after one more "
                   f"try ({failing}). It is not merged, and its {len(groups[card])} findings stay open; the log is "
                   f"{log}.", flush=True)
             _git(b.root, "worktree", "remove", "--force", str(path))
@@ -2420,7 +2427,7 @@ def fix_round(b: Batch, r: int, findings: list[Finding]) -> None:
             held["findings"] = [f.text for f in groups[card]]
             b.state["rounds"][-1].setdefault("held_fixers", []).append(held)
             b.save()
-            print(f"colony batch {b.name}: the fix for #{card} in round {r} changes a check, and {held['why']}: "
+            print(f"colony batch {b.name}: the fix for {card_lines.label(card)} in round {r} changes a check, and {held['why']}: "
                   f"{stop_cases_text(held['checks'])}. It is not merged, and its {len(groups[card])} findings stay "
                   f"open; the log is {held['log']}.", flush=True)
         else:
@@ -2546,7 +2553,8 @@ def pr_body(b: Batch) -> str:
     return "\n".join([
         *(["gate: fast", ""] if b.checks_only else []),
         *(["gate: tiny", ""] if b.tiny else []),
-        "## Cards", *[f"- Closes #{n}, from `{ref}`" for n, ref in b.cards.items()], "",
+        "## Cards", *[f"- cardless, from `{ref}`" if card_lines.is_cardless(n) else f"- Closes #{n}, from `{ref}`"
+                      for n, ref in b.cards.items()], "",
         *(["## Left open, now cards", f"Round {len(rounds)}, the last, left these open; the merge leaves them open.",
            *carried, ""] if carried else []),
         "## Open problems by round", " → ".join(str(x["open"]) for x in rounds), "",
@@ -2572,7 +2580,7 @@ def push_cmd(b: Batch) -> list[str]:
 def pr_cmd(b: Batch, body: Path) -> list[str]:
     """The `gh pr create` command for the batch."""
     return ["gh", "pr", "create", "--repo", b.project["repo"], "--base", b.project["base"], "--head", b.branch,
-            "--title", f"{b.tag}: batch {b.name} (" + ", ".join(f"#{n}" for n in b.cards) + ")", "--body-file", str(body)]
+            "--title", f"{b.tag}: batch {b.name} (" + ", ".join(card_lines.label(n) for n in b.cards) + ")", "--body-file", str(body)]
 
 
 def open_pr(b: Batch) -> str:
@@ -2908,12 +2916,13 @@ def tiny_or_batch(config: dict, args):
 
     if not getattr(args, "tiny", False) or not getattr(args, "card", None) or len(args.card) != 1:
         return args
-    number, _, ref = args.card[0].partition("=")
+    number, sep, ref = args.card[0].partition("=")
+    ref = ref if sep else number  # cardless work names its branch alone
     root = _root(config, args)
     _git(root, "fetch", "origin", check=False)
     try:
-        found = json.loads(wait.gh("issue", "view", number.strip("# "), "--repo", config["project"]["repo"], "--json",
-                                   "body") or "{}")
+        found = cards.cardless_card(config, ref.strip()) if cards.is_cardless(number.strip()) else json.loads(
+            wait.gh("issue", "view", number.strip("# "), "--repo", config["project"]["repo"], "--json", "body") or "{}")
         reasons = cards.tiny_reasons(config, found.get("body") or "", ref.strip(), root)
     except (cli.ColonyError, ValueError, OSError) as e:
         reasons = [f"its card or branch could not be read: {e}"]
