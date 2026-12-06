@@ -57,7 +57,24 @@ def colony_checkout(folder: Path, branch: str = "main", main_py: str = "", origi
     subprocess.run([*git, "remote", "add", "origin", origin], check=True)
     subprocess.run([*git, "add", "-A"], check=True)
     subprocess.run([*git, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "colony"], check=True)
+    subprocess.run([*git, "update-ref", "refs/remotes/origin/main", "HEAD"], check=True)  # as a fresh clone has it
     return folder.resolve()
+
+
+def record_pin(cache_home: Path, commit: str | Path, pin: str = "9.9.9") -> None:
+    """The record uv writes when the launcher installs Colony `pin` from GitHub, under the cache folder
+    $XDG_CACHE_HOME: its direct_url.json, naming `commit`, or a checkout's HEAD when given a folder."""
+    import json
+    import subprocess
+
+    if isinstance(commit, Path):
+        commit = subprocess.run(["git", "-C", str(commit), "rev-parse", "HEAD"], check=True, capture_output=True,
+                                text=True).stdout.strip()
+    info = cache_home / "puffin-colony" / f"v{pin}" / "Lib" / "site-packages" / f"puffin_colony-{pin}.dist-info"
+    info.mkdir(parents=True, exist_ok=True)
+    (info / "direct_url.json").write_text(json.dumps({
+        "url": "https://github.com/puffin-ai/puffin-colony",
+        "vcs_info": {"vcs": "git", "commit_id": commit, "requested_revision": f"v{pin}"}}))
 
 
 def set_source(repo: Path, source: Path | str) -> None:

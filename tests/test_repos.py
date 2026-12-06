@@ -18,8 +18,10 @@ PWD = "pwd -W" if os.name == "nt" else "pwd"
 
 @pytest.fixture
 def home(tmp_path, monkeypatch):
-    """A temporary HOME and a PATH with no real gh, claude or cmux, and a session name, so `colony whoami` runs."""
+    """A temporary HOME and cache folder, a PATH with no real gh, claude or cmux, and a session name, so `colony
+    whoami` runs."""
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
     monkeypatch.setenv("PATH", stub_path(tmp_path / "bin"))
     monkeypatch.setenv(cli.SESSION_ENV, "builder-2")
     return tmp_path
@@ -291,6 +293,7 @@ def test_the_source_setting_runs_the_checkouts_code_in_place_of_the_pin(home, fo
     add_launcher(repo, "9.9.9", home / "launcher.log")
     log = home / "source.log"
     checkout = conftest.colony_checkout(home / "puffin-colony", main_py=LOGGING_MAIN.format(log=log))
+    conftest.record_pin(home / "cache", checkout)
     conftest.set_source(repo, checkout)
     monkeypatch.chdir(repo)
     assert cli.main(["a-command-only-main-knows", "--flag"]) == 5
@@ -303,6 +306,8 @@ def test_the_source_setting_runs_the_checkouts_code_in_place_of_the_pin(home, fo
     ("missing", "is no Puffin Colony checkout"),
     ("off main", "is on feature, not main"),
     ("another origin", "is no clone of https://github.com/puffin-ai/puffin-colony"),  # card #3668
+    ("fake clone", "is not built on the pinned release's commit"),  # card #3678: origin set by hand
+    ("local commit", "is not at origin/main"),  # card #3678: an agent's commit on the real checkout's main
 ])
 def test_a_source_that_is_missing_or_off_main_falls_back_to_the_pin_in_one_line(home, follows, monkeypatch, capsys,
                                                                                 where, why):
@@ -313,6 +318,12 @@ def test_a_source_that_is_missing_or_off_main_falls_back_to_the_pin_in_one_line(
         conftest.colony_checkout(checkout, branch="feature", main_py="raise SystemExit(5)\n")
     elif where == "another origin":
         conftest.colony_checkout(checkout, main_py="raise SystemExit(5)\n", origin="https://example.com/x/colony.git")
+    elif where in ("fake clone", "local commit"):
+        conftest.colony_checkout(checkout, main_py="raise SystemExit(5)\n")
+        conftest.record_pin(home / "cache", "b" * 40 if where == "fake clone" else checkout)
+        if where == "local commit":
+            subprocess.run(["git", "-C", str(checkout), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q",
+                            "--allow-empty", "-m", "an agent's own code"], check=True)
     conftest.set_source(repo, checkout)
     monkeypatch.chdir(repo)
     assert repos.hand_off(["whoami"]) == 7  # the pinned launcher ran it, and says why itself
@@ -330,6 +341,7 @@ def test_colony_config_names_the_code_in_force(home, monkeypatch, capsys):
     assert cli.main(["config"]) == 0
     assert "Code: the pinned v9.9.9.\n" in capsys.readouterr().out
     checkout = conftest.colony_checkout(home / "puffin-colony")
+    conftest.record_pin(home / "cache", checkout)
     conftest.set_source(repo, checkout)
     assert cli.main(["config"]) == 0
     out = capsys.readouterr().out
@@ -340,10 +352,15 @@ def test_colony_config_names_the_code_in_force(home, monkeypatch, capsys):
 def test_a_worktrees_own_local_file_never_names_the_source(home):
     """Card #3668: an agent works in a worktree, so only the main checkout's colony.local.toml names the code that runs,
     from that checkout and from every worktree of it."""
-    repo = make_repo(home / "demo", commit=True)
+    repo = make_repo(home / "demo")
+    add_launcher(repo, "9.9.9", home / "launcher.log")
+    subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
+    subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "setup"],
+                   check=True)
     worktree = home / "agent"
     subprocess.run(["git", "-C", str(repo), "worktree", "add", "-q", "-b", "agent", str(worktree)], check=True)
     checkout = conftest.colony_checkout(home / "puffin-colony")
+    conftest.record_pin(home / "cache", checkout)
     conftest.set_source(worktree, checkout)
     assert repos.source_setting(worktree) == "" and repos.source(worktree) == (None, "")
     conftest.set_source(repo, checkout)

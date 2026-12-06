@@ -1892,9 +1892,10 @@ def test_the_guards_matcher_sends_it_every_github_tool_the_merge_guard_reads():
     matcher = re.compile(guards.GUARD_MATCHER)
     for action in script.MCP_PR_MERGES | script.MCP_COMMITS:
         assert matcher.fullmatch(f"mcp__github__{action}"), action
-    for tool in ("Bash", "mcp__github__merge_pull_request"):
-        assert matcher.fullmatch(tool)
-    assert not matcher.fullmatch("mcp__github__get_pull_request") and not matcher.fullmatch("Edit")
+    for tool in ("Bash", "mcp__github__merge_pull_request", *script.FILE_TOOLS):
+        assert matcher.fullmatch(tool), tool
+    for tool in ("mcp__github__get_pull_request", "Read", "Glob"):
+        assert not matcher.fullmatch(tool), tool
 
 
 def test_a_broken_settings_file_is_left_as_it_is(tmp_path):
@@ -2245,10 +2246,18 @@ def test_the_launcher_runs_the_cached_pin_with_its_folder_first_on_path(tmp_path
     assert run.stderr == ""
 
 
-@pytest.mark.parametrize("where", ["main", "missing", "off main", "another origin", "ssh origin"])
+SOURCE_WHY = {"missing": "is no Puffin Colony checkout", "off main": "is on feature, not main",
+              "another origin": "is no clone of https://github.com/puffin-ai/puffin-colony",
+              "fake clone": "is not built on the pinned release's commit",
+              "no record": "is not built on the pinned release's commit",
+              "local commit": "is not at origin/main"}
+
+
+@pytest.mark.parametrize("where", ["main", "ssh origin", *SOURCE_WHY])
 def test_the_launcher_runs_the_source_checkouts_code_and_falls_back_to_the_pin_in_one_line(tmp_path, where):
-    """Card #3668: a checkout runs only when it is a clone of Colony's GitHub repo, so a copy an agent made elsewhere,
-    with its own code, never runs in place of the pin."""
+    """Card #3668 and #3678: a checkout runs only when it is a clone of Colony's GitHub repo at origin's main, built on
+    the commit the pinned release was installed from. A copy an agent made, even with origin set to Colony's repo, or
+    an agent's commit on main, never runs in place of the pin."""
     script(tmp_path / "cache" / CACHED / "bin" / "python", 'echo "PYTHONPATH=$PYTHONPATH args=$*"')
     repo = tmp_path / "repo"
     subprocess.run(["git", "init", "-q", str(repo)], check=True)
@@ -2258,6 +2267,11 @@ def test_the_launcher_runs_the_source_checkouts_code_and_falls_back_to_the_pin_i
     if where != "missing":
         conftest.colony_checkout(checkout, branch="feature" if where == "off main" else "main",
                                  origin=origins.get(where, conftest.COLONY_ORIGIN))
+        # The pin came from the checkout's commit, but for a fake clone from a commit its history lacks.
+        if where != "no record":
+            conftest.record_pin(tmp_path / "cache", "a" * 40 if where == "fake clone" else checkout)
+    if where == "local commit":
+        git_in(checkout, "commit", "-q", "--allow-empty", "-m", "an agent's own code")
     conftest.set_source(repo, checkout)
     run = run_launcher(tmp_path, "wait")
     assert run.returncode == 0, run.stderr
@@ -2268,8 +2282,7 @@ def test_the_launcher_runs_the_source_checkouts_code_and_falls_back_to_the_pin_i
         assert Path(first).resolve() == checkout.resolve() and run.stderr == ""
         return
     assert not first or Path(first).resolve() != checkout.resolve()  # the pinned install's own package runs
-    why = {"missing": "is no Puffin Colony checkout", "off main": "is on feature, not main",
-           "another origin": "is no clone of https://github.com/puffin-ai/puffin-colony"}[where]
+    why = SOURCE_WHY[where]
     assert run.stderr == f"colony: [colony] source {checkout.as_posix()} {why}, so this runs the pinned v9.9.9\n"
 
 
@@ -2282,6 +2295,7 @@ def test_the_launcher_reads_the_source_only_from_the_main_checkouts_local_file(t
     git_in(main, "commit", "-q", "--allow-empty", "-m", "base")
     git_in(main, "worktree", "add", "-q", "-b", "agent", str(tmp_path / "repo"))
     checkout = conftest.colony_checkout(tmp_path / "puffin-colony")
+    conftest.record_pin(tmp_path / "cache", checkout)
 
     def first_on_path() -> str:
         run = run_launcher(tmp_path, "wait")
@@ -2293,6 +2307,55 @@ def test_the_launcher_reads_the_source_only_from_the_main_checkouts_local_file(t
     assert not first or Path(first).resolve() != checkout.resolve()
     conftest.set_source(main, checkout)
     assert Path(first_on_path()).resolve() == checkout.resolve()
+
+
+def file_refused(run: subprocess.CompletedProcess, reason: str = "") -> bool:
+    """Whether the file guard refused a file tool's call, for `reason` when given."""
+    return run.returncode == 2 and run.stderr.startswith("file guard: refused, ") and reason in run.stderr
+
+
+def test_the_file_guard_refuses_writes_to_what_decides_which_colony_code_runs(tmp_path):
+    """Card #3678: Claude Code's Write, Edit, MultiEdit and NotebookEdit can't name the code the launcher runs: no
+    write to a colony.local.toml, the main checkout's or a worktree's, to a worktree's .git pointer or anything in a
+    .git folder, or to the files of the checkout [colony] source names. A worktree of that checkout, where a builder
+    works, and every other file stay open, and the person's own [colony] source, written outside Claude Code, runs."""
+    main = tmp_path / "main"
+    subprocess.run(["git", "init", "-q", "-b", "main", str(main)], check=True)
+    git_in(main, "commit", "-q", "--allow-empty", "-m", "base")
+    worktree = tmp_path / "agent"
+    git_in(main, "worktree", "add", "-q", "-b", "agent", str(worktree))
+    checkout = conftest.colony_checkout(tmp_path / "puffin-colony")
+    git_in(checkout, "worktree", "add", "-q", "-b", "builder-1/1", str(checkout / ".worktrees" / "builder-1-1"))
+    conftest.set_source(main, checkout)  # the person's own, written outside Claude Code
+
+    def write(tool: str, path: Path) -> subprocess.CompletedProcess:
+        key = "notebook_path" if tool == "NotebookEdit" else "file_path"
+        return tool_guard(tool, {key: str(path), "content": "x"}, worktree)
+
+    local = main / ".colony" / "colony.local.toml"
+    for tool in ("Write", "Edit", "MultiEdit", "NotebookEdit"):
+        assert file_refused(write(tool, local), "names the Colony code"), tool
+    assert file_refused(write("Write", worktree / ".colony" / "colony.local.toml"), "names the Colony code")
+    assert file_refused(tool_guard("Edit", {"file_path": ".colony/colony.local.toml"}, worktree))  # a relative path
+    # A redirected worktree: its .git pointer, and the git folder it names.
+    assert file_refused(write("Write", worktree / ".git"), "a worktree's .git file")
+    assert file_refused(write("Edit", main / ".git" / "config"), "is git's own")
+    # A fake clone, or the real source's own files changed in place.
+    assert file_refused(write("Edit", checkout / "colony" / "__init__.py"), "the checkout [colony] source runs")
+    assert file_refused(write("Write", checkout / "sitecustomize.py"), "work in a worktree of it instead")
+    pinned = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "puffin-colony" / "v9.9.9" / "x.py"
+    assert file_refused(write("Write", pinned), "the pinned releases the launcher runs")
+    try:
+        (tmp_path / "link.toml").symlink_to(local)
+    except OSError:  # Windows without the right to make a symlink
+        pass
+    else:
+        assert file_refused(write("Write", tmp_path / "link.toml"), "names the Colony code")
+    for open_file in (checkout / ".worktrees" / "builder-1-1" / "colony" / "__init__.py", worktree / "notes.md",
+                      main / ".colony" / "colony.toml", main / ".gitignore"):
+        run = write("Write", open_file)
+        assert run.returncode == 0 and run.stderr == "", (open_file, run.stderr)
+    assert push_guard("ls", worktree).returncode == 0  # a Bash call reads as before
 
 
 def fake_uv(path: Path, log: Path) -> Path:

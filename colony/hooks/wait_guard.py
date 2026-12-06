@@ -79,6 +79,12 @@ to write it to a file.
 A `gh pr merge` that shares its line with a cd, a wrapper that moves it, or a GH_ or GIT_ variable is refused,
 since the pull request checked may not be the one merged.
 
+The file guard refuses Claude Code's Write, Edit, MultiEdit and NotebookEdit on the files that decide which code runs
+for the repo (file_refusal): any colony.local.toml, anything under a .git folder or a worktree's .git file, the
+pinned releases under ~/.cache/puffin-colony, and the files of the checkout [colony] source names, outside its
+worktrees. A Bash line that writes one is not refused: no
+reading of a line can find every way a program writes a file.
+
 A hook stops an agent's honest mistakes, never a determined one: an agent that can edit .claude/settings.json, this
 script or .git/config by hand can get past it. The real lock is the code host's branch protection, which `colony
 safety protect` turns on.
@@ -174,6 +180,9 @@ LOCAL_TOML = "colony.local.toml"
 SESSION_ENV = "COLONY_SESSION"  # set in every session Colony opens; a helper sends only its own <name>/<card>
 SIBLING_FORM = "`git -C <path> push -u origin HEAD:refs/heads/<branch>`"
 ALWAYS_PROTECTED = ("dev", "main")
+# Claude Code's tools that write a file, which the file guard reads (file_refusal), and the input naming the file.
+FILE_TOOLS = {"Write": "file_path", "Edit": "file_path", "MultiEdit": "file_path", "NotebookEdit": "notebook_path"}
+SOURCE_KEY = re.compile(r"""^[ \t]*source[ \t]*=[ \t]*["']([^"'\n]+)["']""", re.M)  # [colony] source, as the launcher reads it
 # A plain branch name, as git check-ref-format allows one, without globs, refs/, HEAD or a leading dash.
 BRANCH = re.compile(r"^(?!-)(?!refs/)(?!HEAD$)(?!.*(?:\.\.|//|@\{|\.lock(?:/|$)|/\.))"
                     r"[A-Za-z0-9_.][A-Za-z0-9_./-]*(?<![./])$")
@@ -1419,6 +1428,57 @@ def local_tomls(cwd: str) -> list[str]:
         except OSError:
             continue
     return texts
+
+
+def source_checkouts(cwd: str) -> list[Path]:
+    """The Colony checkouts `[colony] source` names in this computer's colony.local.toml files for the session's repo,
+    each as its resolved folder. Every file counts here, a worktree's too, since each named folder only adds to what
+    the file guard protects."""
+    found: list[Path] = []
+    for text in local_tomls(cwd):
+        for named in SOURCE_KEY.findall(table(text, "colony")):
+            try:
+                found.append(Path(os.path.expanduser(named.strip())).resolve())
+            except (OSError, RuntimeError, ValueError):
+                continue
+    return list(dict.fromkeys(found))
+
+
+def file_refusal(path: str, cwd: str) -> str:
+    """Why Claude Code's Write, Edit, MultiEdit or NotebookEdit may not change the file at `path`, or "". Three kinds
+    of file decide which code runs for the repo, so no session writes them through these tools, and the person edits
+    them outside Claude Code: any colony.local.toml, which names [colony] source and push_from; anything in a .git
+    folder, and a worktree's .git file, which names the repo the launcher reads its colony.local.toml from; the
+    pinned releases the launcher installs under ~/.cache/puffin-colony; and the files of a checkout [colony] source
+    names, outside the worktrees made from it. A symlink counts as the file it names."""
+    try:
+        target = Path(os.path.abspath(os.path.join(cwd, os.path.expanduser(path)))).resolve()
+    except (OSError, RuntimeError, ValueError):
+        return f"the guard can't tell which file {path} is"
+    parts = [part.lower() for part in target.parts]
+    if parts and parts[-1] == LOCAL_TOML:
+        return (f"{target.as_posix()} names the Colony code and the sibling repositories this computer trusts, so "
+                "only the person edits it, outside Claude Code")
+    if ".git" in parts:
+        return (f"{target.as_posix()} is git's own, and a worktree's .git file names the repo whose "
+                f"{LOCAL_TOML} the launcher reads, so only git and the person change it")
+    cache = Path(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache")) / "puffin-colony"
+    try:
+        cache = cache.resolve()
+    except (OSError, RuntimeError):
+        pass
+    if target == cache or cache in target.parents:
+        return (f"{target.as_posix()} is in {cache.as_posix()}, the pinned releases the launcher runs, which only "
+                "the launcher installs")
+    for source in source_checkouts(cwd):
+        if target != source and source not in target.parents:
+            continue
+        folder = next((place for place in (target, *target.parents) if place.is_dir()), None)
+        top = git_line(str(folder), "rev-parse", "--show-toplevel") if folder else ""
+        if not top or os.path.normcase(str(Path(top).resolve())) == os.path.normcase(str(source)):
+            return (f"{target.as_posix()} is in {source.as_posix()}, the checkout [colony] source runs in place of "
+                    "the pinned release, so only the person changes it: work in a worktree of it instead")
+    return ""
 
 
 def sibling_repos(cwd: str) -> list[Path]:
@@ -3153,7 +3213,8 @@ def plain_line(command: str, kind: str, pattern: re.Pattern) -> str:
 def main() -> int:
     """Read the hook's call from stdin: exit 2 with the reasons for a foreground wait, a push that rewrites a protected
     branch, a merge or push the person hasn't allowed, or a kill by name or pattern, else 0. A GitHub tool's call,
-    which Claude Code sends here too, is read for a merge alone. A call the guard can't read runs; an error while it
+    which Claude Code sends here too, is read for a merge alone, and a call of Claude Code's file tools for the file
+    it writes (file_refusal). A call the guard can't read runs; an error while it
     checks one it could read refuses it, since Claude Code runs a call whose hook fails any other way."""
     raw = sys.stdin.read()
     try:
@@ -3163,6 +3224,18 @@ def main() -> int:
             raise TypeError("the input is not an object")
         tool = str(call.get("tool_name") or "Bash")
         cwd = str(call.get("cwd") or os.getcwd())
+        if tool in FILE_TOOLS:
+            path = tool_input.get(FILE_TOOLS[tool])
+            if not isinstance(path, str) or not path:
+                raise TypeError("the file is not named")
+            try:
+                reason = file_refusal(path, cwd)
+            except Exception as e:  # as in check: refuse rather than let a write through unchecked
+                reason = f"the guard could not check this write ({type(e).__name__}: {str(e)[:200]})"
+            if reason:
+                sys.stderr.write(f"file guard: refused, {reason}.\n")
+                return 2
+            return 0
         command = tool_input.get("command") if not tool.startswith("mcp__") else ""
         if not isinstance(command, str):
             raise TypeError("the command is not text")
