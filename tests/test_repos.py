@@ -302,6 +302,7 @@ def test_the_source_setting_runs_the_checkouts_code_in_place_of_the_pin(home, fo
 @pytest.mark.parametrize("where, why", [
     ("missing", "is no Puffin Colony checkout"),
     ("off main", "is on feature, not main"),
+    ("another origin", "is no clone of https://github.com/puffin-ai/puffin-colony"),  # card #3668
 ])
 def test_a_source_that_is_missing_or_off_main_falls_back_to_the_pin_in_one_line(home, follows, monkeypatch, capsys,
                                                                                 where, why):
@@ -310,6 +311,8 @@ def test_a_source_that_is_missing_or_off_main_falls_back_to_the_pin_in_one_line(
     checkout = home / "puffin-colony"
     if where == "off main":
         conftest.colony_checkout(checkout, branch="feature", main_py="raise SystemExit(5)\n")
+    elif where == "another origin":
+        conftest.colony_checkout(checkout, main_py="raise SystemExit(5)\n", origin="https://example.com/x/colony.git")
     conftest.set_source(repo, checkout)
     monkeypatch.chdir(repo)
     assert repos.hand_off(["whoami"]) == 7  # the pinned launcher ran it, and says why itself
@@ -332,6 +335,19 @@ def test_colony_config_names_the_code_in_force(home, monkeypatch, capsys):
     out = capsys.readouterr().out
     assert f"Code: {checkout.as_posix()} on main at " in out
     assert "from [colony] source in .colony/colony.local.toml; other computers run the pinned v9.9.9." in out
+
+
+def test_a_worktrees_own_local_file_never_names_the_source(home):
+    """Card #3668: an agent works in a worktree, so only the main checkout's colony.local.toml names the code that runs,
+    from that checkout and from every worktree of it."""
+    repo = make_repo(home / "demo", commit=True)
+    worktree = home / "agent"
+    subprocess.run(["git", "-C", str(repo), "worktree", "add", "-q", "-b", "agent", str(worktree)], check=True)
+    checkout = conftest.colony_checkout(home / "puffin-colony")
+    conftest.set_source(worktree, checkout)
+    assert repos.source_setting(worktree) == "" and repos.source(worktree) == (None, "")
+    conftest.set_source(repo, checkout)
+    assert repos.source(worktree) == (checkout, "") and repos.source(repo) == (checkout, "")
 
 
 def test_a_repo_without_a_launcher_runs_here(home, follows, monkeypatch, capsys):
