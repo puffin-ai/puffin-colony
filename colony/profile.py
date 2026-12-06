@@ -201,11 +201,11 @@ KEYS = (
                   "post the plan for the record."},
         "start", choices=("show", "start"), roles=LEAD_ROLES),
     # The person's screen-check switch, which `colony checks` sets and colony batch reads (screen_checks).
-    Key("checks.screens", "choice", "ask", "How a batch checks its changed screens: `here` asks the person to look "
-        "first and the walker walks when no answer comes in time, `once` has the walker check them one time with no "
+    Key("checks.screens", "choice", "ask", "How a batch checks its changed screens: `here` has a guide open them in a "
+        "visible browser for the person, and falls back to `once` when no answer comes in time, `once` has the walker check them one time with no "
         "walk in later fix rounds, `loop` walks, fixes and walks again until the walk passes.",
-        {"here": "Ask the person to look at a batch's changed screens first; the walker walks when no answer comes "
-                 "in time.",
+        {"here": "Have a guide open a batch's changed screens in a visible browser and ask the person to look; "
+                 "with no answer in time, the walker checks them once.",
          "once": "Have the walker check a batch's changed screens one time, and walk no fix round again.",
          "loop": "Walk a batch's changed screens, fix and walk again until the walk passes."},
         "here", choices=("here", "once", "loop"), roles=LEAD_ROLES, team=False),
