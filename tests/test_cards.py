@@ -424,6 +424,25 @@ def test_card_next_lists_the_queue_and_start_hands_the_first_ready_card_to_a_fre
     assert lead_env[-1] == (14, "builder-7")
 
 
+def test_card_next_start_hands_the_card_to_a_warm_helper_still_priming_before_any_new_one_opens(  # noqa: F811
+        gh, lead_env, monkeypatch, capsys):
+    from colony import capacity
+
+    gh.answer("project list", LISTED)
+    gh.answer("items(first", items_answer(node(14, "To do", "the login form"),
+                                          node(17, "In progress", "builder-2: the api", helper="builder-2"),
+                                          node(18, "In progress", "builder-3: the docs", helper="builder-3")))
+    monkeypatch.setattr(capacity, "live_statuses", lambda config: [])
+    args = parse("card", "next", "--start")
+    with pytest.raises(cli.ColonyError, match="no helper of yours is free"):
+        args.run(CONFIG, args)
+    # builder-6 opened warm a minute ago, and shows no status yet: it takes the card.
+    wait.write_json(capacity.state(CONFIG["project"]["name"], "warm"),
+                    {"ana-lead": {"names": {"builder-6": datetime.now(timezone.utc).timestamp() - 60}}})
+    assert args.run(CONFIG, args) == 0
+    assert lead_env == [(14, "builder-6")]
+
+
 def test_start_card_retitles_a_card_for_another_helper_then_posts_the_start_line_and_marks_it(gh, monkeypatch):  # noqa: F811
     posted, marked = [], []
     monkeypatch.setattr(wait, "post", lambda config, args: posted.append((args.card, args.to, args.sentence)) or

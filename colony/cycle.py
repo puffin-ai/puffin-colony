@@ -1082,7 +1082,7 @@ def stale_lines(config: dict, now) -> list[str]:
     wait.write_json(path, reported)
     from colony import cards
 
-    for check in (cards.lead_lines, cards.done_lines):
+    for check in (cards.lead_lines, cards.done_lines, cards.warm_lines):
         try:
             lines += check(config, items, now)
         except (cli.ColonyError, OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as e:

@@ -671,6 +671,100 @@ def test_colony_waves_lists_and_cancels_only_this_leads_waves_and_ends_an_older_
     assert "pid 102 for ana-api-lead" in capsys.readouterr().out
 
 
+# 6b. Warm helpers, kept open and primed so a card starts in seconds
+
+
+def warm_world(monkeypatch, alive: list):
+    """A wave's world (wave_world) where the live statuses are `alive`, which a test changes, and every helper a wave
+    opened runs here on its account, so it counts against that account's cap. Returns the launches and their
+    prompts."""
+    opened, prompts = wave_world(monkeypatch), {}
+    monkeypatch.setattr(presence, "everyone", lambda config: (list(alive), [], ""))
+    monkeypatch.setattr(cli, "running_sessions", lambda config: [
+        running(name, Path.cwd().parent / account, session=name) for name, account in opened])
+    monkeypatch.setattr(cli, "launch", lambda config, args, name, role, prompt: opened.append((name, args.account))
+                        or prompts.__setitem__(name, prompt) or 0)
+    return opened, prompts
+
+
+def warm(name: str, intent: str = "holding", why: str = "warm", account: str = "") -> presence.Status:
+    """A live helper of ana-web-lead whose status shows this intent, on this account."""
+    return presence.Status(name, "helper", lead="ana-web-lead", account=account, watch={"intent": intent, "why": why})
+
+
+def test_warm_helpers_open_up_to_n_primed_and_each_counts_against_its_accounts_cap(host, monkeypatch):
+    config = load("[pool]\nwarm = 2\nmax_busy = 1\n")
+    alive = []
+    opened, prompts = warm_world(monkeypatch, alive)
+    assert capacity.fill_warm(config, "ana-web-lead") == (["builder-1", "builder-2"], "")
+    assert prompts["builder-1"].startswith("Read .colony/playbook.md, Builder section. You are builder-1.")
+    assert 'then run `colony intent holding "warm"` and wait for a start line' in prompts["builder-1"]
+    # Still priming, with no status yet, they fill the pool: a second fill opens none.
+    assert capacity.fill_warm(config, "ana-web-lead") == ([], "")
+    alive += [warm(name, account=account) for name, account in opened]
+    assert capacity.warm_helpers(config, "ana-web-lead", alive) == ["builder-1", "builder-2"]
+    # Five for this session, but each account takes one helper and two hold warm ones: only the third account opens.
+    capacity.set_warm(config, "ana-web-lead", 5)
+    new, why = capacity.fill_warm(config, "ana-web-lead")
+    assert new == ["builder-3"] and why == "room for 1 now, under the accounts' caps of busy helpers"
+    assert sorted(account for _, account in opened) == ["main", "spare", "team"]
+
+
+def test_a_warm_helper_takes_the_next_helper_before_a_new_one_opens(host, monkeypatch, capsys):
+    config = load("[pool]\nwarm = 1\n")
+    alive = []
+    opened, _ = warm_world(monkeypatch, alive)
+    capacity.fill_warm(config, "ana-web-lead")
+    alive.append(warm("builder-1"))
+    monkeypatch.setattr(capacity, "spawn", lambda argv, log: pytest.fail("nothing is left for a later wave"))
+    args = argparse.Namespace(count=2, open=True, paste=False, person="ana", account=None, dry_run=False)
+    assert capacity.open_helpers(config, args, "ana-web-lead") == 0
+    assert [name for name, _ in opened] == ["builder-1", "builder-2"]  # one new, not two
+    assert "builder-1 is warm, so 1 fewer open" in capsys.readouterr().out
+
+
+def test_a_warm_helper_that_takes_a_card_is_replaced_and_one_that_starts_other_work_is_too(host, monkeypatch):
+    from colony import cards
+
+    config = load("[pool]\nwarm = 1\n")
+    alive = []
+    opened, _ = warm_world(monkeypatch, alive)
+    capacity.fill_warm(config, "ana-web-lead")
+    alive.append(warm("builder-1"))
+    assert capacity.took_card(config, "builder-2") == ""  # never warm: nothing changes
+    alive[0] = warm("builder-1", "working", "#14")
+    assert capacity.took_card(config, "builder-1") == "builder-1 was warm; builder-2 opened warm in its place"
+    assert capacity.warm_helpers(config, "ana-web-lead", alive) == ["builder-2"]
+    # A start line posted by hand: the helper's status shows its work, and the lead's wait opens one in its place.
+    alive.append(warm("builder-2", "working", "#15"))
+    monkeypatch.setenv(wait.LEAD_ENV, "ana-web-lead")
+    assert cards.warm_lines(config, [], datetime.now(timezone.utc)) == [
+        "warm: builder-3 opened warm, so 1 wait for your next card: `colony card next --start` hands it out"]
+    assert [name for name, _ in opened] == ["builder-1", "builder-2", "builder-3"]
+
+
+def test_helpers_warm_sets_the_sessions_count_and_a_smaller_one_closes_the_newest(host, monkeypatch, capsys):
+    from colony import stop
+
+    config = load()
+    alive = []
+    opened, _ = warm_world(monkeypatch, alive)
+    monkeypatch.setenv(wait.LEAD_ENV, "ana-web-lead")
+    monkeypatch.setenv(cli.SESSION_ENV, "lead")
+    assert cli.helpers(config, argparse.Namespace(count=None, warm=2, open=False, paste=False, person="ana",
+                                                  account=None, dry_run=False)) == 0
+    assert "ana-web-lead keeps 2 warm helpers: builder-1 and builder-2; opened builder-1 and builder-2 now." in \
+        capsys.readouterr().out
+    closed = []
+    monkeypatch.setattr(stop, "close", lambda config, names, force=False, missing_ok=False: closed.append(names) or
+                        (names, []))
+    cli.helpers(config, argparse.Namespace(count=None, warm=1, open=False, paste=False, person="ana", account=None,
+                                           dry_run=False))
+    assert closed == [["builder-2"]] and capacity.warm_helpers(config, "ana-web-lead", alive) == ["builder-1"]
+    with pytest.raises(cli.ColonyError, match="needs a count"):
+        cli.helpers(config, argparse.Namespace(count=None, warm=None, open=True, paste=False, person="ana"))
+
+
 # 7. A usage limit that resets wakes the session
 
 

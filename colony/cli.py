@@ -42,6 +42,9 @@ ORCHESTRATOR = "orchestrator"  # an orchestrator's name is <person>-<area>-orche
 LEAD_PROMPT = "Run `colony` and do what it prints, then read {dir}/playbook.md, {section} section, and start."
 BUILDER_PROMPT = ("Read {dir}/playbook.md, {section} section. You are {builder}. Start the wait. Before you change "
                   "anything on a card, study its files and the pages that decide them.")
+WARM_PROMPT = ("You open warm, with no card yet: read your role's skill and the project summary, `{name} summary`, "
+               "now, then run `{name} intent holding \"warm\"` and wait for a start line. A card then starts in "
+               "seconds.")
 RENAME = ("Rename this session in the app's sidebar to {name}, with the app's own rename tool when you have one; "
           "when you have none, skip this quietly.")
 SESSION_NAME = re.compile(r"[a-z0-9][a-z0-9.-]*")
@@ -1639,6 +1642,13 @@ def builder_prompt(name: str, config: dict, orders: str = "") -> str:
     return with_orders(prompt, orders)
 
 
+def warm_prompt(name: str, config: dict, orders: str = "") -> str:
+    """A warm builder's first prompt: the builder's, and the steps that prime it and hold it on "warm" until a card
+    comes (capacity.fill_warm)."""
+    prompt = builder_prompt(name, config) + " " + WARM_PROMPT.replace("{name}", NAME)
+    return with_orders(prompt, orders)
+
+
 def open_builder(config: dict, args) -> int:
     """Open a builder on this computer in a new cmux workspace (the lead runs this). A named lead's wait then expects
     its status comment (wait.expect_status)."""
@@ -1708,6 +1718,16 @@ def helpers(config: dict, args) -> int:
     from colony import wait
 
     lead = wait.lead_name(config, args)
+    if getattr(args, "warm", None) is not None:
+        if args.warm < -1:
+            raise ColonyError(f"--warm takes a count of 0 or more, not {args.warm}")
+        from colony import capacity
+
+        capacity.warm_command(config, args, lead)
+        if args.count is None:
+            return 0
+    if args.count is None:
+        raise ColonyError(f"`{NAME} helpers` needs a count, such as `{NAME} helpers 2`, or --warm")
     last = read_local().get("helpers_answer", OPEN)
     answer = OPEN if args.open else PASTE if args.paste else None
     if answer is None:
@@ -2478,7 +2498,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(run=open_builder)
     p = sub.add_parser("helpers", help="the lead needs n helpers: ask open-or-paste with the last answer as the "
                                        "default, then --open them here or --paste join lines")
-    p.add_argument("count", type=int, help="how many helpers")
+    p.add_argument("count", type=int, nargs="?", help="how many helpers")
+    p.add_argument("--warm", type=int, nargs="?", const=-1, metavar="N",
+                   help="keep N helpers open, idle and primed for this lead's session, and open the missing ones now; "
+                        "with no N, [pool] warm's or the last --warm's count")
     answer = p.add_mutually_exclusive_group()
     answer.add_argument("--open", action="store_true", help="open them on this computer")
     answer.add_argument("--paste", action="store_true", help="print one `colony join <lead>` per helper to paste")

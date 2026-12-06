@@ -355,6 +355,7 @@ Optional. The team's rules for its pool of accounts. Every key has a default. Se
 | `near_hours` | `1` | How far off a reset must be for `near_at` to skip the account. |
 | `reserve` | `[]` | Accounts kept free: never picked, used only when named with `--account`. A session that runs on one anyway is named to its lead. |
 | `max_busy` | `3` | The most helpers one account runs at once, on every computer together. `colony helpers`, `colony open` and `colony join` open no helper past it, on an account named with `--account` too. |
+| `warm` | `0` | How many warm helpers each lead keeps open: primed with its role's guide and the project summary, holding `"warm"`, ready for the next card. Each counts against its account's `max_busy`. `colony helpers --warm <n>` sets it for one session. See [capacity.md](capacity.md#warm-helpers). |
 | `wave` | `3` | How many helpers `colony helpers <n> --open` opens at once. The rest open in later waves. |
 | `wave_seconds` | `60` | The pause between waves. |
 | `stale_minutes` | `15` | A usage reading older than this never places a session: its account's room counts as unknown, and its old numbers are not used. An account with no reading, or one this old, takes no helper. At least 10, since a reading is fetched again once it is 10 minutes old. See [capacity.md](capacity.md#fresh-readings). |
