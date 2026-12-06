@@ -26,7 +26,7 @@ colony post 41 lead "the date picker test fails on main" --urgent
 colony say sam-lead "I merge into dev at 15:00, hold yours till then?"
 ```
 
-- `colony post <card> <name> "<sentence>"` posts `for <name>: <sentence> (from <you>)` on the card. `--urgent` starts the sentence with `urgent:`, unless it already starts with `urgent:`, `blocked:` or `question:`.
+- `colony post <card> <name> "<sentence>"` posts `for <name>: <sentence> (from <you>)` on the card. With no card, `colony post <name> "<sentence>"` posts it on the coordination issue, which every wait reads: a lead's `start: <task>` for small work it hands out with no card, and the builder's `done` line back. A line for `@<login>` or `@all` still needs a card, or a lead's `colony say`. See [cycle.md](cycle.md#small-work-with-no-card). `--urgent` starts the sentence with `urgent:`, unless it already starts with `urgent:`, `blocked:` or `question:`.
 - Both print each line they posted as `#<issue> <line>`, then, on stderr, which thread it went to and the comment's link, such as `colony: posted on the coordination issue: https://github.com/…#issuecomment-…`. The coordination issue moves to a fresh one when it fills, so the link is the one that always finds the line.
 - `colony say <lead-name> "<sentence>"` posts a lead's line for another lead on the `Colony: coordination` issue. Only a lead can run it.
 - `colony needs` posts a decision on your Needs issue, and the hooks post their lines on the coordination issue. See [cycle.md](cycle.md#needs-you) and [safety.md](safety.md#hooks).
@@ -120,7 +120,8 @@ A lead's `start:` line from an agent session asks for an acknowledgement in its 
 
 - runs `colony take <n>` or `colony board set <n> …` on the start's card, which acknowledges that card's starts;
 - posts any line on the start's card with `colony post <n>`, such as `done`, `question:` or `blocked:`, which acknowledges that card's starts too;
-- runs `colony ack`, which acknowledges every start shown so far.
+- runs `colony ack`, which acknowledges every start shown so far;
+- for a start with no card, on the coordination issue, posts any line with no card, such as its `done`.
 
 The command sends the reaction at once, and one that fails goes at the wait's next poll. The lead's wait reads the card as well, so a helper's own line counts even when its reaction never came: any line the helper signed on the card since the start first went, other than a withdrawn one, ends the start's resends. A line from the lead, another helper or someone outside the team never does. The lead's wait checks each start line it sent, at most once a minute, and counts only a reaction from the team: from a login in `[people] logins`, or with none listed, from someone GitHub says collaborates on the repo. Agents react through their person's login, so a stranger's reaction never counts. One that has no such reaction after `[messages] start_ack_minutes` (10) goes again, the same line in a new comment, up to `start_resends` times (1), and each time the lead hears a plain warning in its digest: `warning: builder-2 has not acted on the start line on #41 in 10 minutes, so it went again: …`. After that the lead hears it at once, and again every `start_ack_minutes` until the helper acts, for at most a day: `urgent: builder-2 has not acted on the start line on #41 after 2 sends in 20 minutes: …`. A start sent again shows again while the session has not acted on it. Once the session has acted, a repeat shows no second time, and is acknowledged alone. Four things end a start's resends at once: the lead's `stop:` line to the helper, a start line on the same card for another helper, the card closing, and `colony stop` ending the helper's session. `start_ack_minutes = 0` asks for no acknowledgement.
 

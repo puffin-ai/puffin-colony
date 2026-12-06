@@ -430,10 +430,19 @@ def test_an_unknown_login_or_your_own_is_refused(gh, monkeypatch, command, to, e
     assert gh.calls() == []
 
 
-def test_outside_hack_mode_a_post_still_needs_its_card(gh, monkeypatch):
+def test_outside_hack_mode_a_post_with_no_card_goes_on_the_coordination_issue(gh, monkeypatch, capsys):
+    # Small work goes out as one start line with no card, and the helper's done answers it on the same issue.
+    monkeypatch.setenv(cli.SESSION_ENV, "lead")
+    start = Namespace(card=None, to="builder-2", sentence="start: fix the typo in README.md", urgent=False)
+    assert wait.post(startup_people(), start) == 0
     monkeypatch.setenv(cli.SESSION_ENV, "builder-2")
-    with pytest.raises(cli.ColonyError, match="post needs the card first"):
-        wait.post(startup_people(), Namespace(card=None, to="lead", sentence="done", urgent=False))
+    done = Namespace(card=None, to="lead", sentence="done, builder-2/typo pushed", urgent=False)
+    assert wait.post(startup_people(), done) == 0
+    assert gh.comments() == [("5", "for builder-2: start: fix the typo in README.md (from lead)"),
+                             ("5", "for lead: done, builder-2/typo pushed (from builder-2)")]
+    with pytest.raises(cli.ColonyError, match="post needs the card first for @login or @all"):
+        wait.post(startup_people(), Namespace(card=None, to="@bo-gh", sentence="question: ok?", urgent=False))
+    monkeypatch.delitem(sys.modules, "colony.cycle")  # the parser imports it
     assert cli.build_parser().parse_args(["post", "lead", "done"]).card is None
     assert cli.build_parser().parse_args(["post", "41", "lead", "done"]).card == 41
 

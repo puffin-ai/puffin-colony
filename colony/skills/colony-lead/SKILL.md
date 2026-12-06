@@ -16,6 +16,8 @@ Read `.colony/playbook.md`, the Lead section, or the Hack section in hack mode, 
 - A line to another lead waits for its 10-minute digest. Mark it `--urgent` only when work stops on it: a helper of yours is blocked on that lead, or your question stops work, as in `colony say <lead> "<what stops, and what you need>" --urgent`.
 
 - Make a card with `colony card new`, never a bare `gh issue create`, and only for work that starts this week. Anything later is one line, `colony idea "<the idea>"`.
+- Skip the card for small work one sentence says in full, in one area, with no done-when list anyone else must check, such as a typo or a one-line fix: `colony post <builder> "start: <task>"`, with no card and no tracking issue. It goes on the coordination issue, the builder's `done` line comes back there naming `<builder>/<slug>`, and `colony batch` and `colony stats` take it as `--card <builder>/<slug>`. Work that borrows folders, waits on a card or has more than one result to check gets a card.
+- Open a builder for a small card, size S or tier TINY or SMALL, with `colony open <builder> --card <n>`: its first prompt carries the card, its paths and the rule lines that bind them, so it starts with no reading calls.
 - Give every card's body a `Folders:` line, such as `Folders: src/, tests/`. `colony card new` refuses a body without one, and `colony take` checks a helper's card against it and your folders.
 - Name the files on a card when you know them, beside its folders, because finding code costs a builder about 40% of a small change's calls.
 - Keep a card to one concern and up to 3 done-when results, so its builder can finish it in one sitting.

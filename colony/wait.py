@@ -1674,7 +1674,11 @@ def say(config: dict, args) -> int:
 def post(config: dict, args) -> int:
     """`colony post [<card>] <to> "<sentence>" [--urgent]`: post `for <to>: <sentence> (from $COLONY_SESSION)` on the
     card through transport.send, with `urgent:` first for --urgent. Builders and the lead post every card line so.
-    `<to>` may be `@<login>`, for that person's lead, or `@all`.
+    `<to>` may be `@<login>`, for that person's lead, or `@all`, which needs a card outside hack mode.
+
+    With no card, the line is cardless: a lead hands small work to a helper as one start line, and the helper answers
+    it, done included, on the coordination issue, which every wait reads. Its done names the branch, which `colony
+    batch --card <branch>` and `colony stats --card <branch>` take with no card number (cards.cardless_card).
 
     In hack mode the line goes to the board, so the card is optional and named after the sentence as `(#<card>)`, the
     lead signs as `<person>-lead`, and a builder's `lead` means its own person's lead.
@@ -1711,8 +1715,10 @@ def post(config: dict, args) -> int:
         if not cli.SESSION_NAME.fullmatch(to) or to in (me, sender) or to.isdigit():
             raise cli.ColonyError(f"post needs another session's name, such as lead or builder-2, or @login "
                                   f"(you are {me})")
-    if card is None and not on_board:
-        raise cli.ColonyError(f'post needs the card first: {cli.NAME} post <card> <name> "<sentence>"')
+    cardless = card is None and not on_board
+    if cardless and to.startswith("@"):
+        raise cli.ColonyError(f'post needs the card first for @login or @all: {cli.NAME} post <card> {to} '
+                              f'"<sentence>", or a lead\'s {cli.NAME} say {to} "<sentence>"')
     if args.urgent:
         said = [sentence if CANT_WAIT.match(sentence) else f"urgent: {sentence}" for sentence in said]
     for sentence in said:
@@ -1727,7 +1733,8 @@ def post(config: dict, args) -> int:
     about = f" (#{card})" if on_board and card is not None else ""
     lines = [compose(to, sentence + about, sender) for sentence in said]
     if getattr(args, "dry_run", False):
-        return person_warning(config, to, said, dry_post(lines, f"#{board_number(config) if on_board else card}"))
+        where = f"#{board_number(config)}" if on_board else "the coordination issue" if cardless else f"#{card}"
+        return person_warning(config, to, said, dry_post(lines, where))
     starts = me == cli.LEAD and not to.startswith("@") and any(START.match(sentence) for sentence in said)
     if starts and card is not None and not on_board:
         from colony import cards  # a start hands the card out: one with no size is refused, before anything is sent
@@ -1739,18 +1746,21 @@ def post(config: dict, args) -> int:
     if starts and card is not None and not on_board and hosting.placement(config):
         hosting.check_start(config, int(card), to, lead_name(config, args))
     text = "\n".join(lines)
-    if me != cli.LEAD and card is not None and not on_board and any(DONE.match(sentence) for sentence in said):
+    if me != cli.LEAD and not on_board and any(DONE.match(sentence) for sentence in said):
         from colony import cards  # a helper's done line carries its branch's changed files, read from its diff
 
         text = cards.done_files(config, card, text)
     body = messages.body(config, args, text, sender, starts=starts, on=on)
-    # One comment: every line goes out, or none does.
+    # One comment: every line goes out, or none does. A cardless line goes on the coordination issue (transport.send).
     number = transport.send(config, to, body, card=None if on_board else card)
     for line in lines:
         print(f"#{number} {line}")
-    messages.after_post(config, args, number, to, "the board" if on_board else f"card #{number}", body=body)
-    if me != cli.LEAD and card is not None:
-        session_acted(config, int(card))  # a helper that posts on its card acted on that card's start line
+    where = "the board" if on_board else "the coordination issue" if cardless else f"card #{number}"
+    messages.after_post(config, args, number, to, where, body=body, cardless=cardless)
+    if me != cli.LEAD and (card is not None or cardless):
+        # a helper that posts on its card acted on that card's start line, and one that answers a cardless start on
+        # the coordination issue acted on the starts shown to it from there
+        session_acted(config, int(number if cardless else card))
     if me != cli.LEAD and card is not None and any(DONE.match(sentence) for sentence in said):
         in_review(config, card)
     if me != cli.LEAD and any(DONE.match(sentence) for sentence in said):
@@ -1904,7 +1914,8 @@ def add_commands(sub, wait_parser) -> None:
     p = sub.add_parser("post", help="post a line for another session on a card (the board in hack mode), through "
                                     "the transport")
     p.add_argument("words", nargs="*", action=PostWords, metavar="[card] name sentence",
-                   help="the card's number, such as 41, which hack mode needs not; who the line is for, such as "
+                   help="the card's number, such as 41, or none for small work handed out with no card, whose lines "
+                        "go on the coordination issue; who the line is for, such as "
                         "lead or builder-2, or @login for that person's lead, or @all; then one sentence of at most "
                         f"{MAX_LINE} characters, or several, each its own line, which go out together in one comment")
     p.add_argument("--urgent", action="store_true", help="start the sentence with urgent:, so it can't wait")

@@ -367,17 +367,17 @@ def body(config: dict, args, text: str, sender: str, starts: bool, on: str | Non
     return "\n\n".join(parts)
 
 
-def after_post(config: dict, args, sent: int, to: str, where: str, body: str = "") -> None:
+def after_post(config: dict, args, sent: int, to: str, where: str, body: str = "", cardless: bool = False) -> None:
     """What a post or say does once its comment `sent` (transport.Sent) is out: say on stderr where it went, with its
     link, since the coordination issue moves to a fresh one when it fills; track a start line that asks for an
-    acknowledgement; and nudge the recipient when asked."""
+    acknowledgement, a cardless one on the coordination issue too; and nudge the recipient when asked."""
     from colony import nudge, wait
 
     url, comment = getattr(sent, "url", ""), getattr(sent, "comment", None)
     if url:
         print(f"{cli.NAME}: posted on {where}: {url}", file=sys.stderr)
     if body and comment is not None and wait.note_of(body).get("ack") is True:
-        record_start(config, sent, to, body)
+        record_start(config, sent, to, body, cardless=cardless)
     elif re.match(r"\s*(for \S+: )?stop:", wait.without_note(body), re.IGNORECASE):
         forget_starts(config, to)
     nudge.after_post(config, args, to, int(sent))
@@ -392,20 +392,22 @@ def starts_path(project: str, name: str) -> Path:
     return wait.state_path(project, f"{name}-starts")
 
 
-def record_start(config: dict, sent, to: str, body: str) -> None:
+def record_start(config: dict, sent, to: str, body: str, cardless: bool = False) -> None:
     """Remember a start line that asks for an acknowledgement, for the lead's wait to check (start_check). A start on
-    a card for another helper moves the card, so it ends the earlier starts on that card."""
+    a card for another helper moves the card, so it ends the earlier starts on that card. A cardless start sits on the
+    coordination issue beside other helpers' starts, so it ends none of them, and none of them ends it."""
     from colony import wait
 
     project, name = config["project"]["name"], wait.state_name(cli.LEAD)
     note = wait.note_of(body)
     text = wait.without_note(body)
     item = {"comment": sent.comment, "card": int(sent), "to": to, "text": text, "note": note, "at": time.time(),
-            "first": time.time(), "sends": 1}
+            "first": time.time(), "sends": 1, **({"cardless": True} if cardless else {})}
     try:
         with starts_lock(project, name):
             items = [old for old in read_starts(project, name)
-                     if old.get("card") != item["card"] or same_helper(project, old.get("to"), to)]
+                     if cardless or old.get("cardless") or old.get("card") != item["card"]
+                     or same_helper(project, old.get("to"), to)]
             wait.write_json(starts_path(project, name), [*items, item])
     except OSError as e:
         print(f"{cli.NAME}: the start line went out, and its acknowledgement won't be checked: {e}", file=sys.stderr)
@@ -565,7 +567,9 @@ def start_check(config: dict, project: str, name: str):
                 continue
             settled.add(item["comment"])
             try:
-                if card_closed(repo, item["card"]) or acknowledged(repo, item["comment"], team) \
+                # a cardless start's issue is the coordination issue, which closes only to move to a fresh one
+                if (not item.get("cardless") and card_closed(repo, item["card"])) \
+                        or acknowledged(repo, item["comment"], team) \
                         or helper_posted(repo, project, item, team):
                     continue
             except (cli.ColonyError, OSError, ValueError):
@@ -583,14 +587,14 @@ def start_check(config: dict, project: str, name: str):
             note = {**(item.get("note") or {}), "resent": sends}
             try:
                 sent = transport.send(config, item["to"], f"{item['text']}\n\n{transport.sender_note(note)}",
-                                      card=item["card"])
+                                      card=None if item.get("cardless") else item["card"])
             except (cli.ColonyError, OSError, ValueError) as e:
                 print(f"{cli.NAME} wait: a start line for {item['to']} was not sent again, the next check tries: {e}",
                       file=sys.stderr)
                 kept.append(item)
                 continue
             if getattr(sent, "comment", None) is not None:
-                kept.append({**item, "comment": sent.comment, "at": now, "sends": sends + 1})
+                kept.append({**item, "comment": sent.comment, "card": int(sent), "at": now, "sends": sends + 1})
             lines.append(f"warning: {item['to']} has not acted on the start line on #{item['card']} in "
                          f"{int((now - first) // 60)} minutes, so it went again: its wait may have printed it to a "
                          f"session that never read it")

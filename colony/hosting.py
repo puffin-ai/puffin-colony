@@ -519,7 +519,8 @@ def open_here(config: dict, data: dict, person: str) -> str:
         else:
             capacity.choose_helper_account(config, args)  # the account's one cap across computers still holds
             orders = boot.helper_brief(config, args.lead_name, fetch=True)  # the lead's published standing orders
-            code = cli.launch(config, args, name, "builder", cli.builder_prompt(name, config, orders))
+            code = cli.launch(config, args, name, "builder",
+                              cli.builder_prompt(name, config, orders, card=getattr(args, "card", None)))
     except cli.ColonyError as e:
         return f"not opened {name} on {here}: {e}"
     if code:
