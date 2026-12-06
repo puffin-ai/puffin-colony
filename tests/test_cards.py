@@ -10,7 +10,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 from test_board import CONFIG, FULL, LISTED, fields_answer, gh  # noqa: F401  (gh is the stand-in gh fixture)
-from test_tidy import card, changes, git, items_answer, quiet, repo  # noqa: F401  (repo is a fixture)
+from test_tidy import card, changes, git, items_answer, quiet, reopens_answer, repo  # noqa: F401  (repo is a fixture)
 
 from colony import board, cards, cli, cycle, tidy, transport, wait
 
@@ -607,6 +607,7 @@ def test_tidy_closes_a_card_a_merged_pull_request_lists_though_the_board_read_la
 
 def test_tidy_without_a_board_closes_the_open_cards_merged_pull_requests_finished(gh, repo, capsys):  # noqa: F811
     config = {**CONFIG, "features": {"board": False}}
+    gh.answer("REOPENED_EVENT", reopens_answer())
     gh.answer("api repos/acme/demo", {"delete_branch_on_merge": True})
     gh.answer("issue list", [{"number": 40, "title": "builder-1: the form"}, {"number": 41, "title": "Needs Ana"},
                              {"number": 42, "title": "a bug a user reported"}])
@@ -619,6 +620,53 @@ def test_tidy_without_a_board_closes_the_open_cards_merged_pull_requests_finishe
     assert "#40: closed: #93 merged into integration" in capsys.readouterr().out
     assert tidy.run_tidy(config, repo) == 0
     assert [call[2] for call in gh.called("issue", "close")] == ["40"]  # a Needs issue and a user's bug stay open
+
+
+def test_a_card_reopened_after_its_pull_request_merged_stays_open_until_a_newer_part_merges(gh, repo, capsys):  # noqa: F811
+    """Regression (puffin-calendar #3701): tidy closed card #3631 at 13:32 for part 1's merged pull request, its lead
+    reopened it at 13:47 since parts 2 and 3 were still to come, and tidy closed it again at 13:51 for the same
+    pull request."""
+    part_1 = {"number": 95, "headRefName": "builder-1/30", "baseRefName": "dev", "state": "MERGED", "body": "",
+              "mergedAt": "2026-12-06T13:30:00Z"}
+    quiet(gh, items=[card(30, "In review", "2026-11-04 10:00 UTC"), card(31, "Done", "2026-11-04 10:00 UTC")],
+          reopens={30: "2026-12-06T13:47:00Z", 31: "2026-12-06T13:47:00Z"})
+    gh.answer("pr list", [part_1, {**part_1, "number": 96, "headRefName": "builder-1/31"}], once=True)
+    assert tidy.run_tidy(CONFIG, repo) == 0
+    # the reopen holds against the pull request it came after; a Done Status still closes its card
+    assert [call[2] for call in gh.called("issue", "close")] == ["31"]
+    assert ("#30: left open: it was reopened at 2026-12-06T13:47:00Z after #95 merged, and a reopen holds until a "
+            "newer pull request for it merges or its Status is Done") in capsys.readouterr().out
+    # part 2 merges after the reopen, and its pull request says it closes the card
+    part_2 = {"number": 97, "headRefName": "builder-1/30-b", "baseRefName": "dev", "state": "MERGED",
+              "body": "Closes #30", "mergedAt": "2026-12-06T14:10:00Z"}
+    gh.answer("pr list", [part_2, part_1])
+    assert tidy.run_tidy(CONFIG, repo) == 0
+    closed = {call[2]: call[-1] for call in gh.called("issue", "close")[1:]}  # the stand-in board keeps #31 open
+    assert closed["30"].startswith("tidy: closed: #97 merged into dev, which finishes it")
+
+
+def test_a_cards_latest_merged_pull_request_finishes_it_when_the_older_part_is_listed_first(gh, repo, capsys):  # noqa: F811
+    part_1 = {"number": 95, "headRefName": "builder-1/30", "baseRefName": "dev", "state": "MERGED", "body": "",
+              "mergedAt": "2026-12-06T13:30:00Z"}
+    part_2 = {"number": 97, "headRefName": "builder-1/30-b", "baseRefName": "dev", "state": "MERGED",
+              "body": "Closes #30", "mergedAt": "2026-12-06T14:10:00.250Z"}
+    assert cards.finishing([part_1, part_2], {30: "builder-1"})[30]["number"] == 97
+    quiet(gh, items=[card(30, "In review", "2026-11-04 10:00 UTC")], reopens={30: "2026-12-06T13:47:00Z"})
+    gh.answer("pr list", [part_1, part_2])
+    assert tidy.run_tidy(CONFIG, repo) == 0
+    [close] = gh.called("issue", "close")
+    assert close[2] == "30" and close[-1].startswith("tidy: closed: #97 merged into dev, which finishes it")
+
+
+def test_tidy_closes_no_card_by_a_pull_request_when_github_cant_say_whether_it_was_reopened(gh, repo, capsys):  # noqa: F811
+    gh.answer("REOPENED_EVENT", "", code=1)
+    quiet(gh, items=[card(30, "In review", "2026-11-04 10:00 UTC")])
+    gh.answer("pr list", [{"number": 95, "headRefName": "builder-1/30", "baseRefName": "dev", "state": "MERGED",
+                           "body": "", "mergedAt": "2026-12-06T13:30:00Z"}])
+    assert tidy.run_tidy(CONFIG, repo) == 0
+    assert gh.called("issue", "close") == []
+    assert "#30: left open: #95 merged, but GitHub couldn't say whether the card was reopened since" in \
+        capsys.readouterr().out
 
 
 # Docs

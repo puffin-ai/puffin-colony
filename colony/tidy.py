@@ -609,7 +609,9 @@ def finished_steps(config: dict, items: list[dict], pulls: Callable[[], list[dic
     """Close each card GitHub left open though its work is finished, as completed, with one line that says why: one
     whose board Status is Done, or one a merged pull request finishes, on whatever branch it merged into
     (cards.finishing). GitHub closes a card by itself only when a pull request that says `Closes #<n>` merges into
-    the repo's default branch, so the cards of an integration branch stayed open. Return the steps and the cards."""
+    the repo's default branch, so the cards of an integration branch stayed open. A reopen holds: a card reopened
+    after the pull request merged stays open until a newer one merges or its Status is Done (reopen_holds), so tidy
+    never closes again a card whose lead reopened it for its next part. Return the steps and the cards."""
     from colony import cards
 
     repo, steps, closing = config["project"]["repo"], [], set()
@@ -619,10 +621,15 @@ def finished_steps(config: dict, items: list[dict], pulls: Callable[[], list[dic
     helpers = {item["number"]: cards.title_helper(item.get("title", "")) or board.field_value(item, "Helper").lower()
                for item in still}
     merged = cards.finishing(pulls(), helpers)
+    reopens = reopened(repo, sorted(number for number in merged if number in helpers))
     for item in still:
         number, lead = item["number"], board.field_value(item, "Lead") or "(no lead)"
         pull = merged.get(number)
-        if pull:
+        held = pull and reopen_holds(reopens, number, pull)
+        if held and board.squash(board.field_value(item, "Status")) != board.squash(board.DONE):
+            print(f"  #{number}: left open: {held}")
+            continue
+        if pull and not held:
             why = (f"closed: #{pull['number']} merged into {pull.get('baseRefName') or 'its base'}, which finishes it; "
                    "GitHub closes a card by itself only when a pull request merges into the default branch")
         elif board.squash(board.field_value(item, "Status")) == board.squash(board.DONE):
@@ -637,6 +644,48 @@ def finished_steps(config: dict, items: list[dict], pulls: Callable[[], list[dic
                           lambda t, lead=lead, counted=counted: count_off(t, lead, "finished") if counted
                           else setattr(t, "finished", t.finished + 1)))
     return steps, closing
+
+
+REOPEN_READ = 50  # cards per GraphQL query in reopened
+
+
+def reopened(repo: str, numbers: list[int]) -> dict[int, str] | None:
+    """When each card was last reopened, as GitHub's ISO time, for the cards ever reopened; None when GitHub can't
+    say, so finished_steps closes none of them by a pull request (reopen_holds)."""
+    owner, _, name = repo.partition("/")
+    found: dict[int, str] = {}
+    for start in range(0, len(numbers), REOPEN_READ):
+        part = numbers[start:start + REOPEN_READ]
+        fields = " ".join(f"c{n}: issue(number: {n}) {{ timelineItems(itemTypes: [REOPENED_EVENT], last: 1) "
+                          "{ nodes { ... on ReopenedEvent { createdAt } } } }" for n in part)
+        try:
+            data = board.graphql(f'query {{ repository(owner: "{owner}", name: "{name}") {{ {fields} }} }}')
+        except (cli.ColonyError, ValueError):
+            return None
+        for n in part:
+            issue = ((data.get("repository") or {}).get(f"c{n}") or {})
+            nodes = (issue.get("timelineItems") or {}).get("nodes") or []
+            if nodes and nodes[-1].get("createdAt"):
+                found[n] = str(nodes[-1]["createdAt"])
+    return found
+
+
+def reopen_holds(reopens: dict[int, str] | None, number: int, pull: dict) -> str:
+    """Why a reopen keeps a card open though `pull` merged, or "": the card was reopened after that pull request
+    merged, by a person or a lead, so only a newer merged pull request or a Done Status closes it. A card whose
+    reopens GitHub couldn't read, or whose pull request gives no merge time, is held while it was ever reopened."""
+    from colony import cycle
+
+    if reopens is None:
+        return f"#{pull['number']} merged, but GitHub couldn't say whether the card was reopened since"
+    at = reopens.get(number)
+    if not at:
+        return ""
+    merged_at = str(pull.get("mergedAt") or "")
+    if merged_at and cycle.moment(merged_at) >= cycle.moment(at):
+        return ""
+    return f"it was reopened at {at} after #{pull['number']} merged, and a reopen holds until a newer pull request " \
+           "for it merges or its Status is Done"
 
 
 def count_off(tally: Tally, lead: str, how: str) -> None:

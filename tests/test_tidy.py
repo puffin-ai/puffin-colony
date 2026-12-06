@@ -64,9 +64,17 @@ def repo(tmp_path, monkeypatch):
     return root
 
 
-def quiet(gh, issues=(), items=(), info=REPO_INFO):  # noqa: F811
+def reopens_answer(reopens=None):
+    """The answer to tidy's read of when each card was last reopened (tidy.reopened): `reopens` maps a card to that
+    ISO time, and every other card was never reopened."""
+    return {"data": {"repository": {f"c{n}": {"timelineItems": {"nodes": [{"createdAt": at}]}}
+                                    for n, at in (reopens or {}).items()}}}
+
+
+def quiet(gh, issues=(), items=(), info=REPO_INFO, reopens=None):  # noqa: F811
     """The answers of a repo with nothing to tidy unless the test adds it: the repo's settings, its open issues,
-    the board and its items."""
+    the board and its items, and cards never reopened unless `reopens` gives when (reopens_answer)."""
+    gh.answer("REOPENED_EVENT", reopens_answer(reopens))
     gh.answer("project list", LISTED)
     gh.answer("items(first", items_answer(*items))
     gh.answer("issue list", list(issues))
