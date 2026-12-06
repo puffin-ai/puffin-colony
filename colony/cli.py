@@ -2659,7 +2659,7 @@ def main(argv=None) -> int:
             return setup(args)
         if args.command in ("tools", "setup", "skill-install", "fix-links"):  # each runs before colony.toml exists
             return args.run(args)
-        if args.command in ("profile", "prefer", "repos"):  # these work in any folder (profile.py, repos.py)
+        if args.command in ("profile", "prefer", "checks", "repos"):  # these work in any folder (profile.py, repos.py)
             return args.run(args)
         config = load_config()
         repos.remember()

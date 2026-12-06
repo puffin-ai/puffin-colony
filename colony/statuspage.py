@@ -1,10 +1,10 @@
 """The status page: one pinned issue, `Colony: status`, whose body the watchdog keeps current, so a person has one link
 that opens on a phone.
 
-The page shows what is worth a look, the cards' progress against their predictions with when the work left ends, each
-account read on the watchdog's computer with when it was read and its forecast, and each lead and helper with what it
-does and why, its last report and its helper agents. It holds what the status
-comments already hold, plus card numbers and titles: never a path on a computer, a command's output, or a secret.
+The page shows the person's screen checks (`colony checks`), what is worth a look, the cards' progress against their
+predictions with when the work left ends, each account read on the watchdog's computer with when it was read and its
+forecast, and each lead and helper with what it does and why, its last report and its helper agents. It holds what
+the status comments already hold, plus card numbers and titles: never a path on a computer, a command's output, or a secret.
 
 The watchdog writes it every `[watch] page_minutes` while `[watch] page` is true (keep), and only when it changed,
 or every REFRESH so a reader sees it is alive. `colony watch --page` writes it at once and prints its link. The issue
@@ -34,14 +34,14 @@ def cell(text) -> str:
 
 def render(config: dict, team: dict, s, now: float, cards: list | None = None, note: str | None = None) -> str:
     """The page's Markdown, from the team the watch sees (watch.team_now) and the cards (progress.cards_or_note)."""
-    from colony import presence, progress, watch
+    from colony import presence, profile, progress, watch
 
     cards = cards or []
     stamp = datetime.fromtimestamp(now, timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     lines = [f"# {config['project']['name']}: team status", "",
              f"{STAMP_LINE}{stamp} from {presence.computer()}. While a watchdog runs, this page changes at most every "
              f"{s.page_minutes:g} minutes, and is stamped at least every {REFRESH // 60} minutes.", "",
-             "## Worth a look", ""]
+             f"Screen checks: {profile.screen_checks(config)}", "", "## Worth a look", ""]
     found = [item for member in team.values() for item in watch.findings(member, s, now, team)]
     lines += [f"- {line}" for line in watch.lines_of(found, s)] or \
         ["Nothing: every session works, waits on purpose, or is done."]

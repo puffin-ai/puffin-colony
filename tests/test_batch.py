@@ -975,6 +975,22 @@ def test_a_round_walks_when_its_change_touches_walk_paths_and_every_round_walks_
         assert batch.walk_skip(unset, [], ["api/app.py"]) == "" and batch.walk_skip(unset, [], ["README.md"]) == ""
 
 
+def test_once_walks_one_time_and_no_later_round_walks_even_after_a_failed_walk():
+    settings = {"walk": True, "walk_paths": ["web/"]}
+    assert batch.walk_skip(settings, [], ["web/panel.tsx"], "once") == ""
+    for walked in ("fail", "pass"):
+        assert batch.walk_skip(settings, [{"walk": walked}], ["web/panel.tsx"], "once") == \
+            "screen checks are once (`colony checks`), and an earlier round walked"
+    assert not batch.should_walk(settings, [{"walk": "skipped"}, {"walk": "fail"}], ["web/panel.tsx"], "once")
+
+
+def test_loop_walks_again_after_each_failed_walk_until_one_passes():
+    settings = {"walk": True, "walk_paths": ["web/"]}
+    assert batch.should_walk(settings, [{"walk": "fail"}], ["api/app.py"], "loop")
+    assert batch.should_walk(settings, [{"walk": "fail"}, {"walk": "fail"}], ["api/app.py"], "loop")
+    assert not batch.should_walk(settings, [{"walk": "fail"}, {"walk": "pass"}], ["api/app.py"], "loop")
+
+
 def test_a_batch_whose_cards_change_no_walk_path_skips_the_walk_and_says_so(repo, config, stubs, capsys):
     assert config["gate"]["walk"] and config["gate"]["walk_paths"] == ["web/"]  # the cards change a.txt and b.txt
     assert batch.run_batch(config, batch_args(repo, "11=card/a", "12=card/b")) == 0
@@ -1046,6 +1062,15 @@ def test_with_no_answer_in_walk_after_minutes_the_walker_walks(repo, config, mon
 def test_zero_minutes_no_lead_or_a_dry_run_walks_at_once_and_asks_no_one(repo, config, monkeypatch, minutes, lead, dry):
     b, sent, walkers = waiting_batch(repo, config, monkeypatch, minutes=minutes, lead=lead)
     b.dry = dry
+    monkeypatch.setattr(batch, "time", Clock(lambda: pytest.fail("the round waited")))
+    assert batch.walk_round(b, 1, "abc", ["web/panel.tsx"]) == {"role": "walker"}
+    assert sent == [] and walkers == ["walker"]
+
+
+@pytest.mark.parametrize("screens", ["once", "loop"])
+def test_once_and_loop_send_the_walker_at_once_and_ask_no_one(repo, config, monkeypatch, screens):
+    b, sent, walkers = waiting_batch(repo, config, monkeypatch)
+    b.screens = screens
     monkeypatch.setattr(batch, "time", Clock(lambda: pytest.fail("the round waited")))
     assert batch.walk_round(b, 1, "abc", ["web/panel.tsx"]) == {"role": "walker"}
     assert sent == [] and walkers == ["walker"]

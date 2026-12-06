@@ -24,9 +24,11 @@ Checks that failed only on type errors in files the batch does not change, on a 
 run once more, and the second run's result counts (rerun_stray_type_errors).
 The walk runs only when the change touches `[gate] walk_paths`, and a round that skips it says why (walk_skip). It
 walks only the screens the changed files feed (`[walk] screens`), with the browser `[walk] browser` names. minutes.md records the minutes each skip saved.
-The person walks first: the round asks the lead and waits `[gate] walk_after_minutes` for `colony walked`, whose
-answer stands in for the walker's (person_walk). A batch runs at most MAX_ROUNDS rounds: after the last, each finding
-still open becomes a card the pull request lists, while failing checks still stop it (carry_over). An agent that hits its account's rate limit, a 429 that lasts
+The person's screen-check switch, `colony checks here|once|loop` (profile.screen_checks), read each round, shapes the
+walk: `here`, the default, has the person walk first: the round asks the lead and waits `[gate] walk_after_minutes`
+for `colony walked`, whose answer stands in for the walker's (person_walk). `once` walks one time, and no later round
+walks again, even after a failed walk; `loop` walks again after a failed walk until one passes (walk_skip).
+A batch runs at most MAX_ROUNDS rounds: after the last, each finding still open becomes a card the pull request lists, while failing checks still stop it (carry_over). An agent that hits its account's rate limit, a 429 that lasts
 RATE_LIMIT_GRACE seconds or a message that gives up on it, is stopped and its step runs again on the person's next
 account with room (run_agent). Ctrl-C or SIGTERM stops every agent, check and rerun the batch has running, each in its
 own process group, and ends the batch at once (stop_on_signal). However a batch ends, no step stays marked running
@@ -558,14 +560,15 @@ def other_failures(output: str, tests: set[str]) -> list[str]:
     return list(dict.fromkeys(found))
 
 
-def should_walk(settings: dict, rounds: list[dict], changed: list[str]) -> bool:
+def should_walk(settings: dict, rounds: list[dict], changed: list[str], screens: str = "here") -> bool:
     """Say whether this round walks: when the last walk failed, or the change touches walk_paths (walk_skip)."""
-    return not walk_skip(settings, rounds, changed)
+    return not walk_skip(settings, rounds, changed, screens)
 
 
-def walk_skip(settings: dict, rounds: list[dict], changed: list[str]) -> str:
+def walk_skip(settings: dict, rounds: list[dict], changed: list[str], screens: str = "here") -> str:
     """Why this round skips the walk, or "" when it walks: when the last walk failed, or the change touches
-    `[gate] walk_paths`, every path when that is empty.
+    `[gate] walk_paths`, every path when that is empty. With the person's screen checks `once` (profile.screen_checks),
+    a round after one that walked never walks, whatever that walk said; `here` and `loop` walk again after a failure.
 
     Once a walk has passed, a later round walks only when its change touches a screen file under walk_paths, one
     ending in a screen_suffixes entry (".tsx" and ".css" by default), so a fix that only moves code does not wait
@@ -573,6 +576,8 @@ def walk_skip(settings: dict, rounds: list[dict], changed: list[str]) -> str:
     """
     if not settings.get("walk"):
         return "[gate] walk is off"
+    if screens == "once" and any(x["walk"] in ("pass", "fail") for x in rounds):
+        return f"screen checks are once (`{cli.NAME} checks`), and an earlier round walked"
     if rounds and rounds[-1]["walk"] == "fail":
         return ""
     paths = settings.get("walk_paths") or [""]
@@ -755,6 +760,7 @@ class Batch:
     resume: bool = False  # `colony batch --resume`: go on with the stopped batch of this name in its worktree (resume)
     sender: str = ""  # the demo review's signature on its board line, the lead's `<login>-main-lead`
     person: str = ""  # whose accounts a rate-limited step moves to (switch_account)
+    screens: str = "here"  # the person's screen checks, here, once or loop, read at each round's start (gate)
     lead: str = ""  # the lead that runs the batch, which a host checks is live before it runs a round's checks
     on: str = ""  # `colony batch --on <computer>`: the host its rounds' checks run on (remote_checks.place)
     here: bool = False  # `colony batch --here`: its checks run here unless no test slot is free
@@ -1502,10 +1508,11 @@ def person_walk(b: Batch, r: int, changed: list[str]) -> str:
 
 
 def walk_round(b: Batch, r: int, head: str, changed: list[str]) -> dict | None:
-    """Give the person their time to walk first (person_walk): their answer becomes the round's walk report, and no
-    walker runs. Otherwise move the walk worktree to the round's head, making it the first time, and run the walker
-    there on the screens the round's `changed` files feed; return its run's result (run_agent)."""
-    if answer := person_walk(b, r, changed):
+    """With the person's screen checks `here`, give them their time to walk first (person_walk): their answer becomes
+    the round's walk report, and no walker runs. Otherwise, and with `once` or `loop`, move the walk worktree to the
+    round's head, making it the first time, and run the walker there on the screens the round's `changed` files feed;
+    return its run's result (run_agent)."""
+    if b.screens == "here" and (answer := person_walk(b, r, changed)):
         (b.reports / f"walk-{r}.md").write_text(answer)
         return None
     if b.walk_wt.exists():
@@ -1889,7 +1896,10 @@ def gate(b: Batch, r: int, last: bool = False) -> list[Finding]:
     planned = scoped.round_plan(b, changed, areas, (prev or {}).get("failed_tests") or [])
     areas = planned.areas  # a path no area names and no test covers runs every area (checks.scoped)
     cmd = planned.cmd or ""
-    skip = walk_skip(settings, b.state["rounds"], changed)
+    from colony import profile
+
+    b.screens = b.state["screens"] = profile.screen_checks(b.config, b.person or None, b.root)
+    skip = walk_skip(settings, b.state["rounds"], changed, b.screens)
     walk = not skip
     if skip and settings.get("walk"):
         print(f"colony batch {b.name}: round {r} skips the walk: {skip}", flush=True)

@@ -75,7 +75,7 @@ LEAD_ROLES, ALL_ROLES = ("lead",), ("lead", "helper")
 SPECIAL = ("rules", "answers", "imported")  # the top-level tables that hold no setting
 META = ("person.name", "person.setup")  # a personal profile's own facts, not orders
 TEXT_MAX, ITEM_MAX, RULE_MAX = 500, 200, 600
-COMMANDS = ("profile", "prefer")
+COMMANDS = ("profile", "prefer", "checks")
 PROFILE_EVERY = 60  # seconds: a running wait reads the profiles again at most this often (watcher)
 
 
@@ -200,6 +200,15 @@ KEYS = (
          "start": "Start each request at once, without showing the plan first, unless the person asks to see it; "
                   "post the plan for the record."},
         "start", choices=("show", "start"), roles=LEAD_ROLES),
+    # The person's screen-check switch, which `colony checks` sets and colony batch reads (screen_checks).
+    Key("checks.screens", "choice", "ask", "How a batch checks its changed screens: `here` asks the person to look "
+        "first and the walker walks when no answer comes in time, `once` has the walker check them one time with no "
+        "walk in later fix rounds, `loop` walks, fixes and walks again until the walk passes.",
+        {"here": "Ask the person to look at a batch's changed screens first; the walker walks when no answer comes "
+                 "in time.",
+         "once": "Have the walker check a batch's changed screens one time, and walk no fix round again.",
+         "loop": "Walk a batch's changed screens, fix and walk again until the walk passes."},
+        "here", choices=("here", "once", "loop"), roles=LEAD_ROLES, team=False),
     Key("decisions.gates", "names", "both", "Kinds of work drafted first and built only after the person's yes on "
         "the draft, such as new screens or schema changes.",
         "Draft these first, and build them only after the person's yes on the draft: {value}.", ["new screens"],
@@ -809,6 +818,19 @@ def limit(config: dict, name: str) -> int | float | None:
     return value if isinstance(value, (int, float)) and not isinstance(value, bool) else None
 
 
+SCREEN_CHECKS = "here"  # checks.screens when the person set none
+
+
+def screen_checks(config: dict | None = None, person: str | None = None, root=None) -> str:
+    """The person's screen-check switch, checks.screens: here, once or loop, SCREEN_CHECKS when unset or when the
+    profiles can't be read."""
+    try:
+        value = load(root, person, config=config).value("checks.screens", SCREEN_CHECKS)
+    except (cli.ColonyError, OSError, ValueError):
+        return SCREEN_CHECKS
+    return value if value in BY_NAME["checks.screens"].choices else SCREEN_CHECKS
+
+
 def stricter(config: dict, name: str, value):
     """colony.toml's `value` for one of LIMITS, or the profile's when that is smaller (limit)."""
     found = limit(config, name)
@@ -1346,6 +1368,17 @@ def unset_cmd(args) -> int:
     return 0
 
 
+def checks_cmd(args) -> int:
+    """`colony checks [here|once|loop]`: set how a batch checks changed screens in the person's own profile, which
+    follows them across repos and computers, or print the mode in force."""
+    if args.mode is None:
+        print(f"Screen checks: {screen_checks(person=person_of(args) or None)}")
+        return 0
+    path, level, _ = change(args, lambda data, level: set_value(data, "checks.screens", args.mode))
+    print(f"Screen checks: {args.mode}: {written(path, level)}")
+    return 0
+
+
 def resolve_cmd(args) -> int:
     """`colony profile resolve <key> team|mine`: record the person's answer where the team's and their own profile
     disagree and neither is stricter, so they are asked once."""
@@ -1678,6 +1711,14 @@ def register(sub) -> None:
     a.set_defaults(run=import_cmd)
     a = actions.add_parser("init", help=f"write {TEAM_PATH} with every team key commented out")
     a.set_defaults(run=init_cmd)
+
+    p = sub.add_parser("checks", help="set how a batch checks changed screens, here, once or loop, in your own "
+                                      "profile; with no mode, print the one in force")
+    p.add_argument("mode", nargs="?", choices=BY_NAME["checks.screens"].choices,
+                   help="here: the person looks first, then the walker; once: one walk, none in fix rounds; loop: "
+                        "walk, fix and walk again until it passes")
+    person(p)
+    p.set_defaults(run=checks_cmd)
 
     p = sub.add_parser("prefer", help="add, list or remove standing-order rules")
     rules = p.add_subparsers(dest="action", metavar="action", required=True)
