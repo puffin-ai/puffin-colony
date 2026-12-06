@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+import conftest
 from conftest import stub_path
 from colony import cli, profile, repos
 from test_cli import CONFIG
@@ -280,6 +281,57 @@ def test_who_hands_off_inside_a_checkout(home, monkeypatch, kind, pin, colony_cl
     monkeypatch.setenv(repos.NO_HANDOFF_ENV, off)
     monkeypatch.setattr(repos, "installed", lambda: (kind, ""))
     assert repos.hand_off(["whoami"]) == (7 if hands_off else None)
+
+
+LOGGING_MAIN = 'import pathlib, sys\npathlib.Path(r"{log}").write_text("\\n".join(sys.argv[1:]))\nsys.exit(5)\n'
+
+
+def test_the_source_setting_runs_the_checkouts_code_in_place_of_the_pin(home, follows, monkeypatch, capsys):
+    repo = make_repo(home / "demo")
+    add_launcher(repo, "9.9.9", home / "launcher.log")
+    log = home / "source.log"
+    checkout = conftest.colony_checkout(home / "puffin-colony", main_py=LOGGING_MAIN.format(log=log))
+    conftest.set_source(repo, checkout)
+    monkeypatch.chdir(repo)
+    assert cli.main(["a-command-only-main-knows", "--flag"]) == 5
+    assert log.read_text().splitlines() == ["a-command-only-main-knows", "--flag"]
+    assert not (home / "launcher.log").exists()  # the pin never ran
+    assert capsys.readouterr().err == ""
+
+
+@pytest.mark.parametrize("where, why", [
+    ("missing", "is no Puffin Colony checkout"),
+    ("off main", "is on feature, not main"),
+])
+def test_a_source_that_is_missing_or_off_main_falls_back_to_the_pin_in_one_line(home, follows, monkeypatch, capsys,
+                                                                                where, why):
+    repo = make_repo(home / "demo")
+    add_launcher(repo, "9.9.9", home / "launcher.log")
+    checkout = home / "puffin-colony"
+    if where == "off main":
+        conftest.colony_checkout(checkout, branch="feature", main_py="raise SystemExit(5)\n")
+    conftest.set_source(repo, checkout)
+    monkeypatch.chdir(repo)
+    assert repos.hand_off(["whoami"]) == 7  # the pinned launcher ran it, and says why itself
+    monkeypatch.setattr(repos, "installed", lambda: ("uv", ""))
+    monkeypatch.setattr(repos, "__version__", "9.9.9")
+    assert repos.hand_off(["whoami"]) is None  # a matching pin runs here, and this process says why
+    err = capsys.readouterr().err
+    assert err == f"colony: [colony] source {checkout.as_posix()} {why}, so this runs the pinned v9.9.9\n"
+
+
+def test_colony_config_names_the_code_in_force(home, monkeypatch, capsys):
+    repo = make_repo(home / "demo", commit=True)
+    add_launcher(repo, "9.9.9", home / "launcher.log")
+    monkeypatch.chdir(repo)
+    assert cli.main(["config"]) == 0
+    assert "Code: the pinned v9.9.9.\n" in capsys.readouterr().out
+    checkout = conftest.colony_checkout(home / "puffin-colony")
+    conftest.set_source(repo, checkout)
+    assert cli.main(["config"]) == 0
+    out = capsys.readouterr().out
+    assert f"Code: {checkout.as_posix()} on main at " in out
+    assert "from [colony] source in .colony/colony.local.toml; other computers run the pinned v9.9.9." in out
 
 
 def test_a_repo_without_a_launcher_runs_here(home, follows, monkeypatch, capsys):

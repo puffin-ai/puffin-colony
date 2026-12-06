@@ -471,8 +471,9 @@ def config_command(config: dict, args) -> int:
     places = local_layers(cli.config_path())
     print(f"3. {', '.join(map(str, places)) if places else f'{cli.DIR}/{LOCAL}, not there'}: this computer's own, "
           "which git never tracks")
-    from colony import checks, folders
+    from colony import checks, folders, repos
 
+    print(repos.source_line(root))
     s = checks.settings(config)
     caps = ", ".join(f"{kind} {checks.span(seconds)}" for kind, seconds in s["caps"].items() if seconds) or "none"
     print(f"Checks: scope {s['scope']}, caps {caps}. Worktrees: {folders.worktrees_folder(config).as_posix()}.")

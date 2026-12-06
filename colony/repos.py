@@ -15,6 +15,12 @@
   version knows still works. The launcher's own install, a matching version, and an editable install run inside the
   Colony repo itself never hand off, and `$COLONY_NO_HANDOFF=1` turns it off. An editable install matches no pin, since
   its branch's code is no release, so a clone's own colony runs the pinned release in other repos.
+- A computer may run a Colony checkout's main in place of the pin (source): `[colony] source = "<path>"` in this
+  computer's `.colony/colony.local.toml`, read from no tracked file, so a change that lands on that checkout's main
+  works on the next command while other computers keep the release. The hand-off then runs that checkout's code with
+  this Python, and the launcher does the same with its own. A path that is no Colony checkout, or a checkout off
+  main, gets one line on stderr, and the pin runs. `colony config` and the briefing name the code in force
+  (source_line).
 - Your own install says, at most once a day, on stderr in one line, when it is older than the newest release tag on
   GitHub or the pin of the repo it runs for, with the command that updates it for how it was installed
   (update_notice). It never installs anything, and it says nothing offline, inside a helper session, or when it
@@ -42,6 +48,7 @@ REPO_ENV = f"{cli.NAME.upper()}_REPO"  # a repo to run in from any folder, ahead
 EVERY = 60  # seconds: a repo's time is written again only when it is older than this
 ANYWHERE = ("profile", "prefer", "checks", "tools", "setup", "skill-install", "fix-links", "repos")  # these need no repo
 NO_HANDOFF_ENV = f"{cli.NAME.upper()}_NO_HANDOFF"  # 1: run this install's own code even where a repo pins another
+SOURCE = ("colony", "source")  # this computer's Colony checkout to run in place of the pin, in the local file only
 PIN = re.compile(r"^pin=(\S+)$", re.MULTILINE)  # the launcher's pin line, as guards.launcher writes it
 NOTICE_FILE = "update-check.json"  # in the personal config folder: when the update notice last asked GitHub
 NOTICE_EVERY = 24 * 3600  # seconds: the update notice asks GitHub at most once a day
@@ -219,10 +226,69 @@ def colony_repo(root: Path) -> bool:
     return (root / "colony" / "__init__.py").is_file() and f'name = "{guards.PACKAGE}"' in project
 
 
+def source_setting(root: Path) -> str:
+    """`[colony] source` from the repo's local files, the main checkout's then this checkout's, or an empty string.
+    No tracked file sets it, since a folder belongs to one computer."""
+    from colony import configs
+    found = ""
+    for local in configs.local_layers(root / cli.DIR / cli.CONFIG_NAME):
+        try:
+            table = configs.read(local).get(SOURCE[0])
+        except (cli.ColonyError, OSError, UnicodeDecodeError):
+            continue
+        value = table.get(SOURCE[1]) if isinstance(table, dict) else None
+        if isinstance(value, str) and value.strip():
+            found = value.strip()
+    return found
+
+
+def source(root: Path) -> tuple[Path | None, str]:
+    """The Colony checkout this computer runs for the repo in place of its pin, and an empty note; or None and the one
+    line that says why the pin runs instead, which is empty when no source is set."""
+    named = source_setting(root)
+    if not named:
+        return None, ""
+    folder = Path(named).expanduser()
+    pinned = pin(root)
+    instead = f"so this runs the pinned v{pinned}" if pinned else f"so this runs {cli.DISPLAY} v{__version__}"
+    if not colony_repo(folder):
+        return None, f"{cli.NAME}: [colony] source {named} is no {cli.DISPLAY} checkout, {instead}"
+    branch = cli._out(["git", "-C", str(folder), "symbolic-ref", "--short", "HEAD"])
+    if branch != "main":
+        return None, f"{cli.NAME}: [colony] source {named} is on {branch or 'a detached HEAD'}, not main, {instead}"
+    return folder.resolve(), ""
+
+
+def running_from(folder: Path) -> bool:
+    """Whether this process runs the code of the checkout at `folder`."""
+    return Path(__file__).resolve().parent.parent == folder.resolve()
+
+
+def source_line(root: Path) -> str:
+    """The code that runs for the repo on this computer, in one line, for `colony config` and the briefing."""
+    folder, why = source(root)
+    pinned = pin(root)
+    release = f"the pinned v{pinned}" if pinned else f"{cli.DISPLAY} v{__version__}, with no pin"
+    if folder is not None:
+        commit = cli._out(["git", "-C", str(folder), "rev-parse", "--short", "HEAD"])
+        return (f"Code: {folder.as_posix()} on main" + (f" at {commit}" if commit else "")
+                + f", from [colony] source in {cli.DIR}/colony.local.toml; other computers run {release}.")
+    if why:
+        return f"Code: {release}. {why.removeprefix(f'{cli.NAME}: ')}."
+    return f"Code: {release}."
+
+
+def run_source(folder: Path, argv: list[str]) -> int:
+    """Run the command with the checkout's code and this Python, which finds the checkout's package first."""
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(filter(None, [str(folder), os.environ.get("PYTHONPATH")]))}
+    return subprocess.run([sys.executable, "-P", "-m", cli.NAME, *argv], env=env).returncode
+
+
 def hand_off(argv: list[str]) -> int | None:
     """Inside a checkout whose launcher pins another version than this one: run the command through the launcher with
-    the same arguments, so the repo's pin decides the version wherever colony runs. Returns the launcher's exit code,
-    or None when the command should carry on in this process."""
+    the same arguments, so the repo's pin decides the version wherever colony runs. With `[colony] source` naming a
+    Colony checkout on main, run that checkout's code instead (source). Returns the exit code of what ran, or None
+    when the command should carry on in this process."""
     if os.environ.get(NO_HANDOFF_ENV, "") not in ("", "0"):
         return None
     try:
@@ -235,10 +301,13 @@ def hand_off(argv: list[str]) -> int | None:
         return None
     if kind == "editable" and colony_repo(root):
         return None
-    if kind != "editable" and pinned == __version__:
-        return None
-    command = launcher(root)
-    if command is None:
+    folder, why = source(root)
+    if folder is not None:  # the checkout's own process finds itself running from it, so it never loops
+        return None if running_from(folder) else run_source(folder, argv)
+    command = launcher(root)  # which says itself why the source can't run
+    if command is None or (kind != "editable" and pinned == __version__):
+        if why:
+            print(why, file=sys.stderr)
         return None
     return subprocess.run([*command, *argv]).returncode  # the launcher's install matches the pin, so it never loops
 

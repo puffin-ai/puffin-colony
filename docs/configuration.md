@@ -444,6 +444,14 @@ Optional. Each `[locks.<name>]` table sets one named lock's `slots`, how many ru
 slots = 1
 ```
 
+## `[colony]`
+
+Which Colony code runs for the repo on this computer. Colony reads it only from `.colony/colony.local.toml`, since a folder belongs to one computer: a tracked `.colony/colony.toml` never sets it, and other computers keep the release the launcher pins.
+
+| Key | Default | What it does |
+| --- | --- | --- |
+| `source` | none | A Puffin Colony checkout on this computer, such as `"~/Coding/Puffin/puffin-colony"`, whose `main` runs in place of the pinned release, so a change that lands there works on the next command. The repo's launcher, `.colony/bin/colony`, runs that checkout's code with the pinned install's Python, and your own `colony` hands the command to it the same way (see [install.md](install.md#the-repo-carries-colony)). The checkout must exist and be on `main`. When it isn't, the command says why in one line, such as `colony: [colony] source ~/Coding/Puffin/puffin-colony is on feature, not main, so this runs the pinned v0.8.0`, and runs the pin. `colony config` and the lead's briefing name the code in force. |
+
 ## `[safety]`
 
 What the merge guard lets agents land, and which branches it protects. See [safety.md](safety.md#the-merge-guard). Both keys take branch names and patterns, such as `release/*`. A table with neither key, or no table, is the safe default: agents merge nothing and open pull requests. While a bundle, the pull request from the integration branch into the release branch, is open, a merge into the integration branch goes through at once, and the guard comments on the bundle, naming what joined it: see [safety.md](safety.md#the-merge-guard).

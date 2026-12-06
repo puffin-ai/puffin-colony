@@ -45,7 +45,7 @@ Who leads which folders, on every computer, and where worktrees go. See [folders
 
 | Command | What it does |
 | --- | --- |
-| `colony config` | Shows the three layers the settings come from, the mode's defaults, `.colony/colony.toml` and this computer's `.colony/colony.local.toml`, the check scope and caps, the worktrees folder, and every note: a renamed or removed setting with its replacement, a worktrees folder outside the repo, stray worktrees, and a local file git tracks. See [configuration.md](configuration.md#layers). |
+| `colony config` | Shows the three layers the settings come from, the mode's defaults, `.colony/colony.toml` and this computer's `.colony/colony.local.toml`, the code in force (the pin, or this computer's `[colony] source`), the check scope and caps, the worktrees folder, and every note: a renamed or removed setting with its replacement, a worktrees folder outside the repo, stray worktrees, and a local file git tracks. See [configuration.md](configuration.md#layers). |
 | `colony config migrate [--dry-run]` | Rewrites `.colony/colony.toml` for this version: a renamed setting moves to its new place, and a removed one is commented out with what replaces it. `colony upgrade` runs it. |
 | `colony config local [--from-edits] [--dry-run]` | Makes `.colony/colony.local.toml`, this computer's own settings over the tracked file, and keeps it out of git. `--from-edits` moves the uncommitted edits of `.colony/colony.toml` into it and gives the tracked file back its committed text, so an upgrade or a pull never meets them. It refuses an edit that removes a key, which a layer can't express. |
 

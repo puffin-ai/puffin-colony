@@ -39,6 +39,30 @@ def stub_path(*folders) -> str:
     return os.pathsep.join([*map(str, folders), *SYSTEM_PATH])
 
 
+def colony_checkout(folder: Path, branch: str = "main", main_py: str = "") -> Path:
+    """A stand-in for a Puffin Colony checkout on `branch`, for `[colony] source`: its pyproject, its package, and an
+    optional colony/__main__.py, committed."""
+    import subprocess
+
+    (folder / "colony").mkdir(parents=True)
+    (folder / "pyproject.toml").write_text('[project]\nname = "puffin-colony"\n')
+    (folder / "colony" / "__init__.py").write_text("")
+    if main_py:
+        (folder / "colony" / "__main__.py").write_text(main_py)
+    git = ["git", "-C", str(folder)]
+    subprocess.run([*git, "init", "-q", "-b", branch], check=True)
+    subprocess.run([*git, "add", "-A"], check=True)
+    subprocess.run([*git, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "colony"], check=True)
+    return folder.resolve()
+
+
+def set_source(repo: Path, source: Path | str) -> None:
+    """This computer's `[colony] source` in the repo's .colony/colony.local.toml."""
+    local = repo / ".colony" / "colony.local.toml"
+    local.parent.mkdir(parents=True, exist_ok=True)
+    local.write_text(f'[colony]\nsource = "{Path(source).as_posix() if isinstance(source, Path) else source}"\n')
+
+
 @pytest.fixture(autouse=True)
 def idle_load(monkeypatch):
     """The machine running the suite may be busy, and a busy computer opens no helper and runs one test at a time, so
