@@ -8,6 +8,7 @@ import os
 import shlex
 import subprocess
 import time
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from importlib import resources
 from pathlib import Path
@@ -736,12 +737,20 @@ def test_a_status_comment_round_trips_and_addresses_no_one():
     assert not wait.taken(text, wait.lead_session({"project": {"name": "demo"}}, "ana-web-lead"), "5")
 
 
-def test_keep_edits_the_one_comment_in_place_every_five_minutes(home, config, github):
+def test_keep_edits_the_one_comment_in_place_when_it_changes_and_at_least_every_ten_minutes(home, config, github):
     state: dict = {}
     status = lead(name="ana-main-lead")
+    every = presence.STATUS_EVERY + presence.spread(status)  # each name its own moment, so sessions don't write as one
+    assert 0 <= presence.spread(status) < presence.STATUS_SPREAD
+    assert presence.spread(status) != presence.spread(lead(name="ana-web-lead"))
     assert presence.keep(config, status, state, now=1000.0)
-    assert not presence.keep(config, status, state, now=1000.0 + presence.STATUS_EVERY - 1)
-    assert presence.keep(config, status, state, now=1000.0 + presence.STATUS_EVERY)
+    assert not presence.keep(config, status, state, now=1000.0 + every - 1)
+    assert not presence.keep(config, replace(status, at=2000.0), state, now=1000.0 + every)  # nothing new but the time
+    changed = replace(status, folders=["apps/api/"])
+    assert presence.keep(config, changed, state, now=1000.0 + every)
+    assert not presence.keep(config, changed, state, now=1000.0 + every + presence.STATUS_KEEPALIVE - 1)
+    assert presence.keep(config, changed, state, now=1000.0 + every + presence.STATUS_KEEPALIVE)  # still live
+    assert presence.STATUS_KEEPALIVE + presence.STATUS_SPREAD < presence.STATUS_STALE
     assert len(github.comments) == 1 and any(call[:3] == ("api", "-X", "PATCH") for call in github.calls)
     fresh: dict = {}  # a new session of the same name finds the old comment instead of adding one
     presence.keep(config, status, fresh, now=5000.0)

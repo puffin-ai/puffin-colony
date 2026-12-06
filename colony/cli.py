@@ -221,6 +221,10 @@ def load_config(path=None) -> dict:
         raise ColonyError(f"{path}: {e}") from None
     from colony import wait  # this repo's own state folder, never one another repo of the same name holds
 
+    try:
+        wait.github_settings(config)  # this computer's GitHub budget, read cache and wait for a rate limit
+    except ColonyError as e:
+        raise ColonyError(f"{path}: {e}") from None
     wait.claim_folder(project["name"], project["repo"])
     return config
 
@@ -544,7 +548,12 @@ def git_user() -> set[str]:
 
 def gh_login() -> str:
     """The signed-in gh user's login, lowercased, or an empty string when gh can't say."""
-    return _out(["gh", "api", "user", "--jq", ".login"]).lower()
+    from colony import wait
+
+    try:
+        return wait.gh("api", "user", "--jq", ".login").strip().lower()
+    except ColonyError:
+        return ""
 
 
 def default_person(config: dict) -> str:
@@ -1558,15 +1567,11 @@ def copy_skills(root: Path, names, keep: bool = False) -> tuple[list[str], list[
 
 
 def _gh_api(path: str, raw: bool = False) -> bytes:
-    """One read-only `gh api` call's output, or an error naming the call and gh's message."""
-    cmd = ["gh", "api", path] + (["-H", "Accept: application/vnd.github.raw+json"] if raw else [])
-    try:
-        run = subprocess.run(cmd, capture_output=True, timeout=60)
-    except (OSError, subprocess.SubprocessError) as e:
-        raise ColonyError(f"gh api {path}: {e}") from None
-    if run.returncode:
-        raise ColonyError(f"gh api {path} failed: {run.stderr.decode(errors='replace').strip()[:300]}")
-    return run.stdout
+    """One read-only `gh api` call's output, through this computer's GitHub gate (wait.gh), or an error naming the
+    call and gh's message."""
+    from colony import wait
+
+    return wait.gh("api", path, *(["-H", "Accept: application/vnd.github.raw+json"] if raw else []), binary=True)
 
 
 def _download(repo: str, commit: str, folder: str, target: Path) -> None:
