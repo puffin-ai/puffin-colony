@@ -1,6 +1,7 @@
 """Tests for colony/scripts/board, the any-agent board script, run in sh (and dash, where it is installed) against a
 stub gh. The stub serves the board issue's comments from a JSON file, logs every call, and answers each --jq program
-the script sends as gh's own jq would, worked out in Python, so the tests need no jq installed."""
+the script sends as gh's own jq would: through the real jq where it is installed, and else worked out in Python, so
+the tests need no jq."""
 import json
 import os
 import re
@@ -16,7 +17,7 @@ SCRIPT = Path(str(resources.files("colony"))) / "scripts" / "board"
 SHELLS = [shell for shell in ("sh", "dash") if shutil.which(shell)]
 REPO, ISSUE = "acme/app", 12
 STUB = r'''#!{python}
-import json, os, re, sys
+import json, os, re, shutil, subprocess, sys
 from urllib.parse import parse_qs, urlsplit
 
 sys.stdout.reconfigure(newline="\n")  # as the real gh writes, on Windows too, where dash keeps a CR in $(...)
@@ -82,6 +83,14 @@ def results(data, program):
 
 
 def answer(data, program):
+    """jq's answer, through the real jq where it is installed, so the stand-in above stays checked against it; else
+    the stand-in's."""
+    if shutil.which("jq"):
+        run = subprocess.run(["jq", "-r", program or "."], input=json.dumps(data), capture_output=True, text=True)
+        if run.returncode:
+            sys.exit("stub gh: jq failed: " + run.stderr)
+        sys.stdout.write(run.stdout)
+        return
     for value in results(data, program):
         sys.stdout.write(raw(value) + "\n")
 
