@@ -46,7 +46,7 @@ from colony import __version__, cli, portable, wait
 FILE = "repos.json"  # in the personal config folder: {"default": path, "repos": {path: {"last_used": iso time}}}
 REPO_ENV = f"{cli.NAME.upper()}_REPO"  # a repo to run in from any folder, ahead of the default
 EVERY = 60  # seconds: a repo's time is written again only when it is older than this
-ANYWHERE = ("profile", "prefer", "checks", "tools", "setup", "skill-install", "fix-links", "repos")  # these need no repo
+ANYWHERE = ("profile", "prefer", "checks", "small", "tools", "setup", "skill-install", "fix-links", "repos")  # these need no repo
 NO_HANDOFF_ENV = f"{cli.NAME.upper()}_NO_HANDOFF"  # 1: run this install's own code even where a repo pins another
 SOURCE = ("colony", "source")  # this computer's Colony checkout to run in place of the pin, in the local file only
 PIN = re.compile(r"^pin=(\S+)$", re.MULTILINE)  # the launcher's pin line, as guards.launcher writes it
