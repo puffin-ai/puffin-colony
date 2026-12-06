@@ -397,7 +397,7 @@ def test_a_windows_process_with_no_console_starts_its_programs_with_no_window(mo
     assert not portable.hide_child_windows()  # a terminal's programs share its console, and its window
     monkeypatch.setattr(portable, "has_console", lambda: False)  # pythonw.exe, as the host's logon task runs
     assert portable.hide_child_windows() and portable.hide_child_windows()  # it wraps Popen once, however often called
-    group = 0x00000200  # CREATE_NEW_PROCESS_GROUP, as own_group asks
+    group = 0x00000200  # CREATE_NEW_PROCESS_GROUP, as start_group asks
     for flags in (0, group, portable.CREATE_NEW_CONSOLE, portable.DETACHED_PROCESS):
         portable.subprocess.Popen(["gh"], creationflags=flags)
     portable.subprocess.Popen(["git", "status"])

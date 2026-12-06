@@ -32,9 +32,9 @@ answer in time the round falls back to `once`. `once` walks one time, and no lat
 failed walk; `loop` walks again after a failed walk until one passes (walk_skip).
 A batch runs at most MAX_ROUNDS rounds: after the last, each finding still open becomes a card the pull request lists, while failing checks still stop it (carry_over). An agent that hits its account's rate limit, a 429 that lasts
 RATE_LIMIT_GRACE seconds or a message that gives up on it, is stopped and its step runs again on the person's next
-account with room (run_agent). Ctrl-C or SIGTERM stops every agent, check and rerun the batch has running, each in its
-own process group, and ends the batch at once (stop_on_signal). However a batch ends, no step stays marked running
-in its state.json. `colony batch --resume` goes on with a stopped batch in its own worktree: it keeps the rounds it
+account with room (run_agent). Ctrl-C or SIGTERM, or Ctrl-Break on Windows, stops every agent, check and rerun the
+batch has running, each in its own process group, and ends the batch at once (stop_on_signal). However a batch ends,
+no step stays marked running in its state.json. `colony batch --resume` goes on with a stopped batch in its own worktree: it keeps the rounds it
 recorded, merges what the cards' branches gained since, and runs the next round on that change (resume).
 Checks that fail with every card merged, in round 1 or a resumed batch's first round, stop the batch and send each
 failing line back to its card's builder, never to a fixer (send_back). Colony runs each fixer's own check on its
@@ -67,7 +67,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import NamedTuple
+from typing import Callable, NamedTuple
 
 from colony import cards as card_lines
 from colony import cli, configs, folders, portable, remote_checks
@@ -886,7 +886,7 @@ class Batch:
         return checks_env(self.config, self.root)
 
     def spawn(self, cmd, **kwargs) -> subprocess.Popen:
-        """Start a program in its own process group (portable.own_group) and count it as running, so Ctrl-C's handler
+        """Start a program in its own process group (portable.start_group) and count it as running, so Ctrl-C's handler
         (stop_on_signal) stops it with the rest. Popen and the count happen under the lock, which the handler takes
         first, so a program never starts unseen while the handler stops the batch and exits: once the batch is
         stopping, spawn raises Stop and starts nothing. The handler runs on the main thread, where the lock lets it
@@ -897,7 +897,7 @@ class Batch:
                 raise Stop("the batch is stopping")
             self.starting = main
             try:
-                proc = subprocess.Popen(cmd, **kwargs, **portable.own_group())
+                proc = portable.start_group(cmd, **kwargs)
                 self.procs.add(proc)
             finally:
                 self.starting = False
@@ -1772,7 +1772,7 @@ def rerun_timeouts(b: Batch, r: int, output: str, failures: list[Finding], log: 
             proc = b.spawn(command, shell=shell, cwd=b.wt, env=env, stdin=subprocess.DEVNULL, stdout=out,
                            stderr=subprocess.STDOUT)
             try:
-                code = proc.wait(timeout=min(RERUN_SECONDS, round_cap(b) or RERUN_SECONDS))
+                code = portable.waited(proc, min(RERUN_SECONDS, round_cap(b) or RERUN_SECONDS))
             except subprocess.TimeoutExpired:
                 portable.stop_group(proc)
                 code = None
@@ -2219,7 +2219,7 @@ def gate(b: Batch, r: int, last: bool = False) -> list[Finding]:
         walking = pool.submit(walk_round, b, r, head, changed) if walk else None
         on_start, start_sha, reply = [], "", None
         if remote is not None:
-            reply = remote_reply.result()
+            reply = portable.waited(remote_reply)
             remote.shutdown()
             if reply is None and b.away:
                 raise Stop(f"round {r}'s checks run only on {b.away}, which --on names, and it didn't take them; once "
@@ -2263,8 +2263,8 @@ def gate(b: Batch, r: int, last: bool = False) -> list[Finding]:
             with (b.reports / f"checks-{r}.md").open("a") as out:
                 out.write("".join(f"- no test names `{path}`\n" for path in planned.untested[:30]))
         if review:
-            review.result()
-        walked = walking.result() if walking else None
+            portable.waited(review)
+        walked = portable.waited(walking) if walking else None
     if proc is not None and (areas is None or set(areas) == set(check_areas(b.config))):
         b.state.setdefault("every_area_minutes", check_minutes)
     record_saved(b, r, areas, check_minutes, walk, walked)
@@ -2563,31 +2563,32 @@ def fix_round(b: Batch, r: int, findings: list[Finding]) -> None:
     for f in findings:
         f = f._replace(path=_resolve(b, f.path))
         groups.setdefault(owner_of(f.path, b.cards, b.wt, b.start), []).append(f)
+    fixed, stops, merged = [], [], []
     with futures.ThreadPoolExecutor(max_workers=len(groups)) as pool:
         jobs = {card: pool.submit(fix_card, b, r, card, items, head) for card, items in groups.items()}
-    fixed, stops, merged = [], [], []
-    for card, job in jobs.items():
-        try:
-            fixed.append((card, *job.result()))
-        except Stop as e:
-            if b.stopping:
-                raise
-            stops.append(e)  # such as a fixer that committed nothing: the others' fixes still merge first
-        except Silent as e:
-            branch, path = b.fix_names(card, r)
-            keep_edits(b, path, card, r)
-            commits = int(_git(path, "rev-list", "--count", f"{head}..HEAD", check=False) or 0)
-            stopped = {"card": card, "why": str(e), "findings": [f.text for f in groups[card]], "merged": commits}
-            b.state["rounds"][-1].setdefault("stopped_fixers", []).append(stopped)
-            b.save()
-            if commits:  # it committed, then waited, such as on a background check: its commits still count
-                fixed.append((card, branch, path, ""))
-                print(f"colony batch {b.name}: the fixer for {card_lines.label(card)} in round {r} was stopped: {e}. Its {commits} "
-                      "commit(s) merge into the batch, and the next round reviews them.", flush=True)
-                continue
-            _git(b.root, "worktree", "remove", "--force", str(path), check=False)
-            print(f"colony batch {b.name}: the fixer for {card_lines.label(card)} in round {r} was stopped: {e}. The round goes on, and "
-                  f"its {len(groups[card])} findings stay open.", flush=True)
+        for card, job in jobs.items():
+            try:
+                fixed.append((card, *portable.waited(job)))
+            except Stop as e:
+                if b.stopping:
+                    raise
+                stops.append(e)  # such as a fixer that committed nothing: the others' fixes still merge first
+            except Silent as e:
+                branch, path = b.fix_names(card, r)
+                keep_edits(b, path, card, r)
+                commits = int(_git(path, "rev-list", "--count", f"{head}..HEAD", check=False) or 0)
+                stopped = {"card": card, "why": str(e), "findings": [f.text for f in groups[card]], "merged": commits}
+                with b.lock:  # other fixers still run in the pool, and one restarted writes the round's record too
+                    b.state["rounds"][-1].setdefault("stopped_fixers", []).append(stopped)
+                    b.save()
+                if commits:  # it committed, then waited, such as on a background check: its commits still count
+                    fixed.append((card, branch, path, ""))
+                    print(f"colony batch {b.name}: the fixer for {card_lines.label(card)} in round {r} was stopped: {e}. Its {commits} "
+                          "commit(s) merge into the batch, and the next round reviews them.", flush=True)
+                    continue
+                _git(b.root, "worktree", "remove", "--force", str(path), check=False)
+                print(f"colony batch {b.name}: the fixer for {card_lines.label(card)} in round {r} was stopped: {e}. The round goes on, and "
+                      f"its {len(groups[card])} findings stay open.", flush=True)
     for card, branch, path, failing in fixed:
         if failing:
             log = b.reports / f"fix-check-r{r}-{card}.log"
@@ -3097,14 +3098,19 @@ def run_rounds(b: Batch) -> int:
     return 1
 
 
-def stop_on_signal(b: Batch) -> dict:
-    """Make Ctrl-C and SIGTERM stop the batch: each agent, check and rerun runs in its own process group, so the
-    terminal's Ctrl-C never reaches them. The handler stops every group the batch has running (b.procs), clears the
-    running steps in state.json and marks the batch stopped, so `colony batch --resume` goes on with it, then exits at
-    once, 130 on Ctrl-C and 143 on SIGTERM, without waiting on the threads that watch them. Returns the handlers it
-    replaced, for signal.signal to put back."""
+def stop_on_signal(b: Batch) -> Callable[[], None]:
+    """Make Ctrl-C and SIGTERM, and Ctrl-Break on Windows, stop the batch: each agent, check and rerun runs in its own
+    process group, so the terminal's Ctrl-C never reaches them. The handler stops every group the batch has running
+    (b.procs), clears the running steps in state.json and marks the batch stopped, so `colony batch --resume` goes on
+    with it, then exits at once, 130 on Ctrl-C, 143 on SIGTERM and 149 on Ctrl-Break, without waiting on the threads
+    that watch them. Ctrl-Break on Windows ended the batch with its agents left running. Python lets no handler of
+    SIGBREAK run while the main thread waits, as on an agent, so a Ctrl-Break comes in as SIGINT, the one signal that
+    wakes it, and the handler names the key that came (portable.on_ctrl_break). Returns what puts the handlers it
+    replaced back."""
+    came: list[int] = []  # SIGBREAK, once a Ctrl-Break came in as SIGINT
 
     def stop(signum, frame) -> None:
+        signum = came[0] if came else signum
         if b.starting:  # this thread is inside b.spawn, which raises the signal again once its program counts
             b.deferred = signum
             return
@@ -3120,7 +3126,20 @@ def stop_on_signal(b: Batch) -> dict:
         sys.stderr.flush()
         os._exit(128 + signum)
 
-    return {signum: signal.signal(signum, stop) for signum in (signal.SIGINT, signal.SIGTERM)}
+    def on_break() -> None:
+        came.append(signal.SIGBREAK)
+        signal.raise_signal(signal.SIGINT)
+
+    signums = [signal.SIGINT, signal.SIGTERM] + ([signal.SIGBREAK] if portable.WINDOWS else [])
+    replaced = {signum: signal.signal(signum, stop) for signum in signums}  # spawn raises a deferred SIGBREAK
+    break_off = portable.on_ctrl_break(on_break)
+
+    def restore() -> None:
+        break_off()
+        for signum, handler in replaced.items():
+            signal.signal(signum, handler)
+
+    return restore
 
 
 def tiny_or_batch(config: dict, args):
@@ -3172,13 +3191,12 @@ def run_batch(config: dict, args) -> int:
         refuse_unchecked_cards(b)  # a card whose done line says its fast check failed or ran nothing stays out
     if not b.resume:
         drop_old_fixes(b)
-    replaced = stop_on_signal(b) if threading.current_thread() is threading.main_thread() else {}
+    restore = stop_on_signal(b) if threading.current_thread() is threading.main_thread() else (lambda: None)
     try:
         result = review_demo(b) if b.demo else run_rounds(b)
         tidy_at_end(b)
     finally:
-        for signum, handler in replaced.items():
-            signal.signal(signum, handler)
+        restore()
     return result
 
 

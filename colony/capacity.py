@@ -1077,8 +1077,7 @@ def spawn(argv: list[str], log: Path) -> None:
     """Start a Colony command in the background, in its own process group so it outlives this one, writing to `log`."""
     log.parent.mkdir(parents=True, exist_ok=True)
     with open(log, "a") as out:
-        subprocess.Popen(argv, cwd=str(cli.repo_root()), stdin=subprocess.DEVNULL, stdout=out, stderr=out,
-                         **portable.own_group())
+        portable.start_group(argv, cwd=str(cli.repo_root()), stdin=subprocess.DEVNULL, stdout=out, stderr=out)
 
 
 def open_later(config: dict, args) -> int:
