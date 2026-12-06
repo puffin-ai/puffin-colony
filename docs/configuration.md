@@ -362,6 +362,7 @@ Optional. The team's rules for its pool of accounts. Every key has a default. Se
 | `share_lead_accounts` | `false` | How helpers use the account a live lead or orchestrator runs on. False puts it in the one ranking by reset times with the rest: helpers share it at most one fewer than its cap, and only while the lead keeps 10% of each window until it resets, with one warning. True treats it as any other account. To keep helpers off an account always, put it in `reserve`. See [capacity.md](capacity.md#the-leads-own-account). |
 | `helper_rate` | `10` | The percent of the 5-hour window one busy helper uses an hour, a guess the fit check uses only until readings show the account's real rate. `0` checks only against measured rates. See [capacity.md](capacity.md#plan-around-resets). |
 | `scan_folders` | `["~/.claude", "~/.claude-*", "~/.claude_*"]` | Where `colony accounts scan` looks for signed-in settings folders the pool lacks. See [capacity.md](capacity.md#finding-accounts). |
+| `prefer_hosts` | `[]` | Computers a new session opens on first, highest first, by the names `colony who` shows. A listed computer with a free slot and a load per core under `[machine] busy_load` takes the session before an unlisted one, this computer included, whatever their shares of free slots. Usually set in this computer's `colony.local.toml`, such as `prefer_hosts = ["Zerzar"]`, so work goes to the person's own computer only when Zerzar is full, busy or down. See [capacity.md](capacity.md#opening-on-a-host). |
 
 ```toml
 [pool]

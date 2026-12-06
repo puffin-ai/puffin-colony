@@ -435,6 +435,43 @@ def test_a_wave_spreads_its_helpers_by_each_computers_share_of_free_slots(host, 
     assert sorted(where for _, where in went) == ["Zerzar"] * 4 + ["here"] * 2
 
 
+def test_3637_helpers_open_on_the_preferred_host_and_never_past_this_computers_cap(host, monkeypatch, capsys):
+    """Card #3637, 2026-12-06: `colony helpers --open` on Macs-Laptop opened its helpers there, 6 of its 3, while
+    Zerzar showed 6 of 20. Serdar's `[pool] prefer_hosts = ["Zerzar"]` in colony.local.toml now sends all 3 to
+    Zerzar while it has room. With Zerzar down, the Mac opens only up to its own slots and queues the rest, and with no
+    slot here and no host that takes the account, the wave stops rather than open past the Mac's cap."""
+    from colony import hosting
+
+    (host / ".colony" / "colony.local.toml").write_text('[pool]\nprefer_hosts = ["Zerzar"]\n')
+    config = load()
+    assert capacity.policy(config).prefer_hosts == ("Zerzar",)
+    spawned = []
+    monkeypatch.setattr(capacity, "spawn", lambda argv, log: spawned.append(argv))
+    went = host_world(monkeypatch, here_room=3, host_free=14, host_cap=20)  # without the preference the Mac wins
+    asked = argparse.Namespace(count=3, open=True, paste=False, person="ana", account=None, dry_run=False)
+    assert cli.helpers(config, asked) == 0
+    assert [where for _, where in went] == ["Zerzar"] * 3 and spawned == []
+
+    went = host_world(monkeypatch, here_room=2, host_free=14, host_cap=20)
+    monkeypatch.setattr(presence, "everyone", lambda config: ([], [], ""))  # Zerzar is down
+
+    def launch(config, args, name, role, prompt):
+        found = hosting.choose(config, args, args.account)
+        went.append((name, found.computer if found is not None else "here"))
+        return 0
+    monkeypatch.setattr(cli, "launch", launch)
+    assert cli.helpers(config, asked) == 0
+    assert [where for _, where in went] == ["here"] * 2  # the Mac's 2 free slots, no more
+    assert spawned[0][3:5] == ["open-later", "1"]  # the third waits for a slot
+
+    went = host_world(monkeypatch, here_room=0, host_free=14, host_cap=20)
+    zerzar = presence.everyone(config)[0][0]
+    zerzar.host["accounts"] = [{"name": "other"}]  # live with room, but none of these accounts is signed in there
+    monkeypatch.setattr(capacity, "limits", lambda config, running=0: {"open_now": 0, "why": [], "helpers": 3})
+    opened, why = capacity.open_wave(config, argparse.Namespace(person="ana", account=None, dry_run=False), 3, set())
+    assert opened == 0 and went == [] and why.startswith("this computer has no slot")
+
+
 def test_the_fallback_for_an_unanswered_request_opens_here_alone_and_posts_no_request(host, monkeypatch):
     """A queued wave now asks a host, so the fallback for a request no host answered (hosting.check_pending) runs
     `open-later --here-only`: it counts only this computer's slots and never asks a host, so it never loops."""

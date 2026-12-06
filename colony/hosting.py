@@ -1,10 +1,13 @@
 """Leads open helpers on a `colony host` computer when it has more room than this one.
 
 When a lead opens a session (`colony helpers --open`, `colony open`, an orchestrator's group lead), `choose` picks
-the live computer with the most room: a host whose status comment (presence.hosts) shows a free slot, at once while
-this computer is past its load limit or its helper cap, else this one or the host with the most free helper slots as
-a share of its cap, the lower load per core breaking a tie, and the session's account signed in there. The account is
-already picked across computers under its one cap (capacity.place). For a host, `request_open` posts an open request
+the live computer with the most room: a host whose status comment (presence.hosts) shows a free slot and a load per
+core under [machine] busy_load, at once while this computer is past its load limit or its helper cap, else this one or
+the host with the most free helper slots as a share of its cap, the lower load per core breaking a tie, and the
+session's account signed in there. `[pool] prefer_hosts`, highest first, ranks above all that: a listed computer with
+room wins over an unlisted one. A wave never opens past this computer's own slots when no host takes the session
+(NoRoom), and a host opens no helper past its own cap, whichever computer asked (open_here). The account is already
+picked across computers under its one cap (capacity.place). For a host, `request_open` posts an open request
 on the coordination issue: the session's name, its lead, the role, the card and the account, as a hidden JSON copy.
 
 The host's loop runs `serve` each pass. It acts on a request only when it names this computer, its author is one of
@@ -56,6 +59,10 @@ PENDING = "host-requests"  # the lead's requests no reply answered yet, under ~/
 planned: dict[str, list[float]] = {}  # when this process sent each computer a session, which its picks count (room)
 
 
+class NoRoom(cli.ColonyError):
+    """A wave's session has no slot on this computer and no live host takes it (choose)."""
+
+
 # The pick
 
 
@@ -97,6 +104,21 @@ def host_share(status) -> float:
     return share(free, int(host.get("max_helpers") or 0) or free + len(host.get("helpers") or []))
 
 
+def calm(config: dict, status) -> bool:
+    """Whether a host takes a session now: a free slot, not busy by its own reading, and its load per core under
+    [machine] busy_load."""
+    from colony import capacity
+
+    host = getattr(status, "host", None) or {}
+    free, load = room(status)
+    return free > 0 and not host.get("busy") and load < capacity.machine_policy(config).busy_load
+
+
+def rank(prefer: tuple, computer: str) -> int:
+    """A computer's place in [pool] prefer_hosts, 0 first; an unlisted one comes after every listed one."""
+    return prefer.index(computer) if computer in prefer else len(prefer)
+
+
 def signed_in(status, account: str) -> bool:
     """Whether a host lists the account among its signed-in ones."""
     host = getattr(status, "host", None) or {}
@@ -116,12 +138,14 @@ def local_room(config: dict) -> tuple[int, int, float]:
 
 def choose(config: dict, args, account: str, alive: list | None = None):
     """The computer a new session opens on: a live host, or None for this computer. Among the live hosts where the
-    account is signed in and a slot is free, the one with the most free slots as a share of its cap, the lower load
-    per core first on a tie. While this computer has no free slot, past its load limit or its helper cap, that host
-    takes the session at once; otherwise only when its share is larger than this computer's, the lower load breaking a
-    tie, so the work spreads over the computers by their size. With no host, None, so everything opens here as
-    before. Only the lead's opens ask (args.hosts): `colony open`, every wave of `colony helpers --open` and an
-    orchestrator's group lead, never a person's `colony join` here."""
+    account is signed in and that take a session now (calm), the one first in [pool] prefer_hosts, then with the most
+    free slots as a share of its cap, the lower load per core first on a tie. While this computer has no free slot,
+    past its load limit or its helper cap, that host takes the session at once; otherwise only when it ranks above
+    this computer by the same order, so a preferred computer takes the work while it has room, and otherwise the work
+    spreads over the computers by their size. With no host, None, so everything opens here as before, except that a
+    wave's session (args.here_left) with no slot left here raises NoRoom rather than open past this computer's cap.
+    Only the lead's opens ask (args.hosts): `colony open`, every wave of `colony helpers --open` and an orchestrator's
+    group lead, never a person's `colony join` here."""
     if not getattr(args, "hosts", False) or getattr(args, "here", False) or getattr(args, "on_host", False) \
             or getattr(args, "resume", ""):
         return None
@@ -138,16 +162,26 @@ def choose(config: dict, args, account: str, alive: list | None = None):
         if (found := next((status for status in hosts(alive) if status.computer == named), None)) is None:
             raise cli.ColonyError(f"no live host named {named}: `{cli.NAME} who` lists the live hosts")
         return found
-    found = [status for status in hosts(alive) if signed_in(status, account) and room(status)[0] > 0]
-    if not found:
+    from colony import capacity
+
+    prefer = capacity.policy(config).prefer_hosts
+    found = [status for status in hosts(alive) if signed_in(status, account) and calm(config, status)]
+    left = getattr(args, "here_left", None)  # a wave's helpers opened here count before they show
+    if not found and left is None:
         return None
-    best = max(found, key=lambda status: (host_share(status), -room(status)[1]))
     here_free, here_cap, here_load = local_room(config)
-    if (left := getattr(args, "here_left", None)) is not None:  # a wave's helpers opened here count before they show
+    if left is not None:
         here_free = min(here_free, left)
+    if not found:
+        if here_free <= 0:
+            raise NoRoom(f"this computer has no slot, and no live host where account {account} is signed in has "
+                         "room")
+        return None
+    best = max(found, key=lambda status: (-rank(prefer, status.computer), host_share(status), -room(status)[1]))
     if here_free <= 0:  # this computer is busy or runs its most helpers: the host with room takes it
         return best
-    return best if (host_share(best), -room(best)[1]) > (share(here_free, here_cap), -here_load) else None
+    ours = (-rank(prefer, presence_computer()), share(here_free, here_cap), -here_load)
+    return best if (-rank(prefer, best.computer), host_share(best), -room(best)[1]) > ours else None
 
 
 # The requests
@@ -509,6 +543,11 @@ def open_here(config: dict, data: dict, person: str) -> str:
     if account and account not in have:  # never open it on another account than the lead placed it on
         return f"not opened {name} on {here}: account {account} is not signed in here; this host has " \
                f"{', '.join(have) or 'no signed-in account'}"
+    if role != "lead":  # this computer's own cap holds, whichever computer asked
+        room_here = capacity.limits(config, running=len(capacity.local_helpers(config, cli.running_sessions(config))))
+        if room_here["running"] >= room_here["helpers"]:
+            return f"not opened {name} on {here}: it runs its most helpers, {room_here['running']} of " \
+                   f"{room_here['helpers']}"
     args = argparse.Namespace(name=name, person=person, account=str(data.get("account", "")), here=False,
                               dry_run=False, on_host=True, window=True, lead_name=str(data.get("lead", "")),
                               card=str(data.get("card", "")))
