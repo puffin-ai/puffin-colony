@@ -16,8 +16,9 @@
   moves the same way at `[limits] board_comments` comments before a post (`keep_board`), and the fresh board is
   pinned in its place.
 - `colony tidy [--dry-run]` closes each finished card GitHub left open, one a merged pull request finished on
-  whatever branch it merged into, or whose Status is Done (finished_steps); closes a card with no update in
-  `[limits] stale_days`, or moves it to future-work when its work never started; rotates the long issues; archives Done items after `[limits] archive_days`; reads the repo's
+  whatever branch it merged into, or whose Status is Done (finished_steps), and adds each reopen after a card's pull
+  request merged to the card's quality in the self-improving agent's history, once (reopen_step);
+  closes a card with no update in `[limits] stale_days`, or moves it to future-work when its work never started; rotates the long issues; archives Done items after `[limits] archive_days`; reads the repo's
   `delete_branch_on_merge` for its report and never changes a repo setting; and removes each finished worktree that is clean (`finished`), keeping and naming a dirty
   one, and keeping an ended batch's until its retro has run (`retro_owed`), with the space it freed; and deletes each branch whose work is on origin's integration branch or base, on
   origin and here (branch_steps), and each local fix branch of a batch whose worktree is gone, with its own worktree
@@ -611,8 +612,9 @@ def finished_steps(config: dict, items: list[dict], pulls: Callable[[], list[dic
     (cards.finishing). GitHub closes a card by itself only when a pull request that says `Closes #<n>` merges into
     the repo's default branch, so the cards of an integration branch stayed open. A reopen holds: a card reopened
     after the pull request merged stays open until a newer one merges or its Status is Done (reopen_holds), so tidy
-    never closes again a card whose lead reopened it for its next part. Return the steps and the cards."""
-    from colony import cards
+    never closes again a card whose lead reopened it for its next part. Each such reopen also goes into the card's
+    quality once (reopen_step). Return the steps and the cards."""
+    from colony import cards, improve
 
     repo, steps, closing = config["project"]["repo"], [], set()
     still = [item for item in items if item.get("number") is not None and item.get("state") in ("", "OPEN")]
@@ -622,10 +624,13 @@ def finished_steps(config: dict, items: list[dict], pulls: Callable[[], list[dic
                for item in still}
     merged = cards.finishing(pulls(), helpers)
     reopens = reopened(repo, sorted(number for number in merged if number in helpers))
+    history = improve.read() if reopens and improve.enabled(config) else None
     for item in still:
         number, lead = item["number"], board.field_value(item, "Lead") or "(no lead)"
         pull = merged.get(number)
         held = pull and reopen_holds(reopens, number, pull)
+        if held and history is not None and (step := reopen_step(config, history, number, reopens[number], pull)):
+            steps.append(step)
         if held and board.squash(board.field_value(item, "Status")) != board.squash(board.DONE):
             print(f"  #{number}: left open: {held}")
             continue
@@ -644,6 +649,21 @@ def finished_steps(config: dict, items: list[dict], pulls: Callable[[], list[dic
                           lambda t, lead=lead, counted=counted: count_off(t, lead, "finished") if counted
                           else setattr(t, "finished", t.finished + 1)))
     return steps, closing
+
+
+def reopen_step(config: dict, history: list[dict], number: int, at: str, pull: dict) -> Step | None:
+    """The step that adds a reopen after the card's pull request merged to its quality (improve.quality), or None
+    when the history holds that reopen already."""
+    from colony import improve
+
+    if any(r["kind"] == "quality" and r.get("card") == number and r.get("reopened_at") == at for r in history):
+        return None
+
+    def add() -> None:
+        improve.quality(config, number, reopened_at=at)
+
+    return Step(f"#{number}: reopened at {at} after #{pull['number']} merged: added to its quality", add,
+                lambda t: None)
 
 
 REOPEN_READ = 50  # cards per GraphQL query in reopened
