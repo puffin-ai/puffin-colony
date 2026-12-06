@@ -2480,8 +2480,9 @@ def fix_round(b: Batch, r: int, findings: list[Finding]) -> None:
                 keep_edits(b, path, card, r)
                 commits = int(_git(path, "rev-list", "--count", f"{head}..HEAD", check=False) or 0)
                 stopped = {"card": card, "why": str(e), "findings": [f.text for f in groups[card]], "merged": commits}
-                b.state["rounds"][-1].setdefault("stopped_fixers", []).append(stopped)
-                b.save()
+                with b.lock:  # other fixers still run in the pool, and one restarted writes the round's record too
+                    b.state["rounds"][-1].setdefault("stopped_fixers", []).append(stopped)
+                    b.save()
                 if commits:  # it committed, then waited, such as on a background check: its commits still count
                     fixed.append((card, branch, path, ""))
                     print(f"colony batch {b.name}: the fixer for {card_lines.label(card)} in round {r} was stopped: {e}. Its {commits} "
