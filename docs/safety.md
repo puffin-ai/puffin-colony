@@ -146,7 +146,7 @@ See [configuration.md](configuration.md#colony).
 - the pinned releases under `~/.cache/puffin-colony`;
 - the files of the checkout `[colony] source` names, outside the worktrees made from it, where builders work.
 
-A symlink counts as the file it names. You edit these files yourself, outside Claude Code, and a `[colony] source` you write there runs as before.
+A symlink counts as the file it names. The guard compares the cache and the source checkout with the path by where they are on disk, not by text, so another spelling of the same place, such as `\\?\C:\...` or the computer's own `\\localhost\C$\...` share on Windows, is refused too. It does the same when the cache folder doesn't exist yet. You edit these files yourself, outside Claude Code, and a `[colony] source` you write there runs as before.
 
 Finding 2 of card #3668 is closed for Claude Code's file tools, and stays open for Bash. No reading of a command line can find every way a program writes a file, such as `python -c`, a redirect or `sed -i`, so a Bash line can still:
 

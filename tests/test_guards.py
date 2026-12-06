@@ -2314,7 +2314,25 @@ def file_refused(run: subprocess.CompletedProcess, reason: str = "") -> bool:
     return run.returncode == 2 and run.stderr.startswith("file guard: refused, ") and reason in run.stderr
 
 
-def test_the_file_guard_refuses_writes_to_what_decides_which_colony_code_runs(tmp_path):
+def other_spellings(path: Path) -> list[str]:
+    """Other names Windows gives the absolute `path`, a drive letter's: its long-path form, //?/C:/..., and the
+    same folder through the computer's own admin share, //localhost/C$/...; none elsewhere. Each must exist, since a
+    name that reaches no file proves nothing."""
+    if os.name != "nt":
+        return []
+
+    def spell(place: Path) -> list[str]:
+        drive, rest = os.path.splitdrive(str(place))
+        return ["\\\\?\\" + str(place), f"\\\\localhost\\{drive[0]}$" + rest]
+
+    path = path.resolve()
+    folder = next(place for place in (path, *path.parents) if place.exists())
+    for spelled in spell(folder):
+        assert os.path.samefile(spelled, folder), spelled
+    return spell(path)
+
+
+def test_the_file_guard_refuses_writes_to_what_decides_which_colony_code_runs(tmp_path, monkeypatch):
     """Card #3678: Claude Code's Write, Edit, MultiEdit and NotebookEdit can't name the code the launcher runs: no
     write to a colony.local.toml, the main checkout's or a worktree's, to a worktree's .git pointer or anything in a
     .git folder, or to the files of the checkout [colony] source names. A worktree of that checkout, where a builder
@@ -2343,7 +2361,8 @@ def test_the_file_guard_refuses_writes_to_what_decides_which_colony_code_runs(tm
     # A fake clone, or the real source's own files changed in place.
     assert file_refused(write("Edit", checkout / "colony" / "__init__.py"), "the checkout [colony] source runs")
     assert file_refused(write("Write", checkout / "sitecustomize.py"), "work in a worktree of it instead")
-    pinned = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "puffin-colony" / "v9.9.9" / "x.py"
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))  # no release installed yet: the folder is missing
+    pinned = tmp_path / "cache" / "puffin-colony" / "v9.9.9" / "x.py"
     assert file_refused(write("Write", pinned), "the pinned releases the launcher runs")
     try:
         (tmp_path / "link.toml").symlink_to(local)
@@ -2351,6 +2370,15 @@ def test_the_file_guard_refuses_writes_to_what_decides_which_colony_code_runs(tm
         pass
     else:
         assert file_refused(write("Write", tmp_path / "link.toml"), "names the Colony code")
+    for spelled in other_spellings(checkout / "colony" / "__init__.py"):  # one file, written by another name
+        assert file_refused(write("Edit", spelled), "the checkout [colony] source runs"), spelled
+    for installed in (False, True):  # before the first install, when even the cache folder is missing, and after
+        if installed:
+            pinned.parent.mkdir(parents=True)
+        for spelled in other_spellings(pinned):
+            assert file_refused(write("Write", spelled), "the pinned releases"), (installed, spelled)
+    for spelled in other_spellings(local):
+        assert file_refused(write("Write", spelled), "names the Colony code"), spelled
     for open_file in (checkout / ".worktrees" / "builder-1-1" / "colony" / "__init__.py", worktree / "notes.md",
                       main / ".colony" / "colony.toml", main / ".gitignore"):
         run = write("Write", open_file)
