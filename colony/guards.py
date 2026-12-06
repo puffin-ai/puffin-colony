@@ -1027,10 +1027,11 @@ def protect(config: dict, args) -> int:
         print(f"{cli.NAME} safety protect: GitHub's rulesets were not read: {e}", file=sys.stderr)
         return 1
     method, path = ("PUT", f"repos/{repo}/rulesets/{found[0]}") if found else ("POST", f"repos/{repo}/rulesets")
-    run = subprocess.run(["gh", "api", "-X", method, path, "--input", "-"], input=json.dumps(body),
-                         capture_output=True, text=True, timeout=60)
-    if run.returncode:
-        print(f"{cli.NAME} safety protect: GitHub refused the ruleset: {run.stderr.strip()[:300]}", file=sys.stderr)
+    try:
+        wait.gh("api", "-X", method, path, "--input", "-", input_text=json.dumps(body))
+    except wait.GhError as e:
+        said = str(e).split(" failed: ", 1)[-1]  # gh's own words, without wait.gh's "gh api -X failed: "
+        print(f"{cli.NAME} safety protect: GitHub refused the ruleset: {said}", file=sys.stderr)
         return 1
     print(f"{'updated' if found else 'made'} the ruleset: https://github.com/{repo}/rules")
     return 0

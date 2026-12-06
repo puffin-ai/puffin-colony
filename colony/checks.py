@@ -1326,14 +1326,10 @@ def ci_key(sha: str) -> str:
 
 
 def _gh(*args: str, input_text: str | None = None) -> str:
-    """One gh command's output; a ColonyError when it fails."""
-    try:
-        run = subprocess.run(["gh", *args], capture_output=True, text=True, input=input_text, timeout=120)
-    except (OSError, subprocess.SubprocessError) as e:
-        raise cli.ColonyError(f"gh {' '.join(args[:2])}: {e}") from None
-    if run.returncode:
-        raise cli.ColonyError(f"gh {' '.join(args[:2])} failed: {run.stderr.strip()[:200]}")
-    return run.stdout
+    """One gh command's output, through this computer's GitHub gate (wait.gh); a ColonyError when it fails."""
+    from colony import wait
+
+    return wait.gh(*args, input_text=input_text, timeout=120)
 
 
 def _gh_json(*args: str, default=None):
