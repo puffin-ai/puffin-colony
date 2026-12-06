@@ -154,7 +154,7 @@ def add_idea(path: Path, text: str, today: str) -> str:
             section = page[:end].rstrip("\n")
             page = f"{section}\n{line}\n" + (f"\n{page[end:].lstrip(chr(10))}" if end < len(page) else "")
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(page)
+    path.write_text(page, newline="\n")
     return line
 
 
@@ -803,7 +803,7 @@ def mark_retro(reports: Path, how: str) -> bool:
     if not isinstance(state, dict):
         return False
     state[RETRO] = how
-    path.write_text(json.dumps(state, indent=2))
+    path.write_text(json.dumps(state, indent=2), newline="\n")
     return True
 
 

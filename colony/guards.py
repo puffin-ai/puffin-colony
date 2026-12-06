@@ -152,7 +152,7 @@ def save_ledger(path: Path, record: Counts) -> None:
     """Write the record in path order, one file's counts per group of lines."""
     path.parent.mkdir(parents=True, exist_ok=True)
     ordered = {name: dict(sorted(kinds.items())) for name, kinds in sorted(record.items())}
-    path.write_text(json.dumps(ordered, indent=2) + "\n")
+    path.write_text(json.dumps(ordered, indent=2) + "\n", newline="\n")
 
 
 def suppressions(config: dict, args) -> int:
@@ -397,7 +397,7 @@ def merge_hooks(path: Path) -> tuple[list[str], list[str]]:
             updated.append(event)
     if added or updated:
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(data, indent=2) + "\n")
+        path.write_text(json.dumps(data, indent=2) + "\n", newline="\n")
     return list(dict.fromkeys(added)), list(dict.fromkeys(updated))  # SessionStart carries two of Colony's hooks
 
 
@@ -428,7 +428,7 @@ def install(config: dict, args) -> int:
                        (agents, resources.files(__package__).joinpath("hooks", AGENT_GUARD).read_text()),
                        (root / LAUNCHER, launcher())):
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text)
+        path.write_text(text, newline="\n")
         path.chmod(0o755)
     done = f"added {', '.join(added) or 'nothing'}" + (f", updated {', '.join(updated)}" if updated else "")
     print(f"wrote .claude/{name}: {done}, and kept every hook already there")
@@ -512,7 +512,7 @@ def upgrade(config: dict, args) -> int:
                               + configs.upgrade_hint(changes))
     merge._git(root, "switch", "-c", branch)
     (root / LAUNCHER).parent.mkdir(parents=True, exist_ok=True)  # a repo from before the launcher has no bin/ yet
-    (root / LAUNCHER).write_text(launcher(tag.removeprefix("v")))
+    (root / LAUNCHER).write_text(launcher(tag.removeprefix("v")), newline="\n")
     (root / LAUNCHER).chmod(0o755)
     command = repos.launcher(root)  # on Windows through Git's bash, which runs the sh launcher
     if command is None:
@@ -734,7 +734,7 @@ def save_state(path: Path, state: dict) -> None:
     """Write a wait's state file whole, through a temporary file, so a wait reading it never sees half of it."""
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(f".{path.name}.{os.getpid()}")
-    temporary.write_text(json.dumps(state))
+    temporary.write_text(json.dumps(state), newline="\n")
     os.replace(temporary, path)
 
 
@@ -938,7 +938,8 @@ def push_from(config: dict, args) -> int:
     if answer.strip().lower() not in ("y", "yes"):
         print("Nothing changed.")
         return 1
-    target.write_text(configs.dump(cli.merge_tables(current, {"safety": {"push_from": kept}}), configs.LOCAL_HEADER))
+    target.write_text(configs.dump(cli.merge_tables(current, {"safety": {"push_from": kept}}), configs.LOCAL_HEADER),
+                      newline="\n")
     print(f"[safety] push_from: {', '.join(kept) or 'none'}. Git never tracks this file.")
     return 0
 

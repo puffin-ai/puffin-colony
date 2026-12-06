@@ -698,7 +698,7 @@ def cmux_launcher(config: dict, title: str, command: list[str]) -> Path:
     command, prompt and settings included, and the line cmux types stays far below the limit whatever the prompt holds.
     """
     path = launch_path(config, title, ".sh")
-    path.write_text("#!/bin/sh\nexec " + shlex.join(command) + "\n")
+    path.write_text("#!/bin/sh\nexec " + shlex.join(command) + "\n", newline="\n")
     return path
 
 
@@ -1426,7 +1426,7 @@ def first_run() -> None:
             _copy_tree(resources.files(__package__).joinpath("skills", SETUP_SKILL), target)
             print(f"{NAME}: installed the {SETUP_SKILL} skill in {target}/, so a hi in any repo can set {DISPLAY} up",
                   file=sys.stderr)
-        marker.write_text(f"{__version__}\n")
+        marker.write_text(f"{__version__}\n", newline="\n")
     except OSError:
         pass  # a settings folder we cannot write to never stops the command the person ran
 
@@ -1457,7 +1457,7 @@ def merge_mcp(path: Path, names: list[str]) -> list[str]:
     for name in added:
         data["mcpServers"][name] = json.loads(json.dumps(MCP_SERVERS[name]))
     if added:
-        path.write_text(json.dumps(data, indent=2) + "\n")
+        path.write_text(json.dumps(data, indent=2) + "\n", newline="\n")
     return added
 
 
@@ -1636,11 +1636,11 @@ def write_local(values: dict) -> None:
     """Write .colony/local.toml, and make sure git ignores it."""
     path = local_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("".join(f"{key} = {json.dumps(value)}\n" for key, value in sorted(values.items())))
+    path.write_text("".join(f"{key} = {json.dumps(value)}\n" for key, value in sorted(values.items())), newline="\n")
     ignore = path.parent / ".gitignore"
     lines = ignore.read_text().splitlines() if ignore.exists() else []
     if LOCAL not in lines:
-        ignore.write_text("\n".join([*lines, LOCAL]) + "\n")
+        ignore.write_text("\n".join([*lines, LOCAL]) + "\n", newline="\n")
 
 
 def helpers(config: dict, args) -> int:

@@ -86,7 +86,7 @@ def write_registry(data: dict[str, dict[str, dict]], path: Path | None = None) -
                       if data[table][name].get(key)]
             lines.append("")
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("\n".join(lines).rstrip("\n") + "\n")
+    path.write_text("\n".join(lines).rstrip("\n") + "\n", newline="\n")
 
 
 def looks_secret(text: str) -> str | None:

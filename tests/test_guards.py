@@ -1,5 +1,6 @@
 """Tests for the guards: the wait guard, the hooks merge and the lines the hooks post, and the suppressions ledger."""
 import argparse
+import ast
 import fnmatch
 import importlib.util
 import io
@@ -2195,6 +2196,35 @@ def test_upgrade_refresh_rewrites_the_copied_files_and_the_role_skills_the_repo_
     assert (root / guards.LAUNCHER).read_text() == guards.launcher()
     assert (root / cli.DIR / "hooks" / guards.GUARD).exists() and (root / ".claude" / "settings.json").exists()
     assert skill.read_text() != "old\n" and not (root / ".claude" / "skills" / "colony-builder").exists()
+
+
+def test_upgrade_refresh_writes_every_file_with_lf_line_endings(tmp_path, monkeypatch):
+    """Regression: Windows' text mode turned each \\n Colony wrote into \\r\\n, so on 2026-12-05 `colony upgrade --to
+    v0.8.0` in puffin-calendar on a Windows computer rewrote every line of the launcher and both guards, and a CRLF
+    #!/bin/sh launcher breaks on macOS and Linux. The refresh now writes LF only, on every system."""
+    root = git_repo(tmp_path / "repo")
+    monkeypatch.chdir(root)
+    skill = root / ".claude" / "skills" / "colony-lead" / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_bytes(b"old\n")
+    assert guards.upgrade({}, argparse.Namespace(refresh=True, to=None, dry_run=False)) == 0
+    written = {path.relative_to(root).as_posix(): path.read_bytes() for path in root.rglob("*")
+               if path.is_file() and ".git" not in path.relative_to(root).parts}
+    assert {guards.LAUNCHER, f"{cli.DIR}/hooks/{guards.GUARD}", ".claude/settings.json"} <= set(written)
+    assert [name for name, body in written.items() if b"\r" in body] == []
+
+
+def test_every_file_colony_writes_gets_lf_line_endings_on_every_system():
+    """Each `write_text` in Colony passes newline="\\n", since Windows' text mode otherwise writes \\r\\n, and Colony's
+    files land in repos that Windows, macOS and Linux share: the launcher, the guards, the settings and the reports."""
+    def lf(call: ast.Call) -> bool:
+        return any(keyword.arg == "newline" and isinstance(keyword.value, ast.Constant) and keyword.value.value == "\n"
+                   for keyword in call.keywords)
+    missing = [f"{path.relative_to(PACKAGE).as_posix()}:{node.lineno}" for path in sorted(PACKAGE.rglob("*.py"))
+               for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+               if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+               and node.func.attr == "write_text" and not lf(node)]
+    assert missing == [], 'pass newline="\\n" to each write_text: ' + ", ".join(missing)
 
 
 def test_a_here_documents_body_is_read_as_commands_and_the_refusal_says_to_use_a_file():

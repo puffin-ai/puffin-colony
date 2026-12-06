@@ -331,7 +331,7 @@ def define_mode(args, words: list[str], root: Path) -> int:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(profile.dumps(data, f"{cli.DISPLAY}: the team's {name} mode, switched on with `{cli.NAME} "
                                             f"mode {name}`. It changes through a reviewed pull request."),
-                        encoding="utf-8")
+                        encoding="utf-8", newline="\n")
         print(f"wrote {team_mode_path(name)}: commit it on a branch and open a pull request. The team's modes take "
               "effect when it merges.")
         return 0

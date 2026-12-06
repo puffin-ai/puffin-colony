@@ -304,7 +304,7 @@ def install(config: dict, args) -> int:
         for command in found["remove"]:
             run_quietly(command)
     found["file"].parent.mkdir(parents=True, exist_ok=True)
-    found["file"].write_text(found["text"], encoding=found["encoding"])
+    found["file"].write_text(found["text"], encoding=found["encoding"], newline="\n")
     for step, command in enumerate(found["install"]):
         code, out = run_quietly(command)
         if code:
