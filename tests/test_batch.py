@@ -1016,16 +1016,31 @@ class Clock:
         self.then()
 
 
-def waiting_batch(repo, config, monkeypatch, minutes=None, lead="lead"):
-    """A batch whose round 1 would walk web/panel.tsx, with its lines and walker runs recorded rather than run."""
+GUIDE_READY = "guide: ready http://localhost:3000/calendar\n- opened /calendar\n- signed in as the test account\nstop: none\n"
+
+
+def waiting_batch(repo, config, monkeypatch, minutes=None, lead="lead", guide=GUIDE_READY):
+    """A batch whose round 1 would walk web/panel.tsx, with its lines and walker runs recorded rather than run. Its
+    guide writes `guide` as its report, and its prompts and closes are kept in b.guided."""
     if minutes is not None:
         config["gate"]["walk_after_minutes"] = minutes
     b = batch.Batch(config, "b1", {}, "main", repo, ("one", ""))
     b.lead = lead
     b.reports.mkdir(parents=True)
     sent, walkers = [], []
+    b.guided = []
+
+    def agent(b, role, prompt, cwd, step, report=None, *a, **k):
+        if role == "guide":
+            b.guided.append(prompt)
+            report.write_text(guide)
+        else:
+            walkers.append(role)
+        return {"role": role}
+
     monkeypatch.setattr(transport, "send", lambda config, to, line, card=None: sent.append((to, line)))
-    monkeypatch.setattr(batch, "run_agent", lambda b, role, *a, **k: walkers.append(role) or {"role": role})
+    monkeypatch.setattr(batch, "run_agent", agent)
+    monkeypatch.setattr(batch, "close_guide", lambda b, r: b.guided.append(f"closed {r}"))
     monkeypatch.setattr(batch, "_git", lambda *a, **k: "")
     monkeypatch.setattr(batch.Batch, "install", lambda self, path: None)
     return b, sent, walkers
@@ -1074,6 +1089,40 @@ def test_once_and_loop_send_the_walker_at_once_and_ask_no_one(repo, config, monk
     monkeypatch.setattr(batch, "time", Clock(lambda: pytest.fail("the round waited")))
     assert batch.walk_round(b, 1, "abc", ["web/panel.tsx"]) == {"role": "walker"}
     assert sent == [] and walkers == ["walker"]
+
+
+def test_here_guides_with_a_test_account_stops_at_a_real_sign_in_and_the_persons_answer_stands_in(
+        repo, config, monkeypatch):
+    config["walk"] = {"browser": "agent-browser"}
+    b, sent, walkers = waiting_batch(repo, config, monkeypatch,
+                                     guide="guide: sign-in http://localhost:3000/login\n- opened /calendar\nstop: none\n")
+    walked = Namespace(name="b1", result="pass", what=[], repo=str(repo))
+    monkeypatch.setattr(batch, "_find_reports", lambda config, name, args=None: b.reports)
+    clock = Clock(lambda: not (b.reports / "walked-1.md").exists() and batch.walked(config, walked))
+    monkeypatch.setattr(batch, "time", clock)
+    assert batch.walk_round(b, 1, "abc", ["web/panel.tsx"]) is None
+    [prompt, closed] = b.guided
+    assert "Sign in with a test account only" in prompt and "Never type into a real account's sign-in" in prompt
+    assert "--headed --session colony-guide-b1" in prompt and str(b.reports / "guide-1.md") in prompt
+    assert closed == "closed 1" and walkers == []
+    [(to, line)] = sent
+    assert "waits on a sign-in at http://localhost:3000/login for the person to sign in themselves" in line
+    assert line.index("waits on a sign-in") < line.index("colony walked b1 pass")
+    assert batch.parse_walk((b.reports / "walk-1.md").read_text()) == "pass"
+
+
+def test_here_with_no_answer_falls_back_to_once_one_walker_pass_and_no_later_walk(repo, config, monkeypatch, capsys):
+    b, sent, walkers = waiting_batch(repo, config, monkeypatch, minutes=2)
+    monkeypatch.setattr(batch, "time", Clock())
+    assert batch.round_screens(b) == "here"
+    assert batch.walk_round(b, 1, "abc", ["web/panel.tsx"]) == {"role": "walker"}
+    assert walkers == ["walker"] and b.state["once_from"] == 1 and len(b.guided) == 2
+    assert "is open at http://localhost:3000/calendar" in sent[0][1]
+    assert "no walk from the person in 2 min, so the walker walks once" in capsys.readouterr().out
+    assert batch.round_screens(b) == "once"
+    settings = {"walk": True, "walk_paths": ["web/"]}
+    assert batch.walk_skip(settings, [{"walk": "fail"}], ["web/panel.tsx"], batch.round_screens(b)) == \
+        "screen checks are once (`colony checks`), and an earlier round walked"
 
 
 def test_a_walk_line_that_cant_be_posted_walks_at_once(repo, config, monkeypatch, capsys):
