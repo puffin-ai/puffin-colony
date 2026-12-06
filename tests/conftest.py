@@ -39,9 +39,12 @@ def stub_path(*folders) -> str:
     return os.pathsep.join([*map(str, folders), *SYSTEM_PATH])
 
 
-def colony_checkout(folder: Path, branch: str = "main", main_py: str = "") -> Path:
-    """A stand-in for a Puffin Colony checkout on `branch`, for `[colony] source`: its pyproject, its package, and an
-    optional colony/__main__.py, committed."""
+COLONY_ORIGIN = "https://github.com/puffin-ai/puffin-colony.git"
+
+
+def colony_checkout(folder: Path, branch: str = "main", main_py: str = "", origin: str = COLONY_ORIGIN) -> Path:
+    """A stand-in for a Puffin Colony checkout on `branch` whose origin is `origin`, for `[colony] source`: its
+    pyproject, its package, and an optional colony/__main__.py, committed."""
     import subprocess
 
     (folder / "colony").mkdir(parents=True)
@@ -51,6 +54,7 @@ def colony_checkout(folder: Path, branch: str = "main", main_py: str = "") -> Pa
         (folder / "colony" / "__main__.py").write_text(main_py)
     git = ["git", "-C", str(folder)]
     subprocess.run([*git, "init", "-q", "-b", branch], check=True)
+    subprocess.run([*git, "remote", "add", "origin", origin], check=True)
     subprocess.run([*git, "add", "-A"], check=True)
     subprocess.run([*git, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "colony"], check=True)
     return folder.resolve()
