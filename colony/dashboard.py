@@ -2311,8 +2311,11 @@ def server(reader: Reader, port: int) -> HTTPServer:
             except ValueError:
                 length = 0
             # Read a short body before any answer: a refusal that leaves it unread makes Windows reset the connection,
-            # and the page would see an aborted request instead of the refusal.
+            # and the page would see an aborted request instead of the refusal. A body too long to read closes the
+            # connection after the answer, so its unread bytes never reach the next request.
             body = self.rfile.read(length) if 0 < length <= BODY_MAX else b""
+            if not 0 < length <= BODY_MAX:
+                self.close_connection = True
             hosts = self.hosts()
             if self.headers.get("Host", "") not in hosts:
                 self.json(421, {"error": "misdirected request"})
