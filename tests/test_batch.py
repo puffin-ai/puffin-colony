@@ -555,6 +555,17 @@ def test_the_reviewer_of_a_round_that_changes_a_check_gets_its_stop_cases(repo, 
     assert "stop cases" not in batch.reviewer_prompt(b, 2, "card/a", {"head": "card/a"}, "- none found")
 
 
+def test_the_reviewer_leaves_the_checks_running_beside_it_to_colony(repo, config):
+    """Regression (puffin-calendar batches console-fixes-3 and -8): reviewers read `checks-<r>.log` while it still
+    ran, reported a test as unrun that then passed, and wrote a Checks section that contradicted the one Colony
+    appends with the round's real result."""
+    b = batch.Batch.from_args(config, batch_args(repo, "11=card/a"))
+    prompt = batch.reviewer_prompt(b, 1, "card/a", None, "- none found")
+    assert "The round's checks run beside you, and their log may still be running when you read it." in prompt
+    assert "write no section on the checks, and never count a test as unrun, missing or failing from that log" in prompt
+    assert "- No section on the round's checks: Colony appends their result." in prompt
+
+
 @pytest.mark.parametrize("table, related, says", [
     ({"b.txt": "tests/test_b.py"}, "pytest {tests}", "is a table of checks and their stop-case tests"),
     ({"b.txt": []}, "pytest {tests}", "each with one test or more"),
