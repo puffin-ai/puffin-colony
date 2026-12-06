@@ -645,6 +645,19 @@ def test_a_card_reopened_after_its_pull_request_merged_stays_open_until_a_newer_
     assert closed["30"].startswith("tidy: closed: #97 merged into dev, which finishes it")
 
 
+def test_a_cards_latest_merged_pull_request_finishes_it_when_the_older_part_is_listed_first(gh, repo, capsys):  # noqa: F811
+    part_1 = {"number": 95, "headRefName": "builder-1/30", "baseRefName": "dev", "state": "MERGED", "body": "",
+              "mergedAt": "2026-12-06T13:30:00Z"}
+    part_2 = {"number": 97, "headRefName": "builder-1/30-b", "baseRefName": "dev", "state": "MERGED",
+              "body": "Closes #30", "mergedAt": "2026-12-06T14:10:00.250Z"}
+    assert cards.finishing([part_1, part_2], {30: "builder-1"})[30]["number"] == 97
+    quiet(gh, items=[card(30, "In review", "2026-11-04 10:00 UTC")], reopens={30: "2026-12-06T13:47:00Z"})
+    gh.answer("pr list", [part_1, part_2])
+    assert tidy.run_tidy(CONFIG, repo) == 0
+    [close] = gh.called("issue", "close")
+    assert close[2] == "30" and close[-1].startswith("tidy: closed: #97 merged into dev, which finishes it")
+
+
 def test_tidy_closes_no_card_by_a_pull_request_when_github_cant_say_whether_it_was_reopened(gh, repo, capsys):  # noqa: F811
     gh.answer("REOPENED_EVENT", "", code=1)
     quiet(gh, items=[card(30, "In review", "2026-11-04 10:00 UTC")])
