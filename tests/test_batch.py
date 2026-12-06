@@ -555,6 +555,26 @@ def test_the_reviewer_of_a_round_that_changes_a_check_gets_its_stop_cases(repo, 
     assert "stop cases" not in batch.reviewer_prompt(b, 2, "card/a", {"head": "card/a"}, "- none found")
 
 
+def test_a_docs_only_batchs_round_checks_take_no_slot_and_any_other_change_does(repo, config, stubs, monkeypatch,
+                                                                                capsys):
+    """Regression (puffin-calendar batch 2026-12-05-access-1): each round's docs-only check ran in 9 seconds but
+    waited about 6 minutes for the shared slots, 19.3 of the batch's 28.1 minutes."""
+    held = []
+    real = batch.hold_slots
+    monkeypatch.setattr(batch, "hold_slots", lambda b, what, stack: held.append(what) or real(b, what, stack))
+    git(repo, "checkout", "-q", "-b", "card/d", "main")
+    commit(repo, {"docs/guide.md": "how\n", "README.md": "read me\n"}, "docs")
+    git(repo, "checkout", "-q", "main")
+    monkeypatch.setenv("COLONY_STUB_MODE", "clean")
+    assert batch.run_batch(config, batch_args(repo, "14=card/d")) == 0
+    assert "round 1's checks take no test slot, since the batch changes only docs" in capsys.readouterr().out
+    assert not [what for what in held if what.startswith("round 1's checks")], held
+    args = batch_args(repo, "11=card/a")
+    args.name = "b2"
+    assert batch.run_batch(config, args) == 0
+    assert "round 1's checks" in held and "take no test slot" not in capsys.readouterr().out
+
+
 def test_the_reviewer_leaves_the_checks_running_beside_it_to_colony(repo, config):
     """Regression (puffin-calendar batches console-fixes-3 and -8): reviewers read `checks-<r>.log` while it still
     ran, reported a test as unrun that then passed, and wrote a Checks section that contradicted the one Colony

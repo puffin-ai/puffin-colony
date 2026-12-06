@@ -1876,6 +1876,15 @@ def hold_slots(b: Batch, what: str, stack: contextlib.ExitStack) -> dict:
     return capacity.slot_env(held)
 
 
+def docs_only(b: Batch) -> bool:
+    """Whether every path the batch changes against its base is documentation, by `[cycle] docs` (cycle.is_docs). Such
+    a batch's round checks take seconds, so they take no `tests` or `batch-checks` slot and wait for no load limit."""
+    from colony import cycle
+
+    changed = b.git("diff", "--name-only", f"origin/{b.project['base']}...HEAD", check=False).splitlines()
+    return bool(changed) and all(cycle.is_docs(path, b.config) for path in changed)
+
+
 def queued(b: Batch, r: int, since: float, clock: str, seconds: float | None = None) -> tuple[float, str]:
     """Write `checks-queue-r<r>`, the minutes round r's checks waited for a slot: `seconds`, a host's own wait, else
     the time since `since`. A wait under QUEUE_SECONDS writes nothing. Return the time and clock the checks start
@@ -2040,10 +2049,14 @@ def gate(b: Batch, r: int, last: bool = False) -> list[Finding]:
         reused = scoped.reusable_pass(b.config, key[0])
     slots = contextlib.ExitStack()  # the round's checks hold their slots until run_checks returns (hold_slots)
     slot_env: dict = {}
+    light = planned.cmd is not None and not reused and docs_only(b)  # docs alone: no slot, no host, no wait
+    if light:
+        print(f"colony batch {b.name}: round {r}'s checks take no test slot, since the batch changes only docs",
+              flush=True)
 
     def start_here() -> tuple[subprocess.Popen, threading.Thread]:
         nonlocal started, clock, slot_env
-        slot_env = hold_slots(b, f"round {r}'s checks", slots)
+        slot_env = {} if light else hold_slots(b, f"round {r}'s checks", slots)
         started, clock = queued(b, r, started, clock)  # the wait for a slot, or for a host, is no check time
         from colony import recover
 
@@ -2065,7 +2078,7 @@ def gate(b: Batch, r: int, last: bool = False) -> list[Finding]:
     remote, remote_reply = None, None  # the live host with the most room may run them (remote_checks.place)
     if planned.cmd is not None and not reused:
         b.running(f"checks-r{r}", True)
-        alive, hosts, why = ([], [], "") if b.dry else remote_checks.placed(b)
+        alive, hosts, why = ([], [], "") if b.dry or light else remote_checks.placed(b)
         if hosts:
             remote = futures.ThreadPoolExecutor(max_workers=1)
             remote_reply = remote.submit(remote_checks.run_round, b, r, cmd, areas, head, alive=alive, hosts=hosts,
