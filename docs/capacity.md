@@ -37,6 +37,19 @@ When two live helpers share a name anyway, Colony finds them by their computers.
 
 A wave never opens a helper on an account where it would run the account out before its reset ([Plan around resets](#plan-around-resets)), and on a live lead's own account only while the lead keeps its room ([The lead's own account](#the-leads-own-account)). When no account can take one more helper before its reset, or every account is out of room, the wave opens fewer, and the background run starts the rest right after the soonest reset, without counting that wait against its hour of patience.
 
+## Warm helpers
+
+A helper opened for a card spends its first minutes reading the playbook, its role's guide and the project summary. A warm helper has done that before its card exists, so a card starts in seconds. `[pool] warm = <n>`, 0 by default, keeps `n` warm helpers open for each lead, and `colony helpers --warm <n>` sets the count for the lead's own session, over the setting; `colony helpers --warm` alone opens the ones missing now.
+
+- **It opens primed.** A warm helper opens as any helper does, on an account under its cap, in a wave. Its prompt has it read its role's guide and the summary once, run `colony intent holding "warm"`, and wait for a start line.
+- **The watch leaves it be.** A helper holding `"warm"` raises no idle, overdue or stalled line however long it waits, and it keeps no lead busy, so a lead whose only helpers are warm still shows idle.
+- **It counts against its account's cap.** A warm helper is a busy helper: it holds one of its account's `max_busy` slots, and the pool opens no more than the accounts have room for. The line says how many opened and why the rest didn't.
+- **It takes the next card first.** `colony card next --start` hands a card to a warm helper, one still priming with no status included, before it asks for a new one, and `colony helpers <n>` counts the warm ones it has: with one warm, `colony helpers 2` opens one new helper and names the warm one to start.
+- **The pool refills.** When a warm helper takes a card, through `colony card start` or by starting other work, the pool opens another in its place, up to `n`, while an account has room. The lead's wait tops the pool up each cycle too.
+- **It closes with its lead.** `colony stop <lead>` and `colony plan done` stop the lead's warm helpers with it, since they hold no card, and drop the session's count. A smaller `colony helpers --warm <n>` closes the newest warm helpers past `n`.
+
+`~/.colony/<project>/warm.json` notes each lead's count and its warm helpers.
+
 ## Builders are helpers, never subagents
 
 Every builder runs as a helper Colony opens, with `colony helpers <n> --open` or `colony open <name>`, so it gets an account with room, a place in a wave and a slot under its account's cap. A subagent runs inside the session that starts it, on that session's own account, where none of this applies and the watch can't count it. When a lead builds through subagents, they all drain the lead's own 5-hour window, and when it runs out, the lead and every builder stop at once.

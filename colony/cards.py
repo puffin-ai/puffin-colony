@@ -589,7 +589,8 @@ def queue_of(config: dict, items: list[dict], lead: str) -> Queue:
 def start_card(config: dict, number: int, helper: str, title: str = "") -> str:
     """Hand card `number` to `helper`: when the title names another helper, retitle it for this one first, so its
     stats find the start line, then post `start: this card` through `colony post`, and set Status In progress and
-    Helper on the board. Return what the post printed."""
+    Helper on the board. When the helper was warm, the lead's warm pool opens another in its place
+    (capacity.took_card). Return what the post printed, and that line."""
     from colony import tidy
 
     named = title_helper(title)
@@ -602,7 +603,9 @@ def start_card(config: dict, number: int, helper: str, title: str = "") -> str:
     with contextlib.redirect_stdout(printed):
         wait.post(config, args)
     board.set_fields(config, number, [("Status", IN_PROGRESS), ("Helper", helper)])
-    return printed.getvalue().strip()
+    from colony import capacity
+
+    return "\n".join(part for part in (printed.getvalue().strip(), capacity.took_card(config, helper)) if part)
 
 
 def queue_path(config: dict, lead: str) -> Path:
@@ -687,6 +690,22 @@ def lead_lines(config: dict, items: list[dict], now: datetime) -> list[str]:
     state["told"] = {k: v for k, v in told.items() if k == "queue" or datetime.fromisoformat(v) >= keep}
     wait.write_json(path, state)
     return lines
+
+
+def warm_lines(config: dict, items: list[dict], now: datetime) -> list[str]:
+    """The lead's wait's warm check, with the stale-card check: keep the lead's warm pool full, [pool] warm or its
+    session's `colony helpers --warm <n>`, opening one in place of each warm helper that took a card, while its
+    account and a computer have room (capacity.fill_warm). One line naming the ones it opened."""
+    from colony import capacity
+
+    lead = this_lead(config) if not wait.hack(config) else ""
+    if not lead or not capacity.warm_wanted(config, lead):
+        return []
+    new, _ = capacity.fill_warm(config, lead, busy=busy_helpers(items))
+    if not new:
+        return []
+    return [f"warm: {capacity.names_text(new)} opened warm, so {capacity.warm_wanted(config, lead)} wait for your "
+            f"next card: `{cli.NAME} card next --start` hands it out"]
 
 
 def card_helper(item: dict) -> str:
@@ -909,7 +928,13 @@ def next_command(config: dict, args) -> int:
                                                           if queue.waiting else ""))
         return 0
     item, _ = queue.ready[0]
+    from colony import capacity
+
     busy, helpers = busy_helpers(items), live_helpers(config, lead)
+    # a warm helper takes the card before a new one opens, one still priming too, before its status shows
+    if capacity.warm_state(config).get(lead):
+        warm = capacity.warm_helpers(config, lead, capacity.live_statuses(config), busy)
+        helpers += [name for name in warm if name not in helpers]
     named = title_helper(item.get("title", ""))
     helper = (args.helper or "").lower()
     if not helper:
