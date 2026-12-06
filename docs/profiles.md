@@ -82,6 +82,7 @@ Colony writes `[person] name`, whose profile it is, and `[person] setup`, the da
 | `writing.language` | text | you are asked once | The language a lead writes to you in |
 | `budgets.dollars_per_day` | dollars | the smaller wins | The most a session spends a day on paid services and model calls without your yes. `colony spend` checks it |
 | `intake.plan` | `show` or `start` | the stricter wins | Whether a lead shows you its plan for a request, its task groups, owners and done-when results, and waits for your yes, or starts at once and posts the plan for the record |
+| `checks.screens` | `here`, `once` or `loop` | personal and session only | How a batch checks its changed screens: `here` asks you to look first, then the walker walks; `once` walks one time, with no walk in later fix rounds; `loop` walks, fixes and walks again until the walk passes. `colony checks` sets it |
 | `decisions.gates` | list | both apply | Kinds of work drafted first and built only after your yes on the draft, such as new screens or schema changes |
 
 The `pool.*` and `machine.*` keys have the names and units of the same keys in `colony.toml`'s `[pool]` and `[machine]` tables, so one name means one thing in both places.

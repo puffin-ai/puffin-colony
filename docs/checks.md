@@ -25,8 +25,18 @@ So a repo that sets nothing new keeps checking the way it did.
 - A changed test is its own test.
 - A changed file in a test folder that is not a test, such as `conftest.py`, a helper or a fixture, runs the nearest folder above it that holds tests.
 - A code file runs the tests named after it: `test_board.py`, `board_test.go`, `board.test.ts`, `Board.spec.tsx`, `BoardTest.java` or `board_spec.rb` for `board.py` or `Board.tsx`. When several folders hold one, the nearest wins.
+- With `[checks] importers = true`, a changed Python module also runs every Python test that imports it, as `import colony.batch`, `from colony.batch import …` or `from colony import batch`, at any indent. A module under `src/` counts by its shorter names too, so `src/puffin/store.py` is `puffin.store`. It is off by default, since a module many tests import runs them all.
 - `[checks] tests` maps any other file to its tests, such as `{ "setup.cfg" = ["tests/"] }`.
 - A file under `[checks] skip`, such as a docs page, counts for nothing.
+
+The fast check prints each test it picked and why, before its command:
+
+```text
+picked tests/test_batch.py: named after colony/batch.py; imports colony/batch.py
+picked tests/test_merge.py: imports colony/batch.py
+```
+
+**How puffin-colony picks its own tests.** Colony's own `.colony/colony.toml` runs the related scope with `importers = true`. So a change to `colony/<mod>.py` runs `tests/test_<mod>.py` and every test that imports `colony.<mod>`, and a changed test runs itself. A change to `tests/conftest.py` or another helper in `tests/`, to `pyproject.toml`, to `uv.lock` or to `colony/hooks/`, which the tests load by path, runs the full suite. A change that no test covers at all runs the full suite too. A change only to `docs/` or the top-level pages, such as `README.md`, runs nothing. The full suite stays for CI and a release, and `colony fast-check --full` runs it. Each computer keeps its `[accounts.<name>]` in its untracked `.colony/colony.local.toml`.
 
 **A path no check area names.** A changed file outside every `[checks] areas` entry and outside `[checks] skip`, such as `setup.cfg` or a script under `tools/`, runs its own tests when a test names the file. `[checks] own` is the command for them: `{test}` in it runs once per test file, for tests that are scripts of their own, such as `own = "python3 -I {test}"`, and `{tests}` runs once for all of them. It leaves the areas in the scope they had. Without `own`, `[checks] related` runs them when it is one command with `{tests}`. So a change to a check's own code, such as a docs checker under `tools/`, runs that checker's tests. When no test of its own covers it, or there is no such command, the check runs every area's check, `{areas}` filled with `[checks] all`, as the config says. So a change outside every area never goes unchecked.
 

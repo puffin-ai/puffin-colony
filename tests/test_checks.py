@@ -87,6 +87,67 @@ def test_the_tests_for_a_change_are_its_named_tests_its_own_tests_and_a_helpers_
     assert checks.related_tests(config, card, ["setup.cfg"]) == (["tests/test_arch.py"], [])
 
 
+def test_a_python_test_imports_a_module_in_each_shape_python_writes():
+    assert checks.module_names("colony/batch.py") == ["colony.batch"]
+    assert checks.module_names("src/puffin/store.py") == ["src.puffin.store", "puffin.store"]
+    assert checks.module_names("colony/__init__.py") == ["colony"]
+    for text in ("import colony.batch\n", "    from colony.batch import run\n", "from colony import batch, cli\n",
+                 "from colony import cli, batch as b\n", "from colony import (\n    cli,\n    batch,\n)\n",
+                 "import os, colony.batch\n", "import colony.batch.sub\n"):
+        assert checks.imports(text, "colony.batch"), text
+    for text in ("from colony import batches\n", "import colony.batchy\n", "# from colony import batch\n",
+                 "from test_batch import commit\n", "from colony import cli  # batch\n"):
+        assert not checks.imports(text, "colony.batch"), text
+
+
+COLONY_LAYOUT = {"colony/__init__.py": "", "colony/batch.py": "b\n", "colony/board.py": "b\n",
+                 "colony/hooks/agent_guard.py": "g\n", "pyproject.toml": "[project]\n", "docs/checks.md": "d\n",
+                 "tests/conftest.py": "c\n", "tests/test_batch.py": "from colony import batch\n",
+                 "tests/test_checks.py": "from colony import batch, checks\n",
+                 "tests/test_merge.py": "def test_it():\n    import colony.batch\n",
+                 "tests/test_board.py": "from colony import board\nfrom test_batch import commit\n"}
+
+
+def test_puffin_colonys_own_fast_check_runs_a_modules_tests_and_its_importers_and_a_setup_change_the_suite(
+        repo, config, monkeypatch, capsys):
+    """Regression (#3532): a one-minute change to Colony took about 20 minutes, since its builders ran the whole
+    suite. Its own [checks] now pick the tests that cover the change, and say why."""
+    import tomllib
+
+    commit(repo, COLONY_LAYOUT, "layout")
+    git(repo, "push", "-q", "origin", "main")
+    git(repo, "checkout", "-q", "-b", "builder-7/3532", "main")
+    monkeypatch.chdir(repo)
+    own = tomllib.loads((Path(__file__).parents[1] / ".colony" / "colony.toml").read_text(encoding="utf-8"))
+    config["checks"] = own["checks"]
+    config["project"]["checks"] = own["project"]["checks"]
+    config["project"].pop("fast_check", None)
+    checks.validate(config)
+    tests, untested = checks.related_tests(config, repo, ["colony/batch.py"])
+    assert (tests, untested) == (["tests/test_batch.py", "tests/test_checks.py", "tests/test_merge.py"], [])
+    # The setup of the tests, the package's settings and the hooks run the full suite; docs run nothing.
+    for path in ("tests/conftest.py", "pyproject.toml", "colony/hooks/agent_guard.py"):
+        assert checks.related_tests(config, repo, [path]) == (["tests"], []), path
+    assert checks.related_tests(config, repo, ["docs/checks.md"]) == ([], [])
+    # Without importers, only the named test runs, as before.
+    config["checks"] = {**own["checks"], "importers": False}
+    assert checks.related_tests(config, repo, ["colony/batch.py"])[0] == ["tests/test_batch.py"]
+    # The fast check prints each test it picked and why.
+    config["checks"] = own["checks"]
+    commit(repo, {"colony/batch.py": "b2\n"}, "the card")
+    assert checks.run_fast_check(config, fast_args(dry_run=True)) == 0
+    out = capsys.readouterr().out
+    assert "picked tests/test_batch.py: named after colony/batch.py; imports colony/batch.py" in out
+    assert "picked tests/test_merge.py: imports colony/batch.py" in out and "test_board" not in out
+    assert out.splitlines()[-1].endswith("-q tests/test_batch.py tests/test_checks.py tests/test_merge.py")
+
+
+def test_importers_is_true_or_false(config):
+    config["checks"] = {"importers": "yes"}
+    with pytest.raises(cli.ColonyError, match="importers is true or false"):
+        checks.validate(config)
+
+
 def test_the_related_command_gets_the_tests_and_the_guards_and_each_area_its_own_from_its_folder(card, config):
     steps, tests, untested = checks.related_steps(config, card, ["src/board.py"])
     assert steps == ["echo ran tests/test_board.py tests/test_arch.py >> ../ran.txt"] and untested == []

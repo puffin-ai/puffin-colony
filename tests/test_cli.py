@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 from conftest import stub_path
-from colony import cli, portable
+from colony import cli, portable, statuspage, watch
 
 PACKAGE = Path(str(resources.files("colony")))
 CONFIG = """
@@ -127,6 +127,16 @@ def run_colony(home, *args, cwd):
     """Run the installed command line as a new process, with only HOME and PATH set, and no terminal on stdin."""
     return subprocess.run([sys.executable, "-m", "colony", *args], capture_output=True, text=True, cwd=cwd,
                           env={"HOME": str(home), "PATH": stub_path(home / 'bin')}, stdin=subprocess.DEVNULL)
+
+
+def test_colony_checks_prints_here_by_default_keeps_a_new_mode_and_the_status_page_shows_it(config, capsys):
+    assert cli.main(["checks"]) == 0 and capsys.readouterr().out == "Screen checks: here\n"
+    assert "Screen checks: here\n" in statuspage.render(config, {}, watch.settings(config), time.time())
+    assert cli.main(["checks", "loop"]) == 0 and capsys.readouterr().out.startswith("Screen checks: loop: wrote ")
+    assert cli.main(["checks"]) == 0 and capsys.readouterr().out == "Screen checks: loop\n"
+    assert "Screen checks: loop\n" in statuspage.render(config, {}, watch.settings(config), time.time())
+    with pytest.raises(SystemExit):
+        cli.main(["checks", "twice"])
 
 
 def test_the_example_config_loads(home):
@@ -582,9 +592,9 @@ def test_lead_keeps_the_api_key_only_when_the_config_says_so(home, host, config,
 
 # Colony 0.2's wiring: every command, the researcher and spec sessions, their roles, and the account choice
 
-COMMANDS = ("join", "open", "helpers", "view", "claim", "orchestrator", "image", "take", "research", "spec", "tester", "wait", "say", "private", "post", "batch", "walked", "status", "fast-check", "check", "ci", "merge", "land", "share", "need", "stop", "handoff", "live", "gate", "sync", "tier",
+COMMANDS = ("join", "open", "helpers", "view", "claim", "orchestrator", "o", "image", "take", "research", "spec", "tester", "wait", "say", "private", "post", "batch", "walked", "status", "fast-check", "check", "ci", "merge", "land", "share", "need", "stop", "handoff", "live", "gate", "sync", "tier",
             "needs", "handover", "stats", "retro", "board", "check-docs", "suppressions", "hooks", "upgrade", "safety", "who", "whoami",
-            "tidy", "idea", "card", "release", "freeze", "branches", "health", "step", "plain", "profile", "prefer", "capacity", "services", "lock", "wake", "open-later", "waves", "accounts",
+            "tidy", "idea", "card", "release", "freeze", "branches", "health", "step", "plain", "profile", "checks", "prefer", "capacity", "services", "lock", "wake", "open-later", "waves", "accounts",
             "crash-report", "resume",
             "boot", "summary", "mode", "plan", "orders", "session-hook", "ask", "decisions", "answer", "never-raise",
             "spend", "approve", "intent", "report", "watch", "progress", "watchdog", "dashboard",
