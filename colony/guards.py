@@ -236,10 +236,11 @@ def path_command() -> str:
             f"printf '{line}' \"$top\" >> \"$CLAUDE_ENV_FILE\"; }}; exit 0")
 
 
-# The tools the guard reads before they run: every Bash call, and the GitHub tools that merge a pull request or commit
-# straight onto a branch, which the merge guard checks (wait_guard.MCP_PR_MERGES and MCP_COMMITS).
-GUARD_MATCHER = ("Bash|mcp__.*__(merge_pull_request|merge_merge_request|merge_pr|push_files|create_or_update_file"
-                 "|delete_file)")
+# The tools the guard reads before they run: every Bash call, Claude Code's file tools, which the file guard checks
+# (wait_guard.FILE_TOOLS), and the GitHub tools that merge a pull request or commit straight onto a branch, which the
+# merge guard checks (wait_guard.MCP_PR_MERGES and MCP_COMMITS).
+GUARD_MATCHER = ("Bash|Write|Edit|MultiEdit|NotebookEdit|mcp__.*__(merge_pull_request|merge_merge_request|merge_pr"
+                 "|push_files|create_or_update_file|delete_file)")
 
 
 def hook_entries(plugin: bool = False) -> list[tuple[str, str | None, dict, str]]:
@@ -328,8 +329,8 @@ def launcher(pin: str = __version__) -> str:
     """The repo's .colony/bin/colony: run Colony `pin` from its tag on GitHub, installed through uv once per computer
     into a cache folder per version and run from there, so a run costs one Python start. It installs uv when the
     computer has none, saying so, and puts its own folder first on PATH for the commands Colony starts. With
-    `[colony] source` in the main checkout's local file naming a clone of Colony's GitHub repo on main, it runs that
-    checkout's code with the pinned install's Python, and otherwise says in one line why the pin runs (repos.source)."""
+    `[colony] source` in the main checkout's local file naming a clone of Colony's GitHub repo on main, at
+    origin/main and holding the commit uv recorded for the pin, it runs that checkout's code with the pinned install's Python, and otherwise says in one line why the pin runs (repos.source)."""
     from colony import configs, repos
     return f'''#!/bin/sh
 # {cli.DISPLAY}'s launcher, which `{cli.NAME} hooks install` writes and `{cli.NAME} upgrade` moves. This repo runs
@@ -357,7 +358,7 @@ if [ ! -x "$py" ]; then
 fi
 # This computer may run a {cli.DISPLAY} checkout's main in place of the pin: [colony] source in the main checkout's
 # {cli.DIR}/{configs.LOCAL}, never a worktree's, where an agent works. When the folder is no clone of {cli.DISPLAY}'s
-# repo on GitHub, or is off main, it says so and runs the pin.
+# repo on GitHub, is off main, is not at origin/main, or lacks the pinned release's commit, it says so and runs the pin.
 common=$(git -C "$here" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)
 src=
 local="$common/../{cli.DIR}/{configs.LOCAL}"
@@ -374,8 +375,15 @@ if [ -n "$src" ]; then
         echo "{cli.NAME}: [colony] source $named is no clone of {repos.SOURCE_ORIGINS[0]}, so this runs the pinned v$pin" >&2; src=
     else
         branch=$(git -C "$src" symbolic-ref --short HEAD 2>/dev/null)
+        head=$(git -C "$src" --no-replace-objects rev-parse --verify --quiet HEAD 2>/dev/null)
+        # The commit the pin was installed from, which uv recorded from GitHub, must be in the checkout's history.
+        built=$(sed -n 's/.*"commit_id": *"\\([0-9a-f]\\{{40\\}}\\)".*/\\1/p' "$cache"/[Ll]ib/*/puffin_colony-*.dist-info/direct_url.json "$cache"/[Ll]ib/*/*/puffin_colony-*.dist-info/direct_url.json 2>/dev/null | head -n 1)
         if [ "$branch" != main ]; then
             echo "{cli.NAME}: [colony] source $named is on ${{branch:-a detached HEAD}}, not main, so this runs the pinned v$pin" >&2; src=
+        elif [ -z "$head" ] || [ "$head" != "$(git -C "$src" --no-replace-objects rev-parse --verify --quiet refs/remotes/origin/main 2>/dev/null)" ]; then
+            echo "{cli.NAME}: [colony] source $named is not at origin/main, so this runs the pinned v$pin" >&2; src=
+        elif [ -z "$built" ] || ! git -C "$src" --no-replace-objects merge-base --is-ancestor "$built" HEAD 2>/dev/null; then
+            echo "{cli.NAME}: [colony] source $named is not built on the pinned release's commit, so this runs the pinned v$pin" >&2; src=
         fi
     fi
 fi

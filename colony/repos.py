@@ -32,6 +32,7 @@ Python 3.11+ standard library only.
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -263,7 +264,28 @@ def source(root: Path) -> tuple[Path | None, str]:
     branch = cli._out(["git", "-C", str(folder), "symbolic-ref", "--short", "HEAD"])
     if branch != "main":
         return None, f"{cli.NAME}: [colony] source {named} is on {branch or 'a detached HEAD'}, not main, {instead}"
+    git = ["git", "-C", str(folder), "--no-replace-objects"]
+    head = cli._out([*git, "rev-parse", "--verify", "--quiet", "HEAD"])
+    if not head or head != cli._out([*git, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/main"]):
+        return None, f"{cli.NAME}: [colony] source {named} is not at origin/main, {instead}"
+    commit = pin_commit(pinned) if pinned else ""
+    if not commit or subprocess.run([*git, "merge-base", "--is-ancestor", commit, "HEAD"],
+                                    capture_output=True).returncode:
+        return None, f"{cli.NAME}: [colony] source {named} is not built on the pinned release's commit, {instead}"
     return folder.resolve(), ""
+
+
+def pin_commit(pinned: str) -> str:
+    """The commit the pinned release was installed from, which uv records from GitHub in the install's
+    direct_url.json, or "" when the install names none, such as before its first run."""
+    for record in sorted((launcher_cache() / f"v{pinned}").glob("[Ll]ib/**/puffin_colony-*.dist-info/direct_url.json")):
+        try:
+            commit = json.loads(record.read_text()).get("vcs_info", {}).get("commit_id", "")
+        except (OSError, ValueError, AttributeError):
+            continue
+        if isinstance(commit, str) and re.fullmatch(r"[0-9a-f]{40}", commit):
+            return commit
+    return ""
 
 
 def running_from(folder: Path) -> bool:
