@@ -9,7 +9,7 @@ import sys
 import time
 from contextlib import contextmanager
 from pathlib import Path
-from typing import IO, Iterator
+from typing import IO, Callable, Iterator
 
 WINDOWS = os.name == "nt"
 RETRY_SECONDS = 0.05  # how often a blocking lock on Windows tries again
@@ -291,6 +291,36 @@ def stop_groups(procs: list[subprocess.Popen]) -> None:
                 proc.wait(timeout=None if deadline is None else max(0.0, deadline - time.monotonic()))
             except subprocess.TimeoutExpired:
                 pass
+
+
+CTRL_BREAKS: list = []  # the handlers on_ctrl_break set, kept alive while Windows may call them
+
+
+def on_ctrl_break(callback: Callable[[], None]) -> Callable[[], None]:
+    """On Windows, call callback() on a console's Ctrl-Break, on the thread Windows starts for it, ahead of Python's
+    own handler. Returns what takes it off again; elsewhere it does nothing."""
+    if not WINDOWS:
+        return lambda: None
+    import ctypes
+    import signal
+    from ctypes import wintypes
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.DWORD)
+    def handler(event: int) -> bool:
+        if event != signal.CTRL_BREAK_EVENT:
+            return False
+        callback()
+        return True
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.SetConsoleCtrlHandler(handler, True)
+    CTRL_BREAKS.append(handler)
+
+    def off() -> None:
+        kernel32.SetConsoleCtrlHandler(handler, False)
+        CTRL_BREAKS.remove(handler)
+
+    return off
 
 
 def native(path: str) -> str:
