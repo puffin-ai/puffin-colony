@@ -25,9 +25,11 @@ run once more, and the second run's result counts (rerun_stray_type_errors).
 The walk runs only when the change touches `[gate] walk_paths`, and a round that skips it says why (walk_skip). It
 walks only the screens the changed files feed (`[walk] screens`), with the browser `[walk] browser` names. minutes.md records the minutes each skip saved.
 The person's screen-check switch, `colony checks here|once|loop` (profile.screen_checks), read each round, shapes the
-walk: `here`, the default, has the person walk first: the round asks the lead and waits `[gate] walk_after_minutes`
-for `colony walked`, whose answer stands in for the walker's (person_walk). `once` walks one time, and no later round
-walks again, even after a failed walk; `loop` walks again after a failed walk until one passes (walk_skip).
+walk: `here`, the default, has the person walk first: a guide agent opens the changed screen in a visible browser on
+this computer, signed in with a test account and never a real one (guide_round), then the round asks the lead and
+waits `[gate] walk_after_minutes` for `colony walked`, whose answer stands in for the walker's (person_walk). With no
+answer in time the round falls back to `once`. `once` walks one time, and no later round walks again, even after a
+failed walk; `loop` walks again after a failed walk until one passes (walk_skip).
 A batch runs at most MAX_ROUNDS rounds: after the last, each finding still open becomes a card the pull request lists, while failing checks still stop it (carry_over). An agent that hits its account's rate limit, a 429 that lasts
 RATE_LIMIT_GRACE seconds or a message that gives up on it, is stopped and its step runs again on the person's next
 account with room (run_agent). Ctrl-C or SIGTERM stops every agent, check and rerun the batch has running, each in its
@@ -83,6 +85,8 @@ WALK = re.compile(r"walk:\s*(pass|fail)\b", re.I)
 WALK_AFTER = 30  # [gate] walk_after_minutes: how long the person has to walk a changed screen before the walker does
 WALK_POLL = 10  # seconds between looks for the person's answer (colony walked)
 WALKED = "walked.md"  # where `colony walked` leaves the person's answer for the round waiting on it (person_walk)
+GUIDE = re.compile(r"^\s*guide:\s*(ready|sign-in)\b[ \t]*(\S*)", re.I)  # a guide report's first line (parse_guide)
+GUIDE_STOP = re.compile(r"^\s*stop:\s*(.+?)\s*$", re.I | re.M)  # the command that stops the guide's stack
 FINDING = re.compile(r"^\s*(?:[-*]|\d+[.)])?\s*`?(?P<path>[^\s`:]+):(?P<line>\d+)(?:[-–:]\d+)*`?\s*(?:—|–|--?)\s*(?P<text>\S.*)$")
 FIXED = re.compile(r"^\W*fixed\b|\bfixed\W*$", re.I)
 IMAGE = re.compile(r"\.(png|jpe?g|webp|gif)\b", re.I)
@@ -640,14 +644,15 @@ def browser_text(config: dict, reports: Path, name: str) -> str:
 
 def claude_cmd(config: dict, role: str, prompt: str, add_dirs=()) -> list[str]:
     """Build the headless `claude -p` command for one role, with its model, effort and optional agent. It streams its
-    events as JSON lines, which run_agent watches for a rate limit. A walker on agent-browser loads no MCP servers and
-    may run `agent-browser` without asking."""
-    settings = config["roles"][role]
+    events as JSON lines, which run_agent watches for a rate limit. The guide (guide_round) runs on the walker's model
+    and effort, with no agent, whose own steps would close the browser. A walker or guide on agent-browser loads no
+    MCP servers and may run `agent-browser` without asking."""
+    settings = config["roles"]["walker" if role == "guide" else role]
     cmd = ["claude", "-p", prompt, "--model", settings["model"], "--effort", settings["effort"],
            "--permission-mode", "auto", "--output-format", "stream-json", "--verbose"]
-    if settings.get("agent"):
+    if settings.get("agent") and role != "guide":
         cmd += ["--agent", settings["agent"]]
-    if role == "walker" and walk_browser(config) == "agent-browser":
+    if role in ("walker", "guide") and walk_browser(config) == "agent-browser":
         cmd += ["--strict-mcp-config", "--allowedTools", "Bash(agent-browser:*)"]
     for folder in add_dirs:
         cmd += ["--add-dir", str(folder)]
@@ -1108,6 +1113,36 @@ def reviewer_prompt(b: Batch, r: int, head: str, prev: dict | None, risks: str) 
                 rules=", ".join(f"`{rule}`" for rule in gate.get("rules", [])), report=b.reports / f"review-{r}.md")
 
 
+def guide_session(name: str) -> str:
+    """The agent-browser session the guide leaves open for the person, one per batch."""
+    return f"colony-guide-{re.sub(r'[^A-Za-z0-9-]', '-', name)}"
+
+
+def guide_browser_text(config: dict, name: str) -> str:
+    """The guide prompt's line on the browser: a visible window the person can use once the guide is done."""
+    if walk_browser(config) == "agent-browser":
+        session = guide_session(name)
+        return ("Drive the browser with the `agent-browser` CLI through Bash, and no other browser tool. Run "
+                f"`agent-browser skills get core` once first for its commands. Pass `--headed --session {session}` on "
+                "every command, so the window shows on this computer, and set desktop size with `set viewport 1280 "
+                "800`. Never close it.")
+    return "Drive the browser through the Playwright MCP tools, in a visible window, and leave it open."
+
+
+def guide_prompt(b: Batch, r: int, head: str, changed: list[str]) -> str:
+    """Fill the guide template for round r: the screens the round's `changed` files feed and the visible browser."""
+    return fill(cli.package_file("prompts", "guide.md"), walk_checkout=b.walk_wt, head=head, busy=b.wt,
+                cards=_cards_text(b), screens=screens_text(b.config, changed),
+                browser=guide_browser_text(b.config, b.name), report=b.reports / f"guide-{r}.md")
+
+
+def parse_guide(text: str) -> tuple[str, str] | None:
+    """A guide report's first line as (ready or sign-in, the page's address), or None when it has neither."""
+    lines = text.strip().splitlines()
+    found = GUIDE.match(lines[0]) if lines else None
+    return (found.group(1).lower(), found.group(2)) if found else None
+
+
 def walker_prompt(b: Batch, r: int, head: str, changed: list[str]) -> str:
     """Fill the walker template for round r: the screens the round's `changed` files feed (screens_text), the
     browser to drive (browser_text), and the previous walk report when there is one."""
@@ -1472,13 +1507,73 @@ def walked(config: dict, args) -> int:
     return 0
 
 
-def person_walk(b: Batch, r: int, changed: list[str]) -> str:
+def person_waits(b: Batch) -> bool:
+    """Whether a round can wait for the person's walk: `[gate] walk_after_minutes` above 0, no dry run, and a lead to
+    ask."""
+    return walk_after(b.config) > 0 and not b.dry and bool(b.lead)
+
+
+def walk_checkout(b: Batch, head: str) -> None:
+    """Move the walk worktree to the round's head, making it the first time."""
+    if b.walk_wt.exists():
+        _git(b.walk_wt, "checkout", "--detach", head)
+    else:
+        _git(b.root, *folders.worktree_arguments(b.root, b.walk_wt, "--detach", start=head))
+        b.install(b.walk_wt)
+
+
+def guide_round(b: Batch, r: int, head: str, changed: list[str]) -> str:
+    """Run the guide for round r before the person is asked: it opens the changed screen in a visible browser on this
+    computer, signed in with a test account, or stopped on a real account's sign-in, and writes its steps to
+    guide-<r>.md. Returns where the browser waits, for the walk line, or "" when the guide could not set it up, which
+    leaves the round's line as it was before the guide."""
+    from colony import presence
+
+    walk_checkout(b, head)
+    report = b.reports / f"guide-{r}.md"
+    try:
+        run_agent(b, "guide", guide_prompt(b, r, head, changed), b.walk_wt, f"guide-r{r}", report, parse_guide,
+                  add_dirs=[b.reports])
+    except Stop as e:
+        print(f"colony batch {b.name}: round {r}'s guide set up no browser, so the person is asked without one: {e}",
+              flush=True)
+        return ""
+    found = parse_guide(report.read_text()) if report.exists() else None
+    if found is None:
+        return ""
+    status, url = found
+    where = f" at {url}" if url else ""
+    if status == "sign-in":
+        return f"the browser on {presence.computer()} waits on a sign-in{where} for the person to sign in themselves"
+    return f"the browser on {presence.computer()} is open{where}"
+
+
+def close_guide(b: Batch, r: int) -> None:
+    """Once the person answered or the wait ended, stop the stack the guide started, by its report's `stop:` line,
+    and close its agent-browser window. Each step is best-effort: what fails is printed, and the round goes on."""
+    report = b.reports / f"guide-{r}.md"
+    stop = GUIDE_STOP.search(report.read_text()) if report.exists() else None
+    steps = []
+    if stop and stop.group(1).lower() != "none":
+        steps.append(stop.group(1))
+    if walk_browser(b.config) == "agent-browser":
+        steps.append(shlex.join(["agent-browser", "--session", guide_session(b.name), "close"]))
+    for step in steps:
+        command, shell, env = portable.shell(step, dict(os.environ))
+        try:
+            subprocess.run(command, shell=shell, cwd=b.walk_wt, env=env, capture_output=True, timeout=120)
+        except (OSError, subprocess.SubprocessError) as e:
+            print(f"colony batch {b.name}: round {r}'s guide left something running: {step}: {e}", flush=True)
+
+
+def person_walk(b: Batch, r: int, changed: list[str], where: str = "") -> str:
     """Give the person `[gate] walk_after_minutes` to walk round r's changed screens first: post one line for the
-    lead, who asks them, and wait for the answer `colony walked` leaves. Returns the answer, a walk report starting
-    `walk: pass` or `walk: fail`, kept as walked-<r>.md; or "" when none came in time, or when there is no wait: 0
-    minutes, a dry run, or a batch with no lead to ask."""
+    lead, who asks them, naming `where` the guide left the browser when it did, and wait for the answer `colony walked`
+    leaves. Returns the answer, a walk report starting `walk: pass` or `walk: fail`, kept as walked-<r>.md; or "" when
+    none came in time, which marks the batch's screen checks as fallen back to `once` from round r (`once_from` in
+    state.json), or when there is no wait: 0 minutes, a dry run, or a batch with no lead to ask."""
     minutes = walk_after(b.config)
-    if minutes <= 0 or b.dry or not b.lead:
+    if not person_waits(b):
         return ""
     from colony import transport, wait
 
@@ -1487,8 +1582,9 @@ def person_walk(b: Batch, r: int, changed: list[str]) -> str:
     screens = fed or loose
     what = ", ".join(screens[:3]) + (f" and {len(screens) - 3} more" if len(screens) > 3 else "")
     what = (what if len(what) <= 100 else what[:99] + "…") or "no screen, so the flows the last walk failed"
-    sentence = (f"walk: round {r} changed {what}; ask the person to try them, then run `{cli.NAME} walked {b.name} "
-                f"pass` or `fail \"<what>\"`, or the walker walks in {minutes:g} min")
+    sentence = (f"walk: round {r} changed {what}; " + (f"{where}; " if where else "") +
+                f"ask the person to try them, then run `{cli.NAME} walked {b.name} pass` or `fail \"<what>\"`, or "
+                f"the walker walks in {minutes:g} min")
     try:
         transport.send(b.config, b.lead, wait.checked(wait.compose(b.lead, sentence, f"batch-{b.name}"), sentence))
     except (cli.ColonyError, OSError) as e:
@@ -1502,24 +1598,35 @@ def person_walk(b: Batch, r: int, changed: list[str]) -> str:
             path.rename(b.reports / f"walked-{r}.md")
             return answer
         if time.time() >= end:
-            print(f"colony batch {b.name}: no walk from the person in {minutes:g} min, so the walker walks", flush=True)
+            print(f"colony batch {b.name}: no walk from the person in {minutes:g} min, so the walker walks once",
+                  flush=True)
+            with b.lock:
+                b.state["once_from"] = r
+                b.save()
             return ""
         time.sleep(WALK_POLL)
 
 
+def round_screens(b: Batch) -> str:
+    """The screen checks a round follows: the person's, or `once` after a `here` wait ended with no answer
+    (person_walk)."""
+    return "once" if b.screens == "here" and b.state.get("once_from") else b.screens
+
+
 def walk_round(b: Batch, r: int, head: str, changed: list[str]) -> dict | None:
-    """With the person's screen checks `here`, give them their time to walk first (person_walk): their answer becomes
-    the round's walk report, and no walker runs. Otherwise, and with `once` or `loop`, move the walk worktree to the
-    round's head, making it the first time, and run the walker there on the screens the round's `changed` files feed;
-    return its run's result (run_agent)."""
-    if b.screens == "here" and (answer := person_walk(b, r, changed)):
-        (b.reports / f"walk-{r}.md").write_text(answer)
-        return None
-    if b.walk_wt.exists():
-        _git(b.walk_wt, "checkout", "--detach", head)
-    else:
-        _git(b.root, *folders.worktree_arguments(b.root, b.walk_wt, "--detach", start=head))
-        b.install(b.walk_wt)
+    """With the person's screen checks `here`, and no fallback yet, the guide opens the changed screen for them
+    (guide_round) and they get their time to walk first (person_walk): their answer becomes the round's walk report,
+    and no walker runs. Otherwise, and with `once` or `loop`, move the walk worktree to the round's head and run the
+    walker there on the screens the round's `changed` files feed; return its run's result (run_agent)."""
+    if b.screens == "here" and not b.state.get("once_from"):
+        where = guide_round(b, r, head, changed) if person_waits(b) else ""
+        answer = person_walk(b, r, changed, where)
+        if where:
+            close_guide(b, r)
+        if answer:
+            (b.reports / f"walk-{r}.md").write_text(answer)
+            return None
+    walk_checkout(b, head)
     return run_agent(b, "walker", walker_prompt(b, r, head, changed), b.walk_wt, f"walk-r{r}", b.reports / f"walk-{r}.md",
                      parse_walk, add_dirs=[b.reports])
 
@@ -1899,7 +2006,7 @@ def gate(b: Batch, r: int, last: bool = False) -> list[Finding]:
     from colony import profile
 
     b.screens = b.state["screens"] = profile.screen_checks(b.config, b.person or None, b.root)
-    skip = walk_skip(settings, b.state["rounds"], changed, b.screens)
+    skip = walk_skip(settings, b.state["rounds"], changed, round_screens(b))
     walk = not skip
     if skip and settings.get("walk"):
         print(f"colony batch {b.name}: round {r} skips the walk: {skip}", flush=True)
@@ -2594,6 +2701,10 @@ def plan(b: Batch) -> str:
                      f"${provider_dollars(b.config):.2f}: $ {settings['paid_checks']}")
     if b.review:
         lines.append("  reviewer: $ " + shlex.join(claude_cmd(b.config, "reviewer", "<reviewer prompt>")))
+    if settings.get("walk") and b.screens == "here":
+        lines.append("  guide, with screen checks here: opens the changed screens in a visible browser, signed in "
+                     "with a test account, before the person is asked: $ "
+                     + shlex.join(claude_cmd(b.config, "guide", "<guide prompt>", [b.reports])))
     if settings.get("walk"):
         lines.append("  walker, when a round touches " + ", ".join(settings.get("walk_paths") or ["any file"])
                      + f", on {walk_browser(b.config)}: $ "
