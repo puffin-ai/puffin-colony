@@ -10,6 +10,9 @@ The page shows rather than tells, top to bottom, on Puffin's glass look:
    its cards done, in flight and left, and its live helpers inside, each with its account, its last line, and a bar
    of its time against its card's prediction, orange when over (floor). A lead that is gone shows grey, never as
    building. A lead with nothing live shrinks to a grey pill, and every gone helper folds into one count pill.
+   Sessions, Needs you and You decided are the viewer's own (Owners): the person who runs the dashboard, their leads
+   and their helpers. Every other person's leads and helpers show under Others, on their computers, read-only, with
+   no button and none of their decisions; each computer says whose it is, "pc-2 (yours)" or "macbook (Burak)".
 4. Accounts: one per account in the config, with its 5-hour and weekly use, when each resets, and its helpers against
    its cap (accounts_of). A click opens it to the helpers on it, its forecast, the age of its reading and its billing.
 5. Needs you: a card for each thing that waits on the person (needs): a session stuck on a prompt first, then each
@@ -235,6 +238,9 @@ class Machine:
     used: int = 0
     cap: int = 0
     tiles: list[Tile] = field(default_factory=list)
+    owner: str = ""  # whose computer it is, as its sessions' status comments say, once the viewer is known
+    yours: bool = False  # the viewer's own
+    read_only: bool = False  # another person's, under Others: no button acts on it
 
 
 @dataclass
@@ -346,6 +352,7 @@ class View:
     ideas: list[Idea] = field(default_factory=list)
     ideas_link: str = ""
     github_at: float = 0.0  # when GitHub was last read well, 0 before the first reading
+    others: list[tuple[str, list[Machine]]] = field(default_factory=list)  # each other person's sessions, read-only
 
 
 def issue_url(repo: str, number) -> str:
@@ -398,6 +405,70 @@ def label_of(lead: str, group: dict | None, people: set[str]) -> str:
     return rest if rest and person in people else name
 
 
+class Owners:
+    """Whose each session, decision and computer is, so the page shows the viewer, the person who runs it, their own
+    waits and decisions, and everyone else's sessions read-only. With no viewer known, everything is the viewer's.
+
+    A session is the person its status comment names, else, for a helper, its lead's person, else the person its lead
+    name starts with (`ana` in ana-web-lead) when that is a person the team knows. A decision is the person it was asked
+    of, else its lead's. A computer is the person its host status names, else the person most of its sessions belong
+    to, and this computer is the viewer's. A session no rule can place counts as the viewer's (mine), so the page
+    errs toward showing: it holds the viewer to their own only while status comments carry their person."""
+
+    def __init__(self, viewer: str, team: dict, statuses, config: dict) -> None:
+        from colony import presence
+
+        self.viewer, self.team = (viewer or "").lower(), team
+        people = {str(st.person).lower() for st in statuses if getattr(st, "person", "")}
+        people |= {str(held.get("person") or "").lower() for held in (config.get("accounts") or {}).values()
+                   if isinstance(held, dict)}
+        people |= {str(name).lower() for name in config.get("people") or {}}
+        self.people = (people | {self.viewer}) - {"", "any"}
+        self.said = {st.name.lower(): str(st.person).lower() for st in statuses
+                     if getattr(st, "person", "") and getattr(st, "kind", "") in ("lead", "helper")}
+        hosts: dict[str, str] = {}
+        counts: dict[str, dict[str, int]] = {}
+        for st in statuses:
+            where = getattr(st, "computer", "")
+            if not where:
+                continue
+            if getattr(st, "kind", "") == "host" and getattr(st, "person", ""):
+                hosts.setdefault(where, str(st.person).lower())
+            elif person := self.of(st.name):
+                counts.setdefault(where, {}).setdefault(person, 0)
+                counts[where][person] += 1
+        self.computers = {where: max(sorted(found), key=found.get) for where, found in counts.items()} | hosts
+        if self.viewer:
+            self.computers[presence.computer()] = self.viewer
+
+    def of_lead(self, lead: str) -> str:
+        lead = (lead or "").lower()
+        if lead in self.said:
+            return self.said[lead]
+        prefix = lead.split("-", 1)[0] if "-" in lead else ""
+        return prefix if prefix in self.people else ""
+
+    def of(self, name: str) -> str:
+        """Whose a session is, lead or helper, by its name."""
+        name = (name or "").lower()
+        if name in self.said:
+            return self.said[name]
+        member = self.team.get(name)
+        if member is not None and member.kind == "helper":
+            return self.of_lead(member.lead)
+        return self.of_lead(name)
+
+    def decision(self, item: dict) -> str:
+        return str(item.get("person") or "").lower() or self.of_lead(str(item.get("lead") or ""))
+
+    def computer(self, name: str) -> str:
+        return self.computers.get(name, "")
+
+    def mine(self, person: str) -> bool:
+        """Whether a person's thing is the viewer's: no viewer known, or nobody known, counts as the viewer's."""
+        return not self.viewer or not person or person == self.viewer
+
+
 def ledger(config: dict) -> list[dict]:
     from colony import decisions
 
@@ -424,15 +495,19 @@ def choices_of(item: dict) -> list[Choice]:
     return found + [Choice("Other…", {"do": "answer", "id": ref, "words": ""})]
 
 
-def needs(config: dict, team: dict, held_plans: list[dict], cards: dict, s, now: float) -> list[Need]:
-    """What waits on the person: each session stuck on a prompt first, then each pending decision and each drafted
-    group not approved, oldest first."""
+def needs(config: dict, team: dict, held_plans: list[dict], cards: dict, s, now: float,
+          owners: Owners | None = None) -> list[Need]:
+    """What waits on the viewer: each of their sessions stuck on a prompt first, then each pending decision asked of
+    them and each drafted group of their leads not approved, oldest first. Another person's never shows."""
     from colony import decisions, presence, watch
 
     repo, here = config["project"]["repo"], presence.computer()
+    owners = owners or Owners("", team, (), config)
     found = []
     for member in team.values():
         if member.kind not in ("lead", "helper") or watch.standing(member, s, now, team)[0] != "prompt":
+            continue
+        if not owners.mine(owners.of(member.name)):
             continue
         number, title = card_of(member, cards)
         where = member.computer if member.computer and member.computer != here else ""
@@ -445,7 +520,7 @@ def needs(config: dict, team: dict, held_plans: list[dict], cards: dict, s, now:
             need.note = f"Answer it in its window on {where or here}"
         found.append(need)
     for item in ledger(config):
-        if item.get("status") != decisions.PENDING:
+        if item.get("status") != decisions.PENDING or not owners.mine(owners.decision(item)):
             continue
         question = str(item.get("question") or "")
         kind = ("APPROVE" if item.get("kind") == "gate" else "MERGE" if re.search(r"\bmerg", question, re.I)
@@ -465,6 +540,8 @@ def needs(config: dict, team: dict, held_plans: list[dict], cards: dict, s, now:
                                          "you would pick and why, and what the default does if I say nothing.")))
     for held in held_plans:
         owner = str(held.get("lead") or "")
+        if not owners.mine(owners.of_lead(owner)):
+            continue
         for g in held["groups"]:
             if g.get("draft") and not g.get("approved") and not g.get("done_at"):
                 found.append(Need("DRAFT", str(g["name"]), f"The {g['name']} group's draft waits for your yes",
@@ -475,13 +552,16 @@ def needs(config: dict, team: dict, held_plans: list[dict], cards: dict, s, now:
     return sorted(found, key=lambda need: (not need.stuck, need.at))
 
 
-def decided(config: dict, now: float) -> list[Decided]:
-    """The decisions answered, decided alone or taken on their default in the last DECIDED_HOURS, newest first."""
+def decided(config: dict, now: float, owners: Owners | None = None) -> list[Decided]:
+    """The viewer's decisions answered, decided alone or taken on their default in the last DECIDED_HOURS, newest
+    first."""
     from colony import decisions
 
     items = []
     for item in ledger(config):
         if item.get("status") not in (decisions.ANSWERED, decisions.DECIDED, decisions.TOOK_DEFAULT):
+            continue
+        if owners and not owners.mine(owners.decision(item)):
             continue
         answer = item.get("answer") if isinstance(item.get("answer"), dict) else {}
         at = float(answer.get("at") or item.get("at") or 0)
@@ -565,15 +645,18 @@ def accounts_of(config: dict, statuses: list, now: float) -> list[Account]:
     return found
 
 
-def floor(config: dict, team: dict, cards: dict, held_plans: list[dict], s, now: float, statuses: list = ()) -> tuple[
-        list[Machine], list[tuple[str, str]], list[str]]:
-    """The computers with a tile per lead on each, the grey pills of leads with nothing live, and the gone helpers.
+def floor(config: dict, team: dict, cards: dict, held_plans: list[dict], s, now: float, statuses: list = (),
+          owners: Owners | None = None) -> tuple[list[Machine], list[tuple[str, str]], list[str],
+                                                  list[tuple[str, list[Machine]]]]:
+    """The viewer's computers with a tile per lead of theirs on each, the grey pills of their leads with nothing live,
+    their gone helpers, and each other person's leads and helpers on their computers, read-only (Others).
 
     A tile sits on the computer of its lead or of its live helpers there, and holds the helpers on that computer. Its
     lead shows its own state only where it runs and is live: elsewhere it reads `away`, and gone it is grey."""
     from colony import capacity, host, presence, watch
 
     here = presence.computer()
+    owners = owners or Owners("", team, statuses, config)
     people = {str(st.person).lower() for st in statuses if getattr(st, "person", "")}
     account = {st.name: st.account for st in statuses if getattr(st, "kind", "") in ("lead", "helper")}
     word = {name: watch.standing(m, s, now, team)[0] for name, m in team.items()}
@@ -588,6 +671,8 @@ def floor(config: dict, team: dict, cards: dict, held_plans: list[dict], s, now:
         if m.kind != "helper" or m.name == m.lead:
             continue
         if word[m.name] == "gone":
+            if not owners.mine(owners.of(m.name)):
+                continue  # another person's gone helper is theirs to fold
             gone.append(f"{m.name} · {m.lead or 'no lead'} · last seen {watch.minutes(now - m.seen)} ago")
             continue
         number, title = card_of(m, cards)
@@ -653,9 +738,10 @@ def floor(config: dict, team: dict, cards: dict, held_plans: list[dict], s, now:
                                 int(held.get("max_helpers") or 0), by_computer.pop(name, [])))
     machines += [Machine(name, tiles=found) for name, found in sorted(by_computer.items())]
     shown = {tile.lead for machine in machines for tile in machine.tiles}
+    machines, others = split(machines, owners)
     pills = []
     for lead, group in group_of.items():
-        if lead in shown or group.get("done_at") or not group.get("started"):
+        if lead in shown or group.get("done_at") or not group.get("started") or not owners.mine(owners.of_lead(lead)):
             continue
         left = len([c for c in cards.values() if c.lead == lead and c.status in (*FLIGHT, "To do")])
         if cards and not left:
@@ -663,11 +749,42 @@ def floor(config: dict, team: dict, cards: dict, held_plans: list[dict], s, now:
         pills.append((f"{label_of(lead, group, people)} · {left} left" if cards else
                       f"{label_of(lead, group, people)} · {'lead gone' if lead in team else 'not seen'}", lead))
     for m in sorted(team.values(), key=lambda m: m.name):
-        if m.kind == "lead" and m.name not in shown and m.name not in group_of:
+        if m.kind == "lead" and m.name not in shown and m.name not in group_of and owners.mine(owners.of(m.name)):
             left = len([c for c in cards.values() if c.lead == m.name and c.status in (*FLIGHT, "To do")])
             if left:
                 pills.append((f"{label_of(m.name, None, people)} · {left} left", m.name))
-    return machines, pills, gone
+    return machines, pills, gone, others
+
+
+def split(machines: list[Machine], owners: Owners) -> tuple[list[Machine], list[tuple[str, list[Machine]]]]:
+    """The viewer's computers with their own leads' tiles, and each other person's leads' tiles on the computers they
+    run on, read-only with no button, by person. Each computer is labeled with its owner. A computer of another
+    person's with nothing on it shows under its owner; one nobody is known to own stays with the viewer's."""
+    from dataclasses import replace
+
+    yours: list[Machine] = []
+    theirs: dict[str, dict[str, list[Tile]]] = {}
+    by_name = {}
+    for machine in machines:
+        machine.owner = owners.computer(machine.name) if owners.viewer else ""
+        machine.yours = bool(owners.viewer) and machine.owner == owners.viewer
+        by_name[machine.name] = machine
+        kept = []
+        for tile in machine.tiles:
+            person = owners.of_lead(tile.lead)
+            if owners.mine(person):
+                kept.append(tile)
+                continue
+            read_only = replace(tile, focus=False, rows=[replace(row, focus=False) for row in tile.rows])
+            theirs.setdefault(person, {}).setdefault(machine.name, []).append(read_only)
+        if kept or machine.yours or (not machine.tiles and owners.mine(machine.owner)):
+            machine.tiles = kept
+            yours.append(machine)
+        elif not machine.tiles:
+            theirs.setdefault(machine.owner, {}).setdefault(machine.name, [])
+    others = [(person, [replace(by_name[name], tiles=tiles, read_only=True) for name, tiles in found.items()])
+              for person, found in sorted(theirs.items())]
+    return yours, others
 
 
 def last_line(member) -> str:
@@ -910,12 +1027,14 @@ class Reader:
     build reads at most one GitHub source, the stalest, and only when GITHUB_EVERY passed since the last. It keeps the
     token a POST must carry, minted when it starts."""
 
-    def __init__(self, config: dict, clock=time.time) -> None:
+    def __init__(self, config: dict, clock=time.time, viewer: str = "") -> None:
         from colony import capacity
 
         os.environ[cli.NO_REFRESH_ENV] = "1"  # this process fetches no usage reading: it shows the saved ones
         capacity.HELD_ONLY = True
         self.config, self.clock = config, clock
+        self.viewer = (viewer or "").lower()  # the person the page is for: "" shows everything as theirs
+        self.owners = Owners(self.viewer, {}, (), config)
         self.statuses: list = []
         self.cards: list = []
         self.merged: list[dict] = []
@@ -977,6 +1096,7 @@ class Reader:
         s = watch.settings(self.config)
         team, _ = watch.team_now(self.config, now, (self.statuses, ""))
         self.team = team
+        owners = self.owners = Owners(self.viewer, team, self.statuses, self.config)
         held_plans = plans(self.config)
         cards = {card.number: card for card in self.cards}
         repo = self.config["project"]["repo"]
@@ -985,17 +1105,17 @@ class Reader:
         notes += [f"GitHub's {words} are read within {len(SOURCES)} minutes" for name, words in SOURCES.items()
                   if not self.read_at[name]]
         people = {str(st.person).lower() for st in self.statuses if getattr(st, "person", "")}
-        machines, pills, gone = floor(self.config, team, cards, held_plans, s, now, self.statuses)
+        machines, pills, gone, others = floor(self.config, team, cards, held_plans, s, now, self.statuses, owners)
         done, progress, todo = work(self.config, cards, team, self.statuses, s, now)
         found_ideas, ideas_link = ideas(self.config)
         return View(self.config["project"]["name"], repo, now, self.branch, __version__, rings(self.config, now),
-                    needs(self.config, team, held_plans, cards, s, now), machines, pills, gone,
+                    needs(self.config, team, held_plans, cards, s, now, owners), machines, pills, gone,
                     lanes(team, cards, held_plans, self.merged, s, now, people), plan_groups(held_plans, cards),
                     [Merge(int(pr["number"]), pr["title"], pr["at"],
                            f"https://github.com/{repo}/pull/{pr['number']}" if repo else "")
                      for pr in self.merged if isinstance(pr.get("number"), int)],
-                    decided(self.config, now), notes, self.token, accounts_of(self.config, self.statuses, now), done,
-                    commits(self.config), progress, todo, found_ideas, ideas_link, self.good_at)
+                    decided(self.config, now, owners), notes, self.token, accounts_of(self.config, self.statuses, now),
+                    done, commits(self.config), progress, todo, found_ideas, ideas_link, self.good_at, others)
 
     def html(self) -> str:
         now = self.clock()
@@ -1014,12 +1134,17 @@ class Reader:
             ref, words = str(data.get("id") or "").upper(), " ".join(str(data.get("words") or "").split())
             if not DECISION.fullmatch(ref) or not words or len(words) > WORDS_MAX:
                 raise cli.ColonyError(f"an answer names a decision and up to {WORDS_MAX} characters of words")
+            held = next((i for i in ledger(self.config) if str(i.get("id") or "").upper() == ref), None)
+            if held is not None and not self.owners.mine(whose := self.owners.decision(held)):
+                raise cli.ColonyError(f"{ref} waits on {whose}, not on you")
             item = decisions.answer(self.config, ref, words=words, how="on the dashboard")
             said = f"{item['id']} answered: {words}"
         elif do == "approve":
             owner, group = str(data.get("plan") or "").lower(), str(data.get("group") or "").lower()
             if not cli.SESSION_NAME.fullmatch(owner) or not cli.SESSION_NAME.fullmatch(group):
                 raise cli.ColonyError("an approval names a plan's lead and its group")
+            if not self.owners.mine(whose := self.owners.of_lead(owner)):
+                raise cli.ColonyError(f"{owner}'s plan is {whose}'s to approve, not yours")
             if boot.read_plan(self.config, owner) is None:
                 raise cli.ColonyError(f"{owner} has no plan on this computer")
             with contextlib.redirect_stdout(io.StringIO()):
@@ -1028,6 +1153,8 @@ class Reader:
         elif do == "focus":
             name = str(data.get("name") or "").lower()
             member = self.team.get(name)
+            if not self.owners.mine(whose := self.owners.of(name)):
+                raise cli.ColonyError(f"{name} is {whose}'s session, which the page shows read-only")
             if not focusable(member, self.clock()):
                 raise cli.ColonyError(f"no cmux window is known for {name} on this computer")
             focus(member.cmux)
@@ -1522,7 +1649,7 @@ def need_html(need: Need, now: float) -> str:
             + (f'<div class="who">{who}</div>' if who else "") + f"{body}</div>")
 
 
-def row_html(row: Row, repo: str) -> str:
+def row_html(row: Row, repo: str, read_only: bool = False) -> str:
     under = " · ".join(e(part) for part in (row.account, row.line) if part)
     under = f'<span class="line" title="{under}">{under}</span>' if under else ""
     first = (f'<b>{link(f"#{row.card}", issue_url(repo, row.card))}</b> {e(row.title)}' if row.card else
@@ -1540,10 +1667,11 @@ def row_html(row: Row, repo: str) -> str:
             '<span class="m"></span>'
     hint = f' tabindex="0" role="button" title="Bring up {e(row.name)}"' if row.focus else ""
     return (f'<div class="h" data-focus="{e(row.name) if row.focus else ""}"{hint}><span><span class="dot '
-            f'{e(row.state)}"></span>{e(row.name)}</span>{card}{meter}{open_button(row.name, row.focus)}</div>')
+            f'{e(row.state)}"></span>{e(row.name)}</span>{card}{meter}'
+            f'{"" if read_only else open_button(row.name, row.focus)}</div>')
 
 
-def tile_html(tile: Tile, repo: str) -> str:
+def tile_html(tile: Tile, repo: str, read_only: bool = False) -> str:
     total = tile.done + tile.flight + tile.todo
     if total:
         p, q = tile.done / total * 100, (tile.done + tile.flight) / total * 100
@@ -1556,8 +1684,9 @@ def tile_html(tile: Tile, repo: str) -> str:
     dot = "off" if gone else tile.state
     hint = (f' tabindex="0" role="button" title="Bring up {e(tile.lead)}"' if tile.focus else
             f' title="{e(tile.lead)}"')
-    rows = (f'<div class="helpers">{"".join(row_html(r, repo) for r in tile.rows)}</div>' if tile.rows else "")
-    action = open_button(tile.lead, tile.focus) if tile.state != "unseen" else ""
+    rows = (f'<div class="helpers">{"".join(row_html(r, repo, read_only) for r in tile.rows)}</div>' if tile.rows
+            else "")
+    action = open_button(tile.lead, tile.focus) if tile.state != "unseen" and not read_only else ""
     return (f'<div class="lead{" gone" if gone else ""}" data-focus="{e(tile.lead) if tile.focus else ""}"{hint}>'
             f'<div class="top"><div class="big" style="--p:{p:.0f};--q:{q:.0f}" title="{e(tip)}"><span>{center}'
             f'</span></div><div class="who"><div class="t"><span class="dot {e(dot)}"></span>{e(tile.label)}</div>'
@@ -1661,6 +1790,28 @@ def work_html(view: View) -> str:
             f'</span></h2>{planned}</section></div></section>')
 
 
+def machine_name(machine: Machine) -> str:
+    """A computer's name with whose it is, once the viewer is known: "Zerzar (yours)", "Buraks-MacBook-Pro (Burak)"."""
+    from colony import cycle
+
+    if machine.yours:
+        return f"{machine.name} (yours)"
+    return f"{machine.name} ({cycle.person_title(machine.owner)})" if machine.owner else machine.name
+
+
+def others_html(others: list[tuple[str, list[Machine]]], repo: str) -> str:
+    """Others: each other person's leads and helpers, what they work on, on their computers, read-only: no button
+    answers, approves or brings anything up, and none of their decisions shows."""
+    from colony import cycle
+
+    if not others:
+        return ""
+    people = "".join(f'<h3 class="sub">{e(cycle.person_title(person) if person else "Someone else")}</h3>'
+                     f'<div class="floor">{"".join(machine_html(m, repo) for m in machines)}</div>'
+                     for person, machines in others)
+    return (f'<section id="others"><h2>Others <span class="n">· read-only</span></h2>{people}</section>')
+
+
 def machine_html(machine: Machine, repo: str) -> str:
     stats = []
     if machine.load is not None:
@@ -1670,10 +1821,10 @@ def machine_html(machine: Machine, repo: str) -> str:
         stats.append(f'<span class="mstat">helpers {machine.used}/{machine.cap} <span class="bar'
                      f'{" over" if machine.used > machine.cap else ""}"><i style="width:'
                      f'{min(100.0, machine.used / machine.cap * 100):.0f}%"></i></span></span>')
-    body = (f'<div class="leads">{"".join(tile_html(t, repo) for t in machine.tiles)}</div>' if machine.tiles
-            else '<div class="empty">Nothing runs here now.</div>')
+    body = (f'<div class="leads">{"".join(tile_html(t, repo, machine.read_only) for t in machine.tiles)}</div>'
+            if machine.tiles else '<div class="empty">Nothing runs here now.</div>')
     return (f'<div class="machine" style="--n:{max(1, min(4, len(machine.tiles)))}"><div class="mhead">'
-            f'<span class="name">{e(machine.name)}</span>'
+            f'<span class="name">{e(machine_name(machine))}</span>'
             + (f'<span class="os">{e(machine.sub)}</span>' if machine.sub else "")
             + f'<span class="spacer"></span>{"".join(stats)}</div>{body}</div>')
 
@@ -1801,6 +1952,7 @@ def render(view: View) -> str:
                      f'{"s" if len(view.gone) != 1 else ""}</summary><ul>'
                      + "".join(f"<li>{e(line)}</li>" for line in view.gone) + "</ul></details>")
     parts.append(f'<div class="pills">{"".join(pills)}</div></section>')
+    parts.append(others_html(view.others, repo))
     parts.append(accounts_html(view.accounts, now))
     if view.needs:
         parts.append(f'<section id="needs"><h2>Needs you <span class="n">· {len(view.needs)}</span></h2>'
@@ -1861,6 +2013,13 @@ def server(reader: Reader, port: int) -> HTTPServer:
             self.answer(200, reader.html().encode(), "text/html; charset=utf-8")
 
         def do_POST(self) -> None:
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                length = 0
+            # Read a short body before any answer: a refusal that leaves it unread makes Windows reset the connection,
+            # and the page would see an aborted request instead of the refusal.
+            body = self.rfile.read(length) if 0 < length <= BODY_MAX else b""
             hosts = self.hosts()
             if self.headers.get("Host", "") not in hosts:
                 self.json(421, {"error": "misdirected request"})
@@ -1878,15 +2037,11 @@ def server(reader: Reader, port: int) -> HTTPServer:
             if self.headers.get("Content-Type", "").split(";")[0].strip() != "application/json":
                 self.json(415, {"error": "an action is JSON"})
                 return
-            try:
-                length = int(self.headers.get("Content-Length") or 0)
-            except ValueError:
-                length = 0
             if not 0 < length <= BODY_MAX:
                 self.json(413, {"error": "an action is a short JSON object"})
                 return
             try:
-                data = json.loads(self.rfile.read(length))
+                data = json.loads(body)
             except ValueError:
                 data = None
             if not isinstance(data, dict):
@@ -1904,10 +2059,13 @@ def server(reader: Reader, port: int) -> HTTPServer:
 
 
 def command(config: dict, args) -> int:
-    """`colony dashboard [--port <n>] [--no-open]`: serve the page until Ctrl+C."""
+    """`colony dashboard [--port <n>] [--no-open] [--person <p>]`: serve the page, for --person else $COLONY_PERSON
+    else the config's one person, until Ctrl+C."""
+    from colony import decisions
+
     port = port_of(config, args.port)
     try:
-        httpd = server(Reader(config), port)
+        httpd = server(Reader(config, viewer=decisions.person_of(config, args)), port)
     except OSError as e:
         raise cli.ColonyError(f"port {port} is taken ({e.strerror}): a dashboard may run already, so open "
                               f"http://127.0.0.1:{port}, or start this one with --port <n>") from None
@@ -1941,4 +2099,6 @@ def register(sub) -> None:
                                    "minute, or when you press Refresh.")
     p.add_argument("--port", type=int, help="the port on 127.0.0.1, instead of [dashboard] port (7777)")
     p.add_argument("--no-open", action="store_true", help="serve it without opening the browser")
+    p.add_argument("--person", help="whose page it is: their sessions, waits and decisions, everyone else's read-only; "
+                                    "else $COLONY_PERSON, else the one person the config names")
     p.set_defaults(run=command)
