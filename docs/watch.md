@@ -80,7 +80,8 @@ Each pass, every `every_minutes`, it:
 2. tells an idle session about a background task of its that something stopped from outside, such as the agent tool or a crash, with what to start again. It reads the task files recovery keeps, and says what the session's own Stop hook would say at the end of its next turn, so the session hears it once ([safety.md](safety.md#recovery));
 3. when no lead's wait runs on this computer, does that wait's part: wakes the sessions whose usage limit reset, and after a sleep, a restart of the computer or a restart of Claude Code starts again every lead and helper that stopped, but one a person stopped on purpose, and names them in one line on the coordination issue ([capacity.md](capacity.md#sleep-and-wake));
 4. mentions a lead's person on GitHub, so their phone hears it, when the lead has sat idle with no helper busy, on any computer, and no reason given, for `escalate_minutes` (60) past `idle_minutes`;
-5. keeps the status page current.
+5. logs each card running past `[improve] bug_factor` times its prediction as a Colony bug, naming the step it is stuck in ([cycle.md](cycle.md#self-improve));
+6. keeps the status page current.
 
 The lead's wait starts the watchdog by itself when `[watch] watchdog` is on (the default) and none runs on its computer. `colony watchdog start` starts it by hand, and `colony watchdog status` says whether it runs, its last pass and its log. Started so, it ends after `quit_hours` (24) with no session alive on the computer.
 
