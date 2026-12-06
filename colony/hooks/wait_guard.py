@@ -24,12 +24,15 @@ what git prints). A full destination makes git apply no refmap and ignore push.d
 is a plain name this clone's `git remote` lists, with no remote.<name>.push or remote.<name>.mirror in its git config,
 whose push address, after its pushurl and git's pushInsteadOf, is the repo it fetches from. The branch is a plain
 branch name, never a protected one: the base, `[project] base` in .colony/colony.toml (main when
-unset), the repo's default branch, origin's HEAD (main when git can't say), and `[safety] protect`. For HEAD, the
-branch checked out must not be protected either, and nothing earlier on the line may change it. A push is refused
+unset), the repo's default branch, origin's HEAD (main when git can't say), `[safety] protect` and `[safety]
+land_direct`. For HEAD, the branch checked out must not be protected either, and nothing earlier on the line may change it. A push is refused
 whatever its words when its line sets a GIT_, HOME or XDG_CONFIG_HOME variable, moves it to another folder (a cd, `git
 -C`, `env -C`, `sudo -D`), points git elsewhere (`-c`, --config-env, --git-dir, --work-tree), or runs a `git config`,
 `git branch` or `git remote` before it: working out where git then pushes is a guess, and the guard doesn't guess.
-Land work on a protected branch through a pull request. A tag push runs only in one form, `git push [-q] <remote>
+Land work on a protected branch through a pull request, or, on a branch `[safety] land_direct` names in both the
+working copy and the copy on the code host's default branch, through `colony land <branch>`, whose own push the
+guard never sees: Colony checks the same yes there (land_refusal), and lands only a TINY or SMALL branch the fast
+check passed on. A tag push runs only in one form, `git push [-q] <remote>
 refs/tags/<tag>`, for a tag a `[safety] push_tags` pattern matches in both the working copy and the copy on the
 remote's default branch (tag_refusal); with none, every tag push is refused. A line whose quoting it can't read is refused whenever it
 holds `git` and `push`: run such a push on its own. One push from another folder runs: `git -C <path> push -u
@@ -37,6 +40,10 @@ origin HEAD:refs/heads/<branch>` alone on its line, when <path> is in a reposito
 computer's .colony/colony.local.toml lists, or a worktree of one, checked in that repository, and never into
 dev, main or a branch either repository protects. The person lists one at their own terminal with `colony safety
 push-from <path>`, and a helper, whose $COLONY_SESSION is its name, sends only its own <name>/<card> branch there.
+A tag push into another repo runs too, as `git -C <path> push origin refs/tags/<tag>` alone on its line, when
+<path>'s origin is a repo `[safety] merge_other` names, such as `merge_other = {"acme/lib" = ["main"]}`, in both this
+working copy and the colony.toml on this repo's default branch on the code host, and the tag's commit is on origin's
+copy of a branch it names there (other_tag_refusal).
 
 The kill guard refuses, in every mode and even in the background, a kill by pattern or by name: pkill, killall,
 skill, `fuser -k`, `taskkill /IM` and PowerShell's `Stop-Process -Name`, and a `kill` whose process ids come from a
@@ -48,7 +55,8 @@ as %1, or `$!` passes. A session closes another by name with `colony stop <name>
 
 The merge guard refuses a merge the person hasn't allowed. A `gh pr merge`, and a GitHub tool's merge of a pull
 request, pass only when the pull request is in this repo, origin's, and its base is a branch `[safety] merge_into`
-allows; a `gh api` call that merges is refused, since `gh pr merge` is the way the guard can check. A GitHub tool that
+allows, or in another repo whose base `[safety] merge_other` names for that repo, read as merge_into is and waiting
+on that repo's own holds; a `gh api` call that merges is refused, since `gh pr merge` is the way the guard can check. A GitHub tool that
 commits straight onto a protected branch name is refused unless `merge_into` allows it in this repo. A merge into
 the integration branch while a bundle, a pull request from it into the release branch, is open goes through at
 once, and the guard comments on the bundle, naming what joined it, so its author and the person see it.
@@ -252,6 +260,9 @@ GRAPHQL_MERGE = re.compile(r"\b(?:mergePullRequest|enablePullRequestAutoMerge|me
 MCP_PR_MERGES = {"merge_pull_request", "merge_merge_request", "merge_pr"}  # a GitHub tool's name after its server's
 MCP_COMMITS = {"push_files", "create_or_update_file", "delete_file"}  # tools that commit straight onto a branch
 TOML_ITEM = re.compile(r"\s+|#[^\n]*|,|\"((?:[^\"\\\n]|\\.)*)\"|'([^'\n]*)'|\]")
+INLINE_GAP = re.compile(r"[ \t]*,?[ \t]*")  # between an inline table's entries, on one line as TOML asks
+INLINE_ENTRY = re.compile(r'"([^"\\\n]+)"[ \t]*=[ \t]*\[')  # one entry, `"owner/name" = [`
+OTHER = "merge_other"  # [safety] merge_other: other repos' branches a session may merge into or push a tag onto
 TABLE_HEADER = re.compile(r"^[ \t]*\[\[?[ \t]*[A-Za-z0-9_.\"' -]+\]\]?[ \t]*(?:#.*)?$", re.M)
 # origin's URL as git config holds it: its host and owner/name, from https://, ssh:// or git@host: forms.
 ORIGIN = re.compile(r"^(?:[a-z][a-z0-9+.-]*://)?(?:[^@/\s]+@)?([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)(?::\d+)?[:/]"
@@ -805,19 +816,45 @@ def strings(body: str, key: str) -> list[str] | None:
     start = re.search(rf"^[ \t]*{re.escape(key)}[ \t]*=[ \t]*\[", body, re.M)
     if not start:
         return []
+    read = array_at(body, start.end())
+    return read[0] if read else None
+
+
+def array_at(body: str, at: int) -> tuple[list[str], int] | None:
+    """The strings of a TOML array whose `[` ends just before `at`, and where the array ends, or None when it can't be
+    read."""
     found: list[str] = []
-    at = start.end()
     while True:
         item = TOML_ITEM.match(body, at)
         if item is None:
             return None
         if item[0] == "]":
-            return found
+            return found, item.end()
         if item[1] is not None:
             found.append(re.sub(r"\\(.)", r"\1", item[1]))
         elif item[2] is not None:
             found.append(item[2])
         at = item.end()
+
+
+def inline_lists(body: str, key: str) -> dict[str, list[str]] | None:
+    """A TOML table body's inline table of string arrays under `key`, such as `merge_other = {"acme/web" =
+    ["main"]}`, with each name in lower case: {} when the key is missing, None when it can't be read."""
+    start = re.search(rf"^[ \t]*{re.escape(key)}[ \t]*=[ \t]*\{{", body, re.M)
+    if not start:
+        return {}
+    found: dict[str, list[str]] = {}
+    at = start.end()
+    while True:
+        at = INLINE_GAP.match(body, at).end()
+        if body[at:at + 1] == "}":
+            return found
+        entry = INLINE_ENTRY.match(body, at)
+        read = array_at(body, entry.end()) if entry else None
+        if read is None:
+            return None
+        found[entry[1].lower()] = [*found.get(entry[1].lower(), []), *read[0]]
+        at = read[1]
 
 
 def committed_toml(cwd: str, branches: list[str]) -> str | None:
@@ -851,15 +888,17 @@ def long_lived(text: str) -> list[str]:
 
 def protected_branches(cwd: str, text: str | None = None) -> list[str]:
     """The branches no push may rewrite, and none may update without the person's yes: the base in the working copy
-    and in origin's copy, the repo's default branch, and both copies' [safety] protect and long-lived branches
-    ([project] integration and release, [release] long_lived). `text` is the working copy's colony.toml when given,
+    and in origin's copy, the repo's default branch, and both copies' [safety] protect, [safety] land_direct and
+    long-lived branches ([project] integration and release, [release] long_lived). `text` is the working copy's colony.toml when given,
     such as a sibling repo's own, else colony_toml's."""
     text = colony_toml(cwd) if text is None else text
     base, default = project_base(text) or "main", default_branch(cwd)
-    extra = [*(strings(table(text, SAFETY), "protect") or []), *long_lived(text)]
+    extra = [*(strings(table(text, SAFETY), "protect") or []), *(strings(table(text, SAFETY), "land_direct") or []),
+             *long_lived(text)]
     committed = committed_toml(cwd, [default, base])
     if committed is not None:
-        extra += [*(strings(table(committed, SAFETY), "protect") or []), *filter(None, [project_base(committed)]),
+        extra += [*(strings(table(committed, SAFETY), "protect") or []),
+                  *(strings(table(committed, SAFETY), "land_direct") or []), *filter(None, [project_base(committed)]),
                   *long_lived(committed)]
     return list(dict.fromkeys([base, default, *extra]))
 
@@ -938,6 +977,47 @@ class Allowance:
         """Whether the person allows merges and pushes into this branch, or for push_tags, a push of this tag."""
         patterns = [pattern for pattern in self.named if fnmatch.fnmatchcase(branch, pattern)]
         return bool(patterns) and any(pattern in self.host_named() for pattern in patterns)
+
+
+def land_refusal(cwd: str, branch: str) -> str:
+    """Why `colony land` may not push a card's branch straight onto `branch`, or "". The person allows it for a
+    branch `[safety] land_direct` names in the working copy and in the colony.toml on origin's default branch on the
+    code host, as merge_into counts (Allowance). The push guard still refuses every other push to that branch, since
+    land_direct protects it (protected_branches); colony land checks the tier and the fast check itself."""
+    if not BRANCH.fullmatch(branch):
+        return f"`{branch}` is not a plain branch name"
+    allowance = Allowance(cwd, "origin", "land_direct")
+    if not allowance.named:
+        return f"[safety] land_direct names no branch, so nothing lands straight on {branch}"
+    if not allowance.permits(branch):
+        return (f"{branch} matches no [safety] land_direct name that both this copy and the colony.toml on origin's "
+                "default branch name")
+    return ""
+
+
+def other_named(text: str | None, repo: str) -> list[str]:
+    """The branch names and patterns a colony.toml's [safety] merge_other names for another repo, owner/name."""
+    return (inline_lists(table(text or "", SAFETY), OTHER) or {}).get(repo.lower(), [])
+
+
+def others_named(cwd: str) -> bool:
+    """Whether the working copy's [safety] merge_other names any branch of another repo."""
+    return any((inline_lists(table(colony_toml(cwd), SAFETY), OTHER) or {}).values())
+
+
+def other_permits(cwd: str, there: tuple[str, str], branch: str) -> bool:
+    """Whether the person allows a merge into, or a tag push onto, `branch` of another repo, `there` as (host,
+    owner/name): a [safety] merge_other pattern for that repo counts only when the working copy names it and so does
+    the colony.toml on origin's default branch on the code host, as merge_into counts (Allowance). The other repo
+    must be on origin's host. When the host can't be read, nothing is allowed."""
+    mine = origin_repo(cwd)
+    if not there[1] or not mine[1] or there[0] != mine[0]:
+        return False
+    patterns = [pattern for pattern in other_named(colony_toml(cwd), there[1]) if fnmatch.fnmatchcase(branch, pattern)]
+    if not patterns:
+        return False
+    trusted = other_named(host_toml(*mine), there[1])
+    return any(pattern in trusted for pattern in patterns)
 
 
 def permitted(branch: str, allowed: list[str]) -> bool:
@@ -1166,6 +1246,8 @@ def push_refusal(arguments: list[str], cwd: str, protected: list[str], changed: 
     if not BRANCH.fullmatch(branch):
         return f"`{destination}` is not a plain branch"
     if hit := reached(branch, protected):
+        if permitted(hit, strings(table(colony_toml(cwd), SAFETY), "land_direct") or []):
+            return f"{hit} is protected, and a lead lands a TINY or SMALL branch on it only with `colony land <branch>`"
         return f"{hit} is protected"
     for key in (f"remote.{remote}.push", f"remote.{remote}.mirror"):
         if git_config(cwd, key):
@@ -1200,6 +1282,38 @@ def tag_refusal(arguments: list[str], remote: str, tag: str, allowance: Allowanc
     if not allowance.permits(tag):
         return (f"`{tag}` matches no [safety] push_tags pattern that both this copy and the colony.toml on "
                 f"`{remote}`'s default branch name")
+    return remote_refusal(cwd, remote)
+
+
+def other_tag_refusal(target: str, there: tuple[str, str], tag: str, cwd: str) -> str:
+    """Why `git -C <target> push origin refs/tags/<tag>`, a tag push into another repo, `there`, isn't allowed, or "".
+    The person allows it when [safety] merge_other names a branch of that repo in this working copy and in the
+    colony.toml on this repo's default branch on the code host (other_permits), and the tag's commit is on origin's
+    copy of such a branch. The push names the tag in full, so it only creates one, and the remote is checked as for
+    any push (remote_refusal)."""
+    if not BRANCH.fullmatch(tag):
+        return f"`refs/tags/{tag}` is not a plain tag name"
+    branches = [branch for branch in other_named(colony_toml(cwd), there[1])
+                if BRANCH.fullmatch(branch) and other_permits(cwd, there, branch)]
+    if not branches:
+        return (f"a tag push into {there[1]} needs a branch of it that [safety] merge_other names in both this copy "
+                "and the colony.toml on this repo's default branch")
+    def holds(branch: str) -> bool:
+        try:
+            return subprocess.run(["git", "merge-base", "--is-ancestor", f"refs/tags/{tag}",
+                                   f"refs/remotes/origin/{branch}"], cwd=target, capture_output=True,
+                                  timeout=time_left(5)).returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            return False
+
+    if not any(holds(branch) for branch in branches):
+        return f"`{tag}` is on no branch of {there[1]} that [safety] merge_other names, {', '.join(branches)}"
+    return remote_refusal(target, "origin")
+
+
+def remote_refusal(cwd: str, remote: str) -> str:
+    """Why a push to `remote` could land elsewhere than the repo it fetches from, or "": a push refspec or mirror in
+    its git config, or a push address, after its pushurl and git's pushInsteadOf, in another repo."""
     for key in (f"remote.{remote}.push", f"remote.{remote}.mirror"):
         if git_config(cwd, key):
             return f"`{remote}` has {key} in git config, which can send a push elsewhere"
@@ -1274,6 +1388,10 @@ def sibling_refusal(folder: str, arguments: list[str], cwd: str) -> str:
         target = (target if target.is_absolute() else Path(cwd or ".") / target).resolve(strict=True)
     except (OSError, RuntimeError):
         return f"{moved}, and {folder} is no folder"
+    if len(arguments) == 2 and arguments[0] == "origin" and arguments[1].startswith("refs/tags/"):
+        there = origin_repo(str(target))
+        if there[1] and not same_repo(there, origin_repo(cwd)):
+            return other_tag_refusal(str(target), there, arguments[1][len("refs/tags/"):], cwd)
     home = main_checkout(str(target))
     if home is None or home not in sibling_repos(cwd):
         return (f"{moved}, and {folder} is in no repository `[safety] push_from` lists in .colony/{LOCAL_TOML}: ask "
@@ -1492,17 +1610,18 @@ def hold_words(hold: dict) -> str:
     return f"{branch} is frozen {reason}{why}, by {hold.get('by') or 'someone'}"
 
 
-def holds_refusal(base: str, head: str, cwd: str, which: str, home: str) -> str:
+def holds_refusal(base: str, head: str, cwd: str, which: str, home: str, local: bool = True) -> str:
     """Why a merge into `base`, in the repo at the URL `home`, must wait for a live hold on it, the release freeze or
     a red hold, or "": a hold whose allow list names the pull request's branch or its card, `#<n>` from a branch such
-    as ana/12, lets it through. When the holds can't be read, it waits too."""
+    as ana/12, lets it through. When the holds can't be read, it waits too. In another repo (`local` False), only a
+    hold on `base` itself counts, since this repo's colony.toml says nothing of that repo's integration branch."""
     holds = origin_holds(home)
     if holds is None:
         return (f"origin's merge freeze, {HOLDS_REF}, could not be read, so the guard can't tell whether {base} is "
                 "frozen or red: merge once origin can be reached")
     card = re.search(r"(?:^|/)(\d+)$", head)
     names = {head, f"#{card[1]}" if card else ""} - {""}
-    reach, now = held_by(base, cwd), time.time()
+    reach, now = held_by(base, cwd) if local else [base], time.time()
     for hold in holds:
         until = hold.get("until") or 0
         ended = isinstance(until, (int, float)) and not isinstance(until, bool) and 0 < until <= now
@@ -1520,8 +1639,11 @@ def pr_allowed(base: str, home: str, cwd: str, which: str = "this pull request",
         return f"`gh pr view` could not say which branch and repo {which} merges into"
     there, mine = repo_of(home), origin_repo(cwd)
     if not same_repo(there, mine):
+        if other_permits(cwd, there, base):
+            return holds_refusal(base, head, cwd, which, home, local=False)
         return (f"{which} is in {there[1] or home}, not in this repo's origin, "
-                f"{mine[1] or 'which the guard cannot name'}")
+                f"{mine[1] or 'which the guard cannot name'}, and [safety] merge_other on the repo's default branch "
+                f"doesn't name its {base or 'base'}")
     if Allowance(cwd, home).permits(base):
         refusal = holds_refusal(base, head, cwd, which, home)
         if not refusal:
@@ -1601,7 +1723,7 @@ def pr_merge(arguments: list[str], repo: str, cwd: str) -> str:
             skip = True
         elif not word.startswith("-") and not target:
             target = word
-    if not Allowance(cwd).named:
+    if not Allowance(cwd).named and not others_named(cwd):
         return "`gh pr merge` merges a pull request, and [safety] merge_into allows no branch"
     base, home, head = pr_target(target, repo, cwd)
     return pr_allowed(base, home, cwd, head=head)
@@ -2504,7 +2626,7 @@ def tool_merges(tool: str, tool_input: dict, cwd: str) -> list[str]:
     runs where origin can't be worked out, is refused."""
     action = tool.rsplit("__", 1)[-1]
     if action in MCP_PR_MERGES:
-        if not Allowance(cwd).named:
+        if not Allowance(cwd).named and not others_named(cwd):
             return [f"`{action}` merges a pull request, and [safety] merge_into allows no branch"]
         number = next((str(tool_input[key]) for key in ("pullNumber", "pull_number", "number", "pr_number")
                        if tool_input.get(key)), "")

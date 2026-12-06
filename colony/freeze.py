@@ -269,10 +269,11 @@ def default_branch(config: dict) -> str:
     return branches.names(config).integration
 
 
-def lead_only() -> None:
-    """Refuse a helper: holds pause every person's leads, so a lead or the person sets them."""
+def lead_only(what: str = "a merge freeze") -> None:
+    """Refuse a helper: holds pause every person's leads, so a lead or the person sets them, and only a lead or the
+    person lands a branch straight on a long-lived one (`colony land`)."""
     if os.environ.get(cli.SESSION_ENV, "").lower() not in ("", cli.LEAD):
-        raise cli.ColonyError("a merge freeze is for a lead or the person, never a helper: ask your lead")
+        raise cli.ColonyError(f"{what} is for a lead or the person, never a helper: ask your lead")
 
 
 def run(config: dict, args) -> int:

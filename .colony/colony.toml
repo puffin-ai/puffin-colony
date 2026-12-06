@@ -1,6 +1,7 @@
 [safety]
 merge_into = ["main"]
 push_tags = ["v*"]
+land_direct = ["main"]
 
 # Colony's own fast check: a builder's `colony fast-check` runs only the tests that cover its change, in seconds,
 # and the full suite stays for CI and a release (`colony fast-check --full`). docs/checks.md says how it picks them.

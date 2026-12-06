@@ -2417,6 +2417,13 @@ def merge(config: dict, args) -> int:
     return lander.run(config, args)
 
 
+def land(config: dict, args) -> int:
+    """Land a green TINY or SMALL branch straight on a branch [safety] land_direct names (merge.land_direct)."""
+    from colony import merge as lander
+
+    return lander.land_direct(config, args)
+
+
 def sync(config: dict, args) -> int:
     """Merge origin/<base> into a branch, rebuilding a conflict only in generated files (merge.sync)."""
     from colony import merge as lander
@@ -2599,6 +2606,13 @@ def build_parser() -> argparse.ArgumentParser:
                                              "together with one check")
     p.add_argument("--dry-run", action="store_true", help="print the plan and run nothing")
     p.set_defaults(run=merge)
+    p = sub.add_parser("land", help="a lead lands a green TINY or SMALL branch straight on a branch [safety] "
+                                    "land_direct names, with no pull request")
+    p.add_argument("branch", help="the branch to land, such as builder-3/212")
+    p.add_argument("--into", default="", help="the branch to land it on, which land_direct must name; the base "
+                                              "by default")
+    p.add_argument("--dry-run", action="store_true", help="check the yes and the tier, print the plan, run nothing")
+    p.set_defaults(run=land)
     p = sub.add_parser("share", help="put a file on the colony-shared branch, which no one merges, and post its link")
     p.add_argument("file", help="the file to share, such as docs/spec.md")
     p.add_argument("--to", default="", help="who it is for, such as @ben; @all by default")
