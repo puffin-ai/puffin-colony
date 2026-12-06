@@ -177,8 +177,8 @@ def run_check(command: str, cwd: Path, env: dict, log: Path, cap: float = 0) -> 
     shell_command, shell, env = portable.shell(command, env)
     started = time.monotonic()
     with log.open("w") as out:
-        proc = subprocess.Popen(shell_command, shell=shell, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=out,
-                                stderr=subprocess.STDOUT, **portable.own_group())
+        proc = portable.start_group(shell_command, shell=shell, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=out,
+                                    stderr=subprocess.STDOUT)
         code = checks.wait_capped(proc, cap)
     seconds = time.monotonic() - started
     output = log.read_text(errors="replace")

@@ -102,9 +102,8 @@ def start(config: dict, stay: bool = False) -> bool:
     log = log_path(config["project"]["name"])
     log.parent.mkdir(parents=True, exist_ok=True)
     with open(log, "a") as out:
-        subprocess.Popen([sys.executable, "-m", cli.NAME, "watchdog", "run", *(["--stay"] if stay else [])],
-                         cwd=str(cli.repo_root()), stdin=subprocess.DEVNULL, stdout=out, stderr=out, env=own_env(),
-                         **portable.own_group())
+        portable.start_group([sys.executable, "-m", cli.NAME, "watchdog", "run", *(["--stay"] if stay else [])],
+                             cwd=str(cli.repo_root()), stdin=subprocess.DEVNULL, stdout=out, stderr=out, env=own_env())
     return True
 
 

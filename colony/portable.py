@@ -9,7 +9,7 @@ import sys
 import time
 from contextlib import contextmanager
 from pathlib import Path
-from typing import IO, Iterator
+from typing import IO, Callable, Iterator
 
 WINDOWS = os.name == "nt"
 RETRY_SECONDS = 0.05  # how often a blocking lock on Windows tries again
@@ -257,24 +257,49 @@ def shell(command: str, env: dict[str, str] | None) -> tuple[str | list[str], bo
     return command, True, env
 
 
-def own_group() -> dict:
-    """The subprocess arguments that start a program in its own process group, so stop_group can end it with every
-    process it started, such as a dev server an agent ran: a new session on macOS and Linux, a new group on Windows."""
-    return {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if WINDOWS else {"start_new_session": True}
+def start_group(cmd, **kwargs) -> subprocess.Popen:
+    """Start a program as subprocess.Popen(cmd, **kwargs) does, in its own process group, so stop_group can end it
+    with every process it started, such as a dev server an agent ran: a new session on macOS and Linux. On Windows a
+    new process group, which keeps a console's Ctrl-C from it, and a job object it and every process it starts belong
+    to. `taskkill /T` alone missed a process started while it ran: a venv's python.exe is a launcher that starts the
+    real interpreter, so an agent's tree grows for a while after it starts. The job doesn't end its processes when
+    this one ends, so a program started to outlive it does."""
+    if not WINDOWS:
+        return subprocess.Popen(cmd, **kwargs, start_new_session=True)
+    import ctypes
+    import weakref
+    from ctypes import wintypes
+
+    proc = subprocess.Popen(cmd, **kwargs, creationflags=subprocess.CREATE_NEW_PROCESS_GROUP)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateJobObjectW.restype = wintypes.HANDLE
+    job = kernel32.CreateJobObjectW(None, None)
+    if job and kernel32.AssignProcessToJobObject(wintypes.HANDLE(job), wintypes.HANDLE(int(proc._handle))):
+        proc.job = job  # type: ignore[attr-defined]
+        weakref.finalize(proc, kernel32.CloseHandle, wintypes.HANDLE(job))
+    elif job:
+        kernel32.CloseHandle(wintypes.HANDLE(job))
+    return proc
 
 
 def stop_group(proc: subprocess.Popen) -> None:
-    """End a program started with own_group, and everything it started: SIGTERM to its group, then up to 5 seconds
-    later SIGKILL to whatever of the group is left, on macOS and Linux; `taskkill /T /F` on its tree on Windows."""
+    """End a program started with start_group, and everything it started: SIGTERM to its group, then up to 5 seconds
+    later SIGKILL to whatever of the group is left, on macOS and Linux. On Windows every process of its job, or
+    `taskkill /T /F` on its tree when it has none, such as one that ended before its job could take it."""
     stop_groups([proc])
 
 
 def stop_groups(procs: list[subprocess.Popen]) -> None:
-    """End several programs started with own_group at once, as stop_group ends one: every group gets SIGTERM first,
+    """End several programs started with start_group at once, as stop_group ends one: every group gets SIGTERM first,
     and SIGKILL goes to whatever is left 5 seconds later."""
     if WINDOWS:
+        import ctypes
+        from ctypes import wintypes
+
         for proc in procs:
-            subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True)
+            job = getattr(proc, "job", None)
+            if not (job and ctypes.windll.kernel32.TerminateJobObject(wintypes.HANDLE(job), 1)):
+                subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True)
             proc.wait()
         return
     import signal
@@ -291,6 +316,68 @@ def stop_groups(procs: list[subprocess.Popen]) -> None:
                 proc.wait(timeout=None if deadline is None else max(0.0, deadline - time.monotonic()))
             except subprocess.TimeoutExpired:
                 pass
+
+
+CTRL_BREAKS: list = []  # the handlers on_ctrl_break set, kept alive while Windows may call them
+
+
+def on_ctrl_break(callback: Callable[[], None]) -> Callable[[], None]:
+    """On Windows, call callback() on a console's Ctrl-Break, on the thread Windows starts for it, ahead of Python's
+    own handler. Returns what takes it off again; elsewhere it does nothing."""
+    if not WINDOWS:
+        return lambda: None
+    import ctypes
+    import signal
+    from ctypes import wintypes
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.DWORD)
+    def handler(event: int) -> bool:
+        if event != signal.CTRL_BREAK_EVENT:
+            return False
+        callback()
+        return True
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.SetConsoleCtrlHandler(handler, True)
+    CTRL_BREAKS.append(handler)
+
+    def off() -> None:
+        kernel32.SetConsoleCtrlHandler(handler, False)
+        CTRL_BREAKS.remove(handler)
+
+    return off
+
+
+WAIT_STEP = 0.5  # seconds between the checks waited() makes on Windows, so a Ctrl-C's handler runs within one
+
+
+def waited(what, timeout: float | None = None):
+    """A future's result, or a process's exit code, once it has one, as `what.result(timeout)` or `what.wait(timeout)`
+    gives it. On Windows a signal handler runs only once the main thread's wait returns: no Python can break into a
+    process wait there, and before 3.14 none can break into a wait on a future or a lock either (3.14 made those
+    waits take Ctrl-C). So on Windows this waits in WAIT_STEP steps, and Ctrl-C stops a batch within one of them
+    rather than once the agent it waits on ends."""
+    from concurrent import futures
+
+    future = isinstance(what, futures.Future)
+    if not WINDOWS or (future and sys.version_info >= (3, 14)):
+        return what.result(timeout) if future else what.wait(timeout)
+    end = None if timeout is None else time.monotonic() + timeout
+    while True:
+        left = None if end is None else end - time.monotonic()
+        step = WAIT_STEP if left is None else max(0.0, min(WAIT_STEP, left))
+        if future:
+            if futures.wait([what], step).done:
+                return what.result()
+        else:
+            try:
+                return what.wait(step)
+            except subprocess.TimeoutExpired:
+                pass
+        if left is not None and left <= WAIT_STEP:
+            if future:
+                raise futures.TimeoutError()
+            raise subprocess.TimeoutExpired(what.args, timeout)
 
 
 def native(path: str) -> str:
