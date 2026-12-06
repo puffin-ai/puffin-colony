@@ -98,6 +98,20 @@ def test_stop_closes_an_interactive_sessions_cmux_workspace_and_a_stopped_leads_
     assert "cancelled 2 helpers still queued for ana-web-lead" in out
 
 
+def test_stopping_a_lead_stops_its_warm_helpers_too(sessions, board, monkeypatch):
+    from colony import capacity
+
+    listed = cli.running_sessions(CONFIG)
+    listed += [{"kind": "background", "name": "demo-ana-web-lead", "id": "bg4", "sessionId": "s4",
+                "cwd": listed[1]["cwd"], "config_dir": "~/.claude"},
+               {"kind": "background", "name": "demo-builder-5", "id": "bg5", "sessionId": "s5",
+                "cwd": listed[1]["cwd"], "config_dir": "~/.claude"}]
+    wait.write_json(capacity.state("demo", "warm"), {"ana-web-lead": {"want": 1, "names": {"builder-5": time.time()}}})
+    assert stop.stop(CONFIG, Namespace(names=["ana-web-lead"], force=False)) == 0
+    assert sessions == ["demo-ana-web-lead", "demo-builder-5"]
+    assert capacity.warm_state(CONFIG) == {}  # its session's count goes with it
+
+
 def test_stop_falls_back_to_the_cmux_workspace_colony_opened_a_session_in(sessions, board, monkeypatch, tmp_path):
     # `claude agents` lists builder-1 on no account, but its cmux workspace is open, titled as Colony opened it; the
     # workspace this stop runs in is never closed, even under that title.
