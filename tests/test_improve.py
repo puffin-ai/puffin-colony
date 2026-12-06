@@ -262,6 +262,10 @@ def test_a_refusal_line_is_cut_to_200_characters_with_its_secrets_taken_out(repo
     ("a line holds one sentence, and this one is empty", "empty"),
     ("a line holds one sentence of at most 300 characters, and this one has 301", "too-long"),
     ("C:/Users/ana/x.md is a path on this computer, so attach it with --attach", "local-path"),
+    ("a line reaches sessions on other computers, where /tmp/n.md doesn't exist: send the file's text", "local-path"),
+    ("keep it to one line of at most 120 characters; this one has 140", "too-long"),
+    ("a line stays under 300 characters, and this one has 301", "too-long"),
+    ("say what you are waiting on, such as colony intent waiting \"#42 to land\"", "empty"),
     ("colony intent is off in hack mode", "turned-off"),
     ("something else went wrong", "other"),
 ])

@@ -292,9 +292,9 @@ def timed(config: dict, lock: str, asked: float):
 
 # Why a command was refused, by the first pattern its message matches: the kinds a round groups refusals by.
 REASONS = (
-    ("too-long", re.compile(r"at most \d+ characters")),
+    ("too-long", re.compile(r"(at most|under) \d+ characters")),
     ("empty", re.compile(r"\bempty\b|^say what you are|^a report is one line of progress")),
-    ("local-path", re.compile(r"is a path on this computer")),
+    ("local-path", re.compile(r"is a path on this computer|reaches sessions on other computers, where")),
     ("unknown-name", re.compile(r"needs another session's name|takes a session's name|no session (named|called)|"
                                 r"unknown (name|session|helper)|no such (session|helper|lead)", re.I)),
     ("not-your-card", re.compile(r"outside (your|its|the) lead|not your card|another lead's|names no folders", re.I)),
