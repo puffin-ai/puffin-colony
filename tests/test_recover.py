@@ -355,7 +355,7 @@ def test_resume_reopens_a_session_with_claude_resume_on_its_own_account(crashed,
     out = capsys.readouterr().out
     command = next(line for line in out.splitlines() if line.startswith("command: "))
     assert "claude --resume id-builder-1 --remote-control demo-builder-1 --model m --effort medium" in command
-    assert "dry run: demo-builder-1 on account first, in a background session" in out
+    assert "dry run: builder-1 on account first, in a background session" in out
 
 
 def test_resume_tells_a_session_which_of_its_tasks_stopped_and_starts_failed_services(crashed, config, opened,

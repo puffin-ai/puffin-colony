@@ -386,6 +386,22 @@ def clean_grants(given, who: str) -> list[dict]:
     return found
 
 
+CLEARED = re.compile(r"\A\*\*([\w.-]+)\*\* stopped: ")  # a status `colony stop` cleared (cleared_body)
+
+
+def cleared_body(name: str, why: str) -> str:
+    """The text a stopped session's status comment is cleared to: it says the session stopped and `why`, without the
+    hidden copy, so no reader counts it as a status."""
+    return (f"**{name}** stopped: {why}, so this status was cleared "
+            f"on {computer()} at {time.strftime('%Y-%m-%d %H:%M UTC', time.gmtime())}")
+
+
+def cleared(text: str) -> str:
+    """The name of the session whose status a comment held before it was cleared (cleared_body), or ""."""
+    found = CLEARED.match(text or "")
+    return found[1].lower() if found and not HIDDEN.search(text) else ""
+
+
 TRUSTED = {"OWNER", "MEMBER", "COLLABORATOR"}  # GitHub's author_association for someone with access to the repo
 
 

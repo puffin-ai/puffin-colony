@@ -529,6 +529,55 @@ def test_a_named_lead_redirects_only_its_own_helpers_lines_by_their_status(gh, c
     assert capsys.readouterr().out == "#5 redirected: for builder-1: urgent: stop, the API moved (from sam-web-lead)\n"
 
 
+def test_a_stopped_helpers_name_that_another_lead_opens_again_takes_that_leads_lines_never_its_earlier_lead(
+        gh, capsys, monkeypatch):
+    """Ana's builder-6 stopped, and `colony stop` cleared its status. Sam's lead opened a builder-6 of its own and
+    sent it a start before the new session posted its status: Ana's lead takes no copy of Sam's line, as it did while
+    it still counted builder-6 as its own, and a line for Ana's live builder-1 still reaches Ana."""
+    from colony import presence
+
+    monkeypatch.setenv(wait.LEAD_ENV, "ana-engine-lead")
+    statuses = [comment(i, presence.body(presence.Status(name, "helper", "ana", "ana-engine-lead", at=1.0)), issue=5)
+                for i, name in enumerate(("builder-1", "builder-6"), 1)]
+    gh.answer(ok(*statuses, comment(2, presence.cleared_body("builder-6", "this computer's `colony stop` stopped it"),
+                                    issue=5),
+                 comment(3, "for builder-6: start: card #40 (from sam-web-lead)", issue=40),
+                 comment(4, "for builder-1: urgent: stop, the API moved (from sam-web-lead)", issue=5)))
+    me = wait.lead_session(CONFIG, "ana-engine-lead")
+    assert wait.wait("acme/demo", "demo", me, clock=Clock()) == 0
+    assert capsys.readouterr().out == "#5 redirected: for builder-1: urgent: stop, the API moved (from sam-web-lead)\n"
+    assert wait.read_json(wait.state_path("demo", wait.state_name(cli.LEAD)), {})["helpers"] == {
+        "builder-1": "ana-engine-lead"}
+
+
+def test_a_stopped_helpers_status_cleared_late_leaves_the_live_helper_of_that_name_with_its_lead(
+        gh, capsys, monkeypatch):
+    """Ana's builder-6 kept its status in comment 2. Sam's lead opened a builder-6 of its own, whose status came in
+    comment 6, and only then was Ana's old status cleared. Sam's lead still counts its live builder-6, so a line
+    another session writes to it still reaches Sam."""
+    from colony import presence
+
+    monkeypatch.setenv(wait.LEAD_ENV, "sam-web-lead")
+    helper = presence.body(presence.Status("builder-6", "helper", "ana", "ana-engine-lead", at=1.0))
+    live = presence.body(presence.Status("builder-6", "helper", "sam", "sam-web-lead", at=2.0))
+    gh.answer(ok(comment(2, helper, issue=5), comment(6, live, issue=5),
+                 comment(2, presence.cleared_body("builder-6", "this computer's `colony stop` stopped it"), issue=5),
+                 comment(7, "for builder-6: rebase on mine first (from builder-2)", issue=40)))
+    me = wait.lead_session(CONFIG, "sam-web-lead")
+    assert wait.wait("acme/demo", "demo", me, clock=Clock()) == 0
+    assert capsys.readouterr().out == "#40 redirected: for builder-6: rebase on mine first (from builder-2)\n"
+    assert wait.read_json(wait.state_path("demo", wait.state_name(cli.LEAD)), {})["helpers"] == {
+        "builder-6": "sam-web-lead"}
+
+
+def test_a_cleared_status_names_its_session_and_a_status_or_a_line_names_none():
+    from colony import presence
+
+    assert presence.cleared(presence.cleared_body("Builder-6", "it ran nowhere")) == "builder-6"
+    assert presence.cleared(presence.body(presence.Status("builder-6", "helper", "ana", "ana-engine-lead"))) == ""
+    assert presence.cleared("for builder-6: **builder-6** stopped: no") == ""
+
+
 def test_a_helpers_wait_takes_its_own_leads_and_persons_lines_and_sends_another_leads_back(gh, capsys, monkeypatch):
     """Two leads each ran a builder-4, so one wait heard both leads' lines for the name. A helper's wait takes only its
     own lead's lines and its own person's, and sends another lead's line for its name back to that lead."""

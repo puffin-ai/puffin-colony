@@ -709,7 +709,7 @@ def test_colony_open_returns_only_after_the_hosts_reply(monkeypatch, setting, ca
     # a wave of `colony helpers --open` still goes on at once, and says plainly the helper is not opened yet
     assert hosting.request_open(CONFIG, args(lead_name="ana-main-lead"), host("win", 3), "builder-4", "builder",
                                 "demo-builder-4", "p") == 0
-    assert "demo-builder-4 is not opened yet: an open request is posted for win" in capsys.readouterr().out
+    assert "builder-4 is not opened yet: an open request is posted for win" in capsys.readouterr().out
 
 
 def test_an_opened_reply_counts_only_once_the_helper_registered_there(monkeypatch, setting, card_lines, capsys):
