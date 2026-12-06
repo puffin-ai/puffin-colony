@@ -45,7 +45,7 @@ Its description is drafted from the merged work, in these sections:
 - **Other leads' work.** Each piece of work another lead made.
 - **After the merge.** What `colony release --after` does next.
 
-A pull request's own description adds to the Migrations and Tests sections: the lines under a heading that names migrations, or removed or changed tests, such as a batch's `## Removed tests`. A line that only says "none", or looks like a secret, is left out. When the description would pass the code host's limit, these quoted lines go first, then the end is cut.
+A pull request's own description adds to the Migrations and Tests sections: the lines under a heading that names migrations, or removed or changed tests, such as a batch's `## Removed and weakened tests`. A line that only says "none", or looks like a secret, is left out. When the description would pass the code host's limit, these quoted lines go first, then the end is cut.
 
 Only a pull request from a branch on the repo itself counts as the release, never one from a fork, whatever its branch is called. A check command that looks like it holds a secret stays out of the description.
 

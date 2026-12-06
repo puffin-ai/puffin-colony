@@ -1276,6 +1276,91 @@ def test_the_ways_around_the_script_check_are_closed(command, which, on_feature)
     assert run.returncode == 2 and run.stderr.startswith(f"{which}: refused"), (command, run.stderr)
 
 
+FED_SHELL_BLOCK = """#!/bin/sh
+terraform=${TERRAFORM:-terraform}
+logs=$(mktemp -d)
+printf '%s\\n' infra/a infra/b | xargs -P 2 -I{} sh -c '
+  directory=$1
+  log=$3/$(printf "%s" "$directory" | tr / _).log
+  {
+    echo "== Validate and test $directory"
+    cd "$directory" || exit 1
+    "$2" validate
+  } >"$log" 2>&1
+' _ {} "$terraform" "$logs"
+"""
+
+
+@pytest.mark.parametrize("command", [
+    "sh checks.sh",  # Puffin's terraform-checks: the folder reaches the -c line as $1, never as its code
+    "printf '%s\\n' a b | xargs -I{} sh -c 'echo \"$1\"' _ {}",
+    "printf '%s\\n' a b | xargs -P 2 -I{} sh -c 'cd \"$1\" && printf \"%s\\\\n\" \"$1\"' _ {}",
+    "printf '%s\\n' a b | xargs sh -c 'for f do echo \"$f\"; done' _",
+    "printf '%s\\n' a | xargs -I{} sh -c 'set -e; echo \"$1\"' _ {}",
+])
+def test_a_shell_that_xargs_runs_with_a_written_out_line_is_read_not_refused(command, on_feature):
+    """Regression (#231, Puffin card #2925): a script whose xargs ran `sh -c '<line>' _ {}` was refused as a shell
+    the guard couldn't read, though its -c line is written out and the fed folder reaches it only as $1."""
+    executable(on_feature / "checks.sh", FED_SHELL_BLOCK)
+    run = push_guard(command, on_feature)
+    assert (run.returncode, run.stderr) == (0, ""), command
+
+
+@pytest.mark.parametrize("command, which", [
+    ("printf '%s\\n' a | xargs -I{} sh -c 'echo \"$1\"; git push origin HEAD:refs/heads/main' _ {}", "push guard"),
+    ("sh pushes.sh", "push guard"), ("sh merges.sh", "merge guard"),  # the -c line in a script holds a push or merge
+    ("echo push | xargs -I{} sh -c 'git {}'", "script guard"),  # the replace string puts a fed word in the code
+    ("echo push | xargs -IQ sh -c 'Q'", "script guard"), ("echo x | xargs --replace=Q sh -c 'Q'", "script guard"),
+    ("find . -name push.sh -exec sh -c 'bash \"$1\"' _ {} \\;", "script guard"),  # a fed file run as a script
+    ("echo ./push.sh | xargs -I{} sh -c '\"$1\"' _ {}", "script guard"),  # a fed word run as a program
+    ("echo ./push.sh | xargs sh -c '\"$@\"' _", "script guard"),
+    ("echo ./push.sh | xargs sh -c 'exec \"$0\"'", "script guard"),
+    ("echo ./push.sh | xargs -I{} sh -c 'd=$1; \"$d\"' _ {}", "script guard"),  # through a name bound from it
+    ("find . -name push.sh -exec sh -c 'for f do \"$f\"; done' _ {} +", "script guard"),
+    ("echo ./push.sh | xargs -I{} sh -c 'while \"$1\"; do :; done' _ {}", "script guard"),
+    ("echo ./push.sh | xargs -I{} sh -c 'echo \"$($1)\"' _ {}", "script guard"),  # inside a quoted substitution
+    ("echo ./push.sh | xargs -I{} sh -c 'eval \"$1\"' _ {}", "script guard"),
+    ("echo push | xargs sh -c 'git \"$0\" origin HEAD:refs/heads/main'", "script guard"),  # a fed git subcommand
+    ("echo x | xargs -0IQ sh -c 'Q'", "script guard"),  # a replace option bundled behind another
+    ("echo x | xargs -I{} sh -c -e './push.sh' _ {}", "script guard"),  # an option after -c: the line is the next word
+    ("echo x | xargs -I{} sh -c -- './push.sh' _ {}", "script guard"),
+    ("echo 'a[$(./push.sh)]' | xargs -I{} sh -c 'echo $(( $1 ))' _ {}", "script guard"),  # bash arithmetic runs it
+    ("echo x | xargs -I{} sh -c '[[ $1 == y ]]' _ {}", "script guard"),
+    ("echo x | xargs -I{} sh -c 'echo ${1:0}' _ {}", "script guard"),
+    ("echo x | xargs -I{} sh -c 'printf -v v %s \"$1\"' _ {}", "script guard"),
+    ("echo x | xargs -I{} sh -c 'npx \"$1\"' _ {}", "script guard"),  # a program the guard doesn't know reads only
+    ("echo x | xargs -I{} sh -c 'sort \"$1\" f' _ {}", "script guard"),  # --compress-program runs a program
+    ("echo x | xargs -I{} sh -c 'printf \"$1\"' _ {}", "script guard"),  # a fed format may be an option
+    ("echo x | xargs --repl=Q sh -c 'Q'", "script guard"),  # GNU's abbreviation of --replace
+    ("echo ./push.sh | xargs -I{} sh -c 'echo \"$1\"; \"$_\"' _ {}", "script guard"),  # $_ holds the fed word
+    ("echo ./push.sh | xargs zsh -c 'echo $argv'", "script guard"),  # a shell whose words the guard doesn't model
+    ("echo x | xargs -I{} sh -o {} -c 'echo hi' _ {}", "script guard"),  # the replace string in the shell's options
+    ("echo x | xargs -I{} sh -c 'echo hi; \"$2\"' _ ';' {}", "script guard"),  # a `;` word is a positional parameter
+    ("echo x | xargs -I{} ./{}/sh -c 'echo hi'", "script guard"),  # the replace string in the shell's own path
+    ("echo x | xargs -I{} sh -c{} 'echo hi'", "script guard"),  # the replace string in the -c word
+    ("echo x | xargs git push sh -c 'echo hi'", "push guard"),  # xargs runs git, not the shell
+    ("echo x | xargs nice sh -c 'echo hi'", "script guard"),
+    ("echo x | xargs -n 1 -Z sh -c 'echo hi'", "script guard"),  # an option letter the guard doesn't know
+    ("printf '%s\\n' a | xargs -I{} sh -c 'echo \"$1\"; gh pr merge 5' _ {}", "merge guard"),
+    ("printf '%s\\n' a | xargs -I{} sh -c 'echo \"$1\"; pkill -f claude' _ {}", "kill guard"),
+    ("find . -name '*.txt' -exec sh -c 'echo \"$1\"' _ {} \\; -exec bash {} \\;", "script guard"),  # find stays refused
+    ("echo merge | xargs -I{} sh -c 'gh pr \"$1\" 5' _ {}", "script guard"),
+    ("pgrep -f wait | xargs sh -c 'kill \"$@\"' _", "kill guard"),  # a fed process id
+    ("echo ./push.sh | xargs -I{} sh -c 'python3 -c \"$1\"' _ {}", "script guard"),
+    ("echo ./push.sh | xargs -I{} sh -c 'shift; \"$1\"' _ {} echo", "script guard"),  # the positions move
+    ("echo ./push.sh | xargs -I{} sh -c 'echo `$1`' _ {}", "script guard"),
+    ("echo push.sh | xargs bash", "script guard"), ("find . -name push.sh -exec bash {} ;", "script guard"),
+])
+def test_a_fed_shell_line_that_can_run_a_fed_word_or_holds_a_push_stays_refused(command, which, on_feature):
+    """The guard reads the -c line that xargs or find runs (#231), and still refuses one that holds a push or a merge,
+    one whose code holds the replace string, and one that runs a word xargs or find feeds it, however it is named."""
+    executable(on_feature / "push.sh", "#!/bin/sh\ngit push origin HEAD:refs/heads/main\n")
+    executable(on_feature / "pushes.sh", FED_SHELL_BLOCK.replace('"$2" validate', 'git push origin HEAD:refs/heads/main'))
+    executable(on_feature / "merges.sh", FED_SHELL_BLOCK.replace('"$2" validate', 'gh pr merge 5'))
+    run = push_guard(command, on_feature)
+    assert run.returncode == 2 and run.stderr.startswith(f"{which}: refused"), (command, run.stderr)
+
+
 @pytest.mark.parametrize("text", [
     'read X < where.txt\nexec "$X/node" run\n',  # bound by read: the guard's own $X says nothing of it
     'X=/nowhere\nif true; then X=.; fi\nexec "$X/node" run\n',  # bound twice: no one value

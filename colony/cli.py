@@ -2592,6 +2592,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--card", action="append", required=True, type=card, metavar="N=BRANCH",
                    help="a card's issue number and branch; repeat for each card")
     p.add_argument("--from", dest="from_branch", metavar="BRANCH", help="build on this branch instead of origin/<base>")
+    p.add_argument("--keep-open", action="append", metavar="N",
+                   help="a card the merge must not close, such as one whose done-when only a run after the merge can "
+                        "show: the pull request names it as Refs #N, not Closes #N; repeat for each card")
     p.add_argument("--person", help="whose accounts the agents use")
     p.add_argument("--account", metavar="NAME", help="the account the agents run on, instead of the pick "
                                                      "([people.<person>] accounts by room, the most weekly room an hour first)")

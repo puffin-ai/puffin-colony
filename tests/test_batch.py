@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from colony import batch, checks, cli, configs, portable, transport, wait
+from colony import batch, cards, checks, cli, configs, portable, transport, wait
 from colony.batch import Finding
 
 RUBRIC = ["bugs", "security and privacy", "data loading", "contract and write path",
@@ -555,6 +555,37 @@ def test_the_reviewer_of_a_round_that_changes_a_check_gets_its_stop_cases(repo, 
     assert "stop cases" not in batch.reviewer_prompt(b, 2, "card/a", {"head": "card/a"}, "- none found")
 
 
+def test_a_docs_only_batchs_round_checks_take_no_slot_and_any_other_change_does(repo, config, stubs, monkeypatch,
+                                                                                capsys):
+    """Regression (puffin-calendar batch 2026-12-05-access-1): each round's docs-only check ran in 9 seconds but
+    waited about 6 minutes for the shared slots, 19.3 of the batch's 28.1 minutes."""
+    held = []
+    real = batch.hold_slots
+    monkeypatch.setattr(batch, "hold_slots", lambda b, what, stack: held.append(what) or real(b, what, stack))
+    git(repo, "checkout", "-q", "-b", "card/d", "main")
+    commit(repo, {"docs/guide.md": "how\n", "README.md": "read me\n"}, "docs")
+    git(repo, "checkout", "-q", "main")
+    monkeypatch.setenv("COLONY_STUB_MODE", "clean")
+    assert batch.run_batch(config, batch_args(repo, "14=card/d")) == 0
+    assert "round 1's checks take no test slot, since the batch changes only docs" in capsys.readouterr().out
+    assert not [what for what in held if what.startswith("round 1's checks")], held
+    args = batch_args(repo, "11=card/a")
+    args.name = "b2"
+    assert batch.run_batch(config, args) == 0
+    assert "round 1's checks" in held and "take no test slot" not in capsys.readouterr().out
+
+
+def test_the_reviewer_leaves_the_checks_running_beside_it_to_colony(repo, config):
+    """Regression (puffin-calendar batches console-fixes-3 and -8): reviewers read `checks-<r>.log` while it still
+    ran, reported a test as unrun that then passed, and wrote a Checks section that contradicted the one Colony
+    appends with the round's real result."""
+    b = batch.Batch.from_args(config, batch_args(repo, "11=card/a"))
+    prompt = batch.reviewer_prompt(b, 1, "card/a", None, "- none found")
+    assert "The round's checks run beside you, and their log may still be running when you read it." in prompt
+    assert "write no section on the checks, and never count a test as unrun, missing or failing from that log" in prompt
+    assert "- No section on the round's checks: Colony appends their result." in prompt
+
+
 @pytest.mark.parametrize("table, related, says", [
     ({"b.txt": "tests/test_b.py"}, "pytest {tests}", "is a table of checks and their stop-case tests"),
     ({"b.txt": []}, "pytest {tests}", "each with one test or more"),
@@ -604,6 +635,30 @@ def test_a_fixer_runs_only_the_fast_check_of_its_findings_areas_whatever_the_gat
     assert "Run `fast all`" in batch.fixer_prompt(b, 1, [Finding("tools/x.sh", 0, "wrong")], repo, "fix")
 
 
+def test_the_fixer_and_reviewer_prompts_carry_the_retro_lessons(repo, config):
+    """Regression (puffin-calendar batches console-fixes-3, 2026-12-04-onboarding-redesign-2, 2026-12-03-why-here-2
+    and 2026-12-03-site-discovery-2976): a fixer changed code for a note the review didn't count, a fixer spent
+    turns on a browser check its worktree couldn't run, a reviewer's suggested fix went against the card, and a
+    reviewer left a stale docs line to a later docs commit that never came."""
+    config["gate"]["walk"] = True
+    b = batch.Batch.from_args(config, batch_args(repo, "11=card/a"))
+    fixer = batch.fixer_prompt(b, 1, [Finding("a.txt", 1, "wrong")], repo, "fix")
+    assert "Change code only for these findings, the ones the review counted." in fixer
+    assert "name it in your final reply as a possible card for the lead" in fixer
+    assert "starts `question for the lead:`" in fixer
+    assert "start no stack or browser, and say in one line that the walk covers it" in fixer and "390×844" not in fixer
+    b.screens, b.state["rounds"] = "once", [{"walk": "pass"}]  # screen checks `once`: no later round walks again
+    assert "390×844" in batch.fixer_prompt(b, 2, [Finding("a.txt", 1, "wrong")], repo, "fix")
+    config["gate"]["walk"] = False
+    b = batch.Batch.from_args(config, batch_args(repo, "11=card/a"))
+    assert "390×844" in batch.fixer_prompt(b, 1, [Finding("a.txt", 1, "wrong")], repo, "fix")
+    reviewer = batch.reviewer_prompt(b, 1, "card/a", None, "- none found")
+    assert "Each finding's smallest fix keeps the card's text and its done-when list." in reviewer
+    assert "start the finding with `question for the lead:`" in reviewer
+    assert "It counts now, even when a later docs commit may carry it." in reviewer
+    assert re.search(r"\{\w+\}", fixer + reviewer) is None
+
+
 def test_a_fixer_that_keeps_committing_is_never_counted_silent(tmp_path):
     log = tmp_path / "fixer.jsonl"
     proc = subprocess.Popen(["sh", "-c", "sleep 1.5; echo done"], stdout=subprocess.PIPE, text=True)
@@ -644,6 +699,37 @@ def test_a_conflict_outside_generated_paths_stops_the_batch(repo, config, stubs,
     assert batch.run_batch(config, batch_args(repo, "11=card/a")) == 1
     assert "already exists; pick another --name" in capsys.readouterr().out
     assert git(repo, "rev-parse", "demo/batch-b1") == stopped
+
+
+def test_a_fixer_that_commits_nothing_stops_the_batch_only_after_the_other_fixes_merge(repo, config, monkeypatch):
+    """Regression (puffin-calendar batch 2026-12-04-student-2-grades-mail): a fixer that committed nothing stopped
+    the batch before the other fixers' branches merged, so a fix made in round 3 and again in round 5 was dropped
+    both times, and later rounds reported a finding that already had a fix."""
+    b = batch.Batch.from_args(config, batch_args(repo, "11=card/a", "12=card/b", "13=card/a"))
+    batch.assemble(b)
+    b.state["rounds"] = [{"round": 1}]
+    head = git(b.wt, "rev-parse", "HEAD")
+
+    def fix_card(b, r, card, items, head):
+        if card == "12":
+            raise batch.Stop(f"the fixer for #{card} in round {r} committed nothing")
+        branch, path = b.fix_names(card, r)
+        git(b.root, "worktree", "add", "-q", "-b", branch, str(path), head)
+        commit(path, {f"{card}.txt" if card == "13" else "a.txt": "fixed\n"}, "fix")
+        return branch, path, ""
+
+    monkeypatch.setattr(batch, "fix_card", fix_card)
+    monkeypatch.setattr(batch, "owner_of", lambda path, cards, wt, start: {"a.txt": "11", "c.txt": "13"}.get(path, "12"))
+    monkeypatch.setattr(batch, "hold_to_stop_cases",  # #13's fix loosens a check: held, so it merges nothing
+                        lambda b, r, card, head, path: {"why": "a stop case fails", "checks": {}, "log": "x.log"}
+                        if card == "13" else None)
+    monkeypatch.setattr(batch, "stop_cases_text", lambda checks: "")
+    with pytest.raises(batch.Stop, match=r"^the fixer for #12 in round 1 committed nothing; the fixes for #11 merged "
+                                         r"into the batch first, so `--resume` goes on with them$"):
+        batch.fix_round(b, 1, [Finding("a.txt", 1, "wrong"), Finding("b.txt", 1, "wrong too"),
+                               Finding("c.txt", 1, "wrong three")])
+    assert not (b.wt / "13.txt").exists()
+    assert (b.wt / "a.txt").read_text() == "fixed\n" and git(b.wt, "rev-parse", "HEAD") != head
 
 
 def test_a_stopped_batch_goes_on_with_resume_in_its_worktree_keeping_its_rounds(repo, config, stubs, capsys,
@@ -882,6 +968,46 @@ def test_every_batch_that_runs_ends_with_tidy_whether_it_opens_its_pr_or_stops(r
     assert stubs["tidy"].read_text() == "b1\nb2\n"  # a dry run runs nothing, tidy included
     body = (Path(config["project"]["worktrees"]) / "demo-batch-b1" / ".colony" / "reports" / "b1" / "pr.md").read_text()
     assert body.startswith("## Cards\n- Closes #11, from `card/a`\n- Closes #12, from `card/b`\n")
+
+
+def test_the_pr_lists_tests_a_commit_names_as_removed_or_weakened_and_added_skip_marks(repo, config, stubs):
+    """Regression (puffin-calendar batches console-fixes-3 and 2026-12-03-routine-weeks): "Removed tests" listed only
+    deleted test files, so a test a commit cut or loosened, and named on a `Removed-tests:` or `Weakened-tests:` line,
+    never reached the pull request the person merges, which said "None."."""
+    commit(repo, {"tests/test_old.py": "def test_old(): pass\n", "tests/test_keep.py": "def test_keep(): pass\n"},
+           "tests")
+    git(repo, "push", "-q", "origin", "main")
+    git(repo, "checkout", "-q", "-b", "card/d")
+    commit(repo, {"tests/test_keep.py": "def test_keep(): assert 2 <= 3\n", "tests/login.spec.ts": "xit('later')\n"},
+           "loosen\n\nRemoved-tests: none\nWeakened-tests: test_keep, its bound is now <= 3")
+    commit(repo, {"a.txt": "d\n"}, "cut\n\nRemoved-tests: test_roles_page in roles.spec.mts")
+    git(repo, "rm", "-q", "tests/test_old.py")
+    git(repo, "commit", "-qm", "drop the old test")
+    git(repo, "checkout", "-q", "main")
+    assert batch.run_batch(config, batch_args(repo, "14=card/d")) == 0
+    body = (Path(config["project"]["worktrees"]) / "demo-batch-b1" / ".colony" / "reports" / "b1" / "pr.md").read_text()
+    section = body.split("## Removed and weakened tests\n")[1].split("\n\n")[0].splitlines()
+    loosen, cut = git(repo, "log", "-2", "--format=%h", "card/d~1").splitlines()[::-1]
+    assert section == ["- `tests/test_old.py`, deleted",
+                       f"- test_keep, its bound is now <= 3 (Weakened-tests in {loosen})",
+                       f"- test_roles_page in roles.spec.mts (Removed-tests in {cut})",
+                       "- `tests/login.spec.ts` adds the skip mark `xit(`"], body
+
+
+def test_a_card_named_by_keep_open_is_referenced_not_closed_and_a_stray_one_is_refused(repo, config, stubs):
+    """Regression (puffin-calendar batches console-fixes-11 and -12): every card was written as `Closes #N`, so the
+    merge twice closed a card whose done-when only a run on the base after the merge could show."""
+    args = batch_args(repo, "11=card/a", "12=card/b")
+    args.keep_open = ["#12"]
+    assert batch.run_batch(config, args) == 0
+    body = (Path(config["project"]["worktrees"]) / "demo-batch-b1" / ".colony" / "reports" / "b1" / "pr.md").read_text()
+    assert body.startswith("## Cards\n- Closes #11, from `card/a`\n- Refs #12, from `card/b`: it stays open, since "
+                           "a run after the merge decides it\n")
+    assert cards.finishing([{"body": body, "state": "MERGED"}]).keys() == {11}  # tidy closes #11 alone
+    args = batch_args(repo, "11=card/a")
+    args.keep_open = ["13"]
+    with pytest.raises(SystemExit, match="--keep-open 13: the batch carries no card #13; its cards are #11"):
+        batch.Batch.from_args(config, args)
 
 
 def test_tidy_at_the_end_runs_colony_tidy_on_the_repo_and_a_failure_never_changes_the_batch(repo, config, capsys,
@@ -2217,3 +2343,55 @@ def test_a_round_with_no_free_test_slot_here_takes_a_hosts_checks_as_its_result(
     args.name = "b2"
     assert batch.run_batch(config, args) == 0
     assert (tmp_path / "ran-here").exists()
+
+
+CHECK_GUARD = """git fetch -q origin main
+if ! git diff --quiet HEAD origin/main -- check.sh; then
+  echo "FAILED: origin/main holds a newer check.sh than this branch"
+  exit 1
+fi
+echo "checks passed{note}"
+"""
+
+
+def test_a_round_merges_the_base_first_when_the_base_holds_newer_check_scripts(repo, config, stubs, capsys,
+                                                                              monkeypatch):
+    """Regression (puffin-calendar retros dev-red-engine, student-2-grades-mail, access-3, console-fixes-12 and -13):
+    a round started after the base changed the check script ran the batch's old copy, which refused to run, and the
+    start commit failed the same way, so the gate put it on the base and no fixer ran (#226)."""
+    commit(repo, {"check.sh": CHECK_GUARD.format(note="")}, "the check script")
+    git(repo, "push", "-q", "origin", "main")
+    config["project"]["checks"] = "sh check.sh"
+    real_fix_round = batch.fix_round
+
+    def fix_then_land_a_newer_check(b, r, findings):
+        real_fix_round(b, r, findings)
+        if r == 1:  # the base gains a newer check script while the batch is between rounds
+            commit(repo, {"check.sh": CHECK_GUARD.format(note=", the newer script")}, "a newer check script")
+            git(repo, "push", "-q", "origin", "main")
+
+    monkeypatch.setattr(batch, "fix_round", fix_then_land_a_newer_check)
+    assert batch.run_batch(config, batch_args(repo, "11=card/a", "12=card/b")) == 0
+    out = capsys.readouterr().out
+    assert "round 2 merged origin/main first, since it holds newer check scripts" in out
+    reports = Path(config["project"]["worktrees"]) / "demo-batch-b1" / ".colony" / "reports" / "b1"
+    state = json.loads((reports / "state.json").read_text())
+    merged = state["base_merges"]["2"]
+    assert [x["checks"] for x in state["rounds"]] == ["pass", "pass"]
+    assert state["rounds"][1]["head"] == merged["after"]
+    assert "checks passed, the newer script" in (reports / "checks-2.log").read_text()
+    # The round's review covers the fix alone, not the base's commit.
+    b = batch.Batch(config, "b1", {"11": "card/a", "12": "card/b"}, "main", repo, ("one", ""))
+    prompt = batch.reviewer_prompt(b, 2, merged["after"], state["rounds"][0], "", merged["before"])
+    assert f"{state['rounds'][0]['head']}..{merged['before']}" in prompt
+
+
+def test_the_check_scripts_default_to_the_repo_files_the_check_commands_name(repo, config, stubs):
+    config["project"].update(checks="python3 tools/check.py {areas} --keep-going", fast_check="sh 'tools/fast.sh'")
+    b = batch.Batch(config, "b1", {}, "main", repo, ("one", ""))
+    for name in ("tools/check.py", "tools/fast.sh"):
+        (b.wt / name).parent.mkdir(parents=True, exist_ok=True)
+        (b.wt / name).write_text("")
+    assert batch.check_scripts(b) == ["tools/check.py", "tools/fast.sh"]
+    config["checks"] = {"scripts": ["tools/agent_checks.py"]}
+    assert batch.check_scripts(b) == ["tools/agent_checks.py"]

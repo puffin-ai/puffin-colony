@@ -1871,7 +1871,8 @@ RAW_SCRIPT = re.compile(r"(?<![\w.-])(?:bash|sh|zsh|dash|source|eval)(?![\w-])|(
 NESTED = "nests shells, evals or scripts deeper than the guard follows, so run them plainly"
 # Programs that only look at their words, or run commands somewhere this clone's credentials aren't, such as a
 # container or another computer: a shell's name among their words runs nothing here. Any other program that names a
-# shell among its words, such as caffeinate, arch, xargs or find -exec, may run it, so the script guard refuses it.
+# shell among its words, such as caffeinate, arch, xargs or find -exec, may run it, so the script guard refuses it,
+# except where xargs runs a shell with a -c line written out on the line (FEEDERS, fed_line).
 INERT = {"which", "type", "whereis", "whence", "hash", "file", "ls", "stat", "readlink", "realpath", "echo", "printf",
          "cat", "head", "tail", "info", "help", "apropos", "grep", "egrep", "fgrep", "rg", "ag", "ack", "wc", "sort",
          "uniq", "cut", "tr", "basename", "dirname", "test", "[", "chsh", "chmod", "chown", "touch", "mkdir", "rm",
@@ -1881,6 +1882,25 @@ SHELL_WORD = re.compile(rf"^(?:\S*/)?(?:{'|'.join((*SHELLS, 'busybox'))})(?:[-_]
 # Programs whose words are a program of their own, which can run a command anywhere in it, such as sed's e command or
 # awk's system(): a shell's name anywhere in their words counts.
 TEXT_RUNNERS = {"sed", "gsed", "awk", "gawk", "nawk", "mawk"}
+# Programs that run a command of their own words on this computer, adding words they read from their input or from
+# the files they find: a shell they run with a -c line written out on the line is read as a shell's -c line is
+# (fed_line), and refused only where a fed word can reach its code.
+FEEDERS = {"xargs", "gxargs"}  # find, whose actions can run more than one command, stays refused
+FED_SHELLS = {"sh", "bash", "dash"}  # the shells whose -c line the guard models; zsh, fish, csh and ksh stay refused
+# The programs a word xargs feeds a -c line may reach as an argument: each only prints it or changes folder, and no
+# option of theirs runs a program. printf takes one only after a written-out format (runs_fed).
+FED_READERS = {"echo", "cd", "printf"}
+# The long options of xargs the guard knows; any other one, such as GNU's `--repl=X` for --replace, is refused.
+XARGS_LONG = {"--null", "--no-run-if-empty", "--verbose", "--exit", "--open-tty", "--interactive", "--show-limits"}
+XARGS_LONG_VALUED = ("--max-procs=", "--max-args=", "--max-lines=", "--max-chars=", "--delimiter=", "--arg-file=",
+                     "--eof=", "--process-slot-var=")
+# A -c line that holds one of these beside a fed word is refused: bash's arithmetic and tests can run a command from
+# a word (`a[$(cmd)]`), and a backquote, a declaration or a non-plain `${...}` the guard doesn't follow.
+FED_UNREAD = re.compile(r"\(\(|\[\[|\$\[|`|(?<![\w-])(?:let|declare|typeset|local|readonly|export)(?![\w-])"
+                        r"|\$\{(?![A-Za-z_][A-Za-z0-9_]*\}|[0-9]+\}|[@*#]\})")
+# A shell parameter a -c line reads: a positional one ($1, ${2}, $@, $*), or a name ($dir, ${dir:-x}).
+PARAMETER = re.compile(r"\$(?:\{[#!]?)?([0-9]+|[@*]|[A-Za-z_][A-Za-z0-9_]*)")
+ASSIGNED = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)\+?=(.*)$", re.S)
 SHELL_IN_TEXT = re.compile(rf"(?<![\w.-])(?:{'|'.join((*SHELLS, 'busybox'))})(?:[-_]?[0-9][0-9.]*)?(?![\w.-])")
 STDIN_REFUSAL = ("a shell on this line reads its script on standard input from something the guard can't read: save "
                  "the script to a file, read it, and run it as `sh <file>`")
@@ -2446,12 +2466,229 @@ def fed_files(segments: list[tuple[list[str], str, str, str, bool]], index: int,
     return None if any(word in STDIN_NAMES or word.startswith(SPECIAL_FILES) for word in files) else files
 
 
+XARGS_VALUED = set("adEILnPsJRS")  # xargs's short options that take a value, attached or as the next word
+XARGS_FLAGS = set("0oprtx")
+XARGS_OPTIONAL = set("eil")  # GNU's short options whose value can only be attached
+
+
+def xargs_operand(options: list[str]) -> str:
+    """The first word among xargs's words before the shell that is no xargs option or option value, or "" when every one
+    is: xargs runs its first operand, so a word such as `git` there, not the shell, is the program it runs. An option
+    letter the guard doesn't know counts as such a word, since its value may be the next word."""
+    skip = False
+    for i, word in enumerate(options):
+        if skip:
+            skip = False
+            continue
+        if word == "--":
+            return options[i + 1] if i + 1 < len(options) else ""
+        if word.startswith("--"):
+            continue  # fed_line checks each long option against XARGS_LONG and XARGS_LONG_VALUED
+        if not word.startswith("-") or word == "-":
+            return word
+        for j, letter in enumerate(word[1:], 1):
+            if letter in XARGS_VALUED:
+                skip = j == len(word) - 1
+                break
+            if letter in XARGS_OPTIONAL:
+                break
+            if letter not in XARGS_FLAGS:
+                return word
+    return ""
+
+
+def fed_line(name: str, arguments: list[str], at: int) -> tuple[str, str] | None:
+    """For xargs (FEEDERS), whose words name a shell at `arguments[at]`: the shell's -c line, written out on the line,
+    and a reason to refuse it ("" when it may run): an option bundles a replace option the guard can't read; the line
+    holds the replace string (`{}`, or the -I, -i, -J or --replace value), so a word xargs reads is put into its code;
+    or the line may run such a word, as a positional parameter or a name bound from one, as code (runs_fed). None when the shell has no -c line
+    before its first operand: it then reads its script from a word or from standard input, which stays refused."""
+    words = arguments[at + 1:]  # xargs ends nothing at `;` or `+`: every word after the line is a positional parameter
+    line_at, skip = None, False
+    for i, word in enumerate(words):
+        if skip:
+            skip = False
+        elif not word.startswith(("-", "+")) or word in ("-", "--"):
+            break
+        elif word in SHELL_VALUE_OPTIONS:
+            skip = True
+        elif not word.startswith("--") and "c" in word[1:]:
+            line_at = i
+            break
+    if line_at is None:
+        return None
+    if line_at + 1 >= len(words):
+        return "", "its shell has a -c option with no line after it"
+    if words[line_at + 1].startswith(("-", "+")):  # the shell takes its line from the first word that is no option
+        return "", "its shell has options after -c that the guard doesn't follow to its line"
+    line, given = words[line_at + 1], words[line_at + 2:]
+    feeder = PurePath(name).name.removeprefix("g")
+    options = arguments[:at]
+    stray = xargs_operand(options)
+    if stray:
+        return "", f"`{stray}` stands before the shell, so xargs runs that word, not the shell"
+    replaces = {"{}"}
+    for i, word in enumerate(options):
+        value = options[i + 1] if i + 1 < len(options) else ""
+        if word.startswith("-") and not word.startswith("--") and len(word) > 2 and word[1] not in "IJi" \
+                and any(letter in "IJi" for letter in word[2:]):
+            return "", f"`{word}` bundles a replace option the guard can't read"
+        if word.startswith("--") and word != "--replace" and not word.startswith("--replace=") \
+                and word not in XARGS_LONG and not word.startswith(XARGS_LONG_VALUED):
+            return "", f"`{word}` is an xargs option the guard doesn't know"
+        if word in ("-I", "-J"):
+            replaces.add(value)
+        elif word.startswith(("-I", "-J")) and not word.startswith("--"):
+            replaces.add(word[2:])
+        elif word.startswith("-i") and not word.startswith("--"):
+            replaces.add(word[2:] or "{}")
+        elif word == "--replace" or word.startswith("--replace="):
+            replaces.add(word.partition("=")[2] or "{}")
+    replaces.discard("")
+    held = next((mark for mark in sorted(replaces)
+                 if any(mark in word for word in [arguments[at], *words[:line_at + 1], line])), "")
+    if held:
+        return line, (f"its -c line holds `{held}`, which {feeder} fills with a word it reads, so that word becomes "
+                      "the line's code")
+    fed = {i for i, word in enumerate(given) if any(mark in word for mark in replaces)}
+    # every position past the words the guard sees may hold a read word: plain xargs adds them there, BSD's -J puts
+    # them in place of its value, and a quoted `;` or `|` ends the guard's reading of the words early
+    return line, runs_fed(line, fed, len(given), feeder)
+
+
+RESERVED = {"do", "then", "else", "elif", "if", "while", "until", "!"}  # words that start the command after them
+
+
+def substitutions(word: str) -> list[str]:
+    """The text inside each `$(...)` a word holds, as a quoted one stays inside its word."""
+    found, start = [], word.find("$(")
+    while start >= 0:
+        depth, at = 0, start + 1
+        for at in range(start + 1, len(word)):
+            depth += {"(": 1, ")": -1}.get(word[at], 0)
+            if depth == 0:
+                break
+        found.append(word[start + 2:at])
+        start = word.find("$(", at + 1)
+    return found
+
+
+def every_command(text: str, depth: int = 0) -> list[list[str]]:
+    """A line's simple commands, with those inside each `$(...)` a word holds, however deep. Raises ValueError when
+    the quoting can't be read, or the substitutions nest deeper than DEPTH."""
+    if depth > DEPTH:
+        raise ValueError("substitutions nest too deep")
+    commands = []
+    for words in simple_commands(tokens(text)):
+        part: list[str] = []
+        for word in words:  # a reserved word such as `do` starts the command after it, as in `for f do "$f"`
+            if word in RESERVED:
+                if part:
+                    commands.append(part)
+                part = []
+            else:
+                part.append(word)
+        if part:
+            commands.append(part)
+    for words in list(commands):
+        for word in words:
+            for inner in substitutions(word):
+                commands += every_command(inner, depth + 1)
+    return commands
+
+
+def runs_fed(line: str, fed: set[int], beyond: int | None, feeder: str) -> str:
+    """Why a shell's -c line may run as code a word xargs gives it, or "": `fed` holds the positional parameters that
+    hold such a word, and so does every position from `beyond` on, when that is set. A name bound from one, by an
+    assignment, a for loop, or read, holds one too. It fails closed: the line may hand such a word only to a program
+    that only prints it or changes folder (FED_READERS), never run it as a program, read a parameter by a made-up name, or move the
+    positions (shift, set) while it reads one; and a line that holds a function, or arithmetic, a test, a backquote, a
+    declaration or a non-plain `${...}` (FED_UNREAD), beside any such word, is refused, since the guard doesn't follow
+    them."""
+    try:
+        commands = every_command(line)
+    except ValueError:
+        return "its -c line can't be read as commands"
+    names: set[str] = set()
+
+    def is_fed(parameter: str) -> bool:
+        if parameter.isdigit():
+            return int(parameter) in fed or (beyond is not None and int(parameter) >= beyond)
+        if parameter in ("@", "*"):
+            return bool(fed - {0}) or beyond is not None
+        return parameter in names
+
+    def feeds(word: str) -> bool:
+        return any(is_fed(found) for found in PARAMETER.findall(word))
+
+    if "${!" in line and any(PARAMETER.findall(line)):
+        return "its -c line reads a parameter by a name made when it runs"
+    grown = True
+    while grown:
+        grown = False
+        for words in commands:
+            program = run_program(words)
+            program_name = PurePath(program[0]).name if program else ""
+            bound: list[str] = []
+            for word in words:
+                found = ASSIGNED.match(word)
+                if found and feeds(found[2]):
+                    bound.append(found[1])
+            if words[0] in ("for", "select") and len(words) > 1 and (
+                    any(feeds(word) for word in words[2:]) or ("in" not in words[2:] and is_fed("@"))):
+                bound.append(words[1])  # a loop with no `in` list walks "$@"
+            if program_name in ("read", "mapfile", "readarray", "getopts") or (
+                    program_name == "printf" and any(word.startswith("-v") for word in program[1:])):
+                bound += [word for word in program[1:] if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", word)]
+            moves = program_name == "shift" or (program_name == "set" and any(
+                word == "--" or not word.startswith(("-", "+")) for word in program[1:]))
+            if moves and (fed or beyond is not None):
+                if beyond != 0:
+                    beyond, grown = 0, True  # the positions move, so every one may hold a fed word
+            for name in bound:
+                if name not in names:
+                    names.add(name)
+                    grown = True
+    if not fed and beyond is None and not names:
+        return ""
+    if ("`" in line or re.search(r"(?:^|[\s;&|(])(?:function\s+\w|\w[\w.-]*\s*\(\s*\))", line)) and any(
+            is_fed(found) for found in PARAMETER.findall(line)):
+        return f"its -c line holds a backquote or a function beside a word {feeder} gives it"
+    own = {words[1] for words in commands if words[0] in ("for", "select") and len(words) > 1}
+    for words in commands:
+        own |= {found[1] for word in words if (found := ASSIGNED.match(word))}
+        program = run_program(words)
+        if program and PurePath(program[0]).name in ("read", "getopts"):
+            own |= {word for word in program[1:] if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", word)}
+    stray = sorted({p for p in PARAMETER.findall(line) if not p.isdigit() and p not in ("@", "*") and p not in own})
+    if stray:  # such as $_, the last word of the command before, which may be a fed one
+        return f"its -c line reads `${stray[0]}`, which it doesn't set itself, beside a word {feeder} gives it"
+    if FED_UNREAD.search(line):
+        return (f"its -c line holds arithmetic, a test, a backquote, a declaration or a `${{...}}` the guard doesn't "
+                f"follow, beside a word {feeder} gives it")
+    for words in commands:
+        program = run_program(words)
+        if not program:
+            continue
+        if feeds(program[0]):
+            return f"its -c line runs `{program[0]}`, which holds a word {feeder} gives it, as a program"
+        name = PurePath(program[0]).name
+        if not any(feeds(word) for word in program[1:]):
+            continue
+        if name not in FED_READERS or (name == "printf" and (len(program) < 2 or feeds(program[1])
+                                                               or program[1].startswith("-"))):
+            return (f"its -c line hands a word {feeder} gives it to `{name}`, which the guard doesn't know to run "
+                    "nothing: only echo, cd, and printf after a written-out format may get one")
+    return ""
+
+
 def scripts(command: str, cwd: str, depth: int = 0, probe: bool = False, variables: Variables | None = None,
             built: bool = False, wrote: bool = False) -> list[tuple[str, str, str]]:
     """(kind, script, what) for each script the line runs, through a shell's -c and eval too, that holds a push, a
     merge or a kill, or runs a script that does, and each the script guard refuses (kind script); script is "" when
     the reason names no file. A shell that reads its script on standard input is read from the regular files a `<`
-    or a plain `cat` gives it, and refused when fed by anything else. Each file is read from the folder its command
+    or a plain `cat` gives it, and refused when fed by anything else. A shell that xargs runs with a -c line written
+    out on the line is read as a -c line is, unless a word it feeds can reach its code (fed_line). Each file is read from the folder its command
     runs in, which a plain cd names (shell_segments); a relative script in a folder the guard can't name is refused.
     A file named with variables is read where the variables the text binds say (script_variables, `variables`, the
     script's own when this text is a script's); one the guard can't resolve is refused. `built` and `wrote` say a
@@ -2494,6 +2731,22 @@ def scripts(command: str, cwd: str, depth: int = 0, probe: bool = False, variabl
             named = next((hit[0] for word in arguments if (hit := SHELL_IN_TEXT.search(word))), "")
         if named and not is_shell(name) and name not in INERT | SCRIPT_SOURCES and name != "eval":
             shell = PurePath(named.split()[0]).name
+            fed = fed_line(name, arguments, arguments.index(named)) if name in FEEDERS and named in arguments \
+                and PurePath(named).name in FED_SHELLS else None
+            if fed is not None:  # xargs runs the shell with a -c line written out here: read that line
+                text, why = fed
+                if why:
+                    found.append(("script", "", f"`{name}` runs the shell `{shell}`, and {why}: run it with each word "
+                                                "as a positional parameter the line doesn't run, such as `sh -c "
+                                                "'echo \"$1\"' _ {}`"))
+                elif probe:
+                    return [("script", "", NESTED)]
+                elif depth >= DEPTH:
+                    found.append(("script", "", f"this line {NESTED}"))
+                else:
+                    found += scripts(text, here or cwd, depth + 1, variables=inner_variables(variables, text),
+                                     built=built_before, wrote=wrote_before)
+                continue
             found.append(("script", "", f"`{name}` names the shell `{shell}` among its words, and the guard can't tell "
                                         f"whether it runs it: run the shell as a command of its own, such as "
                                         f"`{shell} <file>`"))

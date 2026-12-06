@@ -770,6 +770,7 @@ class Batch:
     lead: str = ""  # the lead that runs the batch, which a host checks is live before it runs a round's checks
     on: str = ""  # `colony batch --on <computer>`: the host its rounds' checks run on (remote_checks.place)
     here: bool = False  # `colony batch --here`: its checks run here unless no test slot is free
+    keep_open: set = field(default_factory=set)  # `colony batch --keep-open N`: cards the merge must not close
     limited: set = field(default_factory=set)  # the accounts that hit their rate limit in this batch
     lock: threading.RLock = field(default_factory=threading.RLock)
     procs: set = field(default_factory=set)  # the agents, checks and reruns running now, each in its own group
@@ -830,6 +831,11 @@ class Batch:
             raise SystemExit("colony batch takes --on <computer> or --here, not both")
         if b.on:
             live_host(config, b.on)
+        b.keep_open = {str(n).strip("# ") for n in getattr(args, "keep_open", None) or []}
+        stray = sorted(b.keep_open - set(cards), key=lambda n: (len(n), n))
+        if stray:
+            raise SystemExit(f"colony batch --keep-open {stray[0]}: the batch carries no card #{stray[0]}; its cards "
+                             f"are {', '.join(card_lines.label(n) for n in cards)}")
         if demo:
             b.sender = wait.lead_name(config, args)
         return b
@@ -1097,10 +1103,10 @@ def stop_cases_brief(b: Batch, diff_range: str) -> str:
             "through is an open problem: count it in N.")
 
 
-def reviewer_prompt(b: Batch, r: int, head: str, prev: dict | None, risks: str) -> str:
-    """Fill the reviewer template for round r, reviewing from the base, or from the previous round's head, with the
-    batch's risk list (risk_list) as its attention list, and the stop cases of each check the round changes
-    (stop_cases_brief)."""
+def reviewer_prompt(b: Batch, r: int, head: str, prev: dict | None, risks: str, upto: str = "HEAD") -> str:
+    """Fill the reviewer template for round r, reviewing from the base, or from the previous round's head up to
+    `upto`, the head before a merge of the base this round (merge_newer_checks), with the batch's risk list
+    (risk_list) as its attention list, and the stop cases of each check the round changes (stop_cases_brief)."""
     gate = b.config["gate"]
     earlier = b.reports / f"review-{r - 1}.md"
     previous = "" if prev is None else f"This is round {r}. The previous report is {earlier}: mark each of its findings fixed or open."
@@ -1108,7 +1114,7 @@ def reviewer_prompt(b: Batch, r: int, head: str, prev: dict | None, risks: str) 
         diff_range, cards = f"{EMPTY_TREE} HEAD", (f"none. This review reads the demo build, origin/{b.project['base']} "
                                                    "as it stands: put what would break the demo first")
     else:
-        diff_range = f"origin/{b.project['base']}...HEAD" if prev is None else f"{prev['head']}..HEAD"
+        diff_range = f"origin/{b.project['base']}...HEAD" if prev is None else f"{prev['head']}..{upto}"
         cards = _cards_text(b)
     return fill(cli.package_file("prompts", "reviewer.md"), project=b.tag, checkout=b.wt, branch=b.branch, head=head,
                 diff_range=diff_range,
@@ -1176,14 +1182,20 @@ def fixer_check(b: Batch, items: list[Finding]) -> str:
 
 
 def fixer_prompt(b: Batch, r: int, items: list[Finding], checkout: Path, branch: str) -> str:
-    """Fill the fixer template with one card's findings and its check (fixer_check)."""
+    """Fill the fixer template with one card's findings and its check (fixer_check). With the walk on, the fixer
+    leaves the screens to the next round's walk, since a fixer's worktree runs no stack, unless the person's screen
+    checks are `once` and a round has walked already, so no later round walks (walk_skip)."""
     lines = []
     for f in items:
         place = f"{f.path}:{f.line} — " if f.path and f.line else f"{f.path} — " if f.path else ""
         lines.append(f"- {place}{f.text}")
+    walked = b.screens == "once" and any(x.get("walk") in ("pass", "fail") for x in b.state.get("rounds", []))
+    browser = ("Leave the screens to the next round's browser walk: start no stack or browser, and say in one line "
+               "that the walk covers it." if b.config["gate"].get("walk") and not walked else
+               "Then check the flow yourself in a browser at phone width 390×844, with touch input.")
     return fill(cli.package_file("prompts", "fixer.md"), project=b.tag, checkout=checkout, branch=branch, round=r,
                 batch=b.name, reports=b.reports, findings="\n".join(lines), checks=fixer_check(b, items),
-                trailer=b.trailer)
+                trailer=b.trailer, browser=browser)
 
 
 # The run
@@ -1426,7 +1438,7 @@ def assemble(b: Batch) -> None:
         b.cards[card] = card_ref(b, card, branch)
     _git(b.root, *folders.worktree_arguments(b.root, b.wt, "--no-track", "-b", b.branch, start=b.start))
     b.reports.mkdir(parents=True, exist_ok=True)
-    b.state.update(batch=b.name, branch=b.branch, cards=b.cards, pid=os.getpid())
+    b.state.update(batch=b.name, branch=b.branch, cards=b.cards, pid=os.getpid(), keep_open=sorted(b.keep_open))
     for ref in b.cards.values():
         merge_into_batch(b, ref)
     b.minute("assemble", (time.time() - started) / 60, clock=clock)
@@ -1450,6 +1462,7 @@ def resume(b: Batch) -> None:
     started, clock = time.time(), time.strftime("%H:%M")
     b.state = {**b.state, **saved, "running": {}, "pid": os.getpid()}
     b.state.pop("result", None)
+    b.state["keep_open"] = sorted(b.keep_open | set(saved.get("keep_open") or []))  # a resume keeps the first run's too
     _git(b.root, "fetch", "origin")
     for card, branch in b.cards.items():
         b.cards[card] = card_ref(b, card, branch)
@@ -1863,6 +1876,15 @@ def hold_slots(b: Batch, what: str, stack: contextlib.ExitStack) -> dict:
     return capacity.slot_env(held)
 
 
+def docs_only(b: Batch) -> bool:
+    """Whether every path the batch changes against its base is documentation, by `[cycle] docs` (cycle.is_docs). Such
+    a batch's round checks take seconds, so they take no `tests` or `batch-checks` slot and wait for no load limit."""
+    from colony import cycle
+
+    changed = b.git("diff", "--name-only", f"origin/{b.project['base']}...HEAD", check=False).splitlines()
+    return bool(changed) and all(cycle.is_docs(path, b.config) for path in changed)
+
+
 def queued(b: Batch, r: int, since: float, clock: str, seconds: float | None = None) -> tuple[float, str]:
     """Write `checks-queue-r<r>`, the minutes round r's checks waited for a slot: `seconds`, a host's own wait, else
     the time since `since`. A wait under QUEUE_SECONDS writes nothing. Return the time and clock the checks start
@@ -1888,14 +1910,15 @@ def start_failures(b: Batch, r: int, cmd: str) -> tuple[str, set[str]]:
 
     sha = b.git("merge-base", "HEAD", b.start)
     known = b.state.setdefault("start_checks", {})
-    if cmd in known:
-        return sha, set(known[cmd])
+    kept = f"{sha} {cmd}"  # by the commit too: a merge of the base (merge_newer_checks) moves the merge base
+    if kept in known:
+        return sha, set(known[kept])
     key, _, tree = checks.commit_key(b, sha, cmd)
     hit = checks.lookup(checks.colony_home(b.config), key) if checks.settings(b.config)["reuse"] else None
     if hit and hit.get("result") in ("pass", "fail"):
         failing = set(hit.get("failures") or []) if hit["result"] == "fail" else set()
         b.saved(f"start-checks-r{r}", float(hit.get("seconds") or 0) / 60)
-        known[cmd] = sorted(failing)
+        known[kept] = sorted(failing)
         b.save()
         return sha, failing
     wt = b.worktrees / f"{b.tag}-batch-{b.name}-start"
@@ -1932,7 +1955,7 @@ def start_failures(b: Batch, r: int, cmd: str) -> tuple[str, set[str]]:
         b.minute(step, (time.time() - started) / 60, clock=clock)
     last = next((line.strip() for line in reversed(output.splitlines()) if line.strip()), "no output")
     checks.keep(b, key, sha, tree, cmd, "fail" if code else "pass", last, (time.time() - started) / 60, failing)
-    known[cmd] = sorted(failing)
+    known[kept] = sorted(failing)
     b.save()
     return sha, failing
 
@@ -1985,6 +2008,51 @@ def record_saved(b: Batch, r: int, areas: list[str] | None, check_minutes: float
                     None if cost is None or spent is None else float(cost) - spent)
 
 
+def check_scripts(b: Batch) -> list[str]:
+    """The files whose newer copy on the base means a round merges the base first (merge_newer_checks): `[checks]
+    scripts`, else each file of the batch's checkout that `[project] checks` or `fast_check` names as a word, such as
+    tools/check.sh in `sh tools/check.sh {areas}`."""
+    named = (b.config.get("checks") or {}).get("scripts")
+    if named is not None:
+        return list(named)
+    words = []
+    for cmd in (b.project.get("checks") or "", b.project.get("fast_check") or ""):
+        try:
+            words += shlex.split(cmd)
+        except ValueError:
+            continue
+    return [word for word in dict.fromkeys(words) if "{" not in word and not word.startswith("-")
+            and (b.wt / word).is_file()]
+
+
+def merge_newer_checks(b: Batch, r: int) -> str:
+    """Merge origin/<base> into the batch before round r's checks when the base changed a check script
+    (check_scripts) since the batch's merge base, so the round runs the base's checks and not a stale copy that may
+    refuse to run. A batch made from another start (--from) or a merge that conflicts changes nothing. Return the
+    batch's head before the merge, or "" when nothing merged."""
+    base = f"origin/{b.project['base']}"
+    scripts = check_scripts(b)
+    if b.demo or b.dry or b.start != base or not scripts:
+        return ""
+    _git(b.root, "fetch", "origin", b.project["base"], check=False)
+    if not b.git("diff", "--name-only", f"HEAD...{base}", "--", *scripts, check=False):
+        return ""
+    before = b.git("rev-parse", "HEAD")
+    try:
+        merge_into_batch(b, base)
+    except Stop as e:
+        print(f"colony batch {b.name}: round {r} runs its checks without {base}'s newer check scripts: {e}",
+              flush=True)
+        return ""
+    after = b.git("rev-parse", "HEAD")
+    b.state.setdefault("base_merges", {})[str(r)] = {"before": before, "after": after}
+    b.save()
+    print(f"colony batch {b.name}: round {r} merged {base} first, since it holds newer check scripts "
+          f"({before[:9]}..{after[:9]})", flush=True)
+    b.install(b.wt)
+    return before
+
+
 def gate(b: Batch, r: int, last: bool = False) -> list[Finding]:
     """Run round r's checks, review and walk in parallel, record them, and return the findings, each marked with its
     source (checks, review or walk).
@@ -2003,9 +2071,10 @@ def gate(b: Batch, r: int, last: bool = False) -> list[Finding]:
     from colony import checks as scoped
 
     project, settings = b.project, b.config["gate"]
+    upto = merge_newer_checks(b, r) or "HEAD"  # the round's own change ends before a merge of the base
     head = b.git("rev-parse", "HEAD")
     prev = b.state["rounds"][-1] if b.state["rounds"] else None
-    changed = b.git("diff", "--name-only", f"{prev['head']}..HEAD" if prev else f"origin/{project['base']}...HEAD").splitlines()
+    changed = b.git("diff", "--name-only", f"{prev['head']}..{upto}" if prev else f"origin/{project['base']}...HEAD").splitlines()
     areas = round_areas(b, prev, changed)
     planned = scoped.round_plan(b, changed, areas, (prev or {}).get("failed_tests") or [])
     areas = planned.areas  # a path no area names and no test covers runs every area (checks.scoped)
@@ -2027,10 +2096,14 @@ def gate(b: Batch, r: int, last: bool = False) -> list[Finding]:
         reused = scoped.reusable_pass(b.config, key[0])
     slots = contextlib.ExitStack()  # the round's checks hold their slots until run_checks returns (hold_slots)
     slot_env: dict = {}
+    light = planned.cmd is not None and not reused and docs_only(b)  # docs alone: no slot, no host, no wait
+    if light:
+        print(f"colony batch {b.name}: round {r}'s checks take no test slot, since the batch changes only docs",
+              flush=True)
 
     def start_here() -> tuple[subprocess.Popen, threading.Thread]:
         nonlocal started, clock, slot_env
-        slot_env = hold_slots(b, f"round {r}'s checks", slots)
+        slot_env = {} if light else hold_slots(b, f"round {r}'s checks", slots)
         started, clock = queued(b, r, started, clock)  # the wait for a slot, or for a host, is no check time
         from colony import recover
 
@@ -2052,7 +2125,7 @@ def gate(b: Batch, r: int, last: bool = False) -> list[Finding]:
     remote, remote_reply = None, None  # the live host with the most room may run them (remote_checks.place)
     if planned.cmd is not None and not reused:
         b.running(f"checks-r{r}", True)
-        alive, hosts, why = ([], [], "") if b.dry else remote_checks.placed(b)
+        alive, hosts, why = ([], [], "") if b.dry or light else remote_checks.placed(b)
         if hosts:
             remote = futures.ThreadPoolExecutor(max_workers=1)
             remote_reply = remote.submit(remote_checks.run_round, b, r, cmd, areas, head, alive=alive, hosts=hosts,
@@ -2061,7 +2134,7 @@ def gate(b: Batch, r: int, last: bool = False) -> list[Finding]:
             proc, watcher = start_here()
     review_report, walk_report = b.reports / f"review-{r}.md", b.reports / f"walk-{r}.md"
     with slots, futures.ThreadPoolExecutor(max_workers=2) as pool:
-        review = pool.submit(run_agent, b, "reviewer", reviewer_prompt(b, r, head, prev, risk_list(b, head)), b.wt,
+        review = pool.submit(run_agent, b, "reviewer", reviewer_prompt(b, r, head, prev, risk_list(b, head), upto), b.wt,
                              f"review-r{r}", review_report, parse_open) if b.review else None
         walking = pool.submit(walk_round, b, r, head, changed) if walk else None
         on_start, start_sha, reply = [], "", None
@@ -2383,7 +2456,8 @@ def fix_round(b: Batch, r: int, findings: list[Finding]) -> None:
     still fails its own check after it went back to its fixer once (fix_card) merges nothing, and its findings stay
     open. A fix that changes a check `[gate] stop_cases` names merges only once that check's stop cases still hold
     (hold_to_stop_cases); a held one merges nothing, and its findings stay open. The round's record names each stopped fixer and each held
-    fix for the reports (stopped_lines, held_lines)."""
+    fix for the reports (stopped_lines, held_lines). A fixer that stops the batch, such as one that committed nothing,
+    stops it only once every other fix has merged, so a resumed batch keeps them."""
     head = b.git("rev-parse", "HEAD")
     groups: dict[str, list[Finding]] = {}
     for f in findings:
@@ -2391,10 +2465,14 @@ def fix_round(b: Batch, r: int, findings: list[Finding]) -> None:
         groups.setdefault(owner_of(f.path, b.cards, b.wt, b.start), []).append(f)
     with futures.ThreadPoolExecutor(max_workers=len(groups)) as pool:
         jobs = {card: pool.submit(fix_card, b, r, card, items, head) for card, items in groups.items()}
-    fixed = []
+    fixed, stops, merged = [], [], []
     for card, job in jobs.items():
         try:
             fixed.append((card, *job.result()))
+        except Stop as e:
+            if b.stopping:
+                raise
+            stops.append(e)  # such as a fixer that committed nothing: the others' fixes still merge first
         except Silent as e:
             branch, path = b.fix_names(card, r)
             keep_edits(b, path, card, r)
@@ -2432,7 +2510,11 @@ def fix_round(b: Batch, r: int, findings: list[Finding]) -> None:
                   f"open; the log is {held['log']}.", flush=True)
         else:
             merge_into_batch(b, branch)
+            merged.append(card_lines.label(card))
         _git(b.root, "worktree", "remove", "--force", str(path))
+    if stops:
+        raise Stop(f"{stops[0]}" + (f"; the fixes for {', '.join(merged)} merged into the batch first, so "
+                                    "`--resume` goes on with them" if merged else ""))
 
 
 def stopped_lines(b: Batch) -> list[str]:
@@ -2518,10 +2600,32 @@ def commit_reports(b: Batch, result: str) -> None:
         b.git("commit", "-m", f"docs(colony): batch {b.name} reports\n\n{b.trailer}")
 
 
+# A commit message's line that names the tests it cut or loosened, such as `Removed-tests: test_old_login`.
+NAMED_TESTS = re.compile(r"^\s*(Removed|Weakened)-tests:[ \t]*(.+?)\s*$", re.I | re.M)
+
+
 def removed_tests(b: Batch) -> list[str]:
-    """List the test files the batch deletes, from `git diff --name-status` against the base."""
-    out = b.git("diff", "--name-status", f"origin/{b.project['base']}...HEAD")
-    return [line.split("\t")[1] for line in out.splitlines() if line.startswith("D") and TEST_PATH.search(line.split("\t")[1])]
+    """The pull request's removed and weakened tests, one line each: every test file the batch deletes, every test a
+    commit of the batch names on a `Removed-tests:` or `Weakened-tests:` line, with the commit, and every test file
+    whose added lines hold a skip mark (cycle.SKIP_PATTERNS). A line that only says none is left out."""
+    from colony import cycle
+
+    base = f"origin/{b.project['base']}"
+    out = b.git("diff", "--name-status", f"{base}...HEAD")
+    found = [f"`{line.split(chr(9))[1]}`, deleted" for line in out.splitlines()
+             if line.startswith("D") and TEST_PATH.search(line.split("\t")[1])]
+    for entry in b.git("log", "--reverse", "--format=%h%x00%B%x1e", f"{base}..HEAD").split("\x1e"):
+        sha, _, message = entry.strip().partition("\0")
+        for kind, names in NAMED_TESTS.findall(message):
+            if names.strip(" .").lower() not in ("none", "no", "-"):
+                found.append(f"{names} ({kind.capitalize()}-tests in {sha})")
+    diff = b.git("diff", "--no-color", "--no-ext-diff", "-U0", f"{base}...HEAD")
+    for change in cycle.parse_diff(diff):
+        if TEST_PATH.search(change.path):
+            mark = next((m for line in change.added for m, pattern in cycle.SKIP_PATTERNS if pattern.search(line)), "")
+            if mark:
+                found.append(f"`{change.path}` adds the skip mark `{mark}`")
+    return list(dict.fromkeys(found))
 
 
 def card_stats(b: Batch) -> str:
@@ -2544,17 +2648,27 @@ def checks_line(x: dict) -> str:
     return f"- Round {x['round']}: `{x['checks_cmd']}` {x['checks']}: {x['checks_line']}"
 
 
+def pr_card_lines(b: Batch) -> list[str]:
+    """The pull request's card lines: `Closes #N`, so the merge closes the card, or `Refs #N` for a card
+    `--keep-open` names, whose done-when only a run after the merge can show, so the merge leaves it open. Cardless
+    work is listed by its branch, with neither."""
+    kept = b.keep_open | set(b.state.get("keep_open") or [])
+    return [f"- cardless, from `{ref}`" if card_lines.is_cardless(n) else
+            f"- Refs #{n}, from `{ref}`: it stays open, since a run after the merge decides it" if n in kept
+            else f"- Closes #{n}, from `{ref}`" for n, ref in b.cards.items()]
+
+
 def pr_body(b: Batch) -> str:
-    """The pull request body: the cards, each as `Closes #N` so the merge closes it, the findings the last round left
+    """The pull request body: the cards (pr_card_lines), each as `Closes #N` so the merge closes it, or `Refs #N` for a
+    card `--keep-open` names, the findings the last round left
     open as cards of their own (carry_over), the open problems by round, the check results, the account switches, the
-    removed tests, the minutes, and the card stats."""
+    removed and weakened tests, the minutes, and the card stats."""
     rounds, carried, switches = b.state["rounds"], b.state.get("carried", []), b.state.get("switches", [])
     minutes = (b.reports / "minutes.md").read_text().splitlines() if (b.reports / "minutes.md").exists() else []
     return "\n".join([
         *(["gate: fast", ""] if b.checks_only else []),
         *(["gate: tiny", ""] if b.tiny else []),
-        "## Cards", *[f"- cardless, from `{ref}`" if card_lines.is_cardless(n) else f"- Closes #{n}, from `{ref}`"
-                      for n, ref in b.cards.items()], "",
+        "## Cards", *pr_card_lines(b), "",
         *(["## Left open, now cards", f"Round {len(rounds)}, the last, left these open; the merge leaves them open.",
            *carried, ""] if carried else []),
         "## Open problems by round", " → ".join(str(x["open"]) for x in rounds), "",
@@ -2566,7 +2680,7 @@ def pr_body(b: Batch) -> str:
                                     f"{s['to']}" for s in switches], ""] if switches else []),
         *(["## Fixers stopped as silent", *stopped_lines(b), ""] if stopped_lines(b) else []),
         *(["## Fixes held back", *held_lines(b), ""] if held_lines(b) else []),
-        "## Removed tests", *([f"- `{p}`" for p in removed_tests(b)] or ["None."]), "",
+        "## Removed and weakened tests", *([f"- {line}" for line in removed_tests(b)] or ["None."]), "",
         "## Minutes", minutes_table(minutes), "", priced_use_line(b), "",
         "## Card stats", card_stats(b), "",
         f"The round reports are in `{REPORTS}/{b.name}/`.", "", b.trailer, ""])
