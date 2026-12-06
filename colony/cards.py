@@ -89,9 +89,8 @@ def line_paths(text: str, pattern: re.Pattern, file: bool = False) -> list[str]:
     """The paths on the first line of a card's text that the pattern matches, such as its `Files:` line."""
     for line in (text or "").splitlines():
         found = pattern.match(line.strip())
-        if found:
-            parts = re.split(r"[,\s]+", found[1].replace("`", " "))
-            return [path for path in (norm(part, file) for part in parts) if path]
+        if found:  # the paths alone, without the prose beside them (cli.path_words)
+            return [path for path in (norm(part, file) for part in cli.path_words(found[1])) if path]
     return []
 
 
