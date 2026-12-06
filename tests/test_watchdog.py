@@ -180,6 +180,20 @@ def test_a_silent_leads_line_shows_once_stays_on_the_page_and_leaves_when_it_mov
     assert len(posted) == 2 and len(statuspage.urgent_lines(CONFIG)) == 1
 
 
+def test_a_restarted_watchdog_mentions_no_one_twice_in_one_stretch(woken, posted, here, monkeypatch):
+    """Regression (#3772): the watchdog kept what it raised in memory alone, so each restart inside one stretch, after
+    a reboot, a login or a quit_hours exit, mentioned the person again. Its marks now outlive it, and old ones still
+    go."""
+    monkeypatch.setattr(statuspage, "keep", lambda config, s, now, soon=False: "")
+    waits_past_due("ana-main-lead", by_minutes=70)
+    wait.write_json(watchdog.path("demo", "watchdog-raised"), {"escalate:old-lead:1": time.time() - 3 * 24 * 3600})
+    assert watchdog.run(CONFIG, Namespace(stay=False, once=True)) == 0
+    assert watchdog.run(CONFIG, Namespace(stay=False, once=True)) == 0  # the same stretch, after a restart
+    assert [to for to, _, _ in posted] == ["ana-main-lead"]
+    [kept] = watchdog.kept_raised("demo")  # the old mark is forgotten, as watch.once forgets it
+    assert kept.startswith("escalate:ana-main-lead:waiting:")
+
+
 def test_a_lead_whose_helper_works_is_not_idle(woken, posted):
     pulse("ana-main-lead", ago=30, kind="lead", lead="", active_ago=3 * 3600)
     pulse("builder-2", ago=30, active_ago=60, intent="working", why="#41")

@@ -19,7 +19,7 @@ Each pass, every `[watch] every_minutes`, it:
    does, but one a person stopped on purpose (capacity.restart), and names them in one line on the coordination
    issue (capacity.post_restart);
 4. when a lead or an orchestrator has been silent too long (silence), mentions its person on GitHub, whose phone
-   hears it, once per stretch, and puts one urgent line on the status page until the session moves: its wait or hold
+   hears it, once per stretch, even across a restart of the watchdog (kept_raised), and puts one urgent line on the status page until the session moves: its wait or hold
    past due by `[watch] escalate_minutes`, or idle, with no helper busy and no reason given or its reason past due,
    for `escalate_minutes` past `idle_minutes`. Its transcript says when it last moved, and its own wait's last look
    says which of its helpers, on any computer, are busy;
@@ -68,6 +68,14 @@ def kept_clock(project: str, hours: float) -> dict:
     clock = wait.read_json(path(project, "watchdog-clock"), {})
     wall = clock.get("wall") if isinstance(clock, dict) else None
     return clock if isinstance(wall, (int, float)) and time.time() - wall < hours * 3600 else {}
+
+
+def kept_raised(project: str) -> dict:
+    """What the last watchdog here raised (tick's `raised`), kept in ~/.colony/<project>/watchdog-raised.json, which
+    outlives it, so a restarted one never wakes a session or mentions a person a second time for the same stretch.
+    tick forgets each mark past watch.RAISED_KEPT, as watch.once does."""
+    raised = wait.read_json(path(project, "watchdog-raised"), {})
+    return raised if isinstance(raised, dict) else {}
 
 
 def running(config: dict) -> dict | None:
@@ -330,7 +338,7 @@ def run(config: dict, args) -> int:
         if not got:
             print(f"A {cli.NAME} watchdog already runs for {project} on this computer.")
             return 0
-        held: dict = {"clock": kept_clock(project, watch.settings(config).quit_hours)}
+        held: dict = {"clock": kept_clock(project, watch.settings(config).quit_hours), "raised": kept_raised(project)}
         started = last_alive = time.time()
         try:
             with wait.stop_on_terminate():
@@ -347,6 +355,7 @@ def run(config: dict, args) -> int:
                     wait.write_json(path(project), {"pid": os.getpid(), "started": started, "at": now,
                                                     "stay": bool(args.stay), "every_minutes": s.every_minutes})
                     wait.write_json(path(project, "watchdog-clock"), held.get("clock") or {})
+                    wait.write_json(path(project, "watchdog-raised"), held.get("raised") or {})
                     if args.once:
                         return 0
                     if not args.stay and now - last_alive >= s.quit_hours * 3600:
