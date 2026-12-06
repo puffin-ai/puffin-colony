@@ -1391,6 +1391,43 @@ def source_checkouts(cwd: str) -> list[Path]:
     return list(dict.fromkeys(found))
 
 
+def disk_identity(place: Path) -> tuple[int, int] | None:
+    """The folder or file at `place` as the disk knows it, its device and file number, or None when it is missing or
+    the file system gives no file number. Every spelling of one place has the same identity, such as C:/x,
+    //localhost/C$/x and //?/C:/x on Windows, where their text differs."""
+    try:
+        status = os.stat(place)
+    except (OSError, ValueError):
+        return None
+    return (status.st_dev, status.st_ino) if status.st_ino else None
+
+
+def same_place(one: Path, other: Path) -> bool:
+    """Whether two paths name one folder or file: by text, or by their identity on disk."""
+    if os.path.normcase(str(one)) == os.path.normcase(str(other)):
+        return True
+    known = disk_identity(other)
+    return known is not None and disk_identity(one) == known
+
+
+def inside_folder(target: Path, root: Path) -> bool:
+    """Whether `target` is `root` or inside it, however either path is spelled, and when either doesn't exist yet,
+    such as a cache folder no release was installed in: its text under root's, or one of its folders is root's
+    nearest folder that exists, on disk, with root's remaining names next."""
+    if target == root or root in target.parents:
+        return True
+    base = next((place for place in (root, *root.parents) if disk_identity(place)), None)
+    if base is None:
+        return False
+    known, rest = disk_identity(base), [os.path.normcase(part) for part in root.relative_to(base).parts]
+    for place in (target, *target.parents):
+        if disk_identity(place) == known:
+            tail = [os.path.normcase(part) for part in target.relative_to(place).parts]
+            if tail[:len(rest)] == rest:
+                return True
+    return False
+
+
 def file_refusal(path: str, cwd: str) -> str:
     """Why Claude Code's Write, Edit, MultiEdit or NotebookEdit may not change the file at `path`, or "". Three kinds
     of file decide which code runs for the repo, so no session writes them through these tools, and the person edits
@@ -1414,15 +1451,15 @@ def file_refusal(path: str, cwd: str) -> str:
         cache = cache.resolve()
     except (OSError, RuntimeError):
         pass
-    if target == cache or cache in target.parents:
+    if inside_folder(target, cache):
         return (f"{target.as_posix()} is in {cache.as_posix()}, the pinned releases the launcher runs, which only "
                 "the launcher installs")
     for source in source_checkouts(cwd):
-        if target != source and source not in target.parents:
+        if not inside_folder(target, source):
             continue
         folder = next((place for place in (target, *target.parents) if place.is_dir()), None)
         top = git_line(str(folder), "rev-parse", "--show-toplevel") if folder else ""
-        if not top or os.path.normcase(str(Path(top).resolve())) == os.path.normcase(str(source)):
+        if not top or same_place(Path(top), source):
             return (f"{target.as_posix()} is in {source.as_posix()}, the checkout [colony] source runs in place of "
                     "the pinned release, so only the person changes it: work in a worktree of it instead")
     return ""
