@@ -526,6 +526,14 @@ Optional. Where `colony dashboard` serves its page. See [watch.md](watch.md#the-
 | --- | --- | --- |
 | `port` | `7777` | The port on 127.0.0.1, a whole number from 1024 to 65535. `colony dashboard --port <n>` overrides it for one run. |
 
+## `[bench]`
+
+Optional. Where the dashboard reads a speed bench's results. See [watch.md](watch.md#the-dashboard).
+
+| Key | Example | What it does |
+| --- | --- | --- |
+| `results` | `"tools/bench/results"` | The folder of bench result files, from the repo top. Each JSON file with `kind` `"run"` or `"baseline"` and its `cases` counts. The dashboard's Speed panel shows each case of the latest full run beside the newest baseline and the full run before, and each newer run with an untimed case as a failed run. Each case's cost is its card's tokens, measured on this computer or predicted, read once per card. Unset, the panel is hidden. |
+
 ## Layers
 
 Colony reads three layers, each over the one before, and a table merges key by key:
