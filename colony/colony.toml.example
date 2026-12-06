@@ -205,6 +205,7 @@ archive_days = 7                   # `colony tidy` archives a board item Done th
 [safety]                           # what the merge guard lets agents land (docs/safety.md#the-merge-guard)
 merge_into = []                    # branches agents may merge pull requests into, such as ["dev"]; empty, they
                                    # open pull requests for you; counts once on GitHub's default branch
+# merge_other = {"acme/lib" = ["main"]}  # another repo's branches agents may merge into, and tag from a clone of it
 protect = []                       # more branches to protect beside the base and the default branch, such as ["staging"]
 land_direct = []                   # branches a lead's `colony land` may push a green TINY or SMALL branch onto, such
                                    # as ["main"]; counts once on GitHub's default branch, and protects them

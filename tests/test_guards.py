@@ -827,6 +827,72 @@ def test_a_pr_merge_runs_only_into_a_branch_merge_into_names_in_this_repo(hosted
     assert push_guard("gh pr merge 5 --disable-auto", hosted, path=stub).returncode == 0
 
 
+OTHER_MAIN = '[project]\nbase = "dev"\n\n[safety]\nmerge_other = {"acme/lib" = ["main"], "acme/web" = ["release/*"]}\n'
+
+
+def test_merge_other_reads_an_inline_table_of_branch_lists_per_repo():
+    guard = guard_module()
+    body = guard.table(OTHER_MAIN, guard.SAFETY)
+    assert guard.inline_lists(body, "merge_other") == {"acme/lib": ["main"], "acme/web": ["release/*"]}
+    assert guard.inline_lists(body, "merge_into") == {}
+    assert guard.inline_lists('merge_other = {"acme/lib" = main}\n', "merge_other") is None
+    assert guard.other_named(OTHER_MAIN, "ACME/Lib") == ["main"]
+
+
+def test_a_pr_merge_into_another_repo_runs_only_onto_a_branch_merge_other_names_in_both_copies(hosted, tmp_path):
+    """Card #3533: a session lands a pull request in another repo, such as puffin-colony's from puffin-calendar's lead,
+    only onto a branch [safety] merge_other names for that repo in the working copy and in the colony.toml on this
+    repo's default branch, and that repo's own freeze or red hold on the branch still makes it wait."""
+    (hosted / ".colony" / "colony.toml").write_text(OTHER_MAIN)
+    lib = "main https://github.com/acme/lib/pull/7"
+    stub = github(tmp_path / "ok", default=OTHER_MAIN, pr=lib, holds=[])
+    assert push_guard("gh pr merge 7 --squash -R acme/lib", hosted, path=stub).returncode == 0
+    stub = github(tmp_path / "web", default=OTHER_MAIN, pr="release/2 https://github.com/acme/web/pull/3", holds=[])
+    assert push_guard("gh pr merge 3 -R acme/web", hosted, path=stub).returncode == 0
+    merge = {"owner": "acme", "repo": "lib", "pullNumber": 7}
+    assert tool_guard("mcp__github__merge_pull_request", merge, hosted, stub).returncode == 0
+    for name, default, pr, holds, reason in (
+            ("dev", OTHER_MAIN, "dev https://github.com/acme/lib/pull/7", [], "doesn't name its dev"),
+            ("unnamed", OTHER_MAIN, "main https://github.com/someone/else/pull/7", [], "is in someone/else, not in"),
+            ("host", ALLOW_DEV, lib, [], "[safety] merge_other on the repo's default branch doesn't name its main"),
+            ("frozen", OTHER_MAIN, lib, [{"branch": "main", "kind": "freeze", "by": "ana"}], "main is frozen by hand"),
+            ("down", OTHER_MAIN, lib, "down", "could not be read")):
+        stub = github(tmp_path / name, default=default, pr=pr, holds=holds)
+        for run in (push_guard("gh pr merge 7 -R acme/lib", hosted, path=stub),
+                    tool_guard("mcp__github__merge_pull_request", merge, hosted, stub)):
+            assert merge_refused(run) and reason in run.stderr, (name, run.stderr)
+
+
+@pytest.fixture
+def lib_clone(hosted, tmp_path_factory):
+    """A clone of another repo, acme/lib on GitHub, whose origin's main holds the tag v1, and a tag v2 on no branch."""
+    folder = tmp_path_factory.mktemp("lib")
+    subprocess.run(["git", "init", "-q", "-b", "main", str(folder)], check=True)
+    git_in(folder, "remote", "add", "origin", "https://github.com/acme/lib.git")
+    git_in(folder, "commit", "-q", "--allow-empty", "-m", "base")
+    git_in(folder, "update-ref", "refs/remotes/origin/main", "HEAD")
+    git_in(folder, "tag", "v1")
+    git_in(folder, "commit", "-q", "--allow-empty", "-m", "unmerged")
+    git_in(folder, "tag", "v2")
+    return folder
+
+
+def test_a_tag_push_into_another_repo_runs_only_for_a_tag_on_a_branch_merge_other_names(hosted, lib_clone, tmp_path):
+    """Card #3533: `git -C <clone> push origin refs/tags/<tag>` into another repo runs when [safety] merge_other names
+    a branch of it in both copies and the tag is on origin's copy of that branch; any other tag push stays refused."""
+    (hosted / ".colony" / "colony.toml").write_text(OTHER_MAIN)
+    stub = github(tmp_path / "ok", default=OTHER_MAIN)
+    push = f"git -C {lib_clone.as_posix()} push origin refs/tags/"
+    assert push_guard(f"{push}v1", hosted, path=stub).returncode == 0
+    assert push_refused(push_guard(f"{push}v2", hosted, path=stub), "`v2` is on no branch of acme/lib")
+    run = push_guard(f"{push}v1", hosted, path=github(tmp_path / "host", default=ALLOW_DEV))
+    assert push_refused(run, "a tag push into acme/lib needs a branch of it that [safety] merge_other names"), run.stderr
+    git_in(lib_clone, "config", "remote.origin.pushurl", "https://github.com/acme/elsewhere.git")
+    assert push_refused(push_guard(f"{push}v1", hosted, path=stub), "`origin` pushes to")
+    for line in (f"git -C {lib_clone.as_posix()} push origin v1", f"git -C {lib_clone.as_posix()} push --tags origin"):
+        assert push_guard(line, hosted, path=stub).returncode != 0, line
+
+
 @pytest.mark.parametrize("command", ["cd /tmp && gh pr merge 5", "GH_REPO=someone/else gh pr merge 5",
                                      "export GH_REPO=someone/else; gh pr merge 5", "env -C /tmp gh pr merge 5",
                                      "GH_HOST=example.com gh pr merge 5", "HOME=/tmp gh pr merge 5",
