@@ -64,9 +64,17 @@ def repo(tmp_path, monkeypatch):
     return root
 
 
-def quiet(gh, issues=(), items=(), info=REPO_INFO):  # noqa: F811
+def reopens_answer(reopens=None):
+    """The answer to tidy's read of when each card was last reopened (tidy.reopened): `reopens` maps a card to that
+    ISO time, and every other card was never reopened."""
+    return {"data": {"repository": {f"c{n}": {"timelineItems": {"nodes": [{"createdAt": at}]}}
+                                    for n, at in (reopens or {}).items()}}}
+
+
+def quiet(gh, issues=(), items=(), info=REPO_INFO, reopens=None):  # noqa: F811
     """The answers of a repo with nothing to tidy unless the test adds it: the repo's settings, its open issues,
-    the board and its items."""
+    the board and its items, and cards never reopened unless `reopens` gives when (reopens_answer)."""
+    gh.answer("REOPENED_EVENT", reopens_answer(reopens))
     gh.answer("project list", LISTED)
     gh.answer("items(first", items_answer(*items))
     gh.answer("issue list", list(issues))
@@ -135,6 +143,27 @@ def test_card_new_makes_the_issue_and_puts_it_on_the_board_as_to_do_with_its_lea
                                                  head + ["F6", "--text", "2026-11-05 14:05 UTC"]]
     assert capsys.readouterr().out.strip().splitlines() == [
         "#41 builder-2: the login form (Status=To do, Lead=ana-lead, Size=M)", derived]
+
+
+def test_card_new_writes_its_plain_summary_line_first_which_progress_reads_back(gh, capsys):  # noqa: F811
+    from colony import progress
+
+    quiet(gh, items=[card(1, "In progress")])
+    gh.answer("issue create", "https://github.com/acme/demo/issues/41\n")
+    gh.answer("fields(first", fields_answer(*FULL))
+    gh.answer("project item-add", {"id": "PVTI_41"})
+    args = parse("card", "new", "builder-2: login", "--body", f"{BODY}\npredicted: M, 60 min", "--size", "M",
+                 "--summary", "the login  form fits a phone")
+    assert args.run(CONFIG, args) == 0
+    body = gh.called("issue", "create")[0][-1]
+    assert body == f"Summary: the login form fits a phone\n\n{BODY}\npredicted: M, 60 min"
+    assert progress.summary_of(body) == "the login form fits a phone"
+    assert progress.summary_of(BODY) == ""
+    # with no summary line, a card reads as its title without the builder it names
+    assert progress.Card(41, "builder-2: login", "To do").plain == "login"
+    assert progress.Card(41, "puffin-builder-11: Canvas on", "To do").plain == "Canvas on"
+    assert progress.Card(41, "lead: the plan", "To do").plain == "lead: the plan"  # no builder: kept whole
+    assert progress.Card(41, "builder-2: login", "To do", summary="sign in on a phone").plain == "sign in on a phone"
 
 
 def test_card_new_prints_the_median_of_the_last_cards_of_its_size_beside_the_prediction(gh, capsys):  # noqa: F811

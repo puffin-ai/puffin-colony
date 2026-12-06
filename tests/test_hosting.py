@@ -102,6 +102,39 @@ def test_the_pick_spreads_sessions_by_each_computers_share_of_free_slots(monkeyp
     assert hosting.choose(CONFIG, args(), "a", [old]).computer == "old"  # no max_helpers: 3 free of 3 + 1 running
 
 
+def test_3637_prefer_hosts_ranks_first_and_a_busy_host_takes_nothing(monkeypatch):
+    """Card #3637: Serdar rarely uses Zerzar, so `[pool] prefer_hosts = ["Zerzar"]` sends a session there while it
+    has a free slot under busy_load, though this computer has a larger share free, and to this computer only when
+    Zerzar is full, busy or down. A host at or past busy_load a core takes nothing, preferred or not."""
+    preferring = {**CONFIG, "pool": {"prefer_hosts": ["Zerzar"]}}
+    monkeypatch.setattr(hosting, "local_room", lambda config: (3, 3, 0.5))  # this computer: 3 of its 3 free
+    zerzar, other = host("Zerzar", 14, load=6.7, cores=32, max_helpers=20), host("box", 8, max_helpers=8)
+    assert hosting.choose(CONFIG, args(), "a", [zerzar]) is None  # by share alone, this computer
+    assert hosting.choose(preferring, args(), "a", [zerzar]).computer == "Zerzar"
+    assert hosting.choose(preferring, args(), "a", [other, zerzar]).computer == "Zerzar"  # over a freer host too
+    assert hosting.choose(preferring, args(), "a", [host("Zerzar", 0, cores=32, max_helpers=20)]) is None  # full
+    assert hosting.choose(preferring, args(), "a", [host("Zerzar", 14, load=32.0, cores=32, max_helpers=20)]) is None
+    assert hosting.choose(preferring, args(), "a", []) is None  # down
+    monkeypatch.setattr(hosting, "local_room", lambda config: (0, 3, 0.5))  # this computer full: a busy host still not
+    assert hosting.choose(CONFIG, args(), "a", [host("box", 2, load=9.0, cores=8)]) is None
+    with pytest.raises(hosting.NoRoom, match="this computer has no slot"):  # a wave's session never opens here past it
+        hosting.choose(CONFIG, args(here_left=0), "a", [host("box", 2, load=9.0, cores=8)])
+
+
+def test_3637_a_host_opens_no_helper_past_its_own_cap_whoever_asked(monkeypatch):
+    """Card #3637: Macs-Laptop showed helpers 6 of 3. A host now refuses an open request past its own helper cap."""
+    from colony import capacity
+
+    monkeypatch.setattr(presence, "accounts_here", lambda config, person: [("a", "/a")])
+    monkeypatch.setattr(hosting.cli, "signed_in", lambda folder: True)
+    monkeypatch.setattr(hosting.cli, "running_sessions", lambda config: [{"name": f"builder-{n}"} for n in range(3)])
+    monkeypatch.setattr(capacity, "local_helpers", lambda config, here: [agent["name"] for agent in here])
+    monkeypatch.setattr(capacity, "limits", lambda config, running=0: {"running": running, "helpers": 3})
+    monkeypatch.setattr(hosting.cli, "launch", lambda *a, **k: pytest.fail("opened past the host's cap"))
+    data = {"name": "builder-7", "role": "builder", "lead": "ana-main-lead", "account": "a"}
+    assert hosting.open_here(CONFIG, data, "ana") == f"not opened builder-7 on {HERE}: it runs its most helpers, 3 of 3"
+
+
 def test_a_host_counts_the_sessions_sent_it_only_until_its_next_status_shows_them(monkeypatch):
     """A queued wave runs for up to an hour in one process: a session it sent a host counts against that host's room
     only until the host's next status, which counts it itself, so it never counts twice."""
@@ -364,7 +397,7 @@ def test_a_windows_process_with_no_console_starts_its_programs_with_no_window(mo
     assert not portable.hide_child_windows()  # a terminal's programs share its console, and its window
     monkeypatch.setattr(portable, "has_console", lambda: False)  # pythonw.exe, as the host's logon task runs
     assert portable.hide_child_windows() and portable.hide_child_windows()  # it wraps Popen once, however often called
-    group = 0x00000200  # CREATE_NEW_PROCESS_GROUP, as own_group asks
+    group = 0x00000200  # CREATE_NEW_PROCESS_GROUP, as start_group asks
     for flags in (0, group, portable.CREATE_NEW_CONSOLE, portable.DETACHED_PROCESS):
         portable.subprocess.Popen(["gh"], creationflags=flags)
     portable.subprocess.Popen(["git", "status"])
@@ -676,7 +709,7 @@ def test_colony_open_returns_only_after_the_hosts_reply(monkeypatch, setting, ca
     # a wave of `colony helpers --open` still goes on at once, and says plainly the helper is not opened yet
     assert hosting.request_open(CONFIG, args(lead_name="ana-main-lead"), host("win", 3), "builder-4", "builder",
                                 "demo-builder-4", "p") == 0
-    assert "demo-builder-4 is not opened yet: an open request is posted for win" in capsys.readouterr().out
+    assert "builder-4 is not opened yet: an open request is posted for win" in capsys.readouterr().out
 
 
 def test_an_opened_reply_counts_only_once_the_helper_registered_there(monkeypatch, setting, card_lines, capsys):

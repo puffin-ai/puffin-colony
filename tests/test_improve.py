@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from colony import cli, folders, improve, predict, profile, statuspage, watch
+from colony import cli, folders, improve, predict, profile, statuspage, tidy, watch
 
 T0 = 1_800_000_000.0
 CONFIG = """[project]
@@ -231,7 +231,89 @@ def test_a_refused_command_is_a_bug_named_for_the_command_with_its_tasks_slowest
     improve.step(config, "tests", 2)
     code, _, err = run(capsys, "improve", "step", "nope", "1")
     assert code == 2 and "'nope' is not a step" in err
-    assert [(b["cause"], b["slowest"], b["card"]) for b in kinds("bug")] == [("refused: colony improve", "tests", 7)]
+    assert [(b["cause"], b["slowest"], b["card"]) for b in kinds("bug")] == [("refused: colony improve: other", "tests", 7)]
+    assert [(b["command"], b["reason"], b["line"]) for b in kinds("bug")] == [
+        ("colony improve", "other", "'<text>' is not a step: the steps are " + ", ".join(improve.STEPS))]
+
+
+def test_a_too_long_line_is_logged_as_too_long_and_never_with_the_sentence_it_quotes(repo):
+    config = config_with(repo)
+    sentence = "done: the board now reads every lead's cards from one shared copy " * 6
+    with pytest.raises(cli.ColonyError) as refusal:
+        improve.wait.check_sentence(sentence)
+    improve.refused(config, "post", str(refusal.value), ["post", "7", "lead", sentence])
+    [logged] = kinds("bug")
+    assert (logged["cause"], logged["command"], logged["reason"]) == ("refused: colony post: too-long", "colony post",
+                                                                     "too-long")
+    assert logged["line"].startswith("a line holds one sentence of at most 300 characters, and this one has 396")
+    assert logged["line"].endswith("--attach <file>:<text>…") and "board" not in logged["line"]
+
+
+@pytest.mark.parametrize("gap", ["  ", "\t", "\n", " \r\n "])
+def test_a_too_long_sentence_with_odd_whitespace_is_never_logged_in_any_shape(repo, gap):
+    """Regression: the attempted text was matched with its whitespace collapsed while the line kept it, so a quoted
+    sentence with a double space, a tab or a newline was logged as the agent wrote it."""
+    config = config_with(repo)
+    sentence = gap.join("done: the board now reads every lead's cards from one shared copy".split()) * 6
+    with pytest.raises(cli.ColonyError) as refusal:
+        improve.wait.check_sentence(sentence)
+    improve.refused(config, "post", str(refusal.value), ["post", "7", "lead", sentence])
+    [logged] = kinds("bug")
+    assert logged["reason"] == "too-long" and logged["line"].endswith("--attach <file>:<text>…")
+    assert not any(word in logged["line"] for word in ("board", "reads", "cards", "shared"))
+
+
+def test_a_quoted_text_is_taken_out_however_it_is_quoted(repo):
+    config = config_with(repo)
+    sentence = "progress:\tthe  board\nreads every card"
+    improve.refused(config, "post", f"cannot send {sentence!r} or \"{sentence}\" now", ["post", "7", sentence])
+    [logged] = kinds("bug")
+    assert logged["line"] == "cannot send '<text>' or \"<text>\" now"
+
+
+def test_a_wrong_kind_line_is_its_own_kind_and_never_logs_the_word_it_quotes(repo):
+    config = config_with(repo)
+    sentence = "progress: the board reads"
+    with pytest.raises(cli.ColonyError) as refusal:
+        tidy.check_kind(False, "lead", sentence)
+    improve.refused(config, "post", str(refusal.value), ["post", "7", "lead", sentence])
+    [logged] = kinds("bug")
+    assert (logged["cause"], logged["reason"]) == ("refused: colony post: wrong-kind", "wrong-kind")
+    assert "and this one starts '<text>'" in logged["line"] and "progress:" not in logged["line"]
+    assert "a helper's line to its lead starts with" in logged["line"]
+
+
+def test_a_refusal_line_is_cut_to_200_characters_with_its_secrets_taken_out(repo):
+    config = config_with(repo)
+    token = "ghp_" + "a1" * 15
+    improve.refused(config, "report", f"cannot read {token}, " + "x " * 200, ["report"])
+    [logged] = kinds("bug")
+    assert logged["reason"] == "other" and token not in logged["line"] and len(logged["line"]) == improve.LINE_MAX
+    assert logged["line"].startswith("cannot read <secret>, x x")
+
+
+@pytest.mark.parametrize("message, kind", [
+    ("a line holds one sentence, and this one is empty", "empty"),
+    ("a line holds one sentence of at most 300 characters, and this one has 301", "too-long"),
+    ("C:/Users/ana/x.md is a path on this computer, so attach it with --attach", "local-path"),
+    ("a line reaches sessions on other computers, where /tmp/n.md doesn't exist: send the file's text", "local-path"),
+    ("keep it to one line of at most 120 characters; this one has 140", "too-long"),
+    ("a line stays under 300 characters, and this one has 301", "too-long"),
+    ("say what you are waiting on, such as colony intent waiting \"#42 to land\"", "empty"),
+    ("colony intent is off in hack mode", "turned-off"),
+    ("a line never carries a secret, and this one holds a token", "secret"),
+    ("COLONY_SESSION is not set: this is not a Colony session", "no-session"),
+    ("@bob names no login colony.toml knows: add it to [people] logins (you are lead)", "unknown-name"),
+    ("card #12 touches apps/web, outside sam-lead's folders (apps/api): post `question:` to sam-lead", "not-your-card"),
+    ("card #12 touches apps/web, which ana-lead holds: post `question:` to sam-lead, which can borrow it",
+     "not-your-card"),
+    ("card #12 has no size, so nobody can judge its time: give it one", "unsized"),
+    ("card #12 waits for #11, which has not landed: your lead starts it once it lands", "waiting"),
+    ("a helper's line to its lead starts with `done:`, and this one starts 'progress:'", "wrong-kind"),
+    ("something else went wrong", "other"),
+])
+def test_each_refusal_gets_its_reason_kind(message, kind):
+    assert improve.reason_kind(message) == kind
 
 
 def test_each_stale_line_is_a_stuck_wait(repo, monkeypatch):
@@ -268,8 +350,8 @@ def test_a_round_files_one_issue_per_top_cause_and_sends_the_orchestrator_one_li
     monkeypatch.setattr(folders, "tell", lambda config, to, sentence, sender: told.append((to, sentence)))
     for card in (1, 2, 3):
         improve.bug(config, "slow task: tests", "a S task took 4 min against its predicted 1 min", card, "tests")
-    improve.bug(config, "refused: colony take", "`colony take` refused", 4)
-    improve.bug(config, "refused: colony take", "`colony take` refused", 5)
+    improve.bug(config, "refused: colony take", "`colony take` refused", 4, reason="not-your-card")
+    improve.bug(config, "refused: colony take", "`colony take` refused", 5, reason="not-your-card")
     improve.bug(config, "check rerun", "a fast check ran again", 6)
     assert improve.run_round(config, "this hour") == []
     commented = [c for c in github if c[:2] == ("issue", "comment")]
@@ -281,8 +363,30 @@ def test_a_round_files_one_issue_per_top_cause_and_sends_the_orchestrator_one_li
                                             "lead's helper; then refused: colony take (2), #41")]
     body = created[0][created[0].index("--body") + 1]
     assert "2 bugs with the cause `refused: colony take` this hour" in body and "demo" not in body
+    assert "Refused because: not-your-card (2)." in body
     assert improve.run_round(config, "this hour") == []  # every bug went into the last round
     assert len([c for c in github if c[:2] == ("issue", "create")]) == 1
+
+
+def test_a_round_files_refusals_by_command_and_reason_with_a_count_and_never_the_text_tried(repo, github, capsys,
+                                                                                         monkeypatch):
+    """Card 3728: refusals filed as one bucket per command, as #266, #269 and #274 were, said nothing a helper could
+    fix. Each command and reason now gets its own issue, and no issue or history line holds what the agent sent."""
+    config = config_with(repo, "top = 3")
+    monkeypatch.setattr(improve, "orchestrator", lambda config: "")
+    monkeypatch.setenv(cli.SESSION_ENV, "builder-1")
+    sentence = "done: the calendar keeps its draft between visits on every device " * 5
+    for words in (["report", sentence], ["report", sentence[:150]], ["report", ""]):
+        assert run(capsys, *words)[0] == 2
+    assert [(b["cause"], b["reason"]) for b in kinds("bug")] == [("refused: colony report: too-long", "too-long")] * 2 \
+        + [("refused: colony report: empty", "empty")]
+    assert "calendar keeps" not in improve.history_path().read_text(encoding="utf-8")
+    improve.run_round(config, "this hour")
+    created = {c[c.index("--title") + 1]: c[c.index("--body") + 1] for c in github if c[:2] == ("issue", "create")}
+    assert sorted(created) == ["improve: refused: colony report: empty", "improve: refused: colony report: too-long"]
+    assert "Refused because: too-long (2)." in created["improve: refused: colony report: too-long"]
+    assert "Refused because: empty (1)." in created["improve: refused: colony report: empty"]
+    assert not any("calendar keeps" in body for body in created.values())
 
 
 def test_with_no_orchestrator_alive_the_round_line_comes_back(repo, github, monkeypatch):

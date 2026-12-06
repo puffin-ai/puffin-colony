@@ -271,3 +271,33 @@ def test_an_idle_computer_keeps_its_checks_unless_a_host_has_more_room_and_on_an
     batches.live_host(CONFIG, HERE, alive)
     with pytest.raises(SystemExit, match="no live host has that name"):
         batches.live_host(CONFIG, "gone", alive)
+
+
+def on_system(computer, os_name):
+    return presence.Status(f"host-{computer}", "host", computer=computer, host={"tests_free": 1, "os": os_name})
+
+
+def test_a_lockfile_that_leaves_this_platform_out_fits_the_live_hosts_on_another_system(monkeypatch):
+    from colony import host as hosts
+
+    monkeypatch.setattr(hosts, "system", lambda: "windows")
+    alive = [lead(), on_system("zerzar", "windows"), on_system("box", "linux"), on_system("mini", "darwin"),
+             presence.Status("host-old", "host", computer="old", host={"tests_free": 1}),
+             on_system(HERE, "linux")]  # this computer is never its own host
+    assert remote_checks.fitting_hosts(CONFIG, alive) == ["box", "mini"]
+    assert remote_checks.fitting_hosts({**CONFIG, "placement": {"ios": ["darwin"]}}, alive) == ["mini"]
+    # a placement no other system meets narrows nothing: the platform alone decides
+    assert remote_checks.fitting_hosts({**CONFIG, "placement": {"desktop": ["windows"]}}, alive) == ["box", "mini"]
+    for said in ("error: The current platform is not compatible with the lockfile's supported environments",
+                 "npm error code EBADPLATFORM"):
+        assert remote_checks.LOCK_PLATFORM.search(said)
+    assert not remote_checks.LOCK_PLATFORM.search("error: Failed to fetch: connection reset")
+
+
+def test_a_round_can_send_another_commit_than_head_for_the_host_to_check(setting, dropped, tmp_path):
+    b, (now, sleep) = batch(tmp_path), clock()
+    alive = [lead(), host("win", 2)]
+    passed = {"passed": True, "code": 0, "seconds": 9.0, "last": "9 passed", "lines": []}
+    remote_checks.run_round(b, 1, "pytest -q", [], HEAD, alive=alive, hosts=[alive[1]], why="--on names win",
+                            ref=HEAD, comments=Replies(setting, {"win": passed}), sleep=sleep, now=now)
+    assert b.pushed == [("push", "-u", "origin", f"{HEAD}:refs/heads/demo/check-b1-r1-{HEAD[:9]}")]

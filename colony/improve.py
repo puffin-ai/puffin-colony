@@ -17,7 +17,9 @@ repo for the top causes, so a slow or refused path gets fixed instead of repeate
   other. What no step accounts for counts as `edit`.
 - **Bugs.** Each of these counts as a Colony bug, logged with the slowest step of its task: a task past
   `[improve] bug_factor` (1.5) times its prediction, a refused `colony` command, a check run again with `--again` on code
-  it passed on, and a stuck wait, which the lead's `stale:` line names.
+  it passed on, and a stuck wait, which the lead's `stale:` line names. A refusal's bug names its command and reason
+  kind, such as `refused: colony post: too-long` (reason_kind), and keeps the refusal's message on one line, cut
+  to 200 characters, with the text the agent tried to send, in any shape, and any secret taken out.
 - **Rounds.** After each batch, and in the lead's wait once `[improve] every_minutes` (60) passed while bugs came in,
   the improver groups the bugs since the last round by cause, and for each of the `[improve] top` (3) causes files one
   issue in `[improve] repo` (Colony's own), or adds to the open one with the same title. The issue holds causes,
@@ -259,15 +261,15 @@ def task_done(config: dict, card: int | None, now: float | None = None) -> dict 
 
 @quietly
 def bug(config: dict, cause: str, what: str = "", card: int | None = None, slowest_step: str = "",
-        now: float | None = None) -> dict:
+        now: float | None = None, **more: str) -> dict:
     """Log one Colony bug by its cause, with the slowest step of the task it happened in: the one given, else that
-    task's slowest so far, else none."""
+    task's slowest so far, else none. `more` adds fields, such as a refusal's command, reason and line (refused)."""
     records = read()
     opened = open_task(records, session(), card)
     if not slowest_step and opened is not None:
         slowest_step = slowest(steps_of(records, opened))
     return append({"kind": "bug", "cause": cause, "what": what, "slowest": slowest_step,
-                   "card": card if card is not None else (opened or {}).get("card"),
+                   "card": card if card is not None else (opened or {}).get("card"), **more,
                    "at": time.time() if now is None else now})
 
 
@@ -288,10 +290,72 @@ def timed(config: dict, lock: str, asked: float):
             step(config, "tests", (time.time() - held) / 60)
 
 
-def refused(config: dict, command: str | None) -> None:
-    """A `colony` command refused: a bug named for the command, never its message, which may hold a path."""
+# Why a command was refused, by the first pattern its message matches: the kinds a round groups refusals by.
+REASONS = (
+    ("secret", re.compile(r"never carries a secret|holds a secret's shape")),
+    ("too-long", re.compile(r"(at most|under) \d+ characters")),
+    ("empty", re.compile(r"\bempty\b|^say what you are|^a report is one line of progress")),
+    ("local-path", re.compile(r"is a path on this computer|reaches sessions on other computers, where")),
+    ("no-session", re.compile(r"is not set: this is not a|^set \w+ to this session's name")),
+    ("unknown-name", re.compile(r"needs another session's name|takes a session's name|no session (named|called)|"
+                                r"unknown (name|session|helper)|no such (session|helper|lead)|names no login|"
+                                r"is not @<login>", re.I)),
+    ("not-your-card", re.compile(r"outside (your|its|the) lead|outside [\w.-]+'s folders|, which [\w.-]+ holds:|"
+                                 r"not your card|another lead's|names no folders", re.I)),
+    ("wrong-kind", re.compile(r"starts with .*, and this one starts")),
+    ("unsized", re.compile(r"has no size, so nobody can judge")),
+    ("waiting", re.compile(r"waits for #\d+.*not landed")),
+    ("not-for-you", re.compile(r"\bis for (a )?(leads?|helpers?|builders?)\b")),
+    ("turned-off", re.compile(r"is off in \w+ mode")),
+    ("usage", re.compile(r"\bneeds\b|\btakes\b|\busage\b", re.I)),
+)
+LINE_MAX = 200  # characters of a refusal's first line the history keeps
+QUOTED_MIN = 16  # characters in a row the line shares with the attempted text, from which they count as quoted
+
+
+def reason_kind(message: str) -> str:
+    """The kind of a refusal's message, such as too-long or empty (REASONS), else other."""
+    return next((kind for kind, pattern in REASONS if pattern.search(message)), "other")
+
+
+def without_attempt(line: str, attempted: list[str]) -> str:
+    """The line with each run of QUOTED_MIN characters or more that the attempted text also holds, such as the start
+    of a too-long sentence the refusal quotes, as <text>, each quoted piece of it of any length, such as the first
+    word a wrong-kind line quotes, as '<text>', and anything that looks like a secret as <secret>. The line and the
+    text are matched with their whitespace collapsed, and the text also as repr() escapes it, so a quote of a
+    sentence with a double space, a tab or a newline matches too; the line is logged collapsed."""
+    from colony import transport
+
+    whole = " ".join(attempted)
+    shapes = [shape for a in [*attempted, whole] if a for shape in (a, repr(a)[1:-1])]
+    texts = {" ".join(shape.split()) for shape in shapes}
+    line = " ".join(line.split())
+    line = re.sub(r"""(?<!\w)(['"])(.+?)\1(?!\w)""",  # a quote, never the apostrophe of a word such as lead's
+                  lambda m: f"{m[1]}<text>{m[1]}" if any(m[2] in t for t in texts) else m[0], line)
+    texts = [t for t in texts if len(t) >= QUOTED_MIN]
+    out, i = [], 0
+    while i < len(line):
+        end = next((j for j in range(len(line), i + QUOTED_MIN - 1, -1) if any(line[i:j] in t for t in texts)), 0)
+        if end:
+            out.append("<text>")
+            i = end
+        else:
+            out.append(line[i])
+            i += 1
+    return transport.SECRET.sub("<secret>", "".join(out))
+
+
+def refused(config: dict, command: str | None, message: str = "", attempted: list[str] | None = None) -> None:
+    """A `colony` command refused: a bug named for the command and its reason kind (reason_kind), with the refusal's
+    message on one line, cut to LINE_MAX characters. The line never holds the text the agent tried to send,
+    `attempted`, its command line's arguments (without_attempt), nor a secret. The whole message is cleaned before
+    the cut, since a quote of a text with a newline in it spans lines, and a cut first left part of it."""
     if config:
-        bug(config, f"refused: {cli.NAME} {command or '(no command)'}", f"`{cli.NAME} {command or ''}` refused")
+        name = f"{cli.NAME} {command or '(no command)'}"
+        kind = reason_kind(message)
+        line = without_attempt(message, list(attempted or []))[:LINE_MAX]
+        bug(config, f"refused: {name}: {kind}", f"`{cli.NAME} {command or ''}` refused: {kind}", command=name,
+            reason=kind, line=line)
 
 
 # Rounds: group the bugs, file an issue per top cause, and send one line
@@ -307,9 +371,12 @@ def issue_body(cause: str, bugs: list[dict], label: str) -> str:
     """An issue's text: the cause, how many times, each bug's size and minutes and slowest step. No card title, path,
     output or project name, since Colony's repo may be public and the project's may not."""
     steps = Counter(b.get("slowest") or "none" for b in bugs)
+    reasons = Counter(b["reason"] for b in bugs if b.get("reason"))
     lines = [f"Colony's self-improving agent logged {len(bugs)} bug{'s' if len(bugs) != 1 else ''} with the cause "
              f"`{cause}` {label}.", "", "Slowest steps: " + ", ".join(f"{step} ({n})" for step, n in steps.most_common())
              + ".", ""]
+    if reasons:  # a refusal's reason kind, never its line, which may name a path on this computer
+        lines[-1:-1] = ["Refused because: " + ", ".join(f"{kind} ({n})" for kind, n in reasons.most_common()) + "."]
     lines += [f"- {short(b.get('what')) or cause}" for b in bugs[:20]]
     lines += ["", "A lead's helper builds the fix, opened through `colony helpers`. Filed by `colony improve round`."]
     return "\n".join(lines)

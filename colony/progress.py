@@ -14,6 +14,7 @@ status page show the same.
 from __future__ import annotations
 
 import json
+import re
 import sys
 import time
 from dataclasses import asdict, dataclass
@@ -39,12 +40,35 @@ class Card:
     predicted: float | None = None  # minutes
     started: float | None = None  # Unix time of the start line
     ended: float | None = None  # Unix time of the done line
+    summary: str = ""  # the plain one-line summary its body's `Summary:` line gives (card new --summary)
 
     def taken(self, now: float) -> float | None:
         """Minutes from its start line to its done line, or to now; None before it started."""
         if self.started is None:
             return None
         return max(0.0, ((self.ended or now) - self.started) / 60)
+
+    @property
+    def plain(self) -> str:
+        """What the card does, in plain words: its summary, else its title without the helper it names."""
+        return self.summary or plain_title(self.title)
+
+
+SUMMARY = re.compile(r"^\s*Summary:[ \t]*(\S.*)$", re.MULTILINE | re.IGNORECASE)  # a card body's plain one-line summary
+
+
+def summary_of(body: str) -> str:
+    """A card body's `Summary:` line, the plain words `colony card new --summary` wrote, or ""."""
+    found = SUMMARY.search(body or "")
+    return " ".join(found[1].split()) if found else ""
+
+
+def plain_title(title: str) -> str:
+    """A card's title without the helper it names: `builder-2: the login form` reads `the login form`."""
+    from colony import cards
+
+    rest = (title or "").partition(":")[2]
+    return rest.strip() if cards.title_helper(title) and rest.strip() else (title or "").strip()
 
 
 def window_of(config: dict, number: int) -> dict:
@@ -56,6 +80,7 @@ def window_of(config: dict, number: int) -> dict:
     window = cycle.card_window(issue)
     guess = window.prediction
     return {"predicted": guess.minutes if guess else None, "size": guess.size if guess else "",
+            "summary": summary_of(issue.get("body") or ""),
             "started": window.start.timestamp() if window.start else None,
             "ended": window.end.timestamp() if window.end and window.ends_by == "done line" else None}
 
@@ -89,6 +114,7 @@ def survey(config: dict, lead: str | None = None, read=None) -> list[Card]:
             kept[str(number)] = held
             card.predicted, card.started, card.ended = held.get("predicted"), held.get("started"), held.get("ended")
             card.size = card.size or str(held.get("size") or "")
+            card.summary = str(held.get("summary") or "")
         cards.append(card)
     wait.write_json(path, kept)
     return sorted(cards, key=lambda card: (WATCHED.index(card.status), card.number))

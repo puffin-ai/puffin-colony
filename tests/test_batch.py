@@ -7,8 +7,10 @@ import shlex
 import signal
 import subprocess
 import sys
+import threading
 import time
 from argparse import Namespace
+from concurrent import futures
 from pathlib import Path
 
 import pytest
@@ -604,7 +606,7 @@ def test_a_fixers_own_running_command_counts_as_work_until_it_ends(tmp_path):
     started = {"type": "system", "subtype": "task_started", "task_id": "bg1", "tool_use_id": "t1"}
     ended = {"type": "system", "subtype": "task_notification", "task_id": "bg1", "status": "completed"}
     script = f"echo '{json.dumps(started)}'; sleep 1.5; echo '{json.dumps(ended)}'; sleep 30"
-    proc = subprocess.Popen(["sh", "-c", script], stdout=subprocess.PIPE, text=True, **batch.portable.own_group())
+    proc = batch.portable.start_group(["sh", "-c", script], stdout=subprocess.PIPE, text=True)
     clock = time.monotonic()
     stream, how = batch.watch_agent(proc, tmp_path / "fixer.jsonl", 0.3, lambda: False)
     assert how == "stalled" and time.monotonic() - clock > 1.5 and '"task_notification"' in stream
@@ -665,7 +667,7 @@ def test_a_fixer_that_keeps_committing_is_never_counted_silent(tmp_path):
     asked = []
     assert batch.watch_agent(proc, log, 0.2, lambda: asked.append(1) or True) == ("done\n", "done")
     assert asked  # silent past 0.2 s, it went on only on its new commits
-    proc = subprocess.Popen(["sh", "-c", "sleep 30"], stdout=subprocess.PIPE, text=True, **batch.portable.own_group())
+    proc = batch.portable.start_group(["sh", "-c", "sleep 30"], stdout=subprocess.PIPE, text=True)
     started = time.monotonic()
     assert batch.watch_agent(proc, log, 0.5, lambda: False) == ("", "stalled")
     assert time.monotonic() - started < 10
@@ -783,13 +785,12 @@ def test_a_batch_that_stops_or_is_signalled_leaves_no_step_marked_running(repo, 
     b = batch.Batch(config, "b1", {"11": "card/a"}, "main", repo, ("one", ""))
     b.running("review-r2", True)
     monkeypatch.setattr(batch.os, "_exit", lambda code: (_ for _ in ()).throw(SystemExit(code)))
-    replaced = batch.stop_on_signal(b)
+    restore = batch.stop_on_signal(b)
     try:
         with pytest.raises(SystemExit):
             signal.getsignal(signal.SIGTERM)(signal.SIGTERM, None)
     finally:
-        for signum, handler in replaced.items():
-            signal.signal(signum, handler)
+        restore()
     state = json.loads(state_file.read_text())
     assert state["running"] == {} and state["result"] == "stopped: by SIGTERM"
 
@@ -1193,7 +1194,7 @@ def waiting_batch(repo, config, monkeypatch, minutes=None, lead="lead", guide=GU
     monkeypatch.setattr(batch, "run_agent", agent)
     monkeypatch.setattr(batch, "close_guide", lambda b, r: b.guided.append(f"closed {r}"))
     monkeypatch.setattr(batch, "_git", lambda *a, **k: "")
-    monkeypatch.setattr(batch.Batch, "install", lambda self, path: None)
+    monkeypatch.setattr(batch.Batch, "install", lambda self, path, here=False: None)
     return b, sent, walkers
 
 
@@ -2147,17 +2148,24 @@ STOP_SCRIPT = r'''
 import concurrent.futures as futures, json, os, signal, subprocess, sys, threading
 from pathlib import Path
 from colony import batch, portable
+from handing import handed, passing
 config, folder, agent, where = json.loads(sys.argv[1]), Path(sys.argv[2]), sys.argv[3], sys.argv[4]
 batch.claude_cmd = lambda *args, **kwargs: [sys.executable, agent]
 b = batch.Batch(config, "b1", {}, "HEAD", folder, ("one", str(folder)))
 b.reports = folder
 batch.stop_on_signal(b)
-alive = os.open(folder / "alive", os.O_WRONLY)  # each agent holds it from its fork, so it ends when the last one does
+if os.name == "nt":  # a person's terminal gives Ctrl-C to what it runs; whatever started this test may not
+    import ctypes
+    ctypes.windll.kernel32.SetConsoleCtrlHandler(None, False)
+alive = handed(os.environ["ALIVE"])  # each agent inherits it, so it ends when the last one does
 popen, stop_groups, started, retried = subprocess.Popen, portable.stop_groups, [], threading.Event()
 
 
 def start(*args, **kwargs):
-    proc = popen(*args, **{**kwargs, "pass_fds": (alive,), "env": {**kwargs["env"], "ALIVE": str(alive)}})
+    if args[0] != [sys.executable, agent]:  # such as the taskkill that stops a group on Windows
+        return popen(*args, **kwargs)
+    inherit, value = passing(alive)
+    proc = popen(*args, **{**kwargs, **inherit, "env": {**kwargs["env"], "ALIVE": value}})
     started.append(proc)
     if where == "main":  # the signal comes while the main thread is inside b.spawn
         signal.raise_signal(signal.SIGTERM)
@@ -2178,95 +2186,232 @@ if where == "main":
     print("the start returned", flush=True)
 else:
     portable.stop_groups = stop_then_wait
-    with futures.ThreadPoolExecutor(max_workers=2) as pool:
-        for step in ("review-r1", "walk-r1"):
-            pool.submit(batch.run_agent, b, "reviewer", "review it", folder, step).add_done_callback(
-                lambda _: retried.set())
+    with futures.ThreadPoolExecutor(max_workers=2) as pool:  # it waits on its agents as run_round does
+        runs = [pool.submit(batch.run_agent, b, "reviewer", "review it", folder, step) for step in ("review-r1", "walk-r1")]
+        for run in runs:
+            run.add_done_callback(lambda _: retried.set())
+        for run in runs:
+            portable.waited(run)
     print("the pool ended", flush=True)
 '''
 LONG_AGENT = r'''
 import json, os, subprocess, sys, time
-alive = int(os.environ["ALIVE"])
-child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)"], pass_fds=(alive,))
+from handing import handed, passing
+alive = handed(os.environ["ALIVE"])
+inherit, value = passing(alive)
+child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)"], **inherit)
 os.write(alive, f"{os.getpid()} {child.pid}\n".encode())
 print(json.dumps({"type": "system", "subtype": "init"}), flush=True)
 time.sleep(600)
 '''
 
 
-def run_stop_script(config: dict, folder: Path, where: str) -> tuple[subprocess.Popen, int, int]:
+def handed(value: str) -> int:
+    """The pipe's write end that $ALIVE hands this process (passing), as a file descriptor."""
+    if os.name == "nt":
+        import msvcrt
+
+        return msvcrt.open_osfhandle(int(value), os.O_WRONLY)
+    return int(value)
+
+
+def passing(fd: int) -> tuple[dict, str]:
+    """The Popen arguments that let a child inherit the pipe's write end `fd`, and the value its $ALIVE gives it
+    (handed): the descriptor on macOS and Linux, and the handle on Windows, which has no pass_fds."""
+    if os.name == "nt":
+        import msvcrt
+
+        handle = msvcrt.get_osfhandle(fd)
+        os.set_handle_inheritable(handle, True)
+        return {"startupinfo": subprocess.STARTUPINFO(lpAttributeList={"handle_list": [handle]})}, str(handle)
+    return {"pass_fds": (fd,)}, str(fd)
+
+
+class Pipe:
+    """The read end of the pipe every agent and agent's child holds open, read on a thread, since Windows can't
+    select on a pipe."""
+
+    def __init__(self, fd: int):
+        import queue
+        import threading
+
+        self.fd, self.chunks, self.empty = fd, queue.Queue(), queue.Empty
+        self.thread = threading.Thread(target=self.pump, daemon=True)
+        self.thread.start()
+
+    def pump(self) -> None:
+        while chunk := os.read(self.fd, 4096):
+            self.chunks.put(chunk)
+        self.chunks.put(b"")
+
+    def read(self, until, seconds: float) -> tuple[str, bool]:
+        """Read until until(text) holds or its last writer closes it, waiting at most `seconds` in all. Returns the
+        text and whether its last writer closed it."""
+        text, deadline = "", time.monotonic() + seconds
+        while not until(text):
+            try:
+                chunk = self.chunks.get(timeout=max(0.0, deadline - time.monotonic()))
+            except self.empty:
+                return text, False
+            if not chunk:
+                return text, True
+            text += chunk.decode()
+        return text, False
+
+    def close(self) -> None:
+        """Close it once it ended. While a process still holds it, the thread still reads it, so it stays open."""
+        if not self.thread.is_alive():
+            os.close(self.fd)
+
+
+def run_stop_script(config: dict, folder: Path, where: str, signum: str = "") -> tuple[subprocess.Popen, Pipe]:
     """Start STOP_SCRIPT, with its agents in a thread pool (`where` "pool") or one started on the main thread
-    ("main"). Returns it, the read end of the pipe every agent and agent's child holds open, and the test's own write
-    end, which keeps the pipe from ending before the script opens its own."""
+    ("main"). Returns it, and the pipe every agent and agent's child holds open. On Windows, a script that `signum`
+    will reach (interrupt) gets a console of its own, hidden, and a Ctrl-Break its own process group too."""
+    import inspect
     import sys
 
     (folder / "stop.py").write_text(STOP_SCRIPT)
     (folder / "agent.py").write_text(LONG_AGENT)
-    os.mkfifo(folder / "alive")
-    reader = os.open(folder / "alive", os.O_RDONLY | os.O_NONBLOCK)
-    holder = os.open(folder / "alive", os.O_WRONLY)
-    env = {**os.environ, "PYTHONPATH": str(Path(batch.__file__).resolve().parents[1])}
+    (folder / "handing.py").write_text(f"import os, subprocess\n\n\n{inspect.getsource(handed)}\n\n"
+                                       f"{inspect.getsource(passing)}")
+    reader, writer = os.pipe()
+    inherit, value = passing(writer)
+    if os.name == "nt" and signum:
+        inherit["startupinfo"].dwFlags |= subprocess.STARTF_USESHOWWINDOW  # its wShowWindow 0 is SW_HIDE
+        inherit["creationflags"] = subprocess.CREATE_NEW_CONSOLE | (
+            subprocess.CREATE_NEW_PROCESS_GROUP if signum == "SIGBREAK" else 0)
+    env = {**os.environ, "PYTHONPATH": str(Path(batch.__file__).resolve().parents[1]), "ALIVE": value}
     run = subprocess.Popen([sys.executable, str(folder / "stop.py"), json.dumps(config), str(folder),
                             str(folder / "agent.py"), where], env=env, stdout=subprocess.PIPE,
-                           stderr=subprocess.STDOUT, text=True)
-    return run, reader, holder
+                           stderr=subprocess.STDOUT, text=True, **inherit)
+    os.close(writer)
+    return run, Pipe(reader)
 
 
-def read_pipe(fd: int, until, seconds: float) -> tuple[str, bool]:
-    """Read a pipe until until(text) holds or its last writer closes it, waiting at most `seconds` in all. Returns
-    the text and whether its last writer closed it."""
-    import select
-
-    text, deadline = "", time.monotonic() + seconds
-    while not until(text):
-        ready, _, _ = select.select([fd], [], [], max(0.0, deadline - time.monotonic()))
-        if not ready:
-            return text, False
-        chunk = os.read(fd, 4096)
-        if not chunk:
-            return text, True
-        text += chunk.decode()
-    return text, False
+SEND_CTRL = r'''
+import ctypes, sys
+kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+pid, event = int(sys.argv[1]), int(sys.argv[2])
+kernel32.FreeConsole()
+if not kernel32.AttachConsole(pid):
+    sys.exit(f"AttachConsole failed: {ctypes.get_last_error()}")
+kernel32.SetConsoleCtrlHandler(None, True)  # this process ignores the Ctrl-C it sends to everyone on the console
+if not kernel32.GenerateConsoleCtrlEvent(event, pid if event else 0):  # a Ctrl-Break goes to the script's group
+    sys.exit(f"GenerateConsoleCtrlEvent failed: {ctypes.get_last_error()}")
+'''
 
 
-@pytest.mark.skipif(os.name == "nt", reason="Ctrl-C reaches a process group through POSIX signals")
-@pytest.mark.parametrize("signum", ["SIGINT", "SIGTERM"])
+def interrupt(run: subprocess.Popen, signum: str) -> None:
+    """Send what a person's key sends: the signal on macOS and Linux, and on Windows a real CTRL_C_EVENT to every
+    process on the script's console, or a CTRL_BREAK_EVENT to its process group, from a process attached there."""
+    if os.name != "nt":
+        run.send_signal(getattr(signal, signum))
+        return
+    event = signal.CTRL_BREAK_EVENT if signum == "SIGBREAK" else signal.CTRL_C_EVENT
+    sent = subprocess.run([sys.executable, "-c", SEND_CTRL, str(run.pid), str(event)], capture_output=True,
+                          text=True, timeout=30, creationflags=subprocess.CREATE_NO_WINDOW)
+    assert sent.returncode == 0, sent.stderr
+
+
+# Windows has no SIGTERM one process sends another, so its second key is Ctrl-Break.
+@pytest.mark.parametrize("signum", ["SIGINT", "SIGBREAK" if os.name == "nt" else "SIGTERM"])
 def test_ctrl_c_stops_every_running_agent_and_ends_the_batch_without_waiting_on_them(config, tmp_path, signum):
     """Each stopped agent's run tries again at once, and the batch exits while that run is between its Popen and
     counting the process: the retry never starts, so nothing the batch started outlives it."""
-    run, reader, holder = run_stop_script(config, tmp_path, "pool")
+    run, pipe = run_stop_script(config, tmp_path, "pool", signum)
     try:
-        lines, _ = read_pipe(reader, lambda text: text.count("\n") == 2, 30)
-        os.close(holder)
+        lines, _ = pipe.read(lambda text: text.count("\n") == 2, 30)
         if lines.count("\n") != 2:
             run.kill()
             pytest.fail(f"the agents never started: {run.communicate()[0]}")
         started = time.monotonic()
-        run.send_signal(getattr(signal, signum))
+        interrupt(run, signum)
         out, _ = run.communicate(timeout=30)
         assert time.monotonic() - started < 15
         assert run.returncode == 128 + getattr(signal, signum), out
         assert f"colony batch b1: stopped by {signum}, with the 2 processes it had running" in out
         assert "the pool ended" not in out
-        rest, ended = read_pipe(reader, lambda text: False, 15)
+        rest, ended = pipe.read(lambda text: False, 15)
         assert ended, f"a process the batch started outlived it: {lines + rest}"
     finally:
-        os.close(reader)
+        pipe.close()
 
 
-@pytest.mark.skipif(os.name == "nt", reason="Ctrl-C reaches a process group through POSIX signals")
 def test_a_signal_while_the_main_thread_starts_a_program_stops_that_program_too(config, tmp_path):
-    run, reader, holder = run_stop_script(config, tmp_path, "main")
+    run, pipe = run_stop_script(config, tmp_path, "main")
     try:
         out, _ = run.communicate(timeout=30)
-        os.close(holder)
         assert run.returncode == 128 + signal.SIGTERM, out
         assert "colony batch b1: stopped by SIGTERM, with the 1 processes it had running" in out
         assert "the start returned" not in out
-        lines, ended = read_pipe(reader, lambda text: False, 15)
+        lines, ended = pipe.read(lambda text: False, 15)
         assert ended, f"the program the batch started outlived it: {lines}"
     finally:
-        os.close(reader)
+        pipe.close()
+
+
+LEAVING_AGENT = r'''
+import os, subprocess, sys
+from handing import handed, passing
+alive = handed(os.environ["ALIVE"])
+inherit, value = passing(alive)
+subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)"], **inherit)
+os.write(alive, b"started\n")
+'''
+
+
+def test_a_stopped_program_takes_a_child_whose_parent_already_ended_with_it(tmp_path):
+    """Regression: on Windows `taskkill /T` finds a program's children by their parent, so a child that outlived its
+    parent, or started while taskkill ran, outlived the stop. The program's job holds every process it started."""
+    import inspect
+
+    (tmp_path / "agent.py").write_text(LEAVING_AGENT)
+    (tmp_path / "handing.py").write_text(f"import os, subprocess\n\n\n{inspect.getsource(handed)}\n\n"
+                                         f"{inspect.getsource(passing)}")
+    reader, writer = os.pipe()
+    inherit, value = passing(writer)
+    proc = portable.start_group([sys.executable, str(tmp_path / "agent.py")], env={**os.environ, "ALIVE": value},
+                                **inherit)
+    os.close(writer)
+    pipe = Pipe(reader)
+    try:
+        lines, ended = pipe.read(lambda text: "started" in text, 30)
+        assert "started" in lines and not ended
+        assert proc.wait(timeout=30) == 0  # its child lives on, holding the pipe
+        portable.stop_group(proc)
+        rest, ended = pipe.read(lambda text: False, 15)
+        assert ended, f"the program's child outlived its stop: {rest}"
+    finally:
+        pipe.close()
+
+
+@pytest.mark.parametrize("windows", [True, False])
+def test_waited_gives_a_future_or_a_process_its_result_and_times_out_as_their_own_waits_do(monkeypatch, windows):
+    """On Windows waited() waits in steps, so a Ctrl-C's handler runs between them; either way it gives the same."""
+    monkeypatch.setattr(portable, "WINDOWS", windows)
+    monkeypatch.setattr(portable, "WAIT_STEP", 0.05)
+    with futures.ThreadPoolExecutor(max_workers=2) as pool:
+        later = threading.Event()
+        assert portable.waited(pool.submit(lambda: time.sleep(0.2) or "done")) == "done"
+        held = pool.submit(later.wait)
+        started = time.monotonic()
+        with pytest.raises(futures.TimeoutError):
+            portable.waited(held, 0.2)
+        assert 0.15 < time.monotonic() - started < 2
+        later.set()
+        failed = pool.submit(lambda: 1 / 0)
+        with pytest.raises(ZeroDivisionError):
+            portable.waited(failed)
+    proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    try:
+        with pytest.raises(subprocess.TimeoutExpired):
+            portable.waited(proc, 0.2)
+    finally:
+        proc.kill()
+    code = portable.waited(proc)
+    assert code is not None and code == proc.returncode
+    assert portable.waited(subprocess.Popen([sys.executable, "-c", "raise SystemExit(3)"]), 30) == 3
 
 
 class AheadClock:
@@ -2345,7 +2490,87 @@ def test_a_round_with_no_free_test_slot_here_takes_a_hosts_checks_as_its_result(
     assert (tmp_path / "ran-here").exists()
 
 
-CHECK_GUARD = """git fetch -q origin main
+def test_a_batch_on_a_host_runs_its_install_and_every_check_there_never_here(repo, config, stubs, monkeypatch,
+                                                                            tmp_path, capsys):
+    # A Windows lead whose lockfile supports only Linux and macOS: `--on box` installs and checks on box alone.
+    from colony import remote_checks
+
+    config["project"]["install"] = f"touch {(tmp_path / 'installed-here').as_posix()}"
+    config["project"]["checks"] = f"touch {(tmp_path / 'ran-here').as_posix()}"
+    config["gate"].update(review=False, walk=False)
+    monkeypatch.setattr(batch, "live_host", lambda config, computer, alive=None: None)
+    asked = []
+    monkeypatch.setattr(remote_checks, "placed", lambda b: ([], ["box"], f"--on names {b.on}"))
+    monkeypatch.setattr(remote_checks, "run_round", lambda b, r, cmd, areas, head, **placing: asked.append(
+        (head, placing.get("ref", "HEAD"))) or {"computer": "box", "passed": False, "code": 1, "seconds": 60,
+                                               "last": "1 failed", "lines": ["FAILED tests/test_db.py::test_connects"]})
+    args = batch_args(repo, "11=card/a")
+    args.on = "box"
+    assert batch.run_batch(config, args) == 1
+    out = capsys.readouterr().out
+    start = git(repo, "rev-parse", "origin/main")
+    assert not (tmp_path / "installed-here").exists() and not (tmp_path / "ran-here").exists()
+    assert asked[0][1] == "HEAD" and (start, start) in asked  # the round's head, then the start commit, both on box
+    assert f"every failing check also fails on origin/main alone at {start[:9]}" in out
+    # a fixer's own check goes to box too, on the fix's commit
+    b = batch.Batch.from_args(config, args)
+    fix = git(repo, "rev-parse", "HEAD")
+    assert batch.check_fix(b, 1, "11", "pytest -q", repo) == "failing test tests/test_db.py::test_connects"
+    assert asked[-1] == (fix, fix) and not (tmp_path / "ran-here").exists()
+    # box doesn't take the round: the batch stops with its --on line, and never runs the checks here instead
+    monkeypatch.setattr(remote_checks, "run_round", lambda b, r, cmd, areas, head, **placing: None)
+    config["project"]["checks"] = f"touch {(tmp_path / 'ran-here').as_posix()} && true"
+    args.name = "b2"
+    assert batch.run_batch(config, args) == 1
+    assert "`colony batch --resume --name b2 --on box`" in capsys.readouterr().out
+    assert not (tmp_path / "ran-here").exists()
+
+
+LOCK_REFUSAL = "echo 'error: The current platform is not compatible with the lockfile' >&2; exit 2"
+
+
+def test_an_install_the_lockfile_refuses_here_moves_the_batch_to_the_one_host_that_fits(repo, config, stubs,
+                                                                                       monkeypatch, capsys):
+    from colony import remote_checks
+
+    config["project"]["install"] = LOCK_REFUSAL
+    config["gate"].update(review=False, walk=False)
+    monkeypatch.setattr(remote_checks, "fitting_hosts", lambda config, alive: ["box"])
+    monkeypatch.setattr(remote_checks, "placed", lambda b: ([], [b.on] if b.on else [], f"--on names {b.on}"))
+    asked = []
+    monkeypatch.setattr(remote_checks, "run_round", lambda b, r, cmd, areas, head, **placing: asked.append(b.on) or {
+        "computer": "box", "passed": True, "code": 0, "seconds": 60, "last": "9 passed"})
+    assert batch.run_batch(config, batch_args(repo, "11=card/a")) == 0
+    assert "so the batch moves to box, the one live host that fits" in capsys.readouterr().out
+    assert asked == ["box"]
+    reports = Path(config["project"]["worktrees"]) / "demo-batch-b1" / ".colony" / "reports" / "b1"
+    assert json.loads((reports / "state.json").read_text())["on"] == "box"  # a --resume goes on there
+
+
+def test_an_install_the_lockfile_refuses_here_names_the_hosts_that_fit_and_the_on_line_to_rerun(repo, config, stubs,
+                                                                                               monkeypatch, capsys):
+    from colony import remote_checks
+
+    config["project"]["install"] = LOCK_REFUSAL
+    config["gate"].update(review=False, walk=False)
+    monkeypatch.setattr(remote_checks, "fitting_hosts", lambda config, alive: ["box", "mini"])
+    assert batch.run_batch(config, batch_args(repo, "11=card/a")) == 1
+    out = capsys.readouterr().out
+    assert ("the live hosts that fit are box, mini, so rerun with the same cards as "
+            "`colony batch --resume --name b1 --on box` or `colony batch --resume --name b1 --on mini`") in out
+    monkeypatch.setattr(remote_checks, "fitting_hosts", lambda config, alive: [])
+    args = batch_args(repo, "11=card/a")
+    args.name = "b2"
+    assert batch.run_batch(config, args) == 1
+    assert "no live host on another system runs: run `colony host` on one" in capsys.readouterr().out
+    # any other install failure stops the batch as before, without moving it
+    config["project"]["install"] = "echo 'network down' >&2; exit 1"
+    args.name = "b3"
+    assert batch.run_batch(config, args) == 1
+    assert "install exited 1: network down" in capsys.readouterr().out
+
+
+CHECK_GUARD ="""git fetch -q origin main
 if ! git diff --quiet HEAD origin/main -- check.sh; then
   echo "FAILED: origin/main holds a newer check.sh than this branch"
   exit 1

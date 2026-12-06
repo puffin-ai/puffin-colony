@@ -10,7 +10,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 from test_board import CONFIG, FULL, LISTED, fields_answer, gh  # noqa: F401  (gh is the stand-in gh fixture)
-from test_tidy import card, changes, git, items_answer, quiet, repo  # noqa: F401  (repo is a fixture)
+from test_tidy import card, changes, git, items_answer, quiet, reopens_answer, repo  # noqa: F401  (repo is a fixture)
 
 from colony import board, cards, cli, cycle, tidy, transport, wait
 
@@ -220,6 +220,7 @@ def lead_env(gh, monkeypatch):  # noqa: F811
     """The lead's wait as ana-lead, with builder-2 and builder-3 live, and starts recorded instead of posted."""
     monkeypatch.setenv(wait.LEAD_ENV, "ana-lead")
     monkeypatch.setattr(cards, "live_helpers", lambda config, lead: ["builder-2", "builder-3"])
+    monkeypatch.setattr(cards, "alive_helpers", lambda config: {"builder-2", "builder-3"})  # of every lead
     monkeypatch.setattr(cards, "helper_room", lambda config: 0)  # this computer's room, never the test machine's
     started = []
     monkeypatch.setattr(cards, "start_card", lambda config, number, helper, title="": started.append((number, helper)))
@@ -305,6 +306,51 @@ def test_a_ready_size_s_card_that_names_no_helper_starts_for_the_first_free_one(
     cards.lead_lines(CONFIG, queue_items({**medium, **busy}), NOW + timedelta(hours=2))
     cards.lead_lines({**CONFIG, "cards": {"auto_start": "off"}}, queue_items({**tiny, **busy}), NOW + timedelta(hours=4))
     assert lead_env == [(17, "builder-3")]
+
+
+def sent(sender, line):
+    """A comment as `colony post` leaves it: its line, then its sender's note."""
+    return {"body": f"{line}\n\n<!-- colony-sent {json.dumps({'from': sender})} -->"}
+
+
+def test_the_queue_never_starts_a_card_another_live_helper_holds(gh, lead_env, monkeypatch):  # noqa: F811
+    """Card 3710: on 2026-12-06 the queue started #3708 for builder-9 while its Helper, builder-1, was working on it,
+    and #3659 for builder-9 while builder-6 had it."""
+    monkeypatch.setattr(cards, "alive_helpers", lambda config: {"builder-1", "builder-2", "builder-3", "builder-6"})
+    tiny = item(17, "To do", "fix the typo in the footer", helper="builder-1", body="Folders: web/\npredicted: S, 10 min")
+    busy = {16: item(16, "In progress", "builder-2: the api", helper="builder-2")}
+    lines = cards.lead_lines(CONFIG, queue_items({17: tiny, **busy}), NOW)
+    assert lead_env == []
+    assert lines[0] == "#17 is ready, but builder-1, its Helper, holds it, so the queue doesn't start it for builder-3"
+    assert not any(line.startswith("#17") for line in cards.lead_lines(CONFIG, queue_items({17: tiny, **busy}),
+                                                                       NOW + timedelta(minutes=10)))  # said once
+    # builder-6 posted on #15 since the lead's start line for it, though the board doesn't name it.
+    gh.answer("issue view 15", {"comments": [sent("ana-lead", "for builder-6: start: this card"),
+                                             sent("builder-6", "question: which button? I'm going with the top one")]})
+    all_cards = {**CONFIG, "cards": {"auto_start": "all"}}
+    lines = cards.lead_lines(all_cards, queue_items({17: {**tiny, "fields": {**tiny["fields"], "helper": ""}}}),
+                             NOW + timedelta(hours=1))
+    assert (15, "builder-3") not in lead_env
+    assert ("#15 is ready, but builder-6, which posted on it since its last start line, holds it, so the queue doesn't "
+            "start it for builder-3") in lines
+
+
+def test_a_card_whose_helper_stopped_is_handed_on_and_the_line_says_from_whom(gh, lead_env, monkeypatch):  # noqa: F811
+    tiny = item(17, "To do", "fix the typo in the footer", helper="builder-6", body="Folders: web/\npredicted: S, 10 min")
+    busy = {16: item(16, "In progress", "builder-2: the api", helper="builder-2")}
+    gh.answer("issue view 17", {"comments": [sent("ana-lead", "for builder-6: start: this card"),
+                                             sent("builder-6", "question: which footer?")]})
+    lines = cards.lead_lines(CONFIG, queue_items({17: tiny, **busy}), NOW)  # builder-6 is not live
+    assert lead_env == [(17, "builder-3")]
+    assert lines[0] == ("#17 started: builder-3 has it now, moved from builder-6, which stopped, since it was next in "
+                        "your queue")
+    # A helper the lead stopped on the card holds it no more, though it stays live.
+    monkeypatch.setattr(cards, "alive_helpers", lambda config: {"builder-2", "builder-3", "builder-6"})
+    gh.answer("issue view 15", {"comments": [sent("ana-lead", "for builder-6: start: this card"),
+                                             sent("builder-6", "question: which button?"),
+                                             sent("ana-lead", "for builder-6: stop: builder-3 takes it"),
+                                             sent("builder-6", "done, stopped with nothing pushed")]})
+    assert cards.posted_since_start(CONFIG, 15, "ana-lead") == []
 
 
 def test_tiny_reasons_name_what_keeps_a_card_off_the_tiny_path(monkeypatch):
@@ -422,6 +468,17 @@ def test_card_next_lists_the_queue_and_start_hands_the_first_ready_card_to_a_fre
     args = parse("card", "next", "--start", "--helper", "builder-7")
     assert args.run(CONFIG, args) == 0
     assert lead_env[-1] == (14, "builder-7")
+
+
+def test_card_next_start_skips_a_card_another_live_helper_holds(gh, lead_env, capsys):  # noqa: F811
+    gh.answer("project list", LISTED)
+    gh.answer("items(first", items_answer(node(14, "To do", "the login form", helper="builder-3"),
+                                          node(15, "To do", "the export button")))
+    args = parse("card", "next", "--start")  # builder-2 is the first free helper, and builder-3 holds #14
+    assert args.run(CONFIG, args) == 0
+    assert lead_env == [(15, "builder-2")]
+    assert capsys.readouterr().out.splitlines() == [
+        "#14 is ready, but builder-3, its Helper, holds it, so it stays with that helper", "#15 started for builder-2"]
 
 
 def test_card_next_start_hands_the_card_to_a_warm_helper_still_priming_before_any_new_one_opens(  # noqa: F811
@@ -607,6 +664,7 @@ def test_tidy_closes_a_card_a_merged_pull_request_lists_though_the_board_read_la
 
 def test_tidy_without_a_board_closes_the_open_cards_merged_pull_requests_finished(gh, repo, capsys):  # noqa: F811
     config = {**CONFIG, "features": {"board": False}}
+    gh.answer("REOPENED_EVENT", reopens_answer())
     gh.answer("api repos/acme/demo", {"delete_branch_on_merge": True})
     gh.answer("issue list", [{"number": 40, "title": "builder-1: the form"}, {"number": 41, "title": "Needs Ana"},
                              {"number": 42, "title": "a bug a user reported"}])
@@ -619,6 +677,53 @@ def test_tidy_without_a_board_closes_the_open_cards_merged_pull_requests_finishe
     assert "#40: closed: #93 merged into integration" in capsys.readouterr().out
     assert tidy.run_tidy(config, repo) == 0
     assert [call[2] for call in gh.called("issue", "close")] == ["40"]  # a Needs issue and a user's bug stay open
+
+
+def test_a_card_reopened_after_its_pull_request_merged_stays_open_until_a_newer_part_merges(gh, repo, capsys):  # noqa: F811
+    """Regression (puffin-calendar #3701): tidy closed card #3631 at 13:32 for part 1's merged pull request, its lead
+    reopened it at 13:47 since parts 2 and 3 were still to come, and tidy closed it again at 13:51 for the same
+    pull request."""
+    part_1 = {"number": 95, "headRefName": "builder-1/30", "baseRefName": "dev", "state": "MERGED", "body": "",
+              "mergedAt": "2026-12-06T13:30:00Z"}
+    quiet(gh, items=[card(30, "In review", "2026-11-04 10:00 UTC"), card(31, "Done", "2026-11-04 10:00 UTC")],
+          reopens={30: "2026-12-06T13:47:00Z", 31: "2026-12-06T13:47:00Z"})
+    gh.answer("pr list", [part_1, {**part_1, "number": 96, "headRefName": "builder-1/31"}], once=True)
+    assert tidy.run_tidy(CONFIG, repo) == 0
+    # the reopen holds against the pull request it came after; a Done Status still closes its card
+    assert [call[2] for call in gh.called("issue", "close")] == ["31"]
+    assert ("#30: left open: it was reopened at 2026-12-06T13:47:00Z after #95 merged, and a reopen holds until a "
+            "newer pull request for it merges or its Status is Done") in capsys.readouterr().out
+    # part 2 merges after the reopen, and its pull request says it closes the card
+    part_2 = {"number": 97, "headRefName": "builder-1/30-b", "baseRefName": "dev", "state": "MERGED",
+              "body": "Closes #30", "mergedAt": "2026-12-06T14:10:00Z"}
+    gh.answer("pr list", [part_2, part_1])
+    assert tidy.run_tidy(CONFIG, repo) == 0
+    closed = {call[2]: call[-1] for call in gh.called("issue", "close")[1:]}  # the stand-in board keeps #31 open
+    assert closed["30"].startswith("tidy: closed: #97 merged into dev, which finishes it")
+
+
+def test_a_cards_latest_merged_pull_request_finishes_it_when_the_older_part_is_listed_first(gh, repo, capsys):  # noqa: F811
+    part_1 = {"number": 95, "headRefName": "builder-1/30", "baseRefName": "dev", "state": "MERGED", "body": "",
+              "mergedAt": "2026-12-06T13:30:00Z"}
+    part_2 = {"number": 97, "headRefName": "builder-1/30-b", "baseRefName": "dev", "state": "MERGED",
+              "body": "Closes #30", "mergedAt": "2026-12-06T14:10:00.250Z"}
+    assert cards.finishing([part_1, part_2], {30: "builder-1"})[30]["number"] == 97
+    quiet(gh, items=[card(30, "In review", "2026-11-04 10:00 UTC")], reopens={30: "2026-12-06T13:47:00Z"})
+    gh.answer("pr list", [part_1, part_2])
+    assert tidy.run_tidy(CONFIG, repo) == 0
+    [close] = gh.called("issue", "close")
+    assert close[2] == "30" and close[-1].startswith("tidy: closed: #97 merged into dev, which finishes it")
+
+
+def test_tidy_closes_no_card_by_a_pull_request_when_github_cant_say_whether_it_was_reopened(gh, repo, capsys):  # noqa: F811
+    gh.answer("REOPENED_EVENT", "", code=1)
+    quiet(gh, items=[card(30, "In review", "2026-11-04 10:00 UTC")])
+    gh.answer("pr list", [{"number": 95, "headRefName": "builder-1/30", "baseRefName": "dev", "state": "MERGED",
+                           "body": "", "mergedAt": "2026-12-06T13:30:00Z"}])
+    assert tidy.run_tidy(CONFIG, repo) == 0
+    assert gh.called("issue", "close") == []
+    assert "#30: left open: #95 merged, but GitHub couldn't say whether the card was reopened since" in \
+        capsys.readouterr().out
 
 
 # Docs

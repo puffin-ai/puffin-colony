@@ -147,6 +147,17 @@ def one_session_one_read(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def own_github_calls(outside_a_colony_session, monkeypatch, tmp_path):
+    """Each gh call runs at once, as its own, so a test's stub answers every call it makes and no test writes the
+    real ~/.colony/gh; a test of the computer's GitHub budget, read cache or rate-limit wait turns GH_SHARED on."""
+    from colony import wait
+    monkeypatch.setattr(wait, "GH_SHARED", False)
+    monkeypatch.setenv(wait.GH_SHARED_ENV, "0")  # and so does each colony a test runs
+    monkeypatch.setattr(wait, "GITHUB", dict(wait.GITHUB_DEFAULTS))
+    monkeypatch.setenv(wait.GH_HOME_ENV, str(tmp_path / "colony-gh"))  # and the guard hook's reading of it
+
+
+@pytest.fixture(autouse=True)
 def with_the_retry_watchdog(monkeypatch):
     """Every Colony session runs with CLAUDE_CODE_RETRY_WATCHDOG=1, so the prompt hook's once-a-day note stays out of
     a test that doesn't ask for it, wherever the suite runs."""
@@ -177,6 +188,14 @@ def own_improve_history(monkeypatch, tmp_path):
     real = improve.history_path
     monkeypatch.setattr(improve, "history_path", lambda: tmp_path / "improve" / "history.jsonl")
     return real
+
+
+@pytest.fixture(autouse=True)
+def away_from_the_real_clone(monkeypatch, tmp_path):
+    """Each test runs from its own folder, never the clone the suite started in, whose worktrees may be this computer's
+    real helpers' with their uncommitted work: `colony stop builder-1` would find them through the clone's main
+    checkout and keep a test's stand-in builder-1. A test that wants a clone makes one and changes into it."""
+    monkeypatch.chdir(tmp_path)
 
 
 @pytest.fixture(autouse=True)

@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from colony import batch, capacity, checks, cli
+from colony import batch, capacity, checks, cli, wait
 from test_batch import batch_args, commit, config, git, repo, stubs  # noqa: F401  (fixtures)
 
 
@@ -398,6 +398,60 @@ def test_check_cancel_returns_only_once_the_runner_has_recorded_the_cancel(card,
     finally:
         runner.wait(timeout=10)
 
+
+def test_a_runner_records_its_result_while_windows_refuses_a_replace_of_the_runs_state(config, tmp_path,
+                                                                                     monkeypatch):
+    """Card 3708: on Windows a replace of a file another process has open fails with Access is denied, and a fast
+    check's follow reads the run's state five times a second. The runner's own write of that state then raised, so
+    a check that said NOT RUN ended "stopped" or "failed", as a batch test saw on 2026-12-06 under a full run."""
+    folder = checks.runs_dir(config)
+    folder.mkdir(parents=True, exist_ok=True)
+    path, _, _ = checks.run_files(folder, "fast-refused")
+    path.write_text(json.dumps({
+        "id": "fast-refused", "kind": "fast", "label": "fast check", "root": str(tmp_path), "key": "k",
+        "commit": "c", "tree": "t", "command": "echo checked", "pre": "", "cap": 0, "failure_pattern": "",
+        "ledger": str(checks.colony_home(config)), "failures": [], "status": "starting", "created": time.time()}))
+    replace, tries = os.replace, []
+
+    def refused_every_other_time(src, dst):  # as while a reader holds dst open
+        tries.append(dst)
+        if len(tries) % 2:
+            raise PermissionError(13, "Access is denied")
+        replace(src, dst)
+
+    monkeypatch.setattr(os, "replace", refused_every_other_time)
+    assert checks.runner(str(path)) == 0
+    monkeypatch.setattr(os, "replace", replace)
+    assert checks.load(path)["status"] == "pass"
+    assert checks.lookup(checks.colony_home(config), "k")["result"] == "pass"
+    assert not [p.name for p in folder.iterdir() if p.name.startswith(".")]  # no temp file left behind
+
+
+
+@pytest.mark.parametrize("windows", [True, False])
+def test_a_run_whose_state_windows_refuses_to_read_for_a_moment_still_counts_as_running(config, monkeypatch, windows):
+    """Card 3721: on Windows a read of a file another process is replacing fails with Access is denied, as a
+    runner's write of its state does many times a run. Taken as no file, the run vanished from `running`, so the
+    same check on the same code started again instead of joining it: about 1 in 30 runs of the join test under
+    load. A read refused a few times now tries again; off Windows a refused read is a real one, answered at once."""
+    monkeypatch.setattr(wait.portable, "WINDOWS", windows)
+    monkeypatch.setattr(checks, "alive", lambda pid: True)  # its Windows path calls ctypes.windll, which Linux lacks
+    folder = checks.runs_dir(config)
+    folder.mkdir(parents=True, exist_ok=True)
+    path, _, _ = checks.run_files(folder, "fast-busy")
+    wait.write_json(path, {"id": "fast-busy", "key": "k", "status": "running", "pid": os.getpid(),
+                           "created": time.time()})
+    read_text, refused = Path.read_text, []
+
+    def refused_twice(self, *args, **kwargs):  # as while the runner replaces its state
+        if self == path and len(refused) < 2:
+            refused.append(self)
+            raise PermissionError(13, "Access is denied")
+        return read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", refused_twice)
+    assert [run["id"] for run in checks.running(config)] == (["fast-busy"] if windows else [])
+    assert len(refused) == (2 if windows else 1)
 
 def test_colony_status_shows_a_batch_rounds_first_failure_and_the_running_checks(repo, config, stubs, capsys):
     config["gate"].update(review=False, walk=False, max_rounds=1)
