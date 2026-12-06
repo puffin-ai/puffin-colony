@@ -613,6 +613,36 @@ def test_the_viewer_sees_only_their_own_waits_and_decisions_and_others_read_only
         decisions.PENDING
 
 
+def test_another_persons_gone_lead_with_cards_left_shows_under_others_grey_with_its_cards(home, monkeypatch):
+    now = noon()
+    mac = "Buraks-MacBook-Pro"
+    fixture_team(monkeypatch, now, extra=[
+        presence.Status("burak-mail-lead", "lead", person="burak", computer=mac, at=now - 3600,
+                        watch={"intent": "working", "why": "#60", "since": now - 2 * 3600})])
+    cards = progress.cards_or_note
+
+    def more(config):
+        found, note = cards(config)
+        return [*found, progress.Card(59, "the mail queue drains", "Done", "builder-21", "burak-mail-lead"),
+                progress.Card(60, "builder-21: retry a failed send", "In progress", "builder-21", "burak-mail-lead",
+                              started=now - 2 * 3600),
+                progress.Card(61, "digest on fridays", "To do", lead="burak-mail-lead"),
+                progress.Card(62, "a docs index", "To do", lead="burak-docs-lead")], note
+    monkeypatch.setattr(progress, "cards_or_note", more)
+    page = built(dashboard.Reader(CONFIG, clock=lambda: now, viewer="serdar"), now, 3)
+    sessions, others = part(page, "now"), part(page, "others")
+    assert "burak" not in sessions  # not a pill of Serdar's: his own stay pills (test_a_gone_lead_is_never_shown_live)
+    mail = others[others.index(f'<span class="name">{mac} (Burak)</span>'):]
+    mail = mail[mail.index('<div class="lead gone"'):]
+    assert "lead gone · 1 of 3 done · 2 left" in mail
+    assert ">retry a failed send</a>" in mail and "now: In progress, no one on it" in mail  # each open card
+    assert ">digest on fridays</a>" in mail and "now: To do, no one on it" in mail
+    assert "the mail queue drains" not in others  # a done card is in the ring, not a row
+    docs = others[others.index('<span class="name">computer unknown (Burak)</span>'):]
+    assert "lead not seen" in docs and ">a docs index</a>" in docs  # a lead never seen, known by its cards alone
+    assert "<button" not in others and 'data-focus="burak-mail-lead"' not in others  # read-only
+
+
 def with_canvas_cards(monkeypatch, now: float) -> None:
     """Two more cards of the web lead: #52 titled with its builder's name, and #53 with a plain summary line."""
     cards = progress.cards_or_note
