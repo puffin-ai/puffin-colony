@@ -453,7 +453,8 @@ class Owners:
     A session is the person its status comment names, else, for a helper, its lead's person, else the person its lead
     name starts with (`ana` in ana-web-lead) when that is a person the team knows. A decision is the person it was asked
     of, else its lead's. A computer is the person its host status names, else the person most of its sessions belong
-    to, and this computer is the viewer's."""
+    to, and this computer is the viewer's. A session no rule can place counts as the viewer's (mine), so the page
+    errs toward showing: it holds the viewer to their own only while status comments carry their person."""
 
     def __init__(self, viewer: str, team: dict, statuses, config: dict) -> None:
         from colony import presence
@@ -817,10 +818,8 @@ def split(machines: list[Machine], owners: Owners) -> tuple[list[Machine], list[
             if owners.mine(person):
                 kept.append(tile)
                 continue
-            tile.focus = False
-            for row in tile.rows:
-                row.focus = False
-            theirs.setdefault(person, {}).setdefault(machine.name, []).append(tile)
+            read_only = replace(tile, focus=False, rows=[replace(row, focus=False) for row in tile.rows])
+            theirs.setdefault(person, {}).setdefault(machine.name, []).append(read_only)
         if kept or machine.yours or (not machine.tiles and owners.mine(machine.owner)):
             machine.tiles = kept
             yours.append(machine)
@@ -2315,7 +2314,8 @@ def server(reader: Reader, port: int) -> HTTPServer:
 
 
 def command(config: dict, args) -> int:
-    """`colony dashboard [--port <n>] [--no-open]`: serve the page until Ctrl+C."""
+    """`colony dashboard [--port <n>] [--no-open] [--person <p>]`: serve the page, for --person else $COLONY_PERSON
+    else the config's one person, until Ctrl+C."""
     from colony import decisions
 
     port = port_of(config, args.port)
@@ -2354,4 +2354,6 @@ def register(sub) -> None:
                                    "minute, or when you press Refresh.")
     p.add_argument("--port", type=int, help="the port on 127.0.0.1, instead of [dashboard] port (7777)")
     p.add_argument("--no-open", action="store_true", help="serve it without opening the browser")
+    p.add_argument("--person", help="whose page it is: their sessions, waits and decisions, everyone else's read-only; "
+                                    "else $COLONY_PERSON, else the one person the config names")
     p.set_defaults(run=command)

@@ -557,6 +557,24 @@ def test_an_old_card_in_review_gets_no_branch_or_line_from_the_card_its_builder_
     assert flight.index("#41") < flight.index("#39")  # the card its builder is on comes first
 
 
+def test_the_page_is_for_the_person_dashboard_names_with_person_else_colony_person(home, monkeypatch):
+    served = []
+
+    class Idle:
+        def serve_forever(self, poll_interval):
+            raise KeyboardInterrupt
+
+        def server_close(self):
+            pass
+
+    monkeypatch.setattr(dashboard, "server", lambda reader, port: served.append(reader.viewer) or Idle())
+    monkeypatch.setenv(cli.PERSON_ENV, "serdar")
+    for argv in (["dashboard", "--no-open", "--person", "Burak"], ["dashboard", "--no-open"]):
+        args = cli.build_parser().parse_args(argv)
+        assert args.run(CONFIG, args) == 0
+    assert served == ["burak", "serdar"]
+
+
 def test_the_viewer_sees_only_their_own_waits_and_decisions_and_others_read_only_on_labeled_computers(
         home, monkeypatch):
     now = noon()
