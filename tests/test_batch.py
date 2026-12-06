@@ -1193,7 +1193,7 @@ def waiting_batch(repo, config, monkeypatch, minutes=None, lead="lead", guide=GU
     monkeypatch.setattr(batch, "run_agent", agent)
     monkeypatch.setattr(batch, "close_guide", lambda b, r: b.guided.append(f"closed {r}"))
     monkeypatch.setattr(batch, "_git", lambda *a, **k: "")
-    monkeypatch.setattr(batch.Batch, "install", lambda self, path: None)
+    monkeypatch.setattr(batch.Batch, "install", lambda self, path, here=False: None)
     return b, sent, walkers
 
 
@@ -2345,7 +2345,87 @@ def test_a_round_with_no_free_test_slot_here_takes_a_hosts_checks_as_its_result(
     assert (tmp_path / "ran-here").exists()
 
 
-CHECK_GUARD = """git fetch -q origin main
+def test_a_batch_on_a_host_runs_its_install_and_every_check_there_never_here(repo, config, stubs, monkeypatch,
+                                                                            tmp_path, capsys):
+    # A Windows lead whose lockfile supports only Linux and macOS: `--on box` installs and checks on box alone.
+    from colony import remote_checks
+
+    config["project"]["install"] = f"touch {(tmp_path / 'installed-here').as_posix()}"
+    config["project"]["checks"] = f"touch {(tmp_path / 'ran-here').as_posix()}"
+    config["gate"].update(review=False, walk=False)
+    monkeypatch.setattr(batch, "live_host", lambda config, computer, alive=None: None)
+    asked = []
+    monkeypatch.setattr(remote_checks, "placed", lambda b: ([], ["box"], f"--on names {b.on}"))
+    monkeypatch.setattr(remote_checks, "run_round", lambda b, r, cmd, areas, head, **placing: asked.append(
+        (head, placing.get("ref", "HEAD"))) or {"computer": "box", "passed": False, "code": 1, "seconds": 60,
+                                               "last": "1 failed", "lines": ["FAILED tests/test_db.py::test_connects"]})
+    args = batch_args(repo, "11=card/a")
+    args.on = "box"
+    assert batch.run_batch(config, args) == 1
+    out = capsys.readouterr().out
+    start = git(repo, "rev-parse", "origin/main")
+    assert not (tmp_path / "installed-here").exists() and not (tmp_path / "ran-here").exists()
+    assert asked[0][1] == "HEAD" and (start, start) in asked  # the round's head, then the start commit, both on box
+    assert f"every failing check also fails on origin/main alone at {start[:9]}" in out
+    # a fixer's own check goes to box too, on the fix's commit
+    b = batch.Batch.from_args(config, args)
+    fix = git(repo, "rev-parse", "HEAD")
+    assert batch.check_fix(b, 1, "11", "pytest -q", repo) == "failing test tests/test_db.py::test_connects"
+    assert asked[-1] == (fix, fix) and not (tmp_path / "ran-here").exists()
+    # box doesn't take the round: the batch stops with its --on line, and never runs the checks here instead
+    monkeypatch.setattr(remote_checks, "run_round", lambda b, r, cmd, areas, head, **placing: None)
+    config["project"]["checks"] = f"touch {(tmp_path / 'ran-here').as_posix()} && true"
+    args.name = "b2"
+    assert batch.run_batch(config, args) == 1
+    assert "`colony batch --resume --name b2 --on box`" in capsys.readouterr().out
+    assert not (tmp_path / "ran-here").exists()
+
+
+LOCK_REFUSAL = "echo 'error: The current platform is not compatible with the lockfile' >&2; exit 2"
+
+
+def test_an_install_the_lockfile_refuses_here_moves_the_batch_to_the_one_host_that_fits(repo, config, stubs,
+                                                                                       monkeypatch, capsys):
+    from colony import remote_checks
+
+    config["project"]["install"] = LOCK_REFUSAL
+    config["gate"].update(review=False, walk=False)
+    monkeypatch.setattr(remote_checks, "fitting_hosts", lambda config, alive: ["box"])
+    monkeypatch.setattr(remote_checks, "placed", lambda b: ([], [b.on] if b.on else [], f"--on names {b.on}"))
+    asked = []
+    monkeypatch.setattr(remote_checks, "run_round", lambda b, r, cmd, areas, head, **placing: asked.append(b.on) or {
+        "computer": "box", "passed": True, "code": 0, "seconds": 60, "last": "9 passed"})
+    assert batch.run_batch(config, batch_args(repo, "11=card/a")) == 0
+    assert "so the batch moves to box, the one live host that fits" in capsys.readouterr().out
+    assert asked == ["box"]
+    reports = Path(config["project"]["worktrees"]) / "demo-batch-b1" / ".colony" / "reports" / "b1"
+    assert json.loads((reports / "state.json").read_text())["on"] == "box"  # a --resume goes on there
+
+
+def test_an_install_the_lockfile_refuses_here_names_the_hosts_that_fit_and_the_on_line_to_rerun(repo, config, stubs,
+                                                                                               monkeypatch, capsys):
+    from colony import remote_checks
+
+    config["project"]["install"] = LOCK_REFUSAL
+    config["gate"].update(review=False, walk=False)
+    monkeypatch.setattr(remote_checks, "fitting_hosts", lambda config, alive: ["box", "mini"])
+    assert batch.run_batch(config, batch_args(repo, "11=card/a")) == 1
+    out = capsys.readouterr().out
+    assert ("the live hosts that fit are box, mini, so rerun with the same cards as "
+            "`colony batch --resume --name b1 --on box` or `colony batch --resume --name b1 --on mini`") in out
+    monkeypatch.setattr(remote_checks, "fitting_hosts", lambda config, alive: [])
+    args = batch_args(repo, "11=card/a")
+    args.name = "b2"
+    assert batch.run_batch(config, args) == 1
+    assert "no live host on another system runs: run `colony host` on one" in capsys.readouterr().out
+    # any other install failure stops the batch as before, without moving it
+    config["project"]["install"] = "echo 'network down' >&2; exit 1"
+    args.name = "b3"
+    assert batch.run_batch(config, args) == 1
+    assert "install exited 1: network down" in capsys.readouterr().out
+
+
+CHECK_GUARD ="""git fetch -q origin main
 if ! git diff --quiet HEAD origin/main -- check.sh; then
   echo "FAILED: origin/main holds a newer check.sh than this branch"
   exit 1
