@@ -154,6 +154,23 @@ def test_a_helpers_stop_checks_its_own_worktrees_and_never_the_shared_main_check
     assert stop.stop(CONFIG, Namespace(names=["builder-2"], force=False)) == 0  # builder-2 has no worktree of its own
 
 
+def test_the_stop_tests_pass_when_the_suite_starts_in_a_clone_whose_builder_1_holds_uncommitted_work(tmp_path):
+    """Regression: the suite ran from the computer's real clone, where builder-1's own worktree held uncommitted work,
+    and the tests that stop a stand-in builder-1 found that worktree through the clone and kept it."""
+    clone = tmp_path / "clone"
+    git(tmp_path, "init", "-q", str(clone))
+    git(clone, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "start")
+    tree = tmp_path / "trees" / "puffin-colony-builder-1-3707"
+    git(clone, "worktree", "add", "-q", "-b", "builder-1/3707", str(tree))
+    (tree / "draft.txt").write_text("builder-1's real unsaved work\n")
+    names = ("test_stop_falls_back_to_the_cmux_workspace_colony_opened_a_session_in or "
+             "test_a_stopped_helper_stops_counting_as_its_leads_at_once_so_the_queued_wave_opens")
+    run = subprocess.run([sys.executable, "-X", "utf8", "-m", "pytest", "-q", "-p", "no:cacheprovider", "--basetemp",
+                          str(tmp_path / "inner"), str(Path(__file__)), "-k", names], cwd=clone, capture_output=True,
+                         text=True, timeout=300)
+    assert run.returncode == 0 and "2 passed" in run.stdout, run.stdout[-3000:]
+
+
 def test_close_with_missing_ok_skips_a_session_that_already_ended(sessions):
     assert stop.close(CONFIG, ["staff", "gone-builder"], missing_ok=True) == (["demo-staff"], [])
 

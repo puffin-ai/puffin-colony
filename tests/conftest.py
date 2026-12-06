@@ -180,6 +180,14 @@ def own_improve_history(monkeypatch, tmp_path):
 
 
 @pytest.fixture(autouse=True)
+def away_from_the_real_clone(monkeypatch, tmp_path):
+    """Each test runs from its own folder, never the clone the suite started in, whose worktrees may be this computer's
+    real helpers' with their uncommitted work: `colony stop builder-1` would find them through the clone's main
+    checkout and keep a test's stand-in builder-1. A test that wants a clone makes one and changes into it."""
+    monkeypatch.chdir(tmp_path)
+
+
+@pytest.fixture(autouse=True)
 def no_usage_refresh(monkeypatch, outside_a_colony_session):  # after the clearing, which would drop it
     """No test runs the real `claude -p /usage`. A test of refresh_usage clears this and puts a stub on PATH."""
     monkeypatch.setenv(cli.NO_REFRESH_ENV, "1")
