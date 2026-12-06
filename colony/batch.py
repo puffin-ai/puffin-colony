@@ -2396,7 +2396,8 @@ def fix_round(b: Batch, r: int, findings: list[Finding]) -> None:
     still fails its own check after it went back to its fixer once (fix_card) merges nothing, and its findings stay
     open. A fix that changes a check `[gate] stop_cases` names merges only once that check's stop cases still hold
     (hold_to_stop_cases); a held one merges nothing, and its findings stay open. The round's record names each stopped fixer and each held
-    fix for the reports (stopped_lines, held_lines)."""
+    fix for the reports (stopped_lines, held_lines). A fixer that stops the batch, such as one that committed nothing,
+    stops it only once every other fix has merged, so a resumed batch keeps them."""
     head = b.git("rev-parse", "HEAD")
     groups: dict[str, list[Finding]] = {}
     for f in findings:
@@ -2404,10 +2405,14 @@ def fix_round(b: Batch, r: int, findings: list[Finding]) -> None:
         groups.setdefault(owner_of(f.path, b.cards, b.wt, b.start), []).append(f)
     with futures.ThreadPoolExecutor(max_workers=len(groups)) as pool:
         jobs = {card: pool.submit(fix_card, b, r, card, items, head) for card, items in groups.items()}
-    fixed = []
+    fixed, stops, merged = [], [], []
     for card, job in jobs.items():
         try:
             fixed.append((card, *job.result()))
+        except Stop as e:
+            if b.stopping:
+                raise
+            stops.append(e)  # such as a fixer that committed nothing: the others' fixes still merge first
         except Silent as e:
             branch, path = b.fix_names(card, r)
             keep_edits(b, path, card, r)
@@ -2445,7 +2450,11 @@ def fix_round(b: Batch, r: int, findings: list[Finding]) -> None:
                   f"open; the log is {held['log']}.", flush=True)
         else:
             merge_into_batch(b, branch)
+            merged.append(card_lines.label(card))
         _git(b.root, "worktree", "remove", "--force", str(path))
+    if stops:
+        raise Stop(f"{stops[0]}" + (f"; the fixes for {', '.join(merged)} merged into the batch first, so "
+                                    "`--resume` goes on with them" if merged else ""))
 
 
 def stopped_lines(b: Batch) -> list[str]:

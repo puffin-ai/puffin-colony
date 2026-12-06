@@ -234,7 +234,7 @@ The fix branches merge back into the batch, and the next round starts. A fix tha
 
 A batch stops, and doesn't open a PR, when:
 - the checks fail the same way in two rounds in a row;
-- a fixer commits nothing;
+- a fixer commits nothing, once every other fixer's commits in that round have merged, so `--resume` goes on with them;
 - a merge conflicts outside the generated files;
 - the checks still fail in the last round;
 - an agent fails twice, or leaves no valid report twice.

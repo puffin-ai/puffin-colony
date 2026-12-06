@@ -681,6 +681,37 @@ def test_a_conflict_outside_generated_paths_stops_the_batch(repo, config, stubs,
     assert git(repo, "rev-parse", "demo/batch-b1") == stopped
 
 
+def test_a_fixer_that_commits_nothing_stops_the_batch_only_after_the_other_fixes_merge(repo, config, monkeypatch):
+    """Regression (puffin-calendar batch 2026-12-04-student-2-grades-mail): a fixer that committed nothing stopped
+    the batch before the other fixers' branches merged, so a fix made in round 3 and again in round 5 was dropped
+    both times, and later rounds reported a finding that already had a fix."""
+    b = batch.Batch.from_args(config, batch_args(repo, "11=card/a", "12=card/b", "13=card/a"))
+    batch.assemble(b)
+    b.state["rounds"] = [{"round": 1}]
+    head = git(b.wt, "rev-parse", "HEAD")
+
+    def fix_card(b, r, card, items, head):
+        if card == "12":
+            raise batch.Stop(f"the fixer for #{card} in round {r} committed nothing")
+        branch, path = b.fix_names(card, r)
+        git(b.root, "worktree", "add", "-q", "-b", branch, str(path), head)
+        commit(path, {f"{card}.txt" if card == "13" else "a.txt": "fixed\n"}, "fix")
+        return branch, path, ""
+
+    monkeypatch.setattr(batch, "fix_card", fix_card)
+    monkeypatch.setattr(batch, "owner_of", lambda path, cards, wt, start: {"a.txt": "11", "c.txt": "13"}.get(path, "12"))
+    monkeypatch.setattr(batch, "hold_to_stop_cases",  # #13's fix loosens a check: held, so it merges nothing
+                        lambda b, r, card, head, path: {"why": "a stop case fails", "checks": {}, "log": "x.log"}
+                        if card == "13" else None)
+    monkeypatch.setattr(batch, "stop_cases_text", lambda checks: "")
+    with pytest.raises(batch.Stop, match=r"^the fixer for #12 in round 1 committed nothing; the fixes for #11 merged "
+                                         r"into the batch first, so `--resume` goes on with them$"):
+        batch.fix_round(b, 1, [Finding("a.txt", 1, "wrong"), Finding("b.txt", 1, "wrong too"),
+                               Finding("c.txt", 1, "wrong three")])
+    assert not (b.wt / "13.txt").exists()
+    assert (b.wt / "a.txt").read_text() == "fixed\n" and git(b.wt, "rev-parse", "HEAD") != head
+
+
 def test_a_stopped_batch_goes_on_with_resume_in_its_worktree_keeping_its_rounds(repo, config, stubs, capsys,
                                                                                 monkeypatch):
     """Regression (bench trace, rank 1): a stopped batch could only run again as a new full batch, assembling,
