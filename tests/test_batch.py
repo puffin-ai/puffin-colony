@@ -9,6 +9,7 @@ import subprocess
 import sys
 import time
 from argparse import Namespace
+from concurrent import futures
 from pathlib import Path
 
 import pytest
@@ -701,6 +702,36 @@ def test_a_conflict_outside_generated_paths_stops_the_batch(repo, config, stubs,
     assert git(repo, "rev-parse", "demo/batch-b1") == stopped
 
 
+def test_a_rounds_fixers_make_their_worktrees_one_at_a_time(repo, config, monkeypatch):
+    """Regression (puffin-colony CI on PR #284, ubuntu 3.13): a round's fixers made their worktrees at once, and git
+    failed one with "failed to read .git/worktrees/<name>/commondir", the folder of a worktree another add was still
+    making."""
+    b = batch.Batch.from_args(config, batch_args(repo, "11=card/a"))
+    batch.assemble(b)
+    head = git(b.wt, "rev-parse", "HEAD")
+    running, most, real = [0], [0], batch._git
+
+    def slow_git(cwd, *args, check=True):
+        if args[:2] != ("worktree", "add"):
+            return real(cwd, *args, check=check)
+        running[0] += 1
+        most[0] = max(most[0], running[0])
+        time.sleep(0.05)  # long enough for another thread's add to start beside this one
+        try:
+            return real(cwd, *args, check=check)
+        finally:
+            running[0] -= 1
+
+    monkeypatch.setattr(batch, "_git", slow_git)
+    cards = [str(n) for n in range(20, 26)]
+    with futures.ThreadPoolExecutor(max_workers=len(cards)) as pool:
+        made = list(pool.map(lambda card: batch.add_worktree(b.root, b.fix_names(card, 1)[1], "-q", "-b",
+                                                             b.fix_names(card, 1)[0], start=head), cards))
+    assert made == [None] * len(cards)
+    assert most[0] == 1
+    assert all((b.fix_names(card, 1)[1] / "a.txt").exists() for card in cards)
+
+
 def test_a_fixer_that_commits_nothing_stops_the_batch_only_after_the_other_fixes_merge(repo, config, monkeypatch):
     """Regression (puffin-calendar batch 2026-12-04-student-2-grades-mail): a fixer that committed nothing stopped
     the batch before the other fixers' branches merged, so a fix made in round 3 and again in round 5 was dropped
@@ -714,7 +745,7 @@ def test_a_fixer_that_commits_nothing_stops_the_batch_only_after_the_other_fixes
         if card == "12":
             raise batch.Stop(f"the fixer for #{card} in round {r} committed nothing")
         branch, path = b.fix_names(card, r)
-        git(b.root, "worktree", "add", "-q", "-b", branch, str(path), head)
+        batch.add_worktree(b.root, path, "-q", "-b", branch, start=head)  # as fix_card makes it, beside the others
         commit(path, {f"{card}.txt" if card == "13" else "a.txt": "fixed\n"}, "fix")
         return branch, path, ""
 

@@ -422,6 +422,17 @@ def _git(cwd, *args: str, check: bool = True) -> str:
     return _run(["git", *args], cwd, check).stdout.strip()
 
 
+WORKTREE_ADD = threading.Lock()  # one `git worktree add` at a time in this process (add_worktree)
+
+
+def add_worktree(root: Path, path: Path, *options: str, start: str) -> None:
+    """Make a worktree of the clone at root, one at a time across the batch's threads. `git worktree add` reads every
+    worktree's folder under .git/worktrees, and one that another add is still making has no commondir yet, so
+    parallel adds, such as a round's fixers, fail with git's "failed to read .git/worktrees/<name>/commondir"."""
+    with WORKTREE_ADD:
+        _git(root, *folders.worktree_arguments(root, path, *options, start=start))
+
+
 def matches(path: str, patterns) -> bool:
     """Say whether a path matches any pattern: a glob when it holds `*`, `?` or `[`, else a path prefix."""
     return any(fnmatch.fnmatchcase(path, p) if any(c in p for c in "*?[") else path.startswith(p) for p in patterns)
@@ -1436,7 +1447,7 @@ def assemble(b: Batch) -> None:
     _git(b.root, "fetch", "origin")
     for card, branch in b.cards.items():
         b.cards[card] = card_ref(b, card, branch)
-    _git(b.root, *folders.worktree_arguments(b.root, b.wt, "--no-track", "-b", b.branch, start=b.start))
+    add_worktree(b.root, b.wt, "--no-track", "-b", b.branch, start=b.start)
     b.reports.mkdir(parents=True, exist_ok=True)
     b.state.update(batch=b.name, branch=b.branch, cards=b.cards, pid=os.getpid(), keep_open=sorted(b.keep_open))
     for ref in b.cards.values():
@@ -1538,7 +1549,7 @@ def walk_checkout(b: Batch, head: str) -> None:
     if b.walk_wt.exists():
         _git(b.walk_wt, "checkout", "--detach", head)
     else:
-        _git(b.root, *folders.worktree_arguments(b.root, b.walk_wt, "--detach", start=head))
+        add_worktree(b.root, b.walk_wt, "--detach", start=head)
         b.install(b.walk_wt)
 
 
@@ -1928,7 +1939,7 @@ def start_failures(b: Batch, r: int, cmd: str) -> tuple[str, set[str]]:
     try:
         if wt.exists():
             _git(b.root, "worktree", "remove", "--force", str(wt))
-        _git(b.root, *folders.worktree_arguments(b.root, wt, "--detach", start=sha))
+        add_worktree(b.root, wt, "--detach", start=sha)
         try:
             b.install(wt)
         except Stop:
@@ -2399,7 +2410,7 @@ def fix_card(b: Batch, r: int, card: str, items: list[Finding], head: str) -> tu
     from colony import checks
 
     branch, path = b.fix_names(card, r)
-    _git(b.root, *folders.worktree_arguments(b.root, path, "-b", branch, start=head))
+    add_worktree(b.root, path, "-b", branch, start=head)
     b.install(path)
     seen = [head]
 
