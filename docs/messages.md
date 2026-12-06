@@ -92,7 +92,7 @@ A following wait ends only when a newer wait for the same session takes over, on
 
 ### One wait per session
 
-A session keeps one wait. When a new `colony wait` starts for a session that already has one, the new wait stops the older one at once with a terminate signal, which the older one ends on cleanly. Before it signals, it reads the older process's command line and checks that it is a `colony wait`, so a process id the system reused for another program is never touched. Where it can't check, as on Windows, the older wait stops at its next poll instead, as before.
+A session keeps one wait. When a new `colony wait` starts for a session that already has one, the new wait stops the older one at once with a terminate signal, which the older one ends on cleanly. Before it signals, it reads the older process's command line and checks that it is a `colony wait`, so a process id the system reused for another program is never touched. On Windows it reads the command line from Windows' process table, and the signal ends the older wait at once, without its clean exit, so `colony waits` drops its entry. Where it can't check, the older wait stops at its next poll instead, as before.
 
 Every running wait is listed in `~/.colony/<project>/waits/<pid>.json`. `colony waits` prints them: which session each waits for, whether it is the one listening or a leftover, and whether it follows. It also lists any `colony wait` running on the computer that no list names, such as one from an older Colony. `colony waits --stop <pid>` stops one wait by its exact process id, and `colony waits --stop-leftovers` stops this project's leftovers, each by its id. Neither ever stops a process by a name pattern, and each refuses a process id that isn't a `colony wait`.
 
