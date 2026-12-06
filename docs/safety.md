@@ -26,6 +26,7 @@ Some guarantees are locks in Colony's code. Some are hooks Claude Code runs on e
 | The push guard | Before every Bash call, in the background too | Lets a push run in two forms alone, onto a branch of the agent's own, and refuses every other. See [The push guard](#the-push-guard). |
 | The merge guard | Before every Bash call, and before a GitHub tool merges a pull request or commits onto a branch | Refuses a merge you haven't allowed. See [The merge guard](#the-merge-guard). |
 | The kill guard | Before every Bash call, in the background too | Refuses a kill by name or pattern. See [The kill guard](#the-kill-guard). |
+| The file guard | Before every Write, Edit, MultiEdit and NotebookEdit | Refuses a write to the files that decide which Colony code runs: any `colony.local.toml`, git's own files, the pinned releases and the `[colony] source` checkout. See [What each guard trusts](#what-each-guard-trusts). |
 | The subagent guard | Before every Agent call, in a Colony session | Refuses a subagent past `[subagents] max_running` (2) at once. See [The subagent guard](#the-subagent-guard). |
 | `colony hooks prompted` and `colony hooks asking` | When a builder's permission pop-up opens (PermissionRequest), and when it has waited about six seconds (Notification) | Posts `urgent: <builder> waits for a person's approval on <computer>` for its lead, `$COLONY_LEAD`, at most once per 10 minutes, so one pop-up posts one line. It drops the pop-up's text, which could quote a command, a path or a token, and decides nothing, so the pop-up stays for a person. |
 | `colony hooks stopped` | When a turn ends on an error | Posts `<session> stopped on an error (<code>) at <time>` for its lead, or for the person when the lead stops. It names the error's code word only, never its text. |
@@ -38,7 +39,7 @@ A posting hook's line that `gh` can't post waits in `~/.colony/<project>/outbox.
 
 The prompt hook also shows a session its standing orders once when it starts, and any change to them since. For a lead, it adds a one-time reminder when its person has no personal profile yet, and a reminder to offer a correction as a standing order when the person's message reads like one. See [profiles.md](profiles.md#live-changes).
 
-The wait guard is a standalone script, copied to `.colony/hooks/wait_guard.py`, and runs with any `python3` from 3.9 on. The push, merge and kill guards live in the same script, and run in every session in the repo, your own among them. The other hooks run only in a Colony session, one with `$COLONY_SESSION` set, and do nothing in your own sessions.
+The wait guard is a standalone script, copied to `.colony/hooks/wait_guard.py`, and runs with any `python3` from 3.9 on. The push, merge, kill and file guards live in the same script, and run in every session in the repo, your own among them. The other hooks run only in a Colony session, one with `$COLONY_SESSION` set, and do nothing in your own sessions.
 
 ### The push guard
 
@@ -77,7 +78,7 @@ It runs only when `<path>` is in a repository you list under `[safety] push_from
 git -C <path> push origin refs/tags/<tag>
 ```
 
-It runs when the clone's origin is another repository on GitHub, `[safety] merge_other` names a branch of that repository, and the tag's commit is on origin's copy of that branch in the clone. The clone needs no `push_from` listing. The remote is checked as for any push, so it must push where it fetches, and the push only creates a tag, as above. See [Another repository](#the-merge-guard) under the merge guard for how `merge_other` counts.
+It runs when the clone's origin is another repository on GitHub, `[safety] merge_other` names a branch of that repository, and GitHub says the tag's commit is on that branch: the guard asks GitHub to compare the branch with the commit, and the branch must be behind it or the same. Origin's copy of the branch in the clone counts for nothing, since an agent can move a ref there, and when GitHub can't be read the push is refused. The clone needs no `push_from` listing. The remote is checked as for any push, so it must push where it fetches, and the push only creates a tag, as above. See [Another repository](#the-merge-guard) under the merge guard for how `merge_other` counts.
 
 You list a repository once, at your own terminal: `colony safety push-from ~/code/puffin-colony` asks you to confirm and writes it there, `colony safety push-from` alone lists the ones in force, and `--remove` takes one off. An agent's session can list them, never add or remove one. A helper Colony opened, with `COLONY_SESSION` set to its name, then sends only its own branches from that repository, `<name>/<card>`, such as `wbench-21/2883`: any other branch, `dev` and `main` included, is refused. A lead's push from it keeps the rule above. When a helper's push is refused because the repository isn't listed, the refusal names the command for you, so the helper asks its lead instead of handing its work over as a patch.
 
@@ -102,7 +103,7 @@ No agent merges into any branch without your yes. By default agents open pull re
 - A GitHub tool that commits straight onto a protected branch name, such as `push_files` or `create_or_update_file` with `branch` set to the base, or with no branch at all. In another repo than origin's, a protected branch name gets no yes.
 - A command that changes what the guard reads as origin: `git update-ref` or `git symbolic-ref` on `refs/remotes/`, a fetch into `refs/remotes/` by hand, `git remote set-head` with a branch, `git remote set-url`, `rename` or `remove` of `origin`, `git config --edit`, and `git config` that changes a remote's URL, a fetch refspec, a URL rewrite or an include, and a `git -c` that reroutes a push. Ask the person to run these.
 
-The protected branches are the base, the repo's default branch (origin's `HEAD`), the project's other long-lived branches, `[project] integration` and `release` and the branches in `[release] long_lived`, and the branches and patterns in `[safety] protect` and `[safety] land_direct`. The guard reads each from both the working copy and origin's copy of colony.toml, so an edit of the working copy can't open one. A branch your project keeps for good but names nowhere, such as a `staging` branch Colony doesn't know about, is protected only once you add it to `[safety] protect`. A force push, a deletion or a mirror push of a protected branch stays refused even when `merge_into` names it.
+The protected branches are the base, the repo's default branch (origin's `HEAD`), `dev` and `main` always, the project's other long-lived branches, `[project] integration` and `release` and the branches in `[release] long_lived`, and the branches and patterns in `[safety] protect` and `[safety] land_direct`. The guard reads each from both the working copy and origin's copy of colony.toml, so an edit of the working copy can't open one. A branch your project keeps for good but names nowhere, such as a `staging` branch Colony doesn't know about, is protected only once you add it to `[safety] protect`. A force push, a deletion or a mirror push of a protected branch stays refused even when `merge_into` names it.
 
 **An open bundle.** A bundle is the pull request from the integration branch, `[project] integration` or the base, into the release branch, `[project] release` or the repo's default branch. While one is open, a merge into the integration branch joins it, and the person who opened it may not know. An open bundle never stops a landing, since it can wait hours for the person's merge and the integration branch would freeze behind it: a `gh pr merge`, or a GitHub tool's merge, into the integration branch goes through at once, and the guard posts one comment on the bundle, naming the pull request that joined it, so its author and the person see it. The bundle's head moves with the integration branch, so its checks run again on the new head. Hack's `colony merge` does the same, and comments once the branch lands. Finding the bundle takes one `gh pr list` call; when GitHub can't be read, the merge goes on without the comment, since the comment is a courtesy, not a lock. The guard's other refusals, such as a branch `merge_into` doesn't name or a freeze, stand as they are.
 
@@ -114,7 +115,44 @@ The protected branches are the base, the repo's default branch (origin's `HEAD`)
 
 **Where a line hides a merge.** The guard follows `sh -c`, `eval`, `sudo`, and git and gh aliases to the command they run, and refuses an `xargs` or a shell alias that builds a push or a merge. A `gh pr merge` that shares its line with a `cd`, a wrapper that moves it, such as `env -C` or `sudo -D`, or a `GH_` or `GIT_` variable is refused: run it on a line of its own, with `--repo` for another repo.
 
-**What it costs.** A merge into an allowed branch makes one `gh api` call, and a push makes none. The protected list itself comes from this computer: the working copy, origin's `HEAD` and origin's copy of colony.toml, so an agent that edits the working copy's `base` or `protect` can narrow it, though never below the default branch.
+**What it costs.** A merge into an allowed branch makes one `gh api` call, and a push makes none. The protected list itself comes from this computer: the working copy, origin's `HEAD` and origin's copy of colony.toml, so an agent that edits the working copy's `base` or `protect` can narrow it, though never below the default branch, `dev` and `main`.
+
+### What each guard trusts
+
+A guard trusts a file or a ref on this computer only where an agent's edit of it can make the guard refuse more, never allow more. A merge's or a tag's yes always comes from GitHub. The settings read from `.colony/colony.local.toml` are the exception, and the end of this section names what that file still lets an agent do.
+
+| Guard | Reads from GitHub, which no agent can push to | Reads from this computer, and why that is safe |
+| --- | --- | --- |
+| The push guard | `push_tags` patterns, and for a tag pushed into another repository, `merge_other` and whether the tag's commit is on a branch it names, read with `gh api` | The protected branches, from the working copy and origin's copy of colony.toml under `refs/remotes/origin/`. Both are added together, so moving that ref, by a fetch from another remote, a forced fetch into it, a packed-refs edit or a write under `.git/refs`, can only add protected branches. The guard never drops below the default branch, `dev` and `main`. `[safety] push_from` comes from `.colony/colony.local.toml`, which you set with `colony safety push-from`, a command no agent's session can run. The file guard refuses an agent's Write or Edit of that file, though not a Bash line that writes it, as for `[colony] source` below; a listed folder still never takes a push onto a protected branch. |
+| The merge guard | `merge_into` and `merge_other`, from the colony.toml on the default branch of the pull request's repo, and that repo's holds, `refs/colony/holds`, all read with `gh api` | Where origin is, after git's URL rewrites, so a yes holds only for origin's repo. The guard refuses the commands that would rewrite that picture, such as `git update-ref` on `refs/remotes/` or a change of origin's URL. Origin's copy of colony.toml on this computer only adds branches whose holds pause a merge. |
+| The kill guard and the wait guard | Nothing | The command line alone. |
+| The file guard | Nothing | The path a file tool names, and `[colony] source` from every `colony.local.toml` for the repo, a worktree's too. A folder named there only adds what the guard protects. |
+| The subagent guard | Nothing | `[subagents] max_running`, from the local file and then colony.toml. Raising it lets more subagents run at once, which costs time and tokens and opens no push or merge. |
+
+The repo's launcher, `.colony/bin/colony`, which runs every Colony command and hook but the guards, reads `[colony] source` only from the main checkout's `.colony/colony.local.toml`, never a worktree's, where an agent works. It runs that checkout only when all of these hold:
+
+- its origin is Colony's repo on GitHub;
+- it is on `main`, at the commit `refs/remotes/origin/main` names, so an agent's own commit on that `main` turns it off until you pull;
+- it holds the commit the pinned release was installed from, which uv recorded from GitHub in the install's `direct_url.json`, so a clone made from scratch, with its origin set by hand, is refused.
+
+See [configuration.md](configuration.md#colony).
+
+**The file guard.** The wait guard script also runs before Claude Code's Write, Edit, MultiEdit and NotebookEdit, and refuses each of them on the files that decide which code runs:
+
+- any `colony.local.toml`;
+- anything in a `.git` folder, and a worktree's `.git` file, which names the git folder the launcher reads the main checkout from;
+- the pinned releases under `~/.cache/puffin-colony`;
+- the files of the checkout `[colony] source` names, outside the worktrees made from it, where builders work.
+
+A symlink counts as the file it names. The guard compares the cache and the source checkout with the path by where they are on disk, not by text, so another spelling of the same place, such as `\\?\C:\...` or the computer's own `\\localhost\C$\...` share on Windows, is refused too. It does the same when the cache folder doesn't exist yet. You edit these files yourself, outside Claude Code, and a `[colony] source` you write there runs as before.
+
+Finding 2 of card #3668 is closed for Claude Code's file tools, and stays open for Bash. No reading of a command line can find every way a program writes a file, such as `python -c`, a redirect or `sed -i`, so a Bash line can still:
+
+- write `[colony] source` into the main checkout's `colony.local.toml`, or rewrite a worktree's `.git` file to point at a git folder the agent made;
+- edit the files of the source checkout in place, or of a pinned release under `~/.cache/puffin-colony`;
+- point `refs/remotes/origin/main` of a clone it made from Colony's real history at a commit of its own, with a write under `.git`. The guard refuses `git update-ref` and a hand fetch into `refs/remotes/`, but not a plain file write.
+
+Each takes a deliberate act, not a mistake, which is the line the guards hold everywhere (see [What a hook can't do](#what-a-hook-cant-do)). So set `[colony] source` only on a computer where you would let the repo's sessions run their own Colony code.
 
 ### What a hook can't do
 
