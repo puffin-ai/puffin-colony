@@ -1,0 +1,312 @@
+"""The self-improving agent (improve.py): asked once at setup, on by default; each task predicted from similar past
+tasks and recalibrated after each finished one; its steps in the history and on the status page; a slow task, a
+refused command, a check rerun and a stuck wait logged as Colony bugs with their slowest step; and a round that files
+one issue per top cause and sends the orchestrator one line."""
+import json
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from colony import cli, folders, improve, predict, profile, statuspage, watch
+
+T0 = 1_800_000_000.0
+CONFIG = """[project]
+name = "demo"
+repo = "ana/demo"
+base = "main"
+checks = "make check"
+[accounts.main]
+config_dir = "~/main"
+person = "ana"
+[people.ana]
+accounts = ["main"]
+[roles]
+lead = { model = "m", effort = "high" }
+builder = { model = "m", effort = "medium" }
+reviewer = { model = "m", effort = "high" }
+walker = { model = "m", effort = "medium" }
+fixer = { model = "m", effort = "medium" }
+[gate]
+rubric = ["bugs"]
+max_rounds = 3
+walk = false
+[budget]
+provider_dollars = 0
+"""
+
+
+def git(cwd: Path, *args: str) -> str:
+    return subprocess.run(["git", "-C", str(cwd), "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
+                          capture_output=True, text=True, check=True).stdout
+
+
+def run(capsys, *argv: str) -> tuple[int, str, str]:
+    code = cli.main(list(argv))
+    out = capsys.readouterr()
+    return code, out.out, out.err
+
+
+@pytest.fixture
+def home(tmp_path, monkeypatch) -> Path:
+    """A fresh home folder, and a working folder outside any git checkout."""
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    for name in ("XDG_CONFIG_HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME"):
+        monkeypatch.delenv(name, raising=False)
+    (tmp_path / "home").mkdir()
+    (tmp_path / "work").mkdir()
+    monkeypatch.chdir(tmp_path / "work")
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path))
+    return tmp_path / "home"
+
+
+@pytest.fixture
+def repo(home, tmp_path, monkeypatch) -> Path:
+    """A set-up repo, `demo` on base main, with [improve] as `extra` gives it."""
+    root = tmp_path / "repo"
+    git(tmp_path, "init", "-q", "-b", "main", str(root))
+    (root / ".colony").mkdir()
+    (root / ".colony" / "colony.toml").write_text(CONFIG)
+    monkeypatch.chdir(root)
+    return root
+
+
+def config_with(root: Path, improve_table: str = "") -> dict:
+    path = root / ".colony" / "colony.toml"
+    if improve_table:
+        path.write_text(path.read_text() + "\n[improve]\n" + improve_table + "\n")
+    return cli.load_config()
+
+
+def card_text(size: str = "S", tiny: bool = False) -> str:
+    return ("TINY: a typo\n" if tiny else "") + f"predicted: {size}, 2 min\nFiles: src/a.py"
+
+
+def finish(config: dict, card: int, minutes: float, size: str = "S", start: float = T0, steps=()) -> dict:
+    improve.task_open(config, card, card_text(size), now=start)
+    for name, spent in steps:
+        improve.step(config, name, spent, card, now=start + 1)
+    return improve.task_done(config, card, now=start + minutes * 60)
+
+
+def kinds(kind: str) -> list[dict]:
+    return [r for r in improve.read() if r["kind"] == kind]
+
+
+# Setup asks once, on by default
+
+
+def test_setup_asks_once_whether_colony_improves_itself_with_on_the_default(home, capsys):
+    out = run(capsys, "profile", "setup")[1]
+    assert "Self-improve Colony: on or off?" in out
+    assert profile.DEFAULTS["improve.enabled"] == "on"
+    assert run(capsys, "profile", "setup", "--defaults")[0] == 0
+    assert profile.load().value("improve.enabled") == "on"
+    assert "isn't asked again" in run(capsys, "profile", "setup")[1]
+    assert run(capsys, "profile", "set", "improve.enabled", "off")[0] == 0
+    assert profile.load().value("improve.enabled") == "off"
+
+
+def test_with_improve_off_nothing_is_logged_or_filed(repo, capsys):
+    config = config_with(repo)
+    assert run(capsys, "profile", "set", "improve.enabled", "off")[0] == 0
+    assert finish(config, 7, 30) is None
+    assert improve.bug(config, "check rerun") is None
+    assert improve.read() == [] and improve.page_lines(config, T0) == []
+    assert improve.after_batch(config, "b1") == []
+
+
+# Predictions from similar past tasks, recalibrated after each finished one
+
+
+def test_a_task_is_predicted_from_similar_past_tasks_and_each_finished_one_recalibrates(repo, capsys):
+    config = config_with(repo)
+    improve.task_open(config, 1, card_text("S"), now=T0)
+    assert ("Self-improve expects #1 to take 2 min from the card's own prediction, with no similar past task yet; "
+            "at frontier speed 1 min.") in capsys.readouterr().out
+    improve.task_done(config, 1, now=T0 + 30)
+    for card, minutes in ((2, 1), (3, 1.5)):
+        finish(config, card, minutes, start=T0 + card * 1000)
+    capsys.readouterr()
+    opened = improve.task_open(config, 4, card_text("S"))
+    # 0.5, 1 and 1.5 min, the newest weighing most: the weighted median is 1 min
+    assert "Self-improve expects #4 to take 1 min from 3 similar past tasks; at frontier speed 1 min." in \
+        capsys.readouterr().out
+    assert opened["expected"] == {"edit": 1.0} and opened["features"] == {
+        "tier": "S", "area": "src", "files": 1, "lines": None, "tests": False, "screen": False}
+    finish(config, 5, 6, start=T0 + 9000)  # one more finished task moves the next prediction
+    assert improve.forecast_for(config, opened["features"], None, improve.read()).expected == {"edit": 1.5}
+
+
+def test_the_prediction_is_per_step_from_the_nearest_recent_tasks_with_an_ideal_beside_it():
+    def task(tier, area, edit, tests=0.0, waits=0.0):
+        steps = {"edit": edit, "tests": tests, "lock waits": waits}
+        return {"features": predict.features(tier, [f"{area}/x.py", "tests/test_x.py"]), "steps": steps}
+
+    tasks = [task("L", "web", 20, 5, 9), task("S", "src", 2, 0.5, 1), task("S", "src", 3, 0.5, 2),
+             task("S", "src", 2.5, 1, 4), task("L", "web", 30, 5, 9)]
+    found = predict.forecast(tasks, predict.features("S", ["src/a.py", "tests/test_a.py"]), nearest=3)
+    assert found.similar == 3 and found.expected == {"edit": 2.5, "tests": 0.5, "lock waits": 2.0}
+    assert found.ideal == {"edit": 1.0, "tests": 0.5} and found.total == 5.0 and found.ideal_total == 1.5
+    assert predict.forecast([], predict.features("TINY", []), fallback=None).expected == {"edit": 0.25}
+    assert predict.features("M", ["web/screens/home.tsx"])["screen"] is True
+    assert predict.gaps([{"expected": {"edit": 2, "lock waits": 3}, "ideal": {"edit": 1}}]) == {"lock waits": 3.0,
+                                                                                                "edit": 1.0}
+    assert improve.tier_of(card_text("M")) == "M" and improve.tier_of(card_text(tiny=True)) == "TINY"
+    assert improve.tier_of("no prediction") == "S"
+
+
+def test_colony_stats_steps_shows_expected_ideal_and_actual_per_step(repo, capsys):
+    config = config_with(repo)
+    finish(config, 7, 3, steps=(("tests", 1),))
+    capsys.readouterr()
+    code, out, _ = run(capsys, "stats", "--steps")
+    assert code == 0
+    assert "| #7 | edit | 2 min | 1 min | 2 min |" in out and "| #7 | tests | - | - | 1 min |" in out
+    assert "| #7 | **total** | 2 min | 1 min | 3 min |" in out
+
+
+def test_the_settings_come_from_colony_toml_and_are_checked(repo):
+    config = config_with(repo, "bug_factor = 2\nsimilar = 10\ntop = 1\nrepo = \"ana/colony\"")
+    assert improve.settings(config) == {"similar": 10, "bug_factor": 2, "every_minutes": 60, "top": 1,
+                                        "repo": "ana/colony"}
+    for table, said in (({"budgets": {"S": 5}}, "has no key 'budgets'"), ({"bug_factor": 1}, "bug_factor"),
+                        ({"similar": 2.5}, "similar is a whole number"), ({"repo": "nope"}, "owner/name")):
+        with pytest.raises(cli.ColonyError, match=said):
+            improve.settings({**config, "improve": table})
+
+
+# A finished task's steps, in the history and on the status page
+
+
+def test_a_finished_tasks_steps_land_in_the_history_and_on_the_status_page(repo):
+    config = config_with(repo)
+    task = finish(config, 7, 3, steps=(("startup reading", 0.5), ("lock waits", 1), ("tests", 0.75)))
+    assert task["steps"] == {"startup reading": 0.5, "lock waits": 1.0, "tests": 0.75, "edit": 0.75}
+    assert task["slowest"] == "lock waits" and task["minutes"] == 3.0
+    assert [r["kind"] for r in improve.read()] == ["open", "step", "step", "step", "task"]
+    page = statuspage.render(config, {}, watch.settings(config), T0 + 600)
+    assert "## Colony's own speed" in page
+    assert ("| #7 | S | 3 min | 2 min | 1 min | lock waits | startup reading 30 s, edit 45 s, tests 45 s, "
+            "lock waits 1 min |") in page
+    assert "Colony's overhead, expected above ideal a task: edit 1 min." in page
+
+
+def test_colony_lock_times_its_wait_and_a_test_run_as_steps(repo, monkeypatch):
+    config = config_with(repo)
+    improve.task_open(config, 7, card_text(), now=T0)
+    monkeypatch.setenv(cli.SESSION_ENV, "builder-1")
+    improve.task_open(config, 8, card_text())
+    clock = [T0 + 120]
+    monkeypatch.setattr(improve.time, "time", lambda: clock[0])
+    with improve.timed(config, "colony-tests", T0):  # held 2 min after it was asked for
+        clock[0] = T0 + 300  # and the run under it took 3 min
+    steps = {r["step"]: r["minutes"] for r in kinds("step")}
+    assert steps == {"lock waits": 2.0, "tests": 3.0} and {r["card"] for r in kinds("step")} == {8}
+
+
+# Colony bugs, with their slowest step
+
+
+def test_a_task_past_one_and_a_half_times_its_expected_time_is_a_bug_with_its_slowest_step(repo):
+    config = config_with(repo)
+    finish(config, 7, 2.9, steps=(("tests", 0.2),))  # under 1.5 times the card's own 2 min: no bug
+    assert kinds("bug") == []
+    finish(config, 8, 4.5, start=T0 + 1000, steps=(("tests", 3),))  # expected 2.9 min from #7, so past 4.35 min
+    found = kinds("bug")
+    assert [(b["cause"], b["slowest"], b["card"]) for b in found] == [("slow task: tests", "tests", 8)]
+    assert found[0]["what"] == "a S task took 4.5 min against its expected 2.9 min, 3 min of it on tests"
+
+
+def test_the_factor_comes_from_colony_toml(repo):
+    config = config_with(repo, "bug_factor = 2")
+    finish(config, 7, 3.9)
+    assert kinds("bug") == []
+
+
+def test_a_refused_command_is_a_bug_named_for_the_command_with_its_tasks_slowest_step(repo, capsys, monkeypatch):
+    config = config_with(repo)
+    monkeypatch.setenv(cli.SESSION_ENV, "builder-1")
+    improve.task_open(config, 7, card_text())
+    improve.step(config, "tests", 2)
+    code, _, err = run(capsys, "improve", "step", "nope", "1")
+    assert code == 2 and "'nope' is not a step" in err
+    assert [(b["cause"], b["slowest"], b["card"]) for b in kinds("bug")] == [("refused: colony improve", "tests", 7)]
+
+
+def test_each_stale_line_is_a_stuck_wait(repo, monkeypatch):
+    config = config_with(repo)
+    monkeypatch.setattr(improve, "hourly", lambda config, now=None: [])
+    improve.lead_check(config, ["#7 stale: builder-1 shows no update since 10:00; check its session", "#8 starts"])
+    assert [(b["cause"], b["card"]) for b in kinds("bug")] == [("stuck wait", 7)]
+
+
+# A round: one issue per top cause, one line for the orchestrator
+
+
+@pytest.fixture
+def github(monkeypatch):
+    """gh stubbed: `slow task: tests` has open issue #40, other causes have none, and a new issue is #41, #42…"""
+    calls, made = [], iter(range(41, 60))
+
+    def gh(*args):
+        calls.append(args)
+        if args[:2] == ("issue", "list"):
+            return json.dumps([{"number": 40, "title": "improve: slow task: tests"},
+                               {"number": 39, "title": "improve: slow task: tests, older"}])
+        if args[:2] == ("issue", "create"):
+            return f"https://github.com/puffin-ai/puffin-colony/issues/{next(made)}\n"
+        return ""
+    monkeypatch.setattr(improve.wait, "gh", gh)
+    return calls
+
+
+def test_a_round_files_one_issue_per_top_cause_and_sends_the_orchestrator_one_line(repo, github, monkeypatch):
+    config = config_with(repo, "top = 2")
+    told = []
+    monkeypatch.setattr(improve, "orchestrator", lambda config: "serdar-orchestrator")
+    monkeypatch.setattr(folders, "tell", lambda config, to, sentence, sender: told.append((to, sentence)))
+    for card in (1, 2, 3):
+        improve.bug(config, "slow task: tests", "a S task took 4 min against its predicted 1 min", card, "tests")
+    improve.bug(config, "refused: colony take", "`colony take` refused", 4)
+    improve.bug(config, "refused: colony take", "`colony take` refused", 5)
+    improve.bug(config, "check rerun", "a fast check ran again", 6)
+    assert improve.run_round(config, "this hour") == []
+    commented = [c for c in github if c[:2] == ("issue", "comment")]
+    created = [c for c in github if c[:2] == ("issue", "create")]
+    assert [c[2] for c in commented] == ["40"]  # the open issue for the cause gets the bugs as a comment
+    assert [c[c.index("--title") + 1] for c in created] == ["improve: refused: colony take"]
+    assert all(c[c.index("--repo") + 1] == "puffin-ai/puffin-colony" for c in commented + created)
+    assert told == [("serdar-orchestrator", "6 Colony bugs this hour: top cause slow task: tests (3), fix #40 for a "
+                                            "lead's helper; then refused: colony take (2), #41")]
+    body = created[0][created[0].index("--body") + 1]
+    assert "2 bugs with the cause `refused: colony take` this hour" in body and "demo" not in body
+    assert improve.run_round(config, "this hour") == []  # every bug went into the last round
+    assert len([c for c in github if c[:2] == ("issue", "create")]) == 1
+
+
+def test_with_no_orchestrator_alive_the_round_line_comes_back(repo, github, monkeypatch):
+    config = config_with(repo)
+    monkeypatch.setattr(improve, "orchestrator", lambda config: "")
+    improve.bug(config, "check rerun", "a fast check ran again", 6)
+    assert improve.run_round(config, "in batch b1") == ["1 Colony bug in batch b1: top cause check rerun (1), fix "
+                                                        "#41 for a lead's helper"]
+
+
+def test_the_hourly_round_waits_an_hour_from_the_first_bug(repo, github, monkeypatch):
+    config = config_with(repo)
+    monkeypatch.setattr(improve, "orchestrator", lambda config: "")
+    assert improve.hourly(config, T0) == []
+    improve.bug(config, "stuck wait", "", 7, now=T0)
+    assert improve.hourly(config, T0 + 59 * 60) == []
+    assert improve.hourly(config, T0 + 61 * 60)[0].startswith("1 Colony bug this hour: top cause stuck wait (1)")
+    improve.bug(config, "stuck wait", "", 8, now=T0 + 62 * 60)
+    assert improve.hourly(config, T0 + 100 * 60) == []  # an hour from the last round
+    assert improve.run_round(config, "now", dry_run=True) == [
+        "This would file 1 issue in puffin-ai/puffin-colony, for stuck wait (1). Nothing ran."]
+
+
+def test_the_history_stays_out_of_commits(repo, own_improve_history):
+    path = own_improve_history()  # the real history_path, in this test's repo
+    assert path == repo / ".colony" / "improve" / "history.jsonl"
+    assert "/.colony/improve/" in (repo / ".git" / "info" / "exclude").read_text()

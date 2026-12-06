@@ -2809,12 +2809,14 @@ def drop_old_fixes(b: Batch) -> None:
 
 def tidy_at_end(b: Batch) -> None:
     """Run `colony tidy` once the batch has run. Tidy never changes the batch's result: a failure prints and goes on."""
-    from colony import tidy
+    from colony import improve, tidy
 
     try:
         tidy.run_tidy(b.config, b.root)
     except (cli.ColonyError, OSError, ValueError, KeyError, subprocess.SubprocessError) as e:
         print(f"colony batch {b.name}: tidy did not run: {e}")
+    for line in improve.after_batch(b.config, b.name):  # the self-improving agent's round for the batch's bugs
+        print(f"colony batch {b.name}: {line}")
 
 
 def note_remote_database(b: Batch) -> None:
