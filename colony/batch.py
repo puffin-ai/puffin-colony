@@ -1103,10 +1103,10 @@ def stop_cases_brief(b: Batch, diff_range: str) -> str:
             "through is an open problem: count it in N.")
 
 
-def reviewer_prompt(b: Batch, r: int, head: str, prev: dict | None, risks: str) -> str:
-    """Fill the reviewer template for round r, reviewing from the base, or from the previous round's head, with the
-    batch's risk list (risk_list) as its attention list, and the stop cases of each check the round changes
-    (stop_cases_brief)."""
+def reviewer_prompt(b: Batch, r: int, head: str, prev: dict | None, risks: str, upto: str = "HEAD") -> str:
+    """Fill the reviewer template for round r, reviewing from the base, or from the previous round's head up to
+    `upto`, the head before a merge of the base this round (merge_newer_checks), with the batch's risk list
+    (risk_list) as its attention list, and the stop cases of each check the round changes (stop_cases_brief)."""
     gate = b.config["gate"]
     earlier = b.reports / f"review-{r - 1}.md"
     previous = "" if prev is None else f"This is round {r}. The previous report is {earlier}: mark each of its findings fixed or open."
@@ -1114,7 +1114,7 @@ def reviewer_prompt(b: Batch, r: int, head: str, prev: dict | None, risks: str) 
         diff_range, cards = f"{EMPTY_TREE} HEAD", (f"none. This review reads the demo build, origin/{b.project['base']} "
                                                    "as it stands: put what would break the demo first")
     else:
-        diff_range = f"origin/{b.project['base']}...HEAD" if prev is None else f"{prev['head']}..HEAD"
+        diff_range = f"origin/{b.project['base']}...HEAD" if prev is None else f"{prev['head']}..{upto}"
         cards = _cards_text(b)
     return fill(cli.package_file("prompts", "reviewer.md"), project=b.tag, checkout=b.wt, branch=b.branch, head=head,
                 diff_range=diff_range,
@@ -1910,14 +1910,15 @@ def start_failures(b: Batch, r: int, cmd: str) -> tuple[str, set[str]]:
 
     sha = b.git("merge-base", "HEAD", b.start)
     known = b.state.setdefault("start_checks", {})
-    if cmd in known:
-        return sha, set(known[cmd])
+    kept = f"{sha} {cmd}"  # by the commit too: a merge of the base (merge_newer_checks) moves the merge base
+    if kept in known:
+        return sha, set(known[kept])
     key, _, tree = checks.commit_key(b, sha, cmd)
     hit = checks.lookup(checks.colony_home(b.config), key) if checks.settings(b.config)["reuse"] else None
     if hit and hit.get("result") in ("pass", "fail"):
         failing = set(hit.get("failures") or []) if hit["result"] == "fail" else set()
         b.saved(f"start-checks-r{r}", float(hit.get("seconds") or 0) / 60)
-        known[cmd] = sorted(failing)
+        known[kept] = sorted(failing)
         b.save()
         return sha, failing
     wt = b.worktrees / f"{b.tag}-batch-{b.name}-start"
@@ -1954,7 +1955,7 @@ def start_failures(b: Batch, r: int, cmd: str) -> tuple[str, set[str]]:
         b.minute(step, (time.time() - started) / 60, clock=clock)
     last = next((line.strip() for line in reversed(output.splitlines()) if line.strip()), "no output")
     checks.keep(b, key, sha, tree, cmd, "fail" if code else "pass", last, (time.time() - started) / 60, failing)
-    known[cmd] = sorted(failing)
+    known[kept] = sorted(failing)
     b.save()
     return sha, failing
 
@@ -2007,6 +2008,51 @@ def record_saved(b: Batch, r: int, areas: list[str] | None, check_minutes: float
                     None if cost is None or spent is None else float(cost) - spent)
 
 
+def check_scripts(b: Batch) -> list[str]:
+    """The files whose newer copy on the base means a round merges the base first (merge_newer_checks): `[checks]
+    scripts`, else each file of the batch's checkout that `[project] checks` or `fast_check` names as a word, such as
+    tools/check.sh in `sh tools/check.sh {areas}`."""
+    named = (b.config.get("checks") or {}).get("scripts")
+    if named is not None:
+        return list(named)
+    words = []
+    for cmd in (b.project.get("checks") or "", b.project.get("fast_check") or ""):
+        try:
+            words += shlex.split(cmd)
+        except ValueError:
+            continue
+    return [word for word in dict.fromkeys(words) if "{" not in word and not word.startswith("-")
+            and (b.wt / word).is_file()]
+
+
+def merge_newer_checks(b: Batch, r: int) -> str:
+    """Merge origin/<base> into the batch before round r's checks when the base changed a check script
+    (check_scripts) since the batch's merge base, so the round runs the base's checks and not a stale copy that may
+    refuse to run. A batch made from another start (--from) or a merge that conflicts changes nothing. Return the
+    batch's head before the merge, or "" when nothing merged."""
+    base = f"origin/{b.project['base']}"
+    scripts = check_scripts(b)
+    if b.demo or b.dry or b.start != base or not scripts:
+        return ""
+    _git(b.root, "fetch", "origin", b.project["base"], check=False)
+    if not b.git("diff", "--name-only", f"HEAD...{base}", "--", *scripts, check=False):
+        return ""
+    before = b.git("rev-parse", "HEAD")
+    try:
+        merge_into_batch(b, base)
+    except Stop as e:
+        print(f"colony batch {b.name}: round {r} runs its checks without {base}'s newer check scripts: {e}",
+              flush=True)
+        return ""
+    after = b.git("rev-parse", "HEAD")
+    b.state.setdefault("base_merges", {})[str(r)] = {"before": before, "after": after}
+    b.save()
+    print(f"colony batch {b.name}: round {r} merged {base} first, since it holds newer check scripts "
+          f"({before[:9]}..{after[:9]})", flush=True)
+    b.install(b.wt)
+    return before
+
+
 def gate(b: Batch, r: int, last: bool = False) -> list[Finding]:
     """Run round r's checks, review and walk in parallel, record them, and return the findings, each marked with its
     source (checks, review or walk).
@@ -2025,9 +2071,10 @@ def gate(b: Batch, r: int, last: bool = False) -> list[Finding]:
     from colony import checks as scoped
 
     project, settings = b.project, b.config["gate"]
+    upto = merge_newer_checks(b, r) or "HEAD"  # the round's own change ends before a merge of the base
     head = b.git("rev-parse", "HEAD")
     prev = b.state["rounds"][-1] if b.state["rounds"] else None
-    changed = b.git("diff", "--name-only", f"{prev['head']}..HEAD" if prev else f"origin/{project['base']}...HEAD").splitlines()
+    changed = b.git("diff", "--name-only", f"{prev['head']}..{upto}" if prev else f"origin/{project['base']}...HEAD").splitlines()
     areas = round_areas(b, prev, changed)
     planned = scoped.round_plan(b, changed, areas, (prev or {}).get("failed_tests") or [])
     areas = planned.areas  # a path no area names and no test covers runs every area (checks.scoped)
@@ -2087,7 +2134,7 @@ def gate(b: Batch, r: int, last: bool = False) -> list[Finding]:
             proc, watcher = start_here()
     review_report, walk_report = b.reports / f"review-{r}.md", b.reports / f"walk-{r}.md"
     with slots, futures.ThreadPoolExecutor(max_workers=2) as pool:
-        review = pool.submit(run_agent, b, "reviewer", reviewer_prompt(b, r, head, prev, risk_list(b, head)), b.wt,
+        review = pool.submit(run_agent, b, "reviewer", reviewer_prompt(b, r, head, prev, risk_list(b, head), upto), b.wt,
                              f"review-r{r}", review_report, parse_open) if b.review else None
         walking = pool.submit(walk_round, b, r, head, changed) if walk else None
         on_start, start_sha, reply = [], "", None

@@ -2343,3 +2343,55 @@ def test_a_round_with_no_free_test_slot_here_takes_a_hosts_checks_as_its_result(
     args.name = "b2"
     assert batch.run_batch(config, args) == 0
     assert (tmp_path / "ran-here").exists()
+
+
+CHECK_GUARD = """git fetch -q origin main
+if ! git diff --quiet HEAD origin/main -- check.sh; then
+  echo "FAILED: origin/main holds a newer check.sh than this branch"
+  exit 1
+fi
+echo "checks passed{note}"
+"""
+
+
+def test_a_round_merges_the_base_first_when_the_base_holds_newer_check_scripts(repo, config, stubs, capsys,
+                                                                              monkeypatch):
+    """Regression (puffin-calendar retros dev-red-engine, student-2-grades-mail, access-3, console-fixes-12 and -13):
+    a round started after the base changed the check script ran the batch's old copy, which refused to run, and the
+    start commit failed the same way, so the gate put it on the base and no fixer ran (#226)."""
+    commit(repo, {"check.sh": CHECK_GUARD.format(note="")}, "the check script")
+    git(repo, "push", "-q", "origin", "main")
+    config["project"]["checks"] = "sh check.sh"
+    real_fix_round = batch.fix_round
+
+    def fix_then_land_a_newer_check(b, r, findings):
+        real_fix_round(b, r, findings)
+        if r == 1:  # the base gains a newer check script while the batch is between rounds
+            commit(repo, {"check.sh": CHECK_GUARD.format(note=", the newer script")}, "a newer check script")
+            git(repo, "push", "-q", "origin", "main")
+
+    monkeypatch.setattr(batch, "fix_round", fix_then_land_a_newer_check)
+    assert batch.run_batch(config, batch_args(repo, "11=card/a", "12=card/b")) == 0
+    out = capsys.readouterr().out
+    assert "round 2 merged origin/main first, since it holds newer check scripts" in out
+    reports = Path(config["project"]["worktrees"]) / "demo-batch-b1" / ".colony" / "reports" / "b1"
+    state = json.loads((reports / "state.json").read_text())
+    merged = state["base_merges"]["2"]
+    assert [x["checks"] for x in state["rounds"]] == ["pass", "pass"]
+    assert state["rounds"][1]["head"] == merged["after"]
+    assert "checks passed, the newer script" in (reports / "checks-2.log").read_text()
+    # The round's review covers the fix alone, not the base's commit.
+    b = batch.Batch(config, "b1", {"11": "card/a", "12": "card/b"}, "main", repo, ("one", ""))
+    prompt = batch.reviewer_prompt(b, 2, merged["after"], state["rounds"][0], "", merged["before"])
+    assert f"{state['rounds'][0]['head']}..{merged['before']}" in prompt
+
+
+def test_the_check_scripts_default_to_the_repo_files_the_check_commands_name(repo, config, stubs):
+    config["project"].update(checks="python3 tools/check.py {areas} --keep-going", fast_check="sh 'tools/fast.sh'")
+    b = batch.Batch(config, "b1", {}, "main", repo, ("one", ""))
+    for name in ("tools/check.py", "tools/fast.sh"):
+        (b.wt / name).parent.mkdir(parents=True, exist_ok=True)
+        (b.wt / name).write_text("")
+    assert batch.check_scripts(b) == ["tools/check.py", "tools/fast.sh"]
+    config["checks"] = {"scripts": ["tools/agent_checks.py"]}
+    assert batch.check_scripts(b) == ["tools/agent_checks.py"]
