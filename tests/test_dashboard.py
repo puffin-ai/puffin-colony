@@ -283,7 +283,7 @@ def test_the_plan_shows_a_closed_group_done_and_drafts_before_queued(page):
     api = plan[plan.index('title="api"'):]
     assert '<i class="d" style="width:100%"></i>' in api.split("</div>")[0] + api.split("</div>")[1]
     merged, decided_part = part(page, "merged"), part(page, "decided")
-    assert 'href="https://github.com/acme/demo/pull/7"' in merged and "#7 dark mode switch" in merged
+    assert 'href="https://github.com/acme/demo/pull/7"' in merged and "#7 Dark mode switch" in merged  # its title in plain words
     assert "no, drop it" in decided_part and 'title="keep the old login page"' in decided_part
 
 
@@ -611,6 +611,85 @@ def test_the_viewer_sees_only_their_own_waits_and_decisions_and_others_read_only
         reader.act({"do": "focus", "name": "builder-22"})
     assert next(i for i in decisions.read_ledger(CONFIG)["items"] if i["id"] == burak["id"])["status"] == \
         decisions.PENDING
+
+
+def with_canvas_cards(monkeypatch, now: float) -> None:
+    """Two more cards of the web lead: #52 titled with its builder's name, and #53 with a plain summary line."""
+    cards = progress.cards_or_note
+
+    def more(config):
+        found, note = cards(config)
+        return [*found, progress.Card(52, "builder-13: canvas on in production", "In progress", "builder-13",
+                                      "serdar-web-lead", started=now - 20 * 60),
+                progress.Card(53, "builder-14: canvas toolbar", "In progress", "builder-14", "serdar-web-lead",
+                              started=now - 30 * 60, summary="the canvas toolbar shows on phones")], note
+    monkeypatch.setattr(progress, "cards_or_note", more)
+
+
+def task_row(asked: str, number: int) -> str:
+    """One task's row under What you asked for, by its card."""
+    return next(row for row in asked.split('<li class="task')[1:] if f'/issues/{number}"' in row)
+
+
+def test_what_you_asked_for_shows_each_group_in_plain_words_with_each_tasks_own_now_note(home, monkeypatch):
+    now = noon()
+    fixture_team(monkeypatch, now, extra=[
+        presence.Status("builder-13", "helper", lead="serdar-web-lead", computer="pc-2", account="team", at=now - 60,
+                        branch="builder-13/52", watch={"intent": "working", "why": "#52",
+                                                       "report": "#2603: PR #111 CI failed", "reported_at": now - 60}),
+        presence.Status("builder-14", "helper", lead="serdar-web-lead", computer="pc-2", account="team", at=now - 60,
+                        branch="builder-14/53", watch={"intent": "working", "why": "#53",
+                                                       "report": "the canvas loads in 2 s",
+                                                       "reported_at": now - 3 * 3600})])
+    with_canvas_cards(monkeypatch, now)
+    page = built(dashboard.Reader(CONFIG, clock=lambda: now), now, 3)
+    asked = part(page, "asked")
+    assert page.index('id="asked"') < page.index('id="now"')  # first, above Sessions
+    assert asked.count('<div class="ask box"') == 5  # web, push, chat, docs, mobile: the api group is done
+    web = asked[asked.index("<h3>It works</h3>"):asked.index("<h3>It sends</h3>")]  # its first done-when result
+    assert "<b>1 of 6 tasks done</b>" in web
+    login = task_row(asked, 41)  # its builder's note names no card and came after the card started: it shows
+    assert '<span class="st working">working</span>' in login and "now: the form fits 320 px, tests next" in login
+    assert 'title="#41 · builder-1 · pc-2 · team">#41 · builder-1 · pc-2 · team</div>' in login
+    canvas = task_row(asked, 52)  # its builder's note is about #2603: never shown on #52
+    assert ">canvas on in production</a>" in canvas and "builder-13:" not in canvas  # no builder in the summary
+    assert "now: starting" in canvas and "#2603" not in page
+    toolbar = task_row(asked, 53)  # its summary line, and a note from before the card started is no note for it
+    assert ">the canvas toolbar shows on phones</a>" in toolbar and "now: starting" in toolbar
+    assert "the canvas loads in 2 s" not in page
+    assert '<span class="st you">waiting on you</span>' in task_row(asked, 42)  # builder-5 is stuck on a prompt
+    assert '<span class="st done">done</span>' in task_row(asked, 40) and "now:" not in task_row(asked, 40)
+    assert '<span class="st todo">not started</span>' in task_row(asked, 45)
+    web_tile = tile(page, "web")  # the floor's rows say the same
+    assert "now: the form fits 320 px, tests next" in web_tile and "now: starting" in web_tile
+    assert "1 of 6 done" in web_tile  # the ring in words
+
+
+def test_stopped_helpers_and_cards_no_one_holds_fold_away_and_a_moved_lead_shows_once(home, monkeypatch):
+    now = noon()
+    fixture_team(monkeypatch, now, extra=[
+        presence.Status("serdar-move-lead", "lead", person="serdar", computer="Serdars-Mac", at=now - 60,
+                        watch={"intent": "working", "why": "the move"})])
+    reader = dashboard.Reader(CONFIG, clock=lambda: now)
+    built(reader, now, 3)
+    at = CLOCK[0]
+    watch.write_pulse("demo", "builder-1", "helper", lead="serdar-web-lead", now=at - 10 * 60)  # its wait stopped
+    watch.write_pulse("demo", "serdar-move-lead", "lead", now=at - 30)  # it runs here now
+    reader.page_at = float("-inf")
+    page = reader.html()
+    sessions = part(page, "now")
+    assert "builder-1 · serdar-web-lead · last seen" in sessions  # in the gone fold alone
+    assert 'data-focus=""><span><span class="dot working"></span>builder-1' not in tile(page, "web")
+    assert "Serdars-Mac" not in page and sessions.count("serdar-move-lead") == 1  # once, at its live place
+    assert '<span class="dot working"></span>move</div>' in tile(page, "move")
+    flight, planned = part(page, "progress"), part(page, "planned")
+    live, older = flight[:flight.index('id="progress-older"')], flight[flight.index('id="progress-older"'):]
+    assert "#42" in live and "#46" in live  # builder-5 and builder-3 are live on their cards
+    assert "<summary>Older, no one on it (2)</summary>" in older and "#41" in older and "#48" in older
+    assert "#41" not in live and "#48" not in live  # its builder stopped; no builder at all
+    live, older = planned[:planned.index('id="todo-older"')], planned[planned.index('id="todo-older"'):]
+    assert "#45" in live and "#47" in older and "#47" not in live  # the push lead was never seen
+    assert '<span class="st off">no one on it</span>' in task_row(part(page, "asked"), 41)
 
 
 def test_ideas_skip_a_tables_head_row(home, monkeypatch):

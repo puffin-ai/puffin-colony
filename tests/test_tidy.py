@@ -137,6 +137,27 @@ def test_card_new_makes_the_issue_and_puts_it_on_the_board_as_to_do_with_its_lea
         "#41 builder-2: the login form (Status=To do, Lead=ana-lead, Size=M)", derived]
 
 
+def test_card_new_writes_its_plain_summary_line_first_which_progress_reads_back(gh, capsys):  # noqa: F811
+    from colony import progress
+
+    quiet(gh, items=[card(1, "In progress")])
+    gh.answer("issue create", "https://github.com/acme/demo/issues/41\n")
+    gh.answer("fields(first", fields_answer(*FULL))
+    gh.answer("project item-add", {"id": "PVTI_41"})
+    args = parse("card", "new", "builder-2: login", "--body", f"{BODY}\npredicted: M, 60 min", "--size", "M",
+                 "--summary", "the login  form fits a phone")
+    assert args.run(CONFIG, args) == 0
+    body = gh.called("issue", "create")[0][-1]
+    assert body == f"Summary: the login form fits a phone\n\n{BODY}\npredicted: M, 60 min"
+    assert progress.summary_of(body) == "the login form fits a phone"
+    assert progress.summary_of(BODY) == ""
+    # with no summary line, a card reads as its title without the builder it names
+    assert progress.Card(41, "builder-2: login", "To do").plain == "login"
+    assert progress.Card(41, "puffin-builder-11: Canvas on", "To do").plain == "Canvas on"
+    assert progress.Card(41, "lead: the plan", "To do").plain == "lead: the plan"  # no builder: kept whole
+    assert progress.Card(41, "builder-2: login", "To do", summary="sign in on a phone").plain == "sign in on a phone"
+
+
 def test_card_new_prints_the_median_of_the_last_cards_of_its_size_beside_the_prediction(gh, capsys):  # noqa: F811
     done = [{"number": n, "title": f"builder-1: c{n}", "body": "predicted: M, 30 min", "comments": [
         {"createdAt": "2026-01-05T10:00:00Z", "body": "for builder-1: start this card (from lead)"},
