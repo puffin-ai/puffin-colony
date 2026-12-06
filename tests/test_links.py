@@ -134,7 +134,8 @@ def test_fix_links_prints_the_counts_and_the_kept_file(repo, as_windows, monkeyp
 
 
 @pytest.mark.parametrize("argv", [[], ["join"]])
-def test_colony_and_join_warn_first(argv, monkeypatch):
+def test_colony_and_join_warn_first(argv, repo, monkeypatch):
+    monkeypatch.chdir(repo)  # colony runs only inside a clone, and the suite runs no test in the real one
     seen = []
     monkeypatch.setattr(cli, "warn_links", lambda: seen.append("warned"))
     monkeypatch.setenv("CLAUDECODE", "1")
