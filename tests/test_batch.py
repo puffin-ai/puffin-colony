@@ -7,8 +7,10 @@ import shlex
 import signal
 import subprocess
 import sys
+import threading
 import time
 from argparse import Namespace
+from concurrent import futures
 from pathlib import Path
 
 import pytest
@@ -2184,10 +2186,12 @@ if where == "main":
     print("the start returned", flush=True)
 else:
     portable.stop_groups = stop_then_wait
-    with futures.ThreadPoolExecutor(max_workers=2) as pool:
-        for step in ("review-r1", "walk-r1"):
-            pool.submit(batch.run_agent, b, "reviewer", "review it", folder, step).add_done_callback(
-                lambda _: retried.set())
+    with futures.ThreadPoolExecutor(max_workers=2) as pool:  # it waits on its agents as run_round does
+        runs = [pool.submit(batch.run_agent, b, "reviewer", "review it", folder, step) for step in ("review-r1", "walk-r1")]
+        for run in runs:
+            run.add_done_callback(lambda _: retried.set())
+        for run in runs:
+            portable.waited(run)
     print("the pool ended", flush=True)
 '''
 LONG_AGENT = r'''
@@ -2345,6 +2349,34 @@ def test_a_signal_while_the_main_thread_starts_a_program_stops_that_program_too(
         assert ended, f"the program the batch started outlived it: {lines}"
     finally:
         pipe.close()
+
+
+@pytest.mark.parametrize("windows", [True, False])
+def test_waited_gives_a_future_or_a_process_its_result_and_times_out_as_their_own_waits_do(monkeypatch, windows):
+    """On Windows waited() waits in steps, so a Ctrl-C's handler runs between them; either way it gives the same."""
+    monkeypatch.setattr(portable, "WINDOWS", windows)
+    monkeypatch.setattr(portable, "WAIT_STEP", 0.05)
+    with futures.ThreadPoolExecutor(max_workers=2) as pool:
+        later = threading.Event()
+        assert portable.waited(pool.submit(lambda: time.sleep(0.2) or "done")) == "done"
+        held = pool.submit(later.wait)
+        started = time.monotonic()
+        with pytest.raises(futures.TimeoutError):
+            portable.waited(held, 0.2)
+        assert 0.15 < time.monotonic() - started < 2
+        later.set()
+        failed = pool.submit(lambda: 1 / 0)
+        with pytest.raises(ZeroDivisionError):
+            portable.waited(failed)
+    proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    try:
+        with pytest.raises(subprocess.TimeoutExpired):
+            portable.waited(proc, 0.2)
+    finally:
+        proc.kill()
+    code = portable.waited(proc)
+    assert code is not None and code == proc.returncode
+    assert portable.waited(subprocess.Popen([sys.executable, "-c", "raise SystemExit(3)"]), 30) == 3
 
 
 class AheadClock:

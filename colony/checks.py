@@ -1311,7 +1311,7 @@ def watch_log(log: Path, proc, on_first, pattern: str = "") -> threading.Thread:
 def wait_capped(proc, cap: float) -> int | None:
     """Wait for a check, stopping it with everything it started past `cap` seconds (0 is no cap); None when stopped."""
     try:
-        return proc.wait(timeout=cap or None)
+        return portable.waited(proc, cap or None)
     except subprocess.TimeoutExpired:
         portable.stop_group(proc)
         return None

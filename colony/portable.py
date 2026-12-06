@@ -323,6 +323,38 @@ def on_ctrl_break(callback: Callable[[], None]) -> Callable[[], None]:
     return off
 
 
+WAIT_STEP = 0.5  # seconds between the checks waited() makes on Windows, so a Ctrl-C's handler runs within one
+
+
+def waited(what, timeout: float | None = None):
+    """A future's result, or a process's exit code, once it has one, as `what.result(timeout)` or `what.wait(timeout)`
+    gives it. On Windows a signal handler runs only once the main thread's wait returns: no Python can break into a
+    process wait there, and before 3.14 none can break into a wait on a future or a lock either (3.14 made those
+    waits take Ctrl-C). So on Windows this waits in WAIT_STEP steps, and Ctrl-C stops a batch within one of them
+    rather than once the agent it waits on ends."""
+    from concurrent import futures
+
+    future = isinstance(what, futures.Future)
+    if not WINDOWS or (future and sys.version_info >= (3, 14)):
+        return what.result(timeout) if future else what.wait(timeout)
+    end = None if timeout is None else time.monotonic() + timeout
+    while True:
+        left = None if end is None else end - time.monotonic()
+        step = WAIT_STEP if left is None else max(0.0, min(WAIT_STEP, left))
+        if future:
+            if futures.wait([what], step).done:
+                return what.result()
+        else:
+            try:
+                return what.wait(step)
+            except subprocess.TimeoutExpired:
+                pass
+        if left is not None and left <= WAIT_STEP:
+            if future:
+                raise futures.TimeoutError()
+            raise subprocess.TimeoutExpired(what.args, timeout)
+
+
 def native(path: str) -> str:
     """A path as this system writes it: unchanged on macOS and Linux. On Windows with backslashes throughout, since
     `~` there expands to C:\\Users\\<name>/... and git prints C:/..., and a mixed path prints and compares unlike."""

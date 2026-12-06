@@ -1721,7 +1721,7 @@ def rerun_timeouts(b: Batch, r: int, output: str, failures: list[Finding], log: 
             proc = b.spawn(command, shell=shell, cwd=b.wt, env=env, stdin=subprocess.DEVNULL, stdout=out,
                            stderr=subprocess.STDOUT)
             try:
-                code = proc.wait(timeout=min(RERUN_SECONDS, round_cap(b) or RERUN_SECONDS))
+                code = portable.waited(proc, min(RERUN_SECONDS, round_cap(b) or RERUN_SECONDS))
             except subprocess.TimeoutExpired:
                 portable.stop_group(proc)
                 code = None
@@ -2140,7 +2140,7 @@ def gate(b: Batch, r: int, last: bool = False) -> list[Finding]:
         walking = pool.submit(walk_round, b, r, head, changed) if walk else None
         on_start, start_sha, reply = [], "", None
         if remote is not None:
-            reply = remote_reply.result()
+            reply = portable.waited(remote_reply)
             remote.shutdown()
             if reply is None:
                 proc, watcher = start_here()  # no host took them: wait for a slot here, as before
@@ -2178,8 +2178,8 @@ def gate(b: Batch, r: int, last: bool = False) -> list[Finding]:
             with (b.reports / f"checks-{r}.md").open("a") as out:
                 out.write("".join(f"- no test names `{path}`\n" for path in planned.untested[:30]))
         if review:
-            review.result()
-        walked = walking.result() if walking else None
+            portable.waited(review)
+        walked = portable.waited(walking) if walking else None
     if proc is not None and (areas is None or set(areas) == set(check_areas(b.config))):
         b.state.setdefault("every_area_minutes", check_minutes)
     record_saved(b, r, areas, check_minutes, walk, walked)
@@ -2465,31 +2465,31 @@ def fix_round(b: Batch, r: int, findings: list[Finding]) -> None:
     for f in findings:
         f = f._replace(path=_resolve(b, f.path))
         groups.setdefault(owner_of(f.path, b.cards, b.wt, b.start), []).append(f)
+    fixed, stops, merged = [], [], []
     with futures.ThreadPoolExecutor(max_workers=len(groups)) as pool:
         jobs = {card: pool.submit(fix_card, b, r, card, items, head) for card, items in groups.items()}
-    fixed, stops, merged = [], [], []
-    for card, job in jobs.items():
-        try:
-            fixed.append((card, *job.result()))
-        except Stop as e:
-            if b.stopping:
-                raise
-            stops.append(e)  # such as a fixer that committed nothing: the others' fixes still merge first
-        except Silent as e:
-            branch, path = b.fix_names(card, r)
-            keep_edits(b, path, card, r)
-            commits = int(_git(path, "rev-list", "--count", f"{head}..HEAD", check=False) or 0)
-            stopped = {"card": card, "why": str(e), "findings": [f.text for f in groups[card]], "merged": commits}
-            b.state["rounds"][-1].setdefault("stopped_fixers", []).append(stopped)
-            b.save()
-            if commits:  # it committed, then waited, such as on a background check: its commits still count
-                fixed.append((card, branch, path, ""))
-                print(f"colony batch {b.name}: the fixer for {card_lines.label(card)} in round {r} was stopped: {e}. Its {commits} "
-                      "commit(s) merge into the batch, and the next round reviews them.", flush=True)
-                continue
-            _git(b.root, "worktree", "remove", "--force", str(path), check=False)
-            print(f"colony batch {b.name}: the fixer for {card_lines.label(card)} in round {r} was stopped: {e}. The round goes on, and "
-                  f"its {len(groups[card])} findings stay open.", flush=True)
+        for card, job in jobs.items():
+            try:
+                fixed.append((card, *portable.waited(job)))
+            except Stop as e:
+                if b.stopping:
+                    raise
+                stops.append(e)  # such as a fixer that committed nothing: the others' fixes still merge first
+            except Silent as e:
+                branch, path = b.fix_names(card, r)
+                keep_edits(b, path, card, r)
+                commits = int(_git(path, "rev-list", "--count", f"{head}..HEAD", check=False) or 0)
+                stopped = {"card": card, "why": str(e), "findings": [f.text for f in groups[card]], "merged": commits}
+                b.state["rounds"][-1].setdefault("stopped_fixers", []).append(stopped)
+                b.save()
+                if commits:  # it committed, then waited, such as on a background check: its commits still count
+                    fixed.append((card, branch, path, ""))
+                    print(f"colony batch {b.name}: the fixer for {card_lines.label(card)} in round {r} was stopped: {e}. Its {commits} "
+                          "commit(s) merge into the batch, and the next round reviews them.", flush=True)
+                    continue
+                _git(b.root, "worktree", "remove", "--force", str(path), check=False)
+                print(f"colony batch {b.name}: the fixer for {card_lines.label(card)} in round {r} was stopped: {e}. The round goes on, and "
+                      f"its {len(groups[card])} findings stay open.", flush=True)
     for card, branch, path, failing in fixed:
         if failing:
             log = b.reports / f"fix-check-r{r}-{card}.log"
