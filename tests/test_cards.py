@@ -220,6 +220,7 @@ def lead_env(gh, monkeypatch):  # noqa: F811
     """The lead's wait as ana-lead, with builder-2 and builder-3 live, and starts recorded instead of posted."""
     monkeypatch.setenv(wait.LEAD_ENV, "ana-lead")
     monkeypatch.setattr(cards, "live_helpers", lambda config, lead: ["builder-2", "builder-3"])
+    monkeypatch.setattr(cards, "alive_helpers", lambda config: {"builder-2", "builder-3"})  # of every lead
     monkeypatch.setattr(cards, "helper_room", lambda config: 0)  # this computer's room, never the test machine's
     started = []
     monkeypatch.setattr(cards, "start_card", lambda config, number, helper, title="": started.append((number, helper)))
@@ -305,6 +306,51 @@ def test_a_ready_size_s_card_that_names_no_helper_starts_for_the_first_free_one(
     cards.lead_lines(CONFIG, queue_items({**medium, **busy}), NOW + timedelta(hours=2))
     cards.lead_lines({**CONFIG, "cards": {"auto_start": "off"}}, queue_items({**tiny, **busy}), NOW + timedelta(hours=4))
     assert lead_env == [(17, "builder-3")]
+
+
+def sent(sender, line):
+    """A comment as `colony post` leaves it: its line, then its sender's note."""
+    return {"body": f"{line}\n\n<!-- colony-sent {json.dumps({'from': sender})} -->"}
+
+
+def test_the_queue_never_starts_a_card_another_live_helper_holds(gh, lead_env, monkeypatch):  # noqa: F811
+    """Card 3710: on 2026-12-06 the queue started #3708 for builder-9 while its Helper, builder-1, was working on it,
+    and #3659 for builder-9 while builder-6 had it."""
+    monkeypatch.setattr(cards, "alive_helpers", lambda config: {"builder-1", "builder-2", "builder-3", "builder-6"})
+    tiny = item(17, "To do", "fix the typo in the footer", helper="builder-1", body="Folders: web/\npredicted: S, 10 min")
+    busy = {16: item(16, "In progress", "builder-2: the api", helper="builder-2")}
+    lines = cards.lead_lines(CONFIG, queue_items({17: tiny, **busy}), NOW)
+    assert lead_env == []
+    assert lines[0] == "#17 is ready, but builder-1, its Helper, holds it, so the queue doesn't start it for builder-3"
+    assert not any(line.startswith("#17") for line in cards.lead_lines(CONFIG, queue_items({17: tiny, **busy}),
+                                                                       NOW + timedelta(minutes=10)))  # said once
+    # builder-6 posted on #15 since the lead's start line for it, though the board doesn't name it.
+    gh.answer("issue view 15", {"comments": [sent("ana-lead", "for builder-6: start: this card"),
+                                             sent("builder-6", "question: which button? I'm going with the top one")]})
+    all_cards = {**CONFIG, "cards": {"auto_start": "all"}}
+    lines = cards.lead_lines(all_cards, queue_items({17: {**tiny, "fields": {**tiny["fields"], "helper": ""}}}),
+                             NOW + timedelta(hours=1))
+    assert (15, "builder-3") not in lead_env
+    assert ("#15 is ready, but builder-6, which posted on it since its last start line, holds it, so the queue doesn't "
+            "start it for builder-3") in lines
+
+
+def test_a_card_whose_helper_stopped_is_handed_on_and_the_line_says_from_whom(gh, lead_env, monkeypatch):  # noqa: F811
+    tiny = item(17, "To do", "fix the typo in the footer", helper="builder-6", body="Folders: web/\npredicted: S, 10 min")
+    busy = {16: item(16, "In progress", "builder-2: the api", helper="builder-2")}
+    gh.answer("issue view 17", {"comments": [sent("ana-lead", "for builder-6: start: this card"),
+                                             sent("builder-6", "question: which footer?")]})
+    lines = cards.lead_lines(CONFIG, queue_items({17: tiny, **busy}), NOW)  # builder-6 is not live
+    assert lead_env == [(17, "builder-3")]
+    assert lines[0] == ("#17 started: builder-3 has it now, moved from builder-6, which stopped, since it was next in "
+                        "your queue")
+    # A helper the lead stopped on the card holds it no more, though it stays live.
+    monkeypatch.setattr(cards, "alive_helpers", lambda config: {"builder-2", "builder-3", "builder-6"})
+    gh.answer("issue view 15", {"comments": [sent("ana-lead", "for builder-6: start: this card"),
+                                             sent("builder-6", "question: which button?"),
+                                             sent("ana-lead", "for builder-6: stop: builder-3 takes it"),
+                                             sent("builder-6", "done, stopped with nothing pushed")]})
+    assert cards.posted_since_start(CONFIG, 15, "ana-lead") == []
 
 
 def test_tiny_reasons_name_what_keeps_a_card_off_the_tiny_path(monkeypatch):
@@ -422,6 +468,17 @@ def test_card_next_lists_the_queue_and_start_hands_the_first_ready_card_to_a_fre
     args = parse("card", "next", "--start", "--helper", "builder-7")
     assert args.run(CONFIG, args) == 0
     assert lead_env[-1] == (14, "builder-7")
+
+
+def test_card_next_start_skips_a_card_another_live_helper_holds(gh, lead_env, capsys):  # noqa: F811
+    gh.answer("project list", LISTED)
+    gh.answer("items(first", items_answer(node(14, "To do", "the login form", helper="builder-3"),
+                                          node(15, "To do", "the export button")))
+    args = parse("card", "next", "--start")  # builder-2 is the first free helper, and builder-3 holds #14
+    assert args.run(CONFIG, args) == 0
+    assert lead_env == [(15, "builder-2")]
+    assert capsys.readouterr().out.splitlines() == [
+        "#14 is ready, but builder-3, its Helper, holds it, so it stays with that helper", "#15 started for builder-2"]
 
 
 def test_card_next_start_hands_the_card_to_a_warm_helper_still_priming_before_any_new_one_opens(  # noqa: F811
