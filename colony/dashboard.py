@@ -18,7 +18,8 @@ The page shows rather than tells, top to bottom, on Puffin's glass look:
    (words_of), and a lead with a fresh pulse here shows here alone (place_of).
    Sessions, Needs you and You decided are the viewer's own (Owners): the person who runs the dashboard, their leads
    and their helpers. Every other person's leads and helpers show under Others, on their computers, read-only, with
-   no button and none of their decisions; each computer says whose it is, "pc-2 (yours)" or "macbook (Burak)".
+   no button and none of their decisions; each computer says whose it is, "pc-2 (yours)" or "macbook (Burak)". Their
+   gone or never-seen lead with open cards shows there as a grey tile with a row per card (gone_theirs).
 4. Accounts: one per account in the config, with its 5-hour and weekly use, when each resets, and its helpers against
    its cap (accounts_of). A click opens it to the helpers on it, its forecast, the age of its reading and its billing.
 5. Needs you: a card for each thing that waits on the person (needs): a session stuck on a prompt first, then each
@@ -796,7 +797,44 @@ def floor(config: dict, team: dict, cards: dict, held_plans: list[dict], s, now:
             left = len([c for c in cards.values() if c.lead == m.name and c.status in (*FLIGHT, "To do")])
             if left:
                 pills.append((f"{label_of(m.name, None, people)} · {left} left", m.name))
-    return machines, pills, gone, others
+    return machines, pills, gone, gone_theirs(others, team, cards, group_of, shown, owners, people)
+
+
+def gone_theirs(others: list[tuple[str, list[Machine]]], team: dict, cards: dict, group_of: dict, shown: set,
+                owners: Owners, people: set) -> list[tuple[str, list[Machine]]]:
+    """Others with each other person's lead that has nothing live but cards left: a grey tile, `lead gone` or `lead
+    not seen`, with a row per open card, on the computer its last status named, read-only. The viewer's own such
+    lead is a grey pill under Sessions instead."""
+    leads = {lead for lead, group in group_of.items() if not group.get("done_at")}
+    leads |= {m.name for m in team.values() if m.kind == "lead"} | {c.lead for c in cards.values() if c.lead}
+    found: dict[str, list[Machine]] = {person: list(machines) for person, machines in others}
+    for lead in sorted(leads - shown):
+        person = owners.of_lead(lead)
+        if owners.mine(person):
+            continue
+        open_cards = sorted((c for c in cards.values() if c.lead == lead and c.status in (*FLIGHT, "To do")),
+                            key=lambda c: c.number)
+        if not open_cards:
+            continue
+        member = team.get(lead)
+        mine = [c for c in cards.values() if c.lead == lead]
+        done, flight = len([c for c in mine if c.status == "Done"]), len([c for c in mine if c.status in FLIGHT])
+        todo = len(open_cards) - flight
+        state = "gone" if member else "unseen"
+        words = [{"gone": "lead gone", "unseen": "lead not seen"}[state],
+                 f"{done} of {done + flight + todo} done", f"{flight + todo} left"]
+        rows = [Row(c.helper or "no one", "off", c.number, c.plain, line=f"{c.status}, no one on it")
+                for c in open_cards]
+        tile = Tile(lead, label_of(lead, group_of.get(lead), people), state, " · ".join(words), done, flight, todo,
+                    rows)
+        computer = (member.computer if member else "") or "computer unknown"
+        machines = found.setdefault(person, [])
+        machine = next((m for m in machines if m.name == computer), None)
+        if machine is None:
+            machines.append(Machine(computer, tiles=[tile], owner=person, read_only=True))
+        else:
+            machine.tiles.append(tile)
+    return sorted(found.items())
 
 
 def split(machines: list[Machine], owners: Owners) -> tuple[list[Machine], list[tuple[str, list[Machine]]]]:
