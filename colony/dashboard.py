@@ -36,6 +36,9 @@ The page shows rather than tells, top to bottom, on Puffin's glass look:
    done and grey once it stopped, a white tick for each pull request of its merged today, and a line at now (lanes).
    A lane Colony can't place is left out, never guessed.
 8. The plan as stacked bars of each group's cards, and the decisions of the last DECIDED_HOURS.
+9. Speed, only when `[bench] results` names a folder of bench results (speed): each case of the latest full run in
+   words beside the baseline and the full run before, a click opening its steps as one bar, and each newer run with
+   an untimed case marked "failed run, not timed" with why, never shown as a time.
 
 Every card, pull request, issue, decision, branch and commit links to GitHub and opens in a new tab. Each session's
 Open button, and a click on a lead or a helper whose session saved its cmux ids (watch.cmux_of), brings its terminal
@@ -395,6 +398,7 @@ class View:
     asked: list[Ask] = field(default_factory=list)  # What you asked for: the viewer's task groups not done
     older_progress: list[Item] = field(default_factory=list)  # cards in progress with no live helper on them
     older_todo: list[Item] = field(default_factory=list)  # To do cards of leads no longer live
+    speed: Speed | None = None  # the bench results, when [bench] results names a folder
 
 
 def issue_url(repo: str, number) -> str:
@@ -1127,6 +1131,127 @@ def ideas(config: dict) -> tuple[list[Idea], str]:
     return shown[::-1][:IDEAS_SHOWN], link
 
 
+STEP_WORDS = {"plan": "plan", "helper_open": "open helper", "take": "take", "build": "build",
+              "prompt_wait": "prompt wait", "checks_queue": "checks queue", "checks": "checks", "review": "review",
+              "walk": "walk", "rework": "rework", "merge": "merge"}  # a bench step's name in words
+FAILED_SHOWN = 3  # the newest failed runs since the latest full one; the rest fold under "n more"
+PATHLIKE = re.compile(r"(?:[A-Za-z]:)?[\\/]\S*")  # a path in a failed step's error, kept off the page
+
+
+@dataclass
+class Case:
+    """One bench case in Speed: the latest full run's minutes, the baseline's and the full run's before, and its
+    steps, each (words, minutes)."""
+
+    name: str
+    minutes: float | None
+    baseline: float | None = None
+    before: float | None = None
+    steps: list[tuple[str, float]] = field(default_factory=list)
+
+
+@dataclass
+class Failed:
+    """A bench run newer than the latest full one with a case that wasn't timed, and why."""
+
+    run: str
+    at: str  # its date in words
+    why: str
+
+
+@dataclass
+class Speed:
+    """The Speed panel: the latest full run, its cases, and the failed runs since. `where` is the `[bench] results`
+    setting, shown as it is written, which is a path from the repo top."""
+
+    where: str
+    run: str = ""
+    at: str = ""
+    version: str = ""
+    cases: list[Case] = field(default_factory=list)
+    failed: list[Failed] = field(default_factory=list)
+
+
+def bench_results(config: dict) -> list[dict]:
+    """The bench result files in `[bench] results`, oldest first by made_at, each a run or a baseline with cases; a
+    file that isn't one, or doesn't parse, is skipped."""
+    where = str((config.get("bench") or {}).get("results") or "").strip()
+    try:
+        folder = cli.repo_root() / where
+        paths = sorted(folder.glob("*.json"))
+    except (cli.ColonyError, OSError, ValueError):
+        return []
+    found = []
+    for path in paths:
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(data, dict) and data.get("kind") in ("run", "baseline") and isinstance(data.get("cases"), dict):
+            found.append(data)
+    return sorted(found, key=lambda d: str(d.get("made_at") or ""))
+
+
+def median(part) -> float | None:
+    value = part.get("median") if isinstance(part, dict) else None
+    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+
+def untimed(case: dict) -> str:
+    """Why a run's case has no time, in words, or "" when it was timed with every step it has: a failed step, steps
+    with no time, or no total."""
+    total = case.get("total") if isinstance(case.get("total"), dict) else {}
+    if case.get("failed_step") or case.get("error"):
+        step = STEP_WORDS.get(str(case.get("failed_step")), str(case.get("failed_step") or "a"))
+        error = " ".join(PATHLIKE.sub("…", str(case.get("error") or "")).split())
+        return f"its {step} step failed" + (f": {watch_text(error)}" if error else "")
+    if total.get("partial"):
+        gaps = [STEP_WORDS.get(str(s), str(s)) for s in total.get("gaps") or {}]
+        return f"its {', '.join(gaps)} steps were not timed" if gaps else "a step was not timed"
+    return "" if median(total) is not None else "it has no total"
+
+
+def day(made_at) -> str:
+    try:
+        when = datetime.strptime(str(made_at), "%Y-%m-%dT%H:%M:%SZ")
+    except ValueError:
+        return ""
+    return f"{when.day} {when:%b %Y}"
+
+
+def speed(config: dict) -> Speed | None:
+    """Speed, from the bench results `[bench] results` names, or None when it names none. A run is full when every
+    case in it was timed; a newer run that isn't is listed as failed, never shown as a time."""
+    where = str((config.get("bench") or {}).get("results") or "").strip()
+    if not where:
+        return None
+    results = bench_results(config)
+    baselines = [r for r in results if r["kind"] == "baseline"]
+    runs = [r for r in results if r["kind"] == "run" and r["cases"]]
+    full = [r for r in runs if not any(untimed(c) for c in r["cases"].values() if isinstance(c, dict))]
+    shown = Speed(where)
+    latest = full[-1] if full else None
+    since = runs[runs.index(latest) + 1:] if latest else runs
+    for run in since[::-1]:
+        whys = [f"{name.replace('-', ' ')}: {why}" for name, case in run["cases"].items()
+                if isinstance(case, dict) and (why := untimed(case))]
+        if whys:
+            shown.failed.append(Failed(str(run.get("run") or ""), day(run.get("made_at")), "; ".join(whys)))
+    if not latest:
+        return shown
+    base = baselines[-1]["cases"] if baselines else {}
+    before = full[-2]["cases"] if len(full) > 1 else {}
+    shown.run, shown.at = str(latest.get("run") or ""), day(latest.get("made_at"))
+    shown.version = str(latest.get("colony_version") or "")
+    for name, case in latest["cases"].items():
+        steps = case.get("steps") if isinstance(case.get("steps"), dict) else {}
+        timed = [(STEP_WORDS.get(step, step.replace("_", " ")), m) for step, part in steps.items()
+                 if (m := median(part))]
+        shown.cases.append(Case(name, median(case.get("total")), median((base.get(name) or {}).get("total")),
+                                median((before.get(name) or {}).get("total")), timed))
+    return shown
+
+
 def watch_text(words: str) -> str:
     from colony import watch
 
@@ -1342,7 +1467,7 @@ class Reader:
                     decided(self.config, now, owners), notes, self.token, accounts_of(self.config, self.statuses, now),
                     done, commits(self.config), progress, todo, found_ideas, ideas_link, self.good_at, others,
                     asked(self.config, held_plans, cards, team, self.statuses, words_of(team, s, now), now, owners),
-                    old_progress, old_todo)
+                    old_progress, old_todo, speed(self.config))
 
     def html(self) -> str:
         now = self.clock()
@@ -1727,6 +1852,19 @@ padding-right:8px}
 .hours .axis span.first{transform:none}
 .legend{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:11px;color:var(--ink-faint);margin-top:10px}
 .legend i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:4px;vertical-align:-1px}
+details.case{border-bottom:1px solid var(--line-subtle);padding:6px 0}
+details.case:last-of-type{border-bottom:0}
+details.case>summary{cursor:pointer;list-style:none;display:flex;font-size:13px;min-width:0}
+details.case>summary::-webkit-details-marker{display:none}
+details.case>summary::before{content:"\\25B8";display:inline-block;margin-right:6px;color:var(--ink-faint);
+transition:transform var(--duration-sm) var(--ease-out)}
+details.case[open]>summary::before{transform:rotate(90deg)}
+details.case>summary .x{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1}
+details.case .stack{margin-top:8px}
+.legend.steps{margin-top:6px}
+.s0{background:var(--work)}.s1{background:var(--success)}.s2{background:var(--waiting)}.s3{background:var(--info)}
+.s4{background:var(--grey)}
+.row.failed b{color:var(--danger)}
 footer{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;margin-top:28px;font-size:12px;
 color:var(--ink-faint)}
 footer .mark{display:inline-flex;align-items:center;gap:6px;color:var(--ink-muted);font-weight:600}
@@ -2202,6 +2340,49 @@ def decided_html(items: list[Decided], now: float) -> str:
             f'{rows or "<div class=empty>Nothing in the last day.</div>"}</section>')
 
 
+def minutes(value: float) -> str:
+    """Minutes in words: whole from 10 up, one decimal below."""
+    return f"{round(value):d}" if value >= 10 else f"{round(value, 1):g}"
+
+
+def case_words(case: Case) -> str:
+    """A case's line, such as "One line fix: 14 min, was 49 at the start and 3.2 the run before"."""
+    said = f"{case.name.replace('-', ' ').capitalize()}: "
+    said += f"{minutes(case.minutes)} min" if case.minutes is not None else "no time"
+    was = ([f"was {minutes(case.baseline)} at the start"] if case.baseline is not None else []) + \
+        ([f"{minutes(case.before)} the run before"] if case.before is not None else [])
+    return said + (", " + " and ".join(was) if was else "")
+
+
+def speed_html(shown: Speed) -> str:
+    """Speed: each case of the latest full bench run beside the baseline and the full run before, a click opening its
+    steps as one bar; then each newer run that failed, marked "failed run, not timed" with why."""
+    def case_html(case: Case) -> str:
+        words = e(case_words(case))
+        total = sum(m for _, m in case.steps)
+        if not total:
+            return f'<div class="row"><span class="x" title="{words}">{words}</span></div>'
+        bar = "".join(f'<i class="s{i % 5}" style="width:{m / total * 100:.1f}%" title="{e(w)}: {minutes(m)} min">'
+                      "</i>" for i, (w, m) in enumerate(case.steps))
+        key = "".join(f'<span><i class="s{i % 5}"></i>{e(w)} {minutes(m)}</span>'
+                      for i, (w, m) in enumerate(case.steps))
+        return (f'<details class="case"><summary><span class="x" title="{words}">{words}</span></summary>'
+                f'<div class="stack">{bar}</div><div class="legend steps">{key}</div></details>')
+    head = ""
+    if shown.run:
+        head = f'<h3 class="sub">Latest full run · {e(shown.run)}' + (f" · {e(shown.at)}" if shown.at else "") + (
+            f" · Colony {e(shown.version)}" if shown.version else "") + "</h3>"
+    body = "".join(case_html(c) for c in shown.cases)
+    if not shown.run:
+        body = f'<div class="empty">No full bench run is in {e(shown.where)} yet.</div>'
+    rows = [f'<div class="row failed"><span class="tag">{e(f.at)}</span><span class="x" title="{e(f.why)}"><b>'
+            f'{e(f.run)}</b> failed run, not timed: {e(f.why)}</span></div>' for f in shown.failed]
+    if rows:
+        body += (f'<h3 class="sub">{"Since then" if shown.run else "Failed runs"}</h3>'
+                 f'{folded(rows, "speed-failed", FAILED_SHOWN)}')
+    return f'<section class="box" id="speed"><h2>Speed</h2>{head}{body}</section>'
+
+
 def ring_words(ring: Ring) -> str:
     """What an account's ring says beside it: full, stale, no reading, or its week's percent."""
     if ring.level in ("full", "none") or ring.percent is None:
@@ -2255,6 +2436,8 @@ def render(view: View) -> str:
     parts.append(work_html(view))
     parts.append(timeline_html(view))
     parts.append(f'<div class="cols">{plan_html(view.groups)}{decided_html(view.decided, now)}</div>')
+    if view.speed:
+        parts.append(speed_html(view.speed))
     mark = f'<svg viewBox="-1 -1 228 180" aria-hidden="true"><path fill-rule="evenodd" d="{MONO_LOGO}"/></svg>'
     parts.append(f'<footer><a class="mark" href="https://puffincalendar.com" rel="noreferrer" target="_blank">{mark}'
                  f'Puffin Colony</a><a href="https://puffincalendar.com" rel="noreferrer" target="_blank">'

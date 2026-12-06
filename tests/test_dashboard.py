@@ -735,6 +735,65 @@ def test_ideas_skip_a_tables_head_row(home, monkeypatch):
     assert link == "https://github.com/acme/demo/blob/HEAD/.colony/future-work.md"
 
 
+def timed(m) -> dict:
+    return {"median": m, "min": m, "max": m, "samples": 0 if m is None else 1, "sources": []}
+
+
+def bench_case(total, steps=None, **more) -> dict:
+    return {"total": {**timed(total), "partial": int(any(m is None for m in (steps or {}).values())), "gaps": {}},
+            "steps": {name: timed(m) for name, m in (steps or {}).items()}, **more}
+
+
+def bench_result(folder, run: str, made_at: str, cases: dict, kind: str = "run", **more) -> None:
+    (folder / f"{run}.json").write_text(json.dumps({"run": run, "kind": kind, "made_at": made_at, "cases": cases,
+                                                    **more}), encoding="utf-8")
+
+
+def test_speed_shows_the_latest_full_bench_run_against_the_baseline_and_marks_a_failed_run_never_as_a_time(
+        home, monkeypatch):
+    root = home / "repo"
+    results = root / "bench" / "results"
+    results.mkdir(parents=True)
+    monkeypatch.setattr(cli, "repo_root", lambda: root)
+    config = {**CONFIG, "bench": {"results": "bench/results"}}
+    steps = {"helper_open": 7.7, "build": 5.2, "checks": 0.0, "review": 0.5, "merge": 0.4}
+    bench_result(results, "baseline", "2026-12-01T11:00:00Z", {"one-line-fix": bench_case(49.2),
+                                                              "simple-question": bench_case(0.4)}, kind="baseline")
+    bench_result(results, "2026-12-02-1", "2026-12-02T08:00:00Z", {"one-line-fix": bench_case(3.2, steps),
+                                                                  "simple-question": bench_case(0.2)})
+    bench_result(results, "2026-12-02-6", "2026-12-02T21:00:00Z", {"one-line-fix": bench_case(14.3, steps),
+                                                                  "simple-question": bench_case(2.4)},
+                 colony_version="0.7.9")
+    bench_result(results, "2026-12-03-1", "2026-12-03T04:00:00Z", {
+        "one-line-fix": bench_case(0.3, {"plan": 0.3, "helper_open": None}, failed_step="helper_open",
+                                   error=f"colony open failed: no room; Reports: {home}/reports/x.md"),
+        "simple-question": bench_case(2.4)})
+    (results / "notes.json").write_text('{"run": "notes", "kind": "run"}', encoding="utf-8")  # no cases: skipped
+    (results / "broken.json").write_text("{", encoding="utf-8")
+
+    shown = dashboard.speed(config)
+    page = dashboard.render(dashboard.View("demo", "acme/demo", noon(), speed=shown))
+    speed = html.unescape(part(page, "speed"))
+    assert "Latest full run · 2026-12-02-6 · 2 Dec 2026 · Colony 0.7.9" in speed
+    assert "One line fix: 14 min, was 49 at the start and 3.2 the run before" in speed
+    assert "Simple question: 2.4 min, was 0.4 at the start and 0.2 the run before" in speed
+    assert "0.3 min" not in speed  # the failed run is never a time
+    assert "2026-12-03-1</b> failed run, not timed: one line fix: its open helper step failed: colony open failed: " \
+           "no room" in speed
+    assert str(home) not in page and "reports" not in speed  # a path in the error stays off the page
+    bar = re.search(r'<details class="case"><summary>.*?One line fix.*?</details>', speed).group(0)
+    assert re.findall(r'title="([a-z ]+): ', bar) == ["open helper", "build", "review", "merge"]  # no untimed step
+    assert 'style="width:55.8%" title="open helper: 7.7 min"' in bar
+
+    bench_result(results, "2026-12-04-1", "2026-12-04T09:00:00Z", {"one-line-fix": bench_case(6.1, steps),
+                                                                  "simple-question": bench_case(1.9)})
+    newer = dashboard.speed(config)
+    assert newer.run == "2026-12-04-1" and not newer.failed
+    assert dashboard.case_words(newer.cases[0]) == "One line fix: 6.1 min, was 49 at the start and 14 the run before"
+    assert dashboard.speed(CONFIG) is None and 'id="speed"' not in dashboard.render(
+        dashboard.View("demo", "acme/demo", noon()))
+
+
 def test_commits_come_from_the_local_branch_work_merges_into_and_link_to_github(home, monkeypatch):
     root = home / "repo"
     root.mkdir()
