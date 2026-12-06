@@ -597,7 +597,7 @@ def write_json(path: Path, value) -> None:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     part = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}")
-    part.write_text(json.dumps(value, indent=1))
+    part.write_text(json.dumps(value, indent=1), newline="\n")
     os.replace(part, path)
 
 
@@ -754,7 +754,7 @@ def cancel(config: dict, state: dict, why: str) -> dict:
     Returns the run's state as it then stands."""
     folder = runs_dir(config)
     path, _, mark = run_files(folder, state["id"])
-    mark.write_text(why + "\n")
+    mark.write_text(why + "\n", newline="\n")
     stop_pid_group(state.get("child"))
     deadline = time.monotonic() + CANCEL_WAIT
     current = load(path) or state
@@ -831,7 +831,7 @@ def start(config: dict, root: Path, *, kind: str, label: str, command: str, key:
     if capacity.must_wait(limit):  # past the load limit, or others wait: the runner waits its turn (wait_for_room)
         state["load_limit"] = limit
     write_json(path, state)
-    log.write_text("")
+    log.write_text("", newline="\n")
     package = str(Path(__file__).resolve().parent.parent)
     # A worktree that goes away after runs its runner from the checkout it came from: Windows can't remove a folder
     # that is a running process's own folder, so the worktree stayed behind there.

@@ -1551,7 +1551,7 @@ def init_cmd(args) -> int:
         lines.append(f"# {name} = {toml_value(key.example)}")
     lines += ["", "# [[rules]]", "# id = 1", '# text = "A rule every session here follows, in one sentence."', ""]
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("\n".join(lines), encoding="utf-8")
+    path.write_text("\n".join(lines), encoding="utf-8", newline="\n")
     print(f"wrote {TEAM_PATH}, every key commented out. The team fills it in through reviewed pull requests.")
     return 0
 

@@ -225,7 +225,7 @@ def result(b, r: int, cmd: str, reply: dict):
     note = f"ran on {computer}, in {minutes:.1f} minutes"
     (b.reports / f"checks-{r}.md").write_text("\n".join(
         [f"checks: {status}", "", f"`{cmd}` exited {reply.get('code')}: {last}", "", f"- {note}"]
-        + [f"- {f.text}" for f in failures]) + "\n")
+        + [f"- {f.text}" for f in failures]) + "\n", newline="\n")
     print(f"colony batch {b.name}: round {r}'s checks {note}: {status}", flush=True)
     return passed, f"{last} ({note})", failures, minutes
 

@@ -373,7 +373,7 @@ def install(config: dict, args, system: str = sys.platform) -> int:
             print(f"would run: {shlex.join(argv)}")
         return 0
     file.parent.mkdir(parents=True, exist_ok=True)
-    file.write_text(text)
+    file.write_text(text, newline="\n")
     for argv in load:
         done = RUN(argv, capture_output=True, text=True)
         if done.returncode:

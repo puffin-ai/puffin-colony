@@ -411,11 +411,11 @@ def write_account(config: dict, name: str, folder: str, person: str = "", max_bu
     else:
         body = "\n".join(f"{configs.key_text(key)} = {configs.value_text(value)}" for key, value in table.items())
         text = f"{before.rstrip()}\n\n[accounts.{configs.key_text(name)}]\n{body}\n"
-    target.write_text(text)
+    target.write_text(text, newline="\n")
     try:
         loaded = cli.load_config()
     except cli.ColonyError as e:
-        target.write_text(before)
+        target.write_text(before, newline="\n")
         raise cli.ColonyError(f"account {name} was not added, since the config would not load with it: {e}") from None
     what = "this computer's folder for" if name in config["accounts"] else "the new account"
     lines = [f"Wrote {what} {name}, {short_path(path)}, into {cli.DIR}/colony.local.toml, which git never tracks."]

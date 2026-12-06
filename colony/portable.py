@@ -191,9 +191,9 @@ def with_python(env: dict[str, str] | None) -> dict[str, str] | None:
     folder = Path.home() / ".colony" / "python"
     folder.mkdir(parents=True, exist_ok=True)
     for name in missing:
-        (folder / f"{name}.cmd").write_text(f'@"{sys.executable}" %*\r\n')
+        (folder / f"{name}.cmd").write_text(f'@"{sys.executable}" %*\r\n', newline="\n")
         script = folder / name
-        script.write_text(f'#!/bin/sh\nexec "{Path(sys.executable).as_posix()}" "$@"\n')
+        script.write_text(f'#!/bin/sh\nexec "{Path(sys.executable).as_posix()}" "$@"\n', newline="\n")
         script.chmod(0o755)
     merged["PATH"] = os.pathsep.join([str(folder), path])
     return merged

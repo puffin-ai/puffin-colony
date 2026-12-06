@@ -250,7 +250,7 @@ def decide(call: dict, now: float | None = None) -> tuple[bool, str]:
             return False, refusal.format(running=running, s="" if running == 1 else "s", cap=most)
         pending[this_call] = now
         part = path.with_name(f".{path.name}.{os.getpid()}")
-        part.write_text(json.dumps({"started": pending}))
+        part.write_text(json.dumps({"started": pending}), newline="\n")
         os.replace(part, path)
     return True, ""
 

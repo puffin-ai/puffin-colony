@@ -260,7 +260,7 @@ def make_local(root: Path) -> Path:
     path = root / cli.DIR / LOCAL
     if not path.exists():
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(LOCAL_HEADER + "\n")
+        path.write_text(LOCAL_HEADER + "\n", newline="\n")
     folders.exclude(f"/{cli.DIR}/{LOCAL}", root)
     return path
 
@@ -296,7 +296,7 @@ def move_edits(root: Path, dry: bool = False) -> str:
     if dry:
         return f"Would write {cli.DIR}/{LOCAL}:\n{text}and give {tracked} back its committed text. Nothing ran."
     make_local(root)
-    path.write_text(text)
+    path.write_text(text, newline="\n")
     restored = git(root, "checkout", "HEAD", "--", tracked)
     if restored.returncode:
         raise cli.ColonyError(f"wrote {path}, but git didn't restore {tracked}: {restored.stderr.strip()[:200]}")
@@ -414,7 +414,7 @@ def migrate_file(root: Path, dry: bool = False) -> list[str]:
     if left:
         done.append("some old keys sit inside inline tables, which only a hand edit moves: " + "; ".join(left))
     if not dry:
-        path.write_text(new)
+        path.write_text(new, newline="\n")
     return done
 
 
@@ -440,7 +440,7 @@ def refresh(root: Path) -> list[str]:
     present = ignore.read_text().splitlines() if ignore.exists() else []
     if LOCAL not in present:
         ignore.parent.mkdir(parents=True, exist_ok=True)
-        ignore.write_text("\n".join([*present, LOCAL]) + "\n")
+        ignore.write_text("\n".join([*present, LOCAL]) + "\n", newline="\n")
         lines.append(f"wrote {cli.DIR}/.gitignore: git never tracks {cli.DIR}/{LOCAL}")
     return lines
 
