@@ -36,7 +36,7 @@ import re
 import subprocess
 import sys
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from colony import board, cli, wait
@@ -200,7 +200,14 @@ def merged_pulls(repo: str, limit: int = MERGED_READ) -> list[dict]:
 def finishing(pulls: list[dict], helpers: dict[int, str] | None = None) -> dict[int, dict]:
     """Each card a merged pull request finishes, mapped to that pull request: one whose body says `Closes #<n>` (or
     fixes or resolves), on whatever branch it merged into, or one whose head is the card's own branch, `<helper>/<n>`,
-    when `helpers` names that card's helper. A pull request still open or closed unmerged finishes nothing."""
+    when `helpers` names that card's helper. A pull request still open or closed unmerged finishes nothing. A card
+    several merged pull requests finish maps to the latest merged, by `mergedAt`, whatever order they are listed in."""
+    from colony import cycle
+
+    def merged_at(pull: dict) -> datetime:
+        stamp = pull.get("mergedAt")
+        return cycle.moment(stamp) if stamp else datetime.min.replace(tzinfo=timezone.utc)
+
     found: dict[int, dict] = {}
     for pull in pulls:
         if str(pull.get("state", "MERGED")).upper() != "MERGED" and not pull.get("mergedAt"):
@@ -210,7 +217,8 @@ def finishing(pulls: list[dict], helpers: dict[int, str] | None = None) -> dict[
         if branch and branch[1] != IMAGE_PREFIX and helpers and helpers.get(int(branch[2])) == branch[1]:
             numbers.append(int(branch[2]))
         for number in numbers:
-            found.setdefault(number, pull)
+            if number not in found or merged_at(pull) > merged_at(found[number]):
+                found[number] = pull
     return found
 
 
