@@ -427,7 +427,8 @@ def test_an_orchestrator_opens_one_lead_per_task_group_that_reports_to_it(repo, 
     assert "Opened 2 leads, one per task group, each reporting to ana-main-lead. 1 more is queued for room" in out
     prompt = launched[0][3]
     for part in ("First run `colony claim web web/`", 'The request: "Ship the new onboarding"',
-                 "Done when: 1) the screen loads 2) it is tested.", "you build nothing yourself",
+                 "Done when: 1) the screen loads 2) it is tested.",
+                 "besides a change of about 30 lines under the person's `colony small self`",
                  "Report to ana-main-lead with `colony say ana-main-lead",
                  "Before you write a card, study your group's area: the code in web/, and the pages that decide it"):
         assert part in prompt
@@ -699,16 +700,20 @@ def section(name: str) -> str:
     return text[start:end if end != -1 else None]
 
 
-def test_the_lead_never_does_hands_on_work_and_an_orchestrator_runs_one_lead_per_group():
-    assert "You never do hands-on work yourself: design, writing and code go to helpers" in section("Lead")
+def test_the_lead_does_hands_on_work_only_under_small_self_and_an_orchestrator_runs_one_lead_per_group():
+    assert ("You do no hands-on work yourself, besides one exception: under the person's `colony small self`, the "
+            "default, a change of about 30 lines or less") in section("Lead")
+    assert "All other design, writing and code go to helpers as cards." in section("Lead")
     hack = section("Hack")
-    assert "Do a small task yourself" not in hack and "Hand every task to a builder, even a small one" in hack
+    assert "Do a small task yourself" not in hack
+    assert "Hand every task to a builder, besides a change of about 30 lines under `colony small self`" in hack
     orchestrator = section("Orchestrator")
     for part in ("one lead per task group", "reports to you with `colony say", "`team.max_leads`",
                  "leave nothing idle"):
         assert part in orchestrator, part
     lead = (PACKAGE / "skills" / "colony-lead" / "SKILL.md").read_text()
-    for part in ("You never do hands-on work", "`colony boot`", "`colony plan new`", "`colony ask`",
+    for part in ("You do no hands-on work, besides one exception: under the person's `colony small self`",
+                 "`colony boot`", "`colony plan new`", "`colony ask`",
                  "`colony answer`", "`colony approve", "`colony mode <name>`"):
         assert part in lead, part
 
