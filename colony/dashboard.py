@@ -1861,6 +1861,17 @@ def server(reader: Reader, port: int) -> HTTPServer:
             self.answer(200, reader.html().encode(), "text/html; charset=utf-8")
 
         def do_POST(self) -> None:
+            # The body is read before any answer: a server that refuses and closes with the body unread makes Windows
+            # reset the connection, so the client's send fails with WinError 10053 instead of reading the refusal.
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                length = 0
+            if 0 < length <= BODY_MAX:
+                body = self.rfile.read(length)
+            else:
+                self.close_connection = True
+                body = b""
             hosts = self.hosts()
             if self.headers.get("Host", "") not in hosts:
                 self.json(421, {"error": "misdirected request"})
@@ -1878,15 +1889,11 @@ def server(reader: Reader, port: int) -> HTTPServer:
             if self.headers.get("Content-Type", "").split(";")[0].strip() != "application/json":
                 self.json(415, {"error": "an action is JSON"})
                 return
-            try:
-                length = int(self.headers.get("Content-Length") or 0)
-            except ValueError:
-                length = 0
-            if not 0 < length <= BODY_MAX:
+            if not body:
                 self.json(413, {"error": "an action is a short JSON object"})
                 return
             try:
-                data = json.loads(self.rfile.read(length))
+                data = json.loads(body)
             except ValueError:
                 data = None
             if not isinstance(data, dict):

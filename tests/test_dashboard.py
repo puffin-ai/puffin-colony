@@ -327,6 +327,35 @@ def post(port: int, body: dict, token: str | None, origin: str | None = "default
         return refused.code, json.loads(refused.read() or b"{}")
 
 
+def test_a_refused_post_is_answered_only_after_its_body_is_read(home, monkeypatch):
+    # Windows resets a connection closed with its body unread, and the client's send then fails with WinError 10053
+    # where it should read the refusal: the server reads the whole body before it answers.
+    import socket
+    now = noon()
+    fixture_team(monkeypatch, now)
+    httpd = serve(dashboard.Reader(CONFIG, clock=lambda: now))
+    port = httpd.server_port
+    body = json.dumps({"do": "answer", "id": "D1", "words": "yes"}).encode()
+    head = (f"POST /act HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://evil.example\r\n"
+            f"Content-Type: application/json\r\nContent-Length: {len(body)}\r\nConnection: close\r\n\r\n").encode()
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=10) as client:
+            client.sendall(head)
+            client.settimeout(0.5)
+            with pytest.raises(TimeoutError):
+                client.recv(1)  # no answer while the body is still on its way
+            client.settimeout(10)
+            client.sendall(body)
+            answer = b""
+            while chunk := client.recv(4096):
+                answer += chunk
+        assert answer.startswith(b"HTTP/1.0 403 ") or answer.startswith(b"HTTP/1.1 403 ")
+        assert b"only the dashboard's own page may act" in answer
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
 def test_a_post_without_the_pages_token_or_from_another_origin_is_refused_and_changes_nothing(home, monkeypatch):
     now = noon()
     fixture_team(monkeypatch, now)
