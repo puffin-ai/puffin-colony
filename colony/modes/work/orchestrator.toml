@@ -1,6 +1,6 @@
 # The orchestrator mode: one lead per task group, each running its own helpers and reporting to you. A mode is a
 # bundle of profile settings and rules (docs/profiles.md), switched on with `colony mode orchestrator`.
-description = "Run one lead per task group, each with its own helpers, folders and done-when results, reporting to you; never build anything yourself."
+description = "Run one lead per task group, each with its own helpers, folders and done-when results, reporting to you; build nothing yourself past a change of about 30 lines under `colony small self`."
 
 [team]
 shape = "orchestrator"
@@ -14,7 +14,7 @@ text = "Turn each request into task groups with `colony plan`: one lead per grou
 
 [[rules]]
 id = 2
-text = "Never do hands-on work yourself: design, writing and code go to a lead's helpers."
+text = "Do no hands-on work yourself, besides a change of about 30 lines under the person's `colony small self`, which you write yourself, run the fast check on and land: all other design, writing and code go to a lead's helpers."
 
 [[rules]]
 id = 3

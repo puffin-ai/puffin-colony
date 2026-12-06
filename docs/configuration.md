@@ -328,7 +328,7 @@ What `colony tidy` may change besides the cards and worktrees. See [cycle.md](cy
 
 ## Standing orders
 
-How a session works for its person and the team, such as how much a lead decides alone or when the full suite runs, lives in profiles, not in `colony.toml`: your personal profile, the team profile `.colony/team.toml`, and session settings. [profiles.md](profiles.md) has the format and how they combine. How a batch checks changed screens, `here`, `once` or `loop`, is one of them, `checks.screens`, which `colony checks` sets in your personal profile.
+How a session works for its person and the team, such as how much a lead decides alone or when the full suite runs, lives in profiles, not in `colony.toml`: your personal profile, the team profile `.colony/team.toml`, and session settings. [profiles.md](profiles.md) has the format and how they combine. How a batch checks changed screens, `here`, `once` or `loop`, is one of them, `checks.screens`, which `colony checks` sets in your personal profile. Who writes a small change, `self` or `helper`, is another, `changes.small`, which `colony small` sets.
 
 | Name | Example | What it does |
 | --- | --- | --- |
