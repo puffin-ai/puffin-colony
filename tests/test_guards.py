@@ -332,6 +332,54 @@ def test_merge_into_lets_no_push_into_a_protected_branch(on_feature, tmp_path):
     assert push_refused(push_guard("git push origin HEAD:refs/heads/main", on_feature, path=stub), "main is protected")
 
 
+LAND_MAIN = '[project]\nbase = "main"\n\n[safety]\nland_direct = ["main"]\n'
+
+
+def test_land_direct_lets_no_bare_push_onto_the_branch_and_names_colony_land(on_feature, tmp_path):
+    """land_direct is the person's yes for `colony land` alone: a bare push onto that branch stays refused, and the
+    refusal names the one way."""
+    (on_feature / ".colony" / "colony.toml").write_text(LAND_MAIN)
+    stub = github(tmp_path / "gh", default=LAND_MAIN)
+    for command in ("git push origin HEAD:refs/heads/main", "git push -u origin ana/login:refs/heads/main"):
+        run = push_guard(command, on_feature, path=stub)
+        assert push_refused(run, "main is protected, and a lead lands a TINY or SMALL branch on it only with "
+                                 "`colony land <branch>`"), (command, run.stderr)
+
+
+def test_a_branch_land_direct_names_is_protected_from_either_copy(on_feature):
+    """Regression guard: a land_direct branch the guard didn't otherwise protect, such as staging, would take a bare
+    push. Whichever copy of colony.toml names it, it is protected."""
+    toml = on_feature / ".colony" / "colony.toml"
+    toml.write_text('[project]\nbase = "main"\n\n[safety]\nland_direct = ["staging"]\n')
+    assert push_refused(push_guard("git push origin HEAD:refs/heads/staging", on_feature), "staging is protected")
+    git_in(on_feature, "add", "-A")
+    git_in(on_feature, "commit", "-q", "-m", "land on staging")
+    git_in(on_feature, "update-ref", "refs/remotes/origin/main", "HEAD")
+    toml.write_text('[project]\nbase = "main"\n')
+    assert push_refused(push_guard("git push origin HEAD:refs/heads/staging", on_feature), "staging is protected")
+
+
+def test_land_refusal_counts_a_branch_only_when_both_copies_name_it(hosted, tmp_path, monkeypatch):
+    """`colony land` asks the guard's land_refusal for the person's yes: the working copy and the colony.toml on
+    GitHub's default branch must both name the branch, as for merge_into."""
+    module = guard_module()
+    monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(hosted))
+    toml = hosted / ".colony" / "colony.toml"
+
+    def refusal(branch: str, default: str | None, folder: str) -> str:
+        monkeypatch.setenv("PATH", os.pathsep.join([github(tmp_path / folder, default=default), os.environ["PATH"]]))
+        return module.land_refusal(str(hosted), branch)
+
+    toml.write_text('[project]\nbase = "main"\n')
+    assert refusal("main", LAND_MAIN, "a") == "[safety] land_direct names no branch, so nothing lands straight on main"
+    toml.write_text(LAND_MAIN)
+    assert refusal("main", LAND_MAIN, "b") == ""
+    assert "matches no [safety] land_direct name" in refusal("main", '[project]\nbase = "main"\n', "c")
+    assert "matches no [safety] land_direct name" in refusal("main", None, "d")  # GitHub can't be read
+    assert "matches no [safety] land_direct name" in refusal("dev", LAND_MAIN, "e")
+    assert refusal("-main", LAND_MAIN, "f") == "`-main` is not a plain branch name"
+
+
 TAGS_TOML = '[project]\nbase = "main"\n\n[safety]\npush_tags = ["v*"]\n'
 
 

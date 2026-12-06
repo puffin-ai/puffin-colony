@@ -313,7 +313,8 @@ def task_note(config: dict, event: dict) -> str:
 
 @functools.lru_cache(maxsize=1)
 def guard():
-    """The wait guard script as a module, for its kill guard (kills), which reads a Bash command line."""
+    """The wait guard script as a module: for its kill guard (kills), which reads a Bash command line, and for
+    `colony land`'s check of the person's yes (land_refusal)."""
     path = str(resources.files("colony").joinpath("hooks", "wait_guard.py"))
     spec = importlib.util.spec_from_file_location("colony_wait_guard", path)
     module = importlib.util.module_from_spec(spec)

@@ -17,6 +17,14 @@ knows which commit to go back to.
 It exits 0 when the branch is on the base, or when the mode or the config sends it to a pull request, and 1 when it
 opened a pull request because the merge or the check failed.
 
+colony land <branch> [--into <target>]: in any mode, a lead lands a card's branch straight on the base, or on
+<target>, with no pull request, only when `[safety] land_direct` names that branch in the working copy and in the
+colony.toml on origin's default branch on GitHub (wait_guard.land_refusal), only when `colony tier` reads the branch
+as TINY or SMALL against it, and only after the fast check passes on the result in the merge worktree, which it
+fast-forwards when it can. It takes the merge turn as `colony merge` does, never force-pushes, and runs the check even
+with the gate switched off. The push guard still refuses every other push to that branch. It exits 0 when the branch
+is on the target, and 1 when it isn't, and opens no pull request.
+
 colony sync <branch>: merge origin/<base> into the branch, in the worktree that has it checked out, else in the
 merge worktree. A conflict only in `[project] generated` paths takes the base's side and runs `[project] regen`;
 any other conflict stops the merge and leaves the branch as it was. It pushes nothing.
@@ -344,17 +352,21 @@ def remote_databases(env: dict) -> list[str]:
     return list(dict.fromkeys(hosts))
 
 
-def land(config: dict, root: Path, wt: Path, branches: str | list[str]) -> Landed:
-    """Merge the branches into origin/<base> in the merge worktree, one merge commit each, run the install and the
-    fast check there once, and push the base when the check passes. A failed check runs once more, so a flaky test
-    never blocks a good branch. When it fails again for one branch, the base runs alone, and a base that fails on its
-    own gets no pull request, since the branch is not to blame; for several branches, run() lands each alone."""
+def land(config: dict, root: Path, wt: Path, branches: str | list[str], into: str = "",
+         direct: bool = False) -> Landed:
+    """Merge the branches into origin/<base>, or origin/<into>, in the merge worktree, one merge commit each, run the
+    install and the fast check there once, and push that branch when the check passes. A failed check runs once more,
+    so a flaky test never blocks a good branch. When it fails again for one branch, the base runs alone, and a base
+    that fails on its own gets no pull request, since the branch is not to blame; for several branches, run() lands
+    each alone. `direct`, for `colony land`, fast-forwards when it can, and always runs the check, even with the
+    gate switched off."""
     branches = [branches] if isinstance(branches, str) else list(branches)
     branch, names = branches[0], " and ".join(branches)
     from colony import configs
 
     project = config["project"]
-    base, env = project["base"], batch.checks_env(config, root)
+    base, env = into or project["base"], batch.checks_env(config, root)
+    again = f"`{cli.NAME} {'land' if direct else 'merge'} {' '.join(branches)}{f' --into {base}' if into else ''}`"
     for attempt in range(TRIES):
         if attempt:
             _git(root, "fetch", "origin")
@@ -363,6 +375,9 @@ def land(config: dict, root: Path, wt: Path, branches: str | list[str]) -> Lande
         for one in branches:
             ref = branch_ref(root, one)
             message = f"Merge {one} into {base}"
+            if direct and len(branches) == 1 and batch._run(["git", "merge", "--ff-only", "--quiet", ref], wt,
+                                                            check=False).returncode == 0:
+                continue
             if batch._run(["git", "merge", "--no-ff", "--no-edit", "-m", message, ref], wt, check=False).returncode:
                 paths = _git(wt, "diff", "--name-only", "--diff-filter=U", check=False).split()
                 _git(wt, "merge", "--abort", check=False)
@@ -371,7 +386,7 @@ def land(config: dict, root: Path, wt: Path, branches: str | list[str]) -> Lande
         head = _git(wt, "rev-parse", "HEAD")
         if head == before:
             return Landed(True, f"{names} {'is' if len(branches) == 1 else 'are'} already in {base}: nothing to push")
-        if (off := gate_off(config)) is not None:
+        if not direct and (off := gate_off(config)) is not None:
             push = batch._run(["git", "push", "origin", f"HEAD:refs/heads/{base}"], wt, check=False)
             if push.returncode == 0:
                 return Landed(True, f"merged {names} into {base} at {head[:9]}: the fast check is off: "
@@ -411,8 +426,8 @@ def land(config: dict, root: Path, wt: Path, branches: str | list[str]) -> Lande
                 if red is not None:
                     warn_red_base(config, base, before, red)
                     return Landed(False, f"{base} itself fails the fast check at {before[:9]}, so {branch} is not "
-                                         f"to blame: {red.failed('on its own')}. Run `{cli.NAME} merge {branch}` "
-                                         f"again once a fix lands", log=red.log, pr=False)
+                                         f"to blame: {red.failed('on its own')}. Run {again} again once a fix "
+                                         "lands", log=red.log, pr=False)
                 return Landed(False, second.failed("twice on the merged result"), log=second.log)
             failing = ", ".join(first.failing) or first.summary
             passed = f"on its second run ({second.summary})"
@@ -425,15 +440,15 @@ def land(config: dict, root: Path, wt: Path, branches: str | list[str]) -> Lande
         if not REJECTED.search(push.stderr):
             raise cli.ColonyError(f"git push to {base} failed: {push.stderr.strip()[-300:]}")
     # Someone pushed to the base outside the team's merge turn: no branch is to blame, so no pull request.
-    return Landed(False, f"{base} moved on {TRIES} times while the fast check ran: run `{cli.NAME} merge "
-                         f"{' '.join(branches)}` again", pr=False)
+    return Landed(False, f"{base} moved on {TRIES} times while the fast check ran: run {again} again", pr=False)
 
 
-def post_landed(config: dict, branch: str, head: str, checked: bool = True) -> None:
+def post_landed(config: dict, branch: str, head: str, checked: bool = True, into: str = "") -> None:
     """Post the last good build on the board: `[merged] <branch> → <base> <short sha>, fast check passed`, or `fast
     check off` when the person switched it off. It wakes no agent, and a post that fails says so on stderr alone,
     since the branch has landed."""
-    line = f"[merged] {branch} → {config['project']['base']} {head[:7]}, fast check {'passed' if checked else 'off'}"
+    line = (f"[merged] {branch} → {into or config['project']['base']} {head[:7]}, fast check "
+            f"{'passed' if checked else 'off'}")
     try:
         print(f"posted on the board #{transport.send(config, '', line)}: {line}")
     except cli.ColonyError as e:
@@ -736,3 +751,44 @@ def run(config: dict, args) -> int:
         _git(root, "fetch", "origin", check=False)
         drop_merged_worktrees(config, root)
     return code
+
+
+def land_direct(config: dict, args) -> int:
+    """`colony land <branch> [--into <target>]`: a lead lands a green TINY or SMALL branch straight on the base, or on
+    `--into`, with no pull request, when `[safety] land_direct` names that branch (see the module's docstring). It
+    exits 0 when the branch is on the target, and 1 when it isn't, with no pull request: the card's own stays the way.
+    """
+    from colony import cycle, freeze, recover
+
+    freeze.lead_only("`colony land`")
+    project = config["project"]
+    branch, target = args.branch.strip(), (args.into or project["base"]).strip()
+    if not branch or branch.startswith("-") or branch in (target, f"origin/{target}"):
+        raise cli.ColonyError(f"land needs a branch to land on {target}, other than {target} itself")
+    root, wt = cli.repo_root(), worktree(config)
+    if reason := recover.guard().land_refusal(str(root), target):
+        raise cli.ColonyError(f"{cli.NAME} land: refused, {reason}. The person allows it by naming the branch in "
+                              "[safety] land_direct in .colony/colony.toml, on the repo's default branch on GitHub; "
+                              "otherwise open a pull request")
+    _git(root, "fetch", "origin")
+    ref = branch_ref(root, branch)
+    verdict = cycle.tier_of(config, f"origin/{target}", ref, cwd=root)
+    if verdict.tier not in (cycle.TINY, cycle.SMALL):
+        raise cli.ColonyError(f"{cli.NAME} land: refused, {branch} is {verdict.tier} ({'; '.join(verdict.reasons)}), "
+                              f"and only a TINY or SMALL change lands straight on {target}: open a pull request")
+    if args.dry_run:
+        print(f"{cli.NAME} land {branch}: dry run, nothing runs. It is {verdict.tier}; in {wt}, at origin/{target}, "
+              f"it fast-forwards or merges {branch}, runs the fast check, and when it passes pushes "
+              f"HEAD:refs/heads/{target}")
+        return 0
+    freeze.guard_merge(config, root, target, [branch])
+    with one_at_a_time(config), team_turn(config, root, [branch]):
+        result = land(config, root, wt, branch, into=target, direct=True)
+    if not result.landed:
+        log = f"; full log: {result.log}" if result.log else ""
+        print(f"not landed: {result.what}{log}.")
+        return 1
+    print(f"{result.what}; {branch} is {verdict.tier}")
+    if result.head:
+        post_landed(config, branch, result.head, into=target)
+    return 0

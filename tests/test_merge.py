@@ -685,3 +685,78 @@ def test_a_commit_this_clone_lacks_does_not_exist_even_as_a_full_id(world):
     assert merge._exists(world.clone, f"{head}^1") is False  # the first commit has no parent
     assert merge._exists(world.clone, "1234567890" * 4) is False
     assert merge._exists(world.clone, "origin/no-such-branch") is False
+
+
+DIRECT = '[project]\nbase = "main"\n\n[safety]\nland_direct = ["main"]\n'
+
+
+@pytest.fixture
+def direct(world, monkeypatch):
+    """The world, with a project folder whose colony.toml names main in [safety] land_direct, and GitHub's default
+    branch naming it too: the guard's Allowance reads the code host, which the local origin isn't."""
+    from colony import recover
+
+    project = world.tmp / "project"
+    (project / ".colony").mkdir(parents=True)
+    (project / ".colony" / "colony.toml").write_text(DIRECT)
+    monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(project))
+    world.hosted = ["main"]
+    monkeypatch.setattr(recover.guard().Allowance, "host_named", lambda self: world.hosted)
+    return world
+
+
+def land_on(config, branch, into="", dry_run=False):
+    """Run `colony land <branch> [--into <into>]`."""
+    return merge.land_direct(config, Namespace(branch=branch, into=into, dry_run=dry_run))
+
+
+def test_colony_land_pushes_a_green_small_branch_straight_onto_a_branch_land_direct_names(direct, capsys):
+    direct.branch("ana/fix", {"a.txt": "good\n"})
+    tip = git(direct.clone, "rev-parse", "ana/fix")
+    assert land_on(direct.config(), "ana/fix") == 0
+    out = capsys.readouterr().out
+    assert out.startswith(f"merged ana/fix into main at {tip[:9]}: the fast check passed") and "is TINY" in out
+    assert direct.origin_main() == tip  # fast-forwarded: no merge commit, and no pull request
+    assert direct.gh_calls() == [["api", "repos/acme/demo/issues/12"],
+                                 ["issue", "comment", "12", "--repo", "acme/demo", "--body",
+                                  f"[ana's Claude] [merged] ana/fix → main {tip[:7]}, fast check passed"]]
+
+
+def test_colony_land_refuses_a_red_check_and_leaves_the_branch_as_it_was(direct, capsys):
+    before = direct.origin_main()
+    direct.branch("ana/broken", {"a.txt": "bad\n"})
+    assert land_on(direct.config(fast_check=BRANCH_FAILS), "ana/broken") == 1
+    assert "not landed: the fast check failed twice on the merged result" in capsys.readouterr().out
+    assert direct.origin_main() == before
+    assert not [call for call in direct.gh_calls() if call[:2] == ["pr", "create"]]
+
+
+def test_colony_land_refuses_a_feature_tier(direct):
+    before = direct.origin_main()
+    direct.branch("ana/big", {"big.py": "".join(f"x{i} = {i}\n" for i in range(450))})
+    with pytest.raises(cli.ColonyError, match="ana/big is FEATURE .*only a TINY or SMALL change lands straight"):
+        land_on(direct.config(), "ana/big")
+    assert direct.origin_main() == before
+
+
+def test_colony_land_refuses_a_branch_land_direct_doesnt_name_in_both_copies(direct):
+    direct.branch("ana/fix", {"a.txt": "good\n"})
+    git(direct.clone, "push", "-q", "origin", "main:refs/heads/release")
+    with pytest.raises(cli.ColonyError, match=r"release matches no \[safety\] land_direct name"):
+        land_on(direct.config(), "ana/fix", into="release")
+    direct.hosted.clear()  # GitHub's default branch names nothing: the working copy alone is no yes
+    with pytest.raises(cli.ColonyError, match=r"main matches no \[safety\] land_direct name"):
+        land_on(direct.config(), "ana/fix")
+    assert git(direct.origin, "rev-parse", "release") == direct.origin_main()
+
+
+def test_colony_land_is_for_a_lead_never_a_helper(direct, monkeypatch):
+    monkeypatch.setenv("COLONY_SESSION", "builder-3")
+    direct.branch("ana/fix", {"a.txt": "good\n"})
+    with pytest.raises(cli.ColonyError, match="never a helper"):
+        land_on(direct.config(), "ana/fix")
+
+
+def test_land_is_a_command_on_the_command_line():
+    args = cli.build_parser().parse_args(["land", "ana/fix", "--into", "main", "--dry-run"])
+    assert (args.branch, args.into, args.dry_run, args.run) == ("ana/fix", "main", True, cli.land)

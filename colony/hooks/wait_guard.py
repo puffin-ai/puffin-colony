@@ -24,12 +24,15 @@ what git prints). A full destination makes git apply no refmap and ignore push.d
 is a plain name this clone's `git remote` lists, with no remote.<name>.push or remote.<name>.mirror in its git config,
 whose push address, after its pushurl and git's pushInsteadOf, is the repo it fetches from. The branch is a plain
 branch name, never a protected one: the base, `[project] base` in .colony/colony.toml (main when
-unset), the repo's default branch, origin's HEAD (main when git can't say), and `[safety] protect`. For HEAD, the
-branch checked out must not be protected either, and nothing earlier on the line may change it. A push is refused
+unset), the repo's default branch, origin's HEAD (main when git can't say), `[safety] protect` and `[safety]
+land_direct`. For HEAD, the branch checked out must not be protected either, and nothing earlier on the line may change it. A push is refused
 whatever its words when its line sets a GIT_, HOME or XDG_CONFIG_HOME variable, moves it to another folder (a cd, `git
 -C`, `env -C`, `sudo -D`), points git elsewhere (`-c`, --config-env, --git-dir, --work-tree), or runs a `git config`,
 `git branch` or `git remote` before it: working out where git then pushes is a guess, and the guard doesn't guess.
-Land work on a protected branch through a pull request. A tag push runs only in one form, `git push [-q] <remote>
+Land work on a protected branch through a pull request, or, on a branch `[safety] land_direct` names in both the
+working copy and the copy on the code host's default branch, through `colony land <branch>`, whose own push the
+guard never sees: Colony checks the same yes there (land_refusal), and lands only a TINY or SMALL branch the fast
+check passed on. A tag push runs only in one form, `git push [-q] <remote>
 refs/tags/<tag>`, for a tag a `[safety] push_tags` pattern matches in both the working copy and the copy on the
 remote's default branch (tag_refusal); with none, every tag push is refused. A line whose quoting it can't read is refused whenever it
 holds `git` and `push`: run such a push on its own. One push from another folder runs: `git -C <path> push -u
@@ -851,15 +854,17 @@ def long_lived(text: str) -> list[str]:
 
 def protected_branches(cwd: str, text: str | None = None) -> list[str]:
     """The branches no push may rewrite, and none may update without the person's yes: the base in the working copy
-    and in origin's copy, the repo's default branch, and both copies' [safety] protect and long-lived branches
-    ([project] integration and release, [release] long_lived). `text` is the working copy's colony.toml when given,
+    and in origin's copy, the repo's default branch, and both copies' [safety] protect, [safety] land_direct and
+    long-lived branches ([project] integration and release, [release] long_lived). `text` is the working copy's colony.toml when given,
     such as a sibling repo's own, else colony_toml's."""
     text = colony_toml(cwd) if text is None else text
     base, default = project_base(text) or "main", default_branch(cwd)
-    extra = [*(strings(table(text, SAFETY), "protect") or []), *long_lived(text)]
+    extra = [*(strings(table(text, SAFETY), "protect") or []), *(strings(table(text, SAFETY), "land_direct") or []),
+             *long_lived(text)]
     committed = committed_toml(cwd, [default, base])
     if committed is not None:
-        extra += [*(strings(table(committed, SAFETY), "protect") or []), *filter(None, [project_base(committed)]),
+        extra += [*(strings(table(committed, SAFETY), "protect") or []),
+                  *(strings(table(committed, SAFETY), "land_direct") or []), *filter(None, [project_base(committed)]),
                   *long_lived(committed)]
     return list(dict.fromkeys([base, default, *extra]))
 
@@ -938,6 +943,22 @@ class Allowance:
         """Whether the person allows merges and pushes into this branch, or for push_tags, a push of this tag."""
         patterns = [pattern for pattern in self.named if fnmatch.fnmatchcase(branch, pattern)]
         return bool(patterns) and any(pattern in self.host_named() for pattern in patterns)
+
+
+def land_refusal(cwd: str, branch: str) -> str:
+    """Why `colony land` may not push a card's branch straight onto `branch`, or "". The person allows it for a
+    branch `[safety] land_direct` names in the working copy and in the colony.toml on origin's default branch on the
+    code host, as merge_into counts (Allowance). The push guard still refuses every other push to that branch, since
+    land_direct protects it (protected_branches); colony land checks the tier and the fast check itself."""
+    if not BRANCH.fullmatch(branch):
+        return f"`{branch}` is not a plain branch name"
+    allowance = Allowance(cwd, "origin", "land_direct")
+    if not allowance.named:
+        return f"[safety] land_direct names no branch, so nothing lands straight on {branch}"
+    if not allowance.permits(branch):
+        return (f"{branch} matches no [safety] land_direct name that both this copy and the colony.toml on origin's "
+                "default branch name")
+    return ""
 
 
 def permitted(branch: str, allowed: list[str]) -> bool:
@@ -1166,6 +1187,8 @@ def push_refusal(arguments: list[str], cwd: str, protected: list[str], changed: 
     if not BRANCH.fullmatch(branch):
         return f"`{destination}` is not a plain branch"
     if hit := reached(branch, protected):
+        if permitted(hit, strings(table(colony_toml(cwd), SAFETY), "land_direct") or []):
+            return f"{hit} is protected, and a lead lands a TINY or SMALL branch on it only with `colony land <branch>`"
         return f"{hit} is protected"
     for key in (f"remote.{remote}.push", f"remote.{remote}.mirror"):
         if git_config(cwd, key):
