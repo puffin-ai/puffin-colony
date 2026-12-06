@@ -75,7 +75,7 @@ LEAD_ROLES, ALL_ROLES = ("lead",), ("lead", "helper")
 SPECIAL = ("rules", "answers", "imported")  # the top-level tables that hold no setting
 META = ("person.name", "person.setup")  # a personal profile's own facts, not orders
 TEXT_MAX, ITEM_MAX, RULE_MAX = 500, 200, 600
-COMMANDS = ("profile", "prefer", "checks")
+COMMANDS = ("profile", "prefer", "checks", "small")
 PROFILE_EVERY = 60  # seconds: a running wait reads the profiles again at most this often (watcher)
 
 
@@ -209,6 +209,14 @@ KEYS = (
          "once": "Have the walker check a batch's changed screens one time, and walk no fix round again.",
          "loop": "Walk a batch's changed screens, fix and walk again until the walk passes."},
         "here", choices=("here", "once", "loop"), roles=LEAD_ROLES, team=False),
+    # The person's small-change switch, which `colony small` sets (switch).
+    Key("changes.small", "choice", "ask", "Who writes a small change: `self` lets the lead or orchestrator the person "
+        "talks with write a change of about 30 lines or less itself, run the fast check and land it, with no card or "
+        "helper; `helper` hands every change to a helper.",
+        {"self": "Write a change of about 30 lines or less yourself, with no card or helper: run the fast check and "
+                 "land it. Hand anything larger to a helper.",
+         "helper": "Hand every change to a helper as a card, even a small one."},
+        "self", choices=("self", "helper"), roles=LEAD_ROLES, team=False),
     Key("decisions.gates", "names", "both", "Kinds of work drafted first and built only after the person's yes on "
         "the draft, such as new screens or schema changes.",
         "Draft these first, and build them only after the person's yes on the draft: {value}.", ["new screens"],
@@ -818,17 +826,29 @@ def limit(config: dict, name: str) -> int | float | None:
     return value if isinstance(value, (int, float)) and not isinstance(value, bool) else None
 
 
-SCREEN_CHECKS = "here"  # checks.screens when the person set none
+# The person's one-word switches: each command, the key it sets in their own profile, and the label it prints.
+SWITCHES = {"checks": ("checks.screens", "Screen checks"), "small": ("changes.small", "Small changes")}
+
+
+def switch(command: str, config: dict | None = None, person: str | None = None, root=None) -> str:
+    """One of the person's SWITCHES in force, by its command: its key's example, the default, when unset or when the
+    profiles can't be read."""
+    key = BY_NAME[SWITCHES[command][0]]
+    try:
+        value = load(root, person, config=config).value(key.name, key.example)
+    except (cli.ColonyError, OSError, ValueError):
+        return key.example
+    return value if value in key.choices else key.example
 
 
 def screen_checks(config: dict | None = None, person: str | None = None, root=None) -> str:
-    """The person's screen-check switch, checks.screens: here, once or loop, SCREEN_CHECKS when unset or when the
-    profiles can't be read."""
-    try:
-        value = load(root, person, config=config).value("checks.screens", SCREEN_CHECKS)
-    except (cli.ColonyError, OSError, ValueError):
-        return SCREEN_CHECKS
-    return value if value in BY_NAME["checks.screens"].choices else SCREEN_CHECKS
+    """The person's screen-check switch, checks.screens: here, once or loop (switch)."""
+    return switch("checks", config, person, root)
+
+
+def switch_lines(config: dict | None = None) -> list[str]:
+    """Each switch in force as one line, such as `Screen checks: here`, for the status page."""
+    return [f"{label}: {switch(command, config)}" for command, (_, label) in SWITCHES.items()]
 
 
 def stricter(config: dict, name: str, value):
@@ -1368,14 +1388,15 @@ def unset_cmd(args) -> int:
     return 0
 
 
-def checks_cmd(args) -> int:
-    """`colony checks [here|once|loop]`: set how a batch checks changed screens in the person's own profile, which
-    follows them across repos and computers, or print the mode in force."""
+def switch_cmd(args) -> int:
+    """`colony checks [here|once|loop]` and `colony small [self|helper]`: set one of the person's SWITCHES in their
+    own profile, which follows them across repos and computers, or print the value in force."""
+    name, label = SWITCHES[args.command]
     if args.mode is None:
-        print(f"Screen checks: {screen_checks(person=person_of(args) or None)}")
+        print(f"{label}: {switch(args.command, person=person_of(args) or None)}")
         return 0
-    path, level, _ = change(args, lambda data, level: set_value(data, "checks.screens", args.mode))
-    print(f"Screen checks: {args.mode}: {written(path, level)}")
+    path, level, _ = change(args, lambda data, level: set_value(data, name, args.mode))
+    print(f"{label}: {args.mode}: {written(path, level)}")
     return 0
 
 
@@ -1718,7 +1739,15 @@ def register(sub) -> None:
                    help="here: the person looks first, then the walker; once: one walk, none in fix rounds; loop: "
                         "walk, fix and walk again until it passes")
     person(p)
-    p.set_defaults(run=checks_cmd)
+    p.set_defaults(run=switch_cmd)
+
+    p = sub.add_parser("small", help="set who writes a small change, self or helper, in your own profile; with no "
+                                     "value, print the one in force")
+    p.add_argument("mode", nargs="?", choices=BY_NAME["changes.small"].choices,
+                   help="self: the lead or orchestrator writes a change of about 30 lines itself and lands it; "
+                        "helper: every change goes to a helper")
+    person(p)
+    p.set_defaults(run=switch_cmd)
 
     p = sub.add_parser("prefer", help="add, list or remove standing-order rules")
     rules = p.add_subparsers(dest="action", metavar="action", required=True)

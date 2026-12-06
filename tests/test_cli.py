@@ -139,6 +139,18 @@ def test_colony_checks_prints_here_by_default_keeps_a_new_mode_and_the_status_pa
         cli.main(["checks", "twice"])
 
 
+def test_colony_small_prints_self_by_default_keeps_helper_and_the_status_page_shows_it(config, capsys):
+    assert cli.main(["small"]) == 0 and capsys.readouterr().out == "Small changes: self\n"
+    assert "Screen checks: here\nSmall changes: self\n" in statuspage.render(config, {}, watch.settings(config),
+                                                                              time.time())
+    assert cli.main(["small", "helper"]) == 0 and capsys.readouterr().out.startswith("Small changes: helper: wrote ")
+    assert cli.main(["small"]) == 0 and capsys.readouterr().out == "Small changes: helper\n"
+    assert "Small changes: helper\n" in statuspage.render(config, {}, watch.settings(config), time.time())
+    assert cli.main(["checks"]) == 0 and capsys.readouterr().out == "Screen checks: here\n"
+    with pytest.raises(SystemExit):
+        cli.main(["small", "nobody"])
+
+
 def test_the_example_config_loads(home):
     config = cli.load_config(PACKAGE / "colony.toml.example")
     assert config["project"]["preset"] == "lean"
@@ -594,7 +606,7 @@ def test_lead_keeps_the_api_key_only_when_the_config_says_so(home, host, config,
 
 COMMANDS = ("join", "open", "helpers", "view", "claim", "orchestrator", "o", "image", "take", "research", "spec", "tester", "wait", "say", "private", "post", "batch", "walked", "status", "fast-check", "check", "ci", "merge", "share", "need", "stop", "handoff", "live", "gate", "sync", "tier",
             "needs", "handover", "stats", "retro", "board", "check-docs", "suppressions", "hooks", "upgrade", "safety", "who", "whoami",
-            "tidy", "idea", "card", "release", "freeze", "branches", "health", "step", "plain", "profile", "checks", "prefer", "capacity", "services", "lock", "wake", "open-later", "waves", "accounts",
+            "tidy", "idea", "card", "release", "freeze", "branches", "health", "step", "plain", "profile", "checks", "small", "prefer", "capacity", "services", "lock", "wake", "open-later", "waves", "accounts",
             "crash-report", "resume",
             "boot", "summary", "mode", "plan", "orders", "session-hook", "ask", "decisions", "answer", "never-raise",
             "spend", "approve", "intent", "report", "watch", "progress", "watchdog", "dashboard",

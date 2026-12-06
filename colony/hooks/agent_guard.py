@@ -47,8 +47,10 @@ TABLE = re.compile(r"^\s*\[\s*subagents\s*\]\s*(?:#.*)?$", re.M)
 NEXT_TABLE = re.compile(r"^\s*\[", re.M)
 MAX_RUNNING = re.compile(r"^\s*max_running\s*=\s*(\d+)\s*(?:#.*)?$", re.M)
 LEAD_REFUSAL = ("subagent guard: refused, this session already runs {running} subagent{s}, the most one session runs "
-                "at once ([subagents] max_running = {cap}). A lead or an orchestrator never builds through subagents: "
-                "a subagent runs on your own account, where Colony can't see it, place it or count it, and enough of "
+                "at once ([subagents] max_running = {cap}). A lead or an orchestrator never builds through subagents, "
+                "even a small change: under `colony small self` it writes a change of about 30 lines itself, "
+                "and anything larger goes to a helper. "
+                "A subagent runs on your own account, where Colony can't see it, place it or count it, and enough of "
                 "them drain your account and cut off you and your whole team at once. Open builders as helpers: `"
                 f"{NAME} helpers <n> --open`, or `{NAME} open <name>`, which places each on an account with room, in "
                 "waves, under each account's cap. Keep a subagent for a quick search or a browser check, and start it "
