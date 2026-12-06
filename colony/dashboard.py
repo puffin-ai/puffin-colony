@@ -6,10 +6,16 @@ The page shows rather than tells, top to bottom, on Puffin's glass look:
    computer, filled to its weekly use, red when an account is full (rings), when GitHub was last read, and Refresh,
    which reads every GitHub source at once (Reader.refresh), at most once per REFRESH_FLOOR.
 2. A banner that jumps to Needs you while anything waits on the person.
+2a. What you asked for: a panel per task group of the viewer's plan not done, with its goal in plain words, its
+   tasks done of all in words and an estimate from progress, and a row per card: what it does (progress.Card.plain),
+   its state in words and colour (task_state), its helper's note for that card alone after "now:" (card_note), and
+   its number, helper, computer and account in small grey text (asked).
 3. Sessions: a panel per computer with its load and helpers against its cap, and in it a tile per lead with a ring of
-   its cards done, in flight and left, and its live helpers inside, each with its account, its last line, and a bar
-   of its time against its card's prediction, orange when over (floor). A lead that is gone shows grey, never as
-   building. A lead with nothing live shrinks to a grey pill, and every gone helper folds into one count pill.
+   its cards done, in flight and left, said in words too, and its live helpers inside, each with what its card does,
+   its note for that card, its card number and account, and a bar of its time against its card's prediction, orange
+   when over (floor). A lead that is gone shows grey, never as building. A lead with nothing live shrinks to a grey
+   pill, and every gone helper folds into one count pill. A session whose pulse here went stale counts as gone
+   (words_of), and a lead with a fresh pulse here shows here alone (place_of).
    Sessions, Needs you and You decided are the viewer's own (Owners): the person who runs the dashboard, their leads
    and their helpers. Every other person's leads and helpers show under Others, on their computers, read-only, with
    no button and none of their decisions; each computer says whose it is, "pc-2 (yours)" or "macbook (Burak)".
@@ -20,10 +26,11 @@ The page shows rather than tells, top to bottom, on Puffin's glass look:
    details. Its buttons act: an option answers the decision through decisions.answer, as `colony answer` does, the
    solid one being the lead's default; Approve records the yes through boot.plan_approve, as `colony plan approve`
    does; a stuck session's button brings its terminal up.
-6. Work: Done (the pull requests merged today, the cards done, and the newest commits on the branch work merges
-   into, from a local git log), In progress (each card a builder holds, with its branch and the builder's last line,
-   a stuck one first) and Planned (the To do cards and the newest ideas in future-work), each linked (work, commits,
-   ideas).
+6. Work: Done (the pull requests merged today by their titles without a type prefix (plain_pr), the cards done, and
+   the newest commits on the branch work merges into, from a local git log), In progress (each card a live builder
+   is on, with its branch and the builder's note for it, a stuck one first) and Planned (the To do cards of live
+   leads and the newest ideas in future-work), each linked (work, commits, ideas). The cards no live session holds
+   fold under "Older, no one on it".
 7. Today: a lane per lead from 00:00, its session or group as a bar, orange while it runs, green once its group is
    done and grey once it stopped, a white tick for each pull request of its merged today, and a line at now (lanes).
    A lane Colony can't place is left out, never guessed.
@@ -97,6 +104,9 @@ COMMITS_SHOWN = 8  # the newest commits on the branch work merges into
 LIST_SHOWN = 10  # the cards in progress and the To do cards listed before "n more"
 IDEAS_SHOWN = 8  # the newest future-work ideas
 SHA = re.compile(r"[0-9a-f]{7,40}")
+LEADING_CARD = re.compile(r"\s*(?:card\s+)?#?(\d+)\s*[:,;-]", re.IGNORECASE)  # a note that starts by naming its card
+TYPE_PREFIX = re.compile(r"\s*[a-z]+(?:\([^)]*\))?!?:\s*")  # a commit's type, such as `feat(dashboard): `
+TASK_ORDER = ("you", "blocked", "working", "review", "off", "todo", "done")  # a group's tasks, most urgent first
 
 
 def port_of(config: dict, given: int | None = None) -> int:
@@ -325,6 +335,34 @@ class Idea:
 
 
 @dataclass
+class Task:
+    """One card of a task group, in plain words: what it does, its state in words and colour, its helper's latest note
+    for it, and who and where in small text."""
+
+    number: int
+    summary: str
+    state: str  # a TASK_ORDER key: its colour
+    words: str  # working, waiting on you, blocked (why), in review, done, not started, no one on it
+    note: str = ""
+    meta: list[str] = field(default_factory=list)  # #card, helper, computer, account
+    link: str = ""
+    now: bool = False  # it shows a `now:` line
+
+
+@dataclass
+class Ask:
+    """One task group of the viewer's plan: its goal in plain words, its tasks done of all, and its estimate."""
+
+    goal: str
+    name: str
+    state: str  # running, queued, planned or draft
+    done: int = 0
+    total: int = 0
+    estimate: str = ""
+    tasks: list[Task] = field(default_factory=list)
+
+
+@dataclass
 class View:
     """What the page shows, gathered once per build."""
 
@@ -353,6 +391,9 @@ class View:
     ideas_link: str = ""
     github_at: float = 0.0  # when GitHub was last read well, 0 before the first reading
     others: list[tuple[str, list[Machine]]] = field(default_factory=list)  # each other person's sessions, read-only
+    asked: list[Ask] = field(default_factory=list)  # What you asked for: the viewer's task groups not done
+    older_progress: list[Item] = field(default_factory=list)  # cards in progress with no live helper on them
+    older_todo: list[Item] = field(default_factory=list)  # To do cards of leads no longer live
 
 
 def issue_url(repo: str, number) -> str:
@@ -658,11 +699,11 @@ def floor(config: dict, team: dict, cards: dict, held_plans: list[dict], s, now:
     owners = owners or Owners("", team, statuses, config)
     people = {str(st.person).lower() for st in statuses if getattr(st, "person", "")}
     account = {st.name: st.account for st in statuses if getattr(st, "kind", "") in ("lead", "helper")}
-    word = {name: watch.standing(m, s, now, team)[0] for name, m in team.items()}
+    word = words_of(team, s, now)
     group_of = groups_by_lead(held_plans)
 
     def where(m) -> str:
-        return m.computer or (here if m.pulse else "") or here
+        return place_of(m, here, now)
 
     tiles: dict[tuple[str, str], list[Row]] = {}
     gone = []
@@ -677,9 +718,9 @@ def floor(config: dict, team: dict, cards: dict, held_plans: list[dict], s, now:
         number, title = card_of(m, cards)
         card = cards.get(number) if number else None
         tiles.setdefault((where(m), m.lead), []).append(Row(
-            m.name, SHORT.get(word[m.name], word[m.name]), number, title, card.predicted if card else None,
-            card.taken(now) if card else None, focusable(m, now), live_agents(m, now), account.get(m.name, ""),
-            last_line(m)))
+            m.name, SHORT.get(word[m.name], word[m.name]), number, card.plain if card else title,
+            card.predicted if card else None, card.taken(now) if card else None, focusable(m, now),
+            live_agents(m, now), account.get(m.name, ""), card_note(m, number, card.started if card else None)))
     for m in team.values():
         if m.kind == "lead" and word[m.name] != "gone":
             tiles.setdefault((where(m), m.name), [])
@@ -700,6 +741,8 @@ def floor(config: dict, team: dict, cards: dict, held_plans: list[dict], s, now:
                       "gone": "lead gone", "unseen": "lead not seen"}.get(state, state))
         if state == "waiting" and member and member.why and len(member.why) <= 32:
             words[-1] = f"waiting on {member.why}"
+        if done + flight + todo:  # what the ring shows, in words
+            words.append(f"{done} of {done + flight + todo} done")
         if group and group.get("done_at"):
             words.append("group done")
         elif flight + todo:
@@ -798,39 +841,181 @@ def last_line(member) -> str:
     return member.why if member.why and not re.fullmatch(r"#?\d+", member.why.strip()) else ""
 
 
-def work(config: dict, cards: dict, team: dict, statuses: list, s, now: float) -> tuple[
-        list[Item], list[Item], list[Item]]:
-    """The board as Work: the Done cards, newest first; the cards in progress or in review, each with its builder,
-    its builder's state, its branch and its builder's last line; and the To do cards. Each links to its issue, and
-    each card in progress to its branch."""
+def words_of(team: dict, s, now: float) -> dict[str, str]:
+    """Each session's watch.standing word, `gone` too for one stopped here: its pulse on this computer went stale
+    (watch.PULSE_FRESH), so its wait stopped, whatever its status comment, read up to minutes ago, still says."""
     from colony import watch
 
+    found = {}
+    for name, m in team.items():
+        word = watch.standing(m, s, now, team)[0]
+        found[name] = "gone" if m.pulse and now - m.pulse >= watch.PULSE_FRESH else word
+    return found
+
+
+def place_of(member, here: str, now: float) -> str:
+    """Where a session runs now: this computer while its pulse here is fresh, else the computer its status names, else
+    this one. A lead that moved computer shows once, at its live place."""
+    from colony import watch
+
+    if member.pulse and now - member.pulse < watch.PULSE_FRESH:
+        return here
+    return member.computer or here
+
+
+def card_note(member, number: int | None, started: float | None = None) -> str:
+    """A helper's latest note for this card alone (last_line): "" when the note names another card first, such as
+    "#2603: PR #111 CI failed" on #3620, or was reported before this card started."""
+    text = last_line(member)
+    if not text or number is None:
+        return text
+    named = LEADING_CARD.match(text)
+    if named and int(named[1]) != number:
+        return ""
+    if text == member.report and started and member.reported_at and member.reported_at < started:
+        return ""
+    return text
+
+
+def plain_pr(title: str) -> str:
+    """A pull request's title in plain words: without its type prefix, such as `feat(dashboard): `, or the helper it
+    names, and with a capital first letter."""
+    from colony import progress
+
+    text = progress.plain_title(TYPE_PREFIX.sub("", title or "", count=1))
+    return text[:1].upper() + text[1:]
+
+
+def on_card(card, branches: dict) -> tuple[str, bool]:
+    """A card's branch, and whether its builder is on it: its builder's branch, <helper>/<card>, names another card
+    once it moved on."""
+    said = HELPER_BRANCH.fullmatch(branches.get(card.helper.lower(), "") if card.helper else "")
+    on_it = not said or said[1] == str(card.number)
+    name = said[0] if said and on_it else f"{card.helper.lower()}/{card.number}" if card.helper else ""
+    return name, on_it
+
+
+def task_state(card, member, word: str, on_it: bool, asked_you: bool) -> tuple[str, str]:
+    """A card's state as a colour and its words: done, in review, not started, waiting on you (a prompt, or a
+    decision asked on the card), blocked (why), working, or no one on it."""
+    if card.status == "Done":
+        return "done", "done"
+    if card.status == "In review":
+        return "review", "in review"
+    if card.status == "To do":
+        return "todo", "not started"
+    if member is None or word == "gone" or not on_it:
+        return "off", "no one on it"
+    if word == "prompt" or asked_you:
+        return "you", "waiting on you"
+    if word in ("holding", "waiting", "limited"):
+        why = "its account's usage limit" if word == "limited" else " ".join((member.why or "").split())
+        return "blocked", f"blocked ({why})" if why and not re.fullmatch(r"#?\d+", why) else "blocked"
+    return "working", "working"
+
+
+def group_goal(group: dict) -> str:
+    """A task group's goal in plain words: its `goal`, else its first done-when result, else its name."""
+    done = [str(d) for d in group.get("done") or [] if str(d).strip()]
+    text = str(group.get("goal") or "").strip() or (done[0] if done else "") or \
+        str(group.get("name") or "").replace("-", " ")
+    text = " ".join(text.split())
+    return text[:1].upper() + text[1:]
+
+
+def asked(config: dict, held_plans: list[dict], cards: dict, team: dict, statuses: list, words: dict, now: float,
+          owners: Owners) -> list[Ask]:
+    """What you asked for: a panel per task group of the viewer's plans, not done, with its goal, its tasks done of
+    all, an estimate from progress, and a row per card. A plan of a lead that is itself a group's lead is a part of that
+    group, so its groups show no panel of their own."""
+    from colony import decisions, presence, progress
+
+    repo, here = config["project"]["repo"], presence.computer()
+    account = {st.name: st.account for st in statuses if getattr(st, "kind", "") in ("lead", "helper")}
+    branches = {st.name.lower(): st.branch for st in statuses if getattr(st, "branch", "")}
+    asked_on = {int(i["issue"]) for i in ledger(config) if i.get("status") == decisions.PENDING
+                and isinstance(i.get("issue"), int) and owners.mine(owners.decision(i))}
+    group_leads = {str(g.get("lead") or "").lower() for held in held_plans for g in held["groups"]} - {""}
+    found = []
+    for held in held_plans:
+        plan_lead = str(held.get("lead") or "").lower()
+        if plan_lead in group_leads or not owners.mine(str(held.get("person") or "").lower()
+                                                       or owners.of_lead(plan_lead)):
+            continue
+        for g in held["groups"]:
+            if g.get("done_at"):
+                continue
+            lead = str(g.get("lead") or "").lower()
+            mine = [c for c in cards.values() if c.lead == lead] if lead else \
+                [c for c in cards.values() if c.lead == plan_lead and c.plain.lower() == str(g.get("name"))]
+            tasks = []
+            for card in mine:
+                member = team.get(card.helper.lower()) if card.helper else None
+                _, on_it = on_card(card, branches)
+                key, said = task_state(card, member, words.get(member.name, "") if member else "", on_it,
+                                       card.number in asked_on)
+                note = card_note(member, card.number, card.started) if member and on_it and key not in (
+                    "done", "todo", "off") else ""
+                where = place_of(member, here, now) if member and key not in ("done", "todo") else ""
+                meta = [f"#{card.number}", card.helper, where, account.get(member.name, "") if member else ""]
+                tasks.append(Task(card.number, card.plain, key, said, note, [m for m in meta if m],
+                                  issue_url(repo, card.number), key in ("working", "you", "blocked", "review")))
+            tasks.sort(key=lambda t: (TASK_ORDER.index(t.state), t.number))
+            done = len([c for c in mine if c.status == "Done"])
+            est = progress.estimate(mine, progress.helpers_on(mine), now) if mine else None
+            if not mine:
+                estimate = "no task on the board yet"
+            elif done == len(mine):
+                estimate = "all done"
+            elif est and est["ends"]:
+                estimate = f"about {watch_minutes(est['left'] * 60)} left, done near {clock(est['ends'], now)}"
+            else:
+                estimate = "no estimate yet: its tasks carry no prediction"
+            state = "draft" if g.get("draft") and not g.get("approved") else \
+                "running" if g.get("started") else "queued" if g.get("queued") else "planned"
+            found.append(Ask(group_goal(g), str(g.get("name") or ""), state, done, len(mine), estimate, tasks))
+    return found
+
+
+def watch_minutes(seconds: float) -> str:
+    from colony import watch
+
+    return watch.minutes(seconds)
+
+
+def work(config: dict, cards: dict, team: dict, statuses: list, s, now: float) -> tuple[
+        list[Item], list[Item], list[Item], list[Item], list[Item]]:
+    """The board as Work: the Done cards, newest first; the cards in progress or in review whose builder is live and
+    on them, each with its builder, its builder's state, its branch and its note for that card; the To do cards of
+    live leads; and the rest of each, which no live session holds, for "Older, no one on it". Each links to its issue,
+    and each card in progress to its branch. Each reads in plain words (progress.Card.plain)."""
     repo = config["project"]["repo"]
     branches = {st.name.lower(): st.branch for st in statuses if getattr(st, "branch", "")}
-    done, flight, todo = [], [], []
+    words = words_of(team, s, now)
+    done, flight, todo, old_flight, old_todo = [], [], [], [], []
     for card in cards.values():
         member = team.get(card.helper.lower()) if card.helper else None
-        item = Item(f"#{card.number}", card.title, issue_url(repo, card.number), card.ended or card.started or 0.0,
+        item = Item(f"#{card.number}", card.plain, issue_url(repo, card.number), card.ended or card.started or 0.0,
                     card.helper or card.lead, note=card.status)
         facts = [("Card", f"#{card.number} {card.title}"), ("Column", card.status), ("Lead", card.lead),
                  ("Builder", card.helper), ("Issue", item.link)]
         if card.status == "Done":
             done.append(item)
         elif card.status in FLIGHT:
-            said = HELPER_BRANCH.fullmatch(branches.get(card.helper.lower(), "") if card.helper else "")
-            on_it = not said or said[1] == str(card.number)  # its builder's branch names another card: it moved on
-            name = said[0] if said and on_it else f"{card.helper.lower()}/{card.number}" if card.helper else ""
+            name, on_it = on_card(card, branches)  # its builder's branch names another card: it moved on
             item.branch, item.branch_link = name, branch_url(repo, name)  # a builder's branch is <helper>/<card>
             if on_it:
-                item.state = SHORT.get(watch.standing(member, s, now, team)[0], "") if member else "gone"
-                item.line = last_line(member)
+                item.state = SHORT.get(words[member.name], "") if member else "gone"
+                item.line = card_note(member, card.number, card.started) if member else ""
             taken = card.taken(now)
             facts += [("Branch", name), ("Builder's state", item.state), ("Builder's last line", item.line),
                       ("Time", f"{taken:.0f} min" + (f" of {card.predicted:g} predicted" if card.predicted else "")
                        if taken is not None else "")]
-            flight.append(item)
+            live = member is not None and on_it and words[member.name] != "gone"
+            (flight if live else old_flight).append(item)
         elif card.status == "To do":
-            todo.append(item)
+            lead = team.get(card.lead.lower()) if card.lead else None
+            (todo if lead is not None and words[lead.name] != "gone" else old_todo).append(item)
         else:
             continue
         item.ask = ask_prompt(repo, f"card #{card.number}", facts, "Tell me in plain words where this card stands, "
@@ -838,7 +1023,9 @@ def work(config: dict, cards: dict, team: dict, statuses: list, s, now: float) -
     done.sort(key=lambda i: -i.at)
     flight.sort(key=lambda i: (STATE_ORDER.get(i.state, 9), i.ref))
     todo.sort(key=lambda i: int(i.ref[1:]))
-    return done[:DONE_SHOWN], flight, todo
+    old_flight.sort(key=lambda i: int(i.ref[1:]))
+    old_todo.sort(key=lambda i: int(i.ref[1:]))
+    return done[:DONE_SHOWN], flight, todo, old_flight, old_todo
 
 
 def commits(config: dict) -> list[Item]:
@@ -1107,16 +1294,18 @@ class Reader:
                   if not self.read_at[name]]
         people = {str(st.person).lower() for st in self.statuses if getattr(st, "person", "")}
         machines, pills, gone, others = floor(self.config, team, cards, held_plans, s, now, self.statuses, owners)
-        done, progress, todo = work(self.config, cards, team, self.statuses, s, now)
+        done, progress, todo, old_progress, old_todo = work(self.config, cards, team, self.statuses, s, now)
         found_ideas, ideas_link = ideas(self.config)
         return View(self.config["project"]["name"], repo, now, self.branch, __version__, rings(self.config, now),
                     needs(self.config, team, held_plans, cards, s, now, owners), machines, pills, gone,
                     lanes(team, cards, held_plans, self.merged, s, now, people), plan_groups(held_plans, cards),
-                    [Merge(int(pr["number"]), pr["title"], pr["at"],
+                    [Merge(int(pr["number"]), plain_pr(pr["title"]), pr["at"],
                            f"https://github.com/{repo}/pull/{pr['number']}" if repo else "")
                      for pr in self.merged if isinstance(pr.get("number"), int)],
                     decided(self.config, now, owners), notes, self.token, accounts_of(self.config, self.statuses, now),
-                    done, commits(self.config), progress, todo, found_ideas, ideas_link, self.good_at, others)
+                    done, commits(self.config), progress, todo, found_ideas, ideas_link, self.good_at, others,
+                    asked(self.config, held_plans, cards, team, self.statuses, words_of(team, s, now), now, owners),
+                    old_progress, old_todo)
 
     def html(self) -> str:
         now = self.clock()
@@ -1458,6 +1647,26 @@ min-width:0}
 .row b{color:var(--success);font-weight:600;margin-right:4px}
 .row code{font:11px ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--ink-faint)}
 .row .mini{flex:none;align-self:center}
+.asks{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(380px,100%),1fr));gap:12px;align-items:start}
+.ahead{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}
+.ahead h3{margin:0;font-size:16px;font-weight:600;line-height:1.35}
+.gst{font-size:11px;color:var(--ink-faint);text-transform:uppercase;letter-spacing:.06em}
+.acount{font-size:13px;color:var(--ink-muted);margin:4px 0 8px}
+.acount b{color:var(--ink);font-weight:600}
+.tasks{list-style:none;margin:0;padding:0}
+.task{padding:8px 0;border-top:1px solid var(--line-subtle);font-size:13px;min-width:0}
+.tsum{line-height:1.4;overflow-wrap:break-word}
+.tsum a{font-weight:600}
+.st{display:inline-block;font-size:11px;font-weight:600;border-radius:var(--radius-full);padding:1px 8px;
+margin-right:8px;vertical-align:1px;background:var(--surface-muted);color:var(--ink-muted);white-space:nowrap}
+.st.working{background:color-mix(in oklch,var(--work) 22%,transparent);color:var(--ink)}
+.st.you{background:var(--danger-soft);color:var(--danger)}
+.st.blocked{background:var(--waiting-wash);color:var(--waiting)}
+.st.review{background:color-mix(in oklch,oklch(0.62 0.13 250) 24%,transparent);color:var(--ink)}
+.st.done{background:color-mix(in oklch,var(--success) 20%,transparent);color:var(--success)}
+.tnow{color:var(--ink-muted);font-size:12px;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tmeta{color:var(--ink-faint);font-size:11px;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.h .card .sum{white-space:normal;overflow-wrap:break-word}
 .wi{padding:8px 0;border-bottom:1px solid var(--line-subtle);font-size:13px;display:grid;
 grid-template-columns:minmax(0,1fr) auto;gap:2px 10px;align-items:center}
 .wi:last-child{border-bottom:0}
@@ -1651,11 +1860,18 @@ def need_html(need: Need, now: float) -> str:
 
 
 def row_html(row: Row, repo: str, read_only: bool = False) -> str:
-    under = " · ".join(e(part) for part in (row.account, row.line) if part)
-    under = f'<span class="line" title="{under}">{under}</span>' if under else ""
-    first = (f'<b>{link(f"#{row.card}", issue_url(repo, row.card))}</b> {e(row.title)}' if row.card else
-             "no card" if row.state != "stuck" else "stuck on a prompt")
-    card = f'<span class="card"><span>{first}</span>{under}</span>'
+    """A helper inside its lead's tile: what its card does in plain words, its note for that card after `now:`, and
+    its card number and account in small grey text, in full on hover."""
+    if row.card:
+        first = f'<b>{link(row.title or f"card #{row.card}", issue_url(repo, row.card))}</b>'
+        now = f"now: {row.line or 'starting'}"
+    else:
+        first = "no card" if row.state != "stuck" else "stuck on a prompt"
+        now = row.line
+    meta = " · ".join(part for part in (f"#{row.card}" if row.card else "", row.account) if part)
+    under = f'<span class="line" title="{e(now)}">{e(now)}</span>' if now else ""
+    small = f'<span class="tmeta" title="{e(meta)}">{e(meta)}</span>' if meta else ""
+    card = f'<span class="card"><span class="sum">{first}</span>{under}{small}</span>'
     if row.predicted and row.taken is not None:
         over = row.taken > row.predicted
         width = min(100.0, row.taken / row.predicted * 100)
@@ -1766,6 +1982,41 @@ def folded(items: list[str], ident: str, shown: int = LIST_SHOWN) -> str:
     return body
 
 
+def older(items: list[Item], ident: str) -> str:
+    """The cards no live session holds, folded under "Older, no one on it (N)"."""
+    if not items:
+        return ""
+    return (f'<details class="more" id="{ident}"><summary>Older, no one on it ({len(items)})</summary>'
+            f'{"".join(work_item(i) for i in items)}</details>')
+
+
+def asked_html(asks: list[Ask]) -> str:
+    """What you asked for: a panel per task group of the viewer's plan, its goal, its tasks done in words, its
+    estimate, and a row per task: its summary, its state in words and colour, its `now:` note, and its card number,
+    helper, computer and account in small grey text, in full on hover."""
+    if not asks:
+        return ""
+
+    def task(t: Task) -> str:
+        meta = " · ".join(t.meta)
+        note = (f'<div class="tnow" title="{e(t.note)}">now: {e(t.note or "starting")}</div>'
+                if t.now and (t.note or t.state != "review") else "")
+        return (f'<li class="task {e(t.state)}"><div class="tsum"><span class="st {e(t.state)}">{e(t.words)}</span>'
+                f'{link(t.summary, t.link)}</div>{note}'
+                + (f'<div class="tmeta" title="{e(meta)}">{e(meta)}</div>' if meta else "") + "</li>")
+
+    panels = []
+    for a in asks:
+        count = (f"{a.done} of {a.total} task{'s' if a.total != 1 else ''} done" if a.total else "no tasks yet")
+        state = "" if a.state == "running" else f'<span class="gst">{e(a.state)}</span>'
+        tasks = "".join(task(t) for t in a.tasks)
+        panels.append(f'<div class="ask box" title="{e(a.name)}"><div class="ahead"><h3>{e(a.goal)}</h3>{state}</div>'
+                      f'<div class="acount"><b>{e(count)}</b> · {e(a.estimate)}</div>'
+                      + (f'<ul class="tasks">{tasks}</ul>' if tasks else "") + "</div>")
+    return (f'<section id="asked"><h2>What you asked for <span class="n">· {len(asks)} task group'
+            f'{"s" if len(asks) != 1 else ""}</span></h2><div class="asks">{"".join(panels)}</div></section>')
+
+
 def work_html(view: View) -> str:
     """Work: what is done (today's merges, the newest Done cards, the newest commits), what is in progress, and what
     is planned (the To do cards and the future-work ideas), each linked to GitHub."""
@@ -1778,8 +2029,11 @@ def work_html(view: View) -> str:
                  f'{e(view.commits[0].note.removeprefix("origin/"))}</summary>'
                  f'{"".join(item_row(i, now) for i in view.commits)}</details>')
     progress = folded([work_item(i) for i in view.progress], "progress-more") or \
-        '<div class="empty">No card is in progress.</div>'
-    planned = folded([work_item(i) for i in view.todo], "todo-more") or '<div class="empty">No To do card.</div>'
+        '<div class="empty">No live helper is on a card.</div>'
+    progress += older(view.older_progress, "progress-older")
+    planned = folded([work_item(i) for i in view.todo], "todo-more") or \
+        '<div class="empty">No To do card of a live lead.</div>'
+    planned += older(view.older_todo, "todo-older")
     if view.ideas:
         rows = [f'<div class="row"><span class="x" title="{e(i.text)}">{link(i.text, i.link)}</span></div>'
                 for i in view.ideas]
@@ -1945,6 +2199,7 @@ def render(view: View) -> str:
         words = f"{count} thing{'s' if count != 1 else ''} wait{'' if count != 1 else 's'} on you" + (
             f", {stuck} session{'s' if stuck != 1 else ''} stuck on a prompt" if stuck else "")
         parts.append(f'<a class="banner{" stuck" if stuck else ""}" href="#needs">{e(words)} &#8595;</a>')
+    parts.append(asked_html(view.asked))
     floor_html = "".join(machine_html(m, repo) for m in view.machines)
     parts.append(f'<section id="now"><h2>Sessions</h2><div class="floor">{floor_html}</div>')
     pills = [f'<span class="pill" title="{e(lead)}">{e(words)}</span>' for words, lead in view.pills]
@@ -2014,6 +2269,13 @@ def server(reader: Reader, port: int) -> HTTPServer:
             self.answer(200, reader.html().encode(), "text/html; charset=utf-8")
 
         def do_POST(self) -> None:
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                length = 0
+            # Read a short body before any answer: a refusal that leaves it unread makes Windows reset the connection,
+            # and the page would see an aborted request instead of the refusal.
+            body = self.rfile.read(length) if 0 < length <= BODY_MAX else b""
             hosts = self.hosts()
             if self.headers.get("Host", "") not in hosts:
                 self.json(421, {"error": "misdirected request"})
@@ -2031,15 +2293,11 @@ def server(reader: Reader, port: int) -> HTTPServer:
             if self.headers.get("Content-Type", "").split(";")[0].strip() != "application/json":
                 self.json(415, {"error": "an action is JSON"})
                 return
-            try:
-                length = int(self.headers.get("Content-Length") or 0)
-            except ValueError:
-                length = 0
             if not 0 < length <= BODY_MAX:
                 self.json(413, {"error": "an action is a short JSON object"})
                 return
             try:
-                data = json.loads(self.rfile.read(length))
+                data = json.loads(body)
             except ValueError:
                 data = None
             if not isinstance(data, dict):
