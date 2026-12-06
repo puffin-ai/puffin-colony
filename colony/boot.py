@@ -1392,6 +1392,11 @@ def briefing(config: dict, args=None, offline: bool = False, deadline: float = D
                     if merged.value("decisions.never_raise") else "")
                  + f" (`{cli.NAME} profile show` lists them)."
                  + (f" {len(merged.unresolved)} wait for the person's answer once." if merged.unresolved else ""))
+    try:
+        from colony import repos
+        lines.append(repos.source_line(cli.repo_root()))  # the pin, or this computer's [colony] source
+    except cli.ColonyError:
+        pass
     parts = {}
     if not offline and config["project"].get("repo"):
         parts = {"leads": lambda: leads_part(config, lead), "prs": lambda: prs_part(config),

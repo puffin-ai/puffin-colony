@@ -18,6 +18,7 @@ from pathlib import Path
 import pytest
 
 from colony import cli, guards, portable, wait
+import conftest
 from conftest import stub_path
 
 PACKAGE = Path(str(resources.files("colony")))
@@ -1975,6 +1976,28 @@ def test_the_launcher_runs_the_cached_pin_with_its_folder_first_on_path(tmp_path
     assert run.returncode == 0, run.stderr
     assert run.stdout.strip() == f"PATH={cygpath(tmp_path / 'repo' / cli.DIR / 'bin')} VIRTUAL_ENV= args=-P -m colony wait --x"
     assert run.stderr == ""
+
+
+@pytest.mark.parametrize("where", ["main", "missing", "off main"])
+def test_the_launcher_runs_the_source_checkouts_code_and_falls_back_to_the_pin_in_one_line(tmp_path, where):
+    script(tmp_path / "cache" / CACHED / "bin" / "python", 'echo "PYTHONPATH=$PYTHONPATH args=$*"')
+    repo = tmp_path / "repo"
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    checkout = tmp_path / "puffin-colony"
+    if where != "missing":
+        conftest.colony_checkout(checkout, branch="main" if where == "main" else "feature")
+    conftest.set_source(repo, checkout)
+    run = run_launcher(tmp_path, "wait")
+    assert run.returncode == 0, run.stderr
+    path, args = run.stdout.strip().split(" args=")
+    assert args == "-P -m colony wait"
+    first = path.removeprefix("PYTHONPATH=").split(";" if portable.WINDOWS else ":")[0]
+    if where == "main":
+        assert Path(first).resolve() == checkout.resolve() and run.stderr == ""
+        return
+    assert not first or Path(first).resolve() != checkout.resolve()  # the pinned install's own package runs
+    why = "is no Puffin Colony checkout" if where == "missing" else "is on feature, not main"
+    assert run.stderr == f"colony: [colony] source {checkout.as_posix()} {why}, so this runs the pinned v9.9.9\n"
 
 
 def fake_uv(path: Path, log: Path) -> Path:
