@@ -195,6 +195,7 @@ def pending_path(config: dict):
 def request_open(config: dict, args, host, session: str, role: str, title: str, prompt: str) -> int:
     """Post an open request for `host`, remember it for the fallback, and say where the session opens."""
     lead = "" if role == "lead" else (getattr(args, "lead_name", "") or os.environ.get(wait.LEAD_ENV, ""))
+    name = cli.opened_name(session, title)  # what the lead posts to, never the window title
     data = {"id": uuid.uuid4().hex[:12], "to": host.computer, "name": session, "title": title, "lead": lead.lower(),
             "role": role, "card": str(getattr(args, "card", "") or ""), "account": args.account,
             "queued": bool(getattr(args, "queue", False) and getattr(args, "on", None)),  # its queue asks again
@@ -203,17 +204,17 @@ def request_open(config: dict, args, host, session: str, role: str, title: str, 
         data["prompt"] = prompt
     planned.setdefault(host.computer, []).append(time.time())  # a dry run's plan counts it too
     if args.dry_run:
-        print(f"dry run: {title} would open on {host.computer}, account {args.account}, through an open request")
+        print(f"dry run: {name} would open on {host.computer}, account {args.account}, through an open request")
         return 0
     post(config, body("open", data))
     held = wait.read_json(pending_path(config), {})
     held[data["id"]] = data
     wait.write_json(pending_path(config), held)
     if getattr(args, "on", None) or getattr(args, "await_host", False):  # `colony open`: wait for the host's word
-        print(f"{title}: an open request is posted for {host.computer}, account {args.account}; waiting up to "
+        print(f"{name}: an open request is posted for {host.computer}, account {args.account}; waiting up to "
               f"{REPLY_WAIT // 60} minutes for its reply.", flush=True)
         return await_reply(config, data)
-    print(f"{title} is not opened yet: an open request is posted for {host.computer}, account {args.account}, and "
+    print(f"{name} is not opened yet: an open request is posted for {host.computer}, account {args.account}, and "
           f"the host replies within {REPLY_WAIT // 60} minutes, else it opens here from the wave queue.", flush=True)
     return 0
 

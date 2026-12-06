@@ -765,7 +765,7 @@ def launch(config: dict, args, session: str, role: str, prompt: str, title: str 
     if args.dry_run:
         print("command:", shlex.join(argv))
         print("env:", " ".join(env))
-        print(f"dry run: {title} on account {account}, in {where}")
+        print(f"dry run: {opened_name(session, title)} on account {account}, in {where}")
         print(f"why: {why}")
         if unanswered:
             print(f"would stop: {mcp_step(unanswered, root, account, config_dir)}")
@@ -773,10 +773,10 @@ def launch(config: dict, args, session: str, role: str, prompt: str, title: str 
             print(f"would wait: {trust_step(title, where, account)}")
         return 0
     if unanswered:
-        raise ColonyError(f"{title} not opened: {mcp_step(unanswered, root, account, config_dir)}")
+        raise ColonyError(f"{opened_name(session, title)} not opened: {mcp_step(unanswered, root, account, config_dir)}")
     if shutil.which("claude") is None:
         raise ColonyError("claude is not on PATH")
-    print(f"Opening {title} on account {account}, in {where}. Why: {why}.", flush=True)
+    print(f"Opening {opened_name(session, title)} on account {account}, in {where}. Why: {why}.", flush=True)
     if untrusted:
         print(f"Tell the lead: {trust_step(title, where, account)}.", flush=True)
     from colony import capacity
@@ -1001,6 +1001,13 @@ def claim_lead(config: dict, args, stream: str, folders: list[str], orchestrator
     except (ColonyError, OSError, ValueError, KeyError) as e:
         print(f"{NAME}: the status comment waits for the first `{NAME} wait`: {e}", file=sys.stderr)
     return name, token
+
+
+def opened_name(session: str, title: str) -> str:
+    """The name an opened session answers to, which `colony post` addresses and an open names: a helper's own
+    session name, such as builder-6, and a group lead's title, its lead name. Never the window title
+    `<project>-<session>`, which no line reaches."""
+    return title if session == LEAD else session
 
 
 def rename_line(name: str) -> str:

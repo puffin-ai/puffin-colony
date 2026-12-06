@@ -315,10 +315,10 @@ def test_researchers_spec_agents_and_testers_keep_the_lead_its_room(lead_on_main
     reading(host.parent / "main", five=70, week=10, five_resets_in=timedelta(hours=1))
     load(lead_on_main)
     assert cli.main(["research", "Which queue fits?", "--dry-run", "--person", "ana"]) == 0
-    assert "dry run: demo-researcher on account team" in capsys.readouterr().out
+    assert "dry run: researcher on account team" in capsys.readouterr().out
     load(lead_on_main + "share_lead_accounts = true\n")
     assert cli.main(["research", "Which queue fits?", "--dry-run", "--person", "ana"]) == 0
-    assert "dry run: demo-researcher on account main" in capsys.readouterr().out
+    assert "dry run: researcher on account main" in capsys.readouterr().out
 
 
 def test_the_helpers_question_names_the_account_a_helper_would_open_on(lead_on_main, host, capsys):
