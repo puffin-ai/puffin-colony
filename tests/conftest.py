@@ -103,8 +103,10 @@ def plain_state_folder(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def no_cmux_app(monkeypatch, tmp_path):
-    """The machine running the suite may have the cmux app, so cmux is found only where a test puts it."""
+    """The machine running the suite may have the cmux app, and may run it inside a cmux workspace, so cmux is found,
+    and a workspace named, only where a test puts them: no test renames the workspace the suite runs in."""
     monkeypatch.setattr(cli, "CMUX_APP", tmp_path / "no-cmux-app" / "cmux")
+    monkeypatch.delenv(cli.CMUX_WORKSPACE_ENV, raising=False)
 
 
 @pytest.fixture(autouse=True)

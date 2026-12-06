@@ -1005,6 +1005,14 @@ def rename_line(name: str) -> str:
     return RENAME.replace("{name}", name)
 
 
+def take_name(name: str) -> str:
+    """Give this session its new name where it shows: inside cmux, rename the workspace it runs in, and say so; with
+    no cmux, or when cmux refuses, the line that tells the session to rename itself (rename_line)."""
+    if rename_workspace(os.environ.get(CMUX_WORKSPACE_ENV, ""), name):
+        return f"Renamed this cmux workspace to {name}."
+    return rename_line(name)
+
+
 def lead_pairs(config: dict, args, name: str, token: str) -> list[tuple[str, str]]:
     """A claimed lead's identity: its session, name, person and token."""
     from colony import wait
@@ -1030,7 +1038,7 @@ def claim(config: dict, args) -> int:
         print(f"This session would lead {name}, over {over}. Nothing ran.")
         return 0
     print(f"This session leads {name}, over {', '.join(presence.claimed(name)) or 'the rest of the repo'}.")
-    print(rename_line(name))
+    print(take_name(name))
     print(f"{identity_note(*lead_pairs(config, args, name, token)).capitalize()}, and start `{NAME} wait` in the "
           "background within 2 minutes: it keeps the heartbeat and the status comment that hold the lead. The claim "
           "needs no commit: every worktree of this clone reads it, and every computer reads the status comment.")
@@ -1158,7 +1166,7 @@ def here(args) -> int:
             print(f"No other lead is alive, so this session would lead {name}, over the whole repo. Nothing ran.")
             return 0
         print(f"No other lead is alive, so this session leads {name}, over the whole repo.")
-        print(rename_line(name))
+        print(take_name(name))
         print(f"Next: {identity_note(*lead_pairs(config, args, name, token))}; start `{NAME} wait` in "
               "the background within 2 minutes, load the colony-lead skill, and follow the briefing's next step.")
         from colony import boot  # the startup routine, without being asked
@@ -1240,7 +1248,7 @@ def become_orchestrator(config: dict, args, person: str, area: str) -> int:
         return 0
     print(f"This session {'resumes' if known else 'is'} the orchestrator {name}, over no folders: its group leads "
           "claim them.")
-    print(rename_line(name))
+    print(take_name(name))
     print(f"Next: {identity_note(*lead_pairs(config, args, name, token))}; start `{NAME} wait` in the background "
           f"within 2 minutes, load the colony-lead skill, and follow the Orchestrator section of {DIR}/playbook.md.")
     from colony import boot  # the startup routine, without being asked
@@ -1337,7 +1345,7 @@ def rename_orchestrator(config: dict, args) -> int:
     if mine == old:
         token = os.environ.get(wait.TOKEN_ENV, "")
         print(f"Next: {identity_note(*lead_pairs(config, args, new, token))}; stop your `{NAME} wait` and start it "
-              f"again in the background, so it reads the lines for {new}. {rename_line(new)}")
+              f"again in the background, so it reads the lines for {new}. {take_name(new)}")
     elif any(status.name == old for status in alive):
         registry.tell(config, old, f"urgent: you are now {new}: stop your `{NAME} wait` and start it again in the "
                       f"background, so it reads the lines for {new}", new)
@@ -1904,6 +1912,18 @@ def cmux_workspaces() -> list[dict]:
     return [{"id": str(space["id"]), "title": str(space.get("custom_title") or space.get("title") or ""),
              "cwd": str(space.get("current_directory") or "")}
             for space in listed if isinstance(space, dict) and space.get("id")]
+
+
+def rename_workspace(workspace: str, name: str) -> bool:
+    """Rename one cmux workspace by its id, as its sidebar shows it; whether cmux renamed it."""
+    cmux = cmux_command()
+    if cmux is None or not workspace:
+        return False
+    try:
+        return subprocess.run([cmux, "rename-workspace", "--workspace", workspace, "--", name], capture_output=True,
+                              timeout=10).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
 
 
 def close_workspace(workspace: str) -> bool:
