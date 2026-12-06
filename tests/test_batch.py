@@ -783,13 +783,12 @@ def test_a_batch_that_stops_or_is_signalled_leaves_no_step_marked_running(repo, 
     b = batch.Batch(config, "b1", {"11": "card/a"}, "main", repo, ("one", ""))
     b.running("review-r2", True)
     monkeypatch.setattr(batch.os, "_exit", lambda code: (_ for _ in ()).throw(SystemExit(code)))
-    replaced = batch.stop_on_signal(b)
+    restore = batch.stop_on_signal(b)
     try:
         with pytest.raises(SystemExit):
             signal.getsignal(signal.SIGTERM)(signal.SIGTERM, None)
     finally:
-        for signum, handler in replaced.items():
-            signal.signal(signum, handler)
+        restore()
     state = json.loads(state_file.read_text())
     assert state["running"] == {} and state["result"] == "stopped: by SIGTERM"
 
