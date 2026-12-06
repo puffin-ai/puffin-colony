@@ -1307,6 +1307,35 @@ def test_every_new_session_is_told_to_take_its_role_name_in_the_sidebar(home, co
     assert rename.format("ana-web-lead") in capsys.readouterr().out
 
 
+def test_inside_cmux_a_claim_and_an_orchestrator_rename_their_workspace_and_else_print_the_hint(
+        home, config, github, capsys, monkeypatch):
+    rename = "Rename this session in the app's sidebar to {}, with the app's own rename tool when you have one"
+    renamed, answer, real = [], {"code": 0}, cli.subprocess.run
+
+    def run(argv, *args, **kwargs):
+        if argv[0] != "/bin/cmux":
+            return real(argv, *args, **kwargs)
+        renamed.append(argv[1:])
+        return subprocess.CompletedProcess(argv, answer["code"], b"", b"")
+
+    monkeypatch.setattr(cli, "cmux_command", lambda: "/bin/cmux")
+    monkeypatch.setattr(cli.subprocess, "run", run)
+    monkeypatch.setenv(cli.CMUX_WORKSPACE_ENV, "workspace:3")
+    assert cli.main(["o"]) == 0
+    out = capsys.readouterr().out
+    assert "Renamed this cmux workspace to ana-orchestrator." in out and rename.format("ana-orchestrator") not in out
+    assert renamed == [["rename-workspace", "--workspace", "workspace:3", "--", "ana-orchestrator"]]
+    answer["code"] = 1  # cmux refuses: the hint, as with no cmux
+    assert cli.main(["claim", "web", "apps/web/", "--person", "ana"]) == 0
+    out = capsys.readouterr().out
+    assert rename.format("ana-web-lead") in out and "Renamed this cmux workspace" not in out
+    assert renamed[-1] == ["rename-workspace", "--workspace", "workspace:3", "--", "ana-web-lead"]
+    monkeypatch.delenv(cli.CMUX_WORKSPACE_ENV)  # outside cmux: no call at all
+    calls = len(renamed)
+    assert cli.main(["claim", "api", "apps/api/", "--person", "ana"]) == 0
+    assert rename.format("ana-api-lead") in capsys.readouterr().out and len(renamed) == calls
+
+
 def test_the_account_label_follows_the_person_when_two_people_share_a_settings_folder(home, monkeypatch):
     shared = {"accounts": {"sam": {"config_dir": "~/.claude", "person": "sam"},
                            "ana": {"config_dir": "~/.claude", "person": "ana"}}}
