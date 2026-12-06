@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from colony import cli, folders, improve, predict, profile, statuspage, watch
+from colony import cli, folders, improve, predict, profile, statuspage, tidy, watch
 
 T0 = 1_800_000_000.0
 CONFIG = """[project]
@@ -233,7 +233,7 @@ def test_a_refused_command_is_a_bug_named_for_the_command_with_its_tasks_slowest
     assert code == 2 and "'nope' is not a step" in err
     assert [(b["cause"], b["slowest"], b["card"]) for b in kinds("bug")] == [("refused: colony improve: other", "tests", 7)]
     assert [(b["command"], b["reason"], b["line"]) for b in kinds("bug")] == [
-        ("colony improve", "other", "'nope' is not a step: the steps are " + ", ".join(improve.STEPS))]
+        ("colony improve", "other", "'<text>' is not a step: the steps are " + ", ".join(improve.STEPS))]
 
 
 def test_a_too_long_line_is_logged_as_too_long_and_never_with_the_sentence_it_quotes(repo):
@@ -247,6 +247,40 @@ def test_a_too_long_line_is_logged_as_too_long_and_never_with_the_sentence_it_qu
                                                                      "too-long")
     assert logged["line"].startswith("a line holds one sentence of at most 300 characters, and this one has 396")
     assert logged["line"].endswith("--attach <file>:<text>…") and "board" not in logged["line"]
+
+
+@pytest.mark.parametrize("gap", ["  ", "\t", "\n", " \r\n "])
+def test_a_too_long_sentence_with_odd_whitespace_is_never_logged_in_any_shape(repo, gap):
+    """Regression: the attempted text was matched with its whitespace collapsed while the line kept it, so a quoted
+    sentence with a double space, a tab or a newline was logged as the agent wrote it."""
+    config = config_with(repo)
+    sentence = gap.join("done: the board now reads every lead's cards from one shared copy".split()) * 6
+    with pytest.raises(cli.ColonyError) as refusal:
+        improve.wait.check_sentence(sentence)
+    improve.refused(config, "post", str(refusal.value), ["post", "7", "lead", sentence])
+    [logged] = kinds("bug")
+    assert logged["reason"] == "too-long" and logged["line"].endswith("--attach <file>:<text>…")
+    assert not any(word in logged["line"] for word in ("board", "reads", "cards", "shared"))
+
+
+def test_a_quoted_text_is_taken_out_however_it_is_quoted(repo):
+    config = config_with(repo)
+    sentence = "progress:\tthe  board\nreads every card"
+    improve.refused(config, "post", f"cannot send {sentence!r} or \"{sentence}\" now", ["post", "7", sentence])
+    [logged] = kinds("bug")
+    assert logged["line"] == "cannot send '<text>' or \"<text>\" now"
+
+
+def test_a_wrong_kind_line_is_its_own_kind_and_never_logs_the_word_it_quotes(repo):
+    config = config_with(repo)
+    sentence = "progress: the board reads"
+    with pytest.raises(cli.ColonyError) as refusal:
+        tidy.check_kind(False, "lead", sentence)
+    improve.refused(config, "post", str(refusal.value), ["post", "7", "lead", sentence])
+    [logged] = kinds("bug")
+    assert (logged["cause"], logged["reason"]) == ("refused: colony post: wrong-kind", "wrong-kind")
+    assert "and this one starts '<text>'" in logged["line"] and "progress:" not in logged["line"]
+    assert "a helper's line to its lead starts with" in logged["line"]
 
 
 def test_a_refusal_line_is_cut_to_200_characters_with_its_secrets_taken_out(repo):
@@ -275,6 +309,7 @@ def test_a_refusal_line_is_cut_to_200_characters_with_its_secrets_taken_out(repo
      "not-your-card"),
     ("card #12 has no size, so nobody can judge its time: give it one", "unsized"),
     ("card #12 waits for #11, which has not landed: your lead starts it once it lands", "waiting"),
+    ("a helper's line to its lead starts with `done:`, and this one starts 'progress:'", "wrong-kind"),
     ("something else went wrong", "other"),
 ])
 def test_each_refusal_gets_its_reason_kind(message, kind):

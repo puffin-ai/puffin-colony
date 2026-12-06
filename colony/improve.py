@@ -18,8 +18,8 @@ repo for the top causes, so a slow or refused path gets fixed instead of repeate
 - **Bugs.** Each of these counts as a Colony bug, logged with the slowest step of its task: a task past
   `[improve] bug_factor` (1.5) times its prediction, a refused `colony` command, a check run again with `--again` on code
   it passed on, and a stuck wait, which the lead's `stale:` line names. A refusal's bug names its command and reason
-  kind, such as `refused: colony post: too-long` (reason_kind), and keeps the refusal's first line, cut to 200
-  characters, with the text the agent tried to send and any secret taken out.
+  kind, such as `refused: colony post: too-long` (reason_kind), and keeps the refusal's message on one line, cut
+  to 200 characters, with the text the agent tried to send, in any shape, and any secret taken out.
 - **Rounds.** After each batch, and in the lead's wait once `[improve] every_minutes` (60) passed while bugs came in,
   the improver groups the bugs since the last round by cause, and for each of the `[improve] top` (3) causes files one
   issue in `[improve] repo` (Colony's own), or adds to the open one with the same title. The issue holds causes,
@@ -302,6 +302,7 @@ REASONS = (
                                 r"is not @<login>", re.I)),
     ("not-your-card", re.compile(r"outside (your|its|the) lead|outside [\w.-]+'s folders|, which [\w.-]+ holds:|"
                                  r"not your card|another lead's|names no folders", re.I)),
+    ("wrong-kind", re.compile(r"starts with .*, and this one starts")),
     ("unsized", re.compile(r"has no size, so nobody can judge")),
     ("waiting", re.compile(r"waits for #\d+.*not landed")),
     ("not-for-you", re.compile(r"\bis for (a )?(leads?|helpers?|builders?)\b")),
@@ -319,10 +320,18 @@ def reason_kind(message: str) -> str:
 
 def without_attempt(line: str, attempted: list[str]) -> str:
     """The line with each run of QUOTED_MIN characters or more that the attempted text also holds, such as the start
-    of a too-long sentence the refusal quotes, as <text>, and anything that looks like a secret as <secret>."""
+    of a too-long sentence the refusal quotes, as <text>, each quoted piece of it of any length, such as the first
+    word a wrong-kind line quotes, as '<text>', and anything that looks like a secret as <secret>. The line and the
+    text are matched with their whitespace collapsed, and the text also as repr() escapes it, so a quote of a
+    sentence with a double space, a tab or a newline matches too; the line is logged collapsed."""
     from colony import transport
 
-    texts = [" ".join(a.split()) for a in attempted if a] + [" ".join(" ".join(attempted).split())]
+    whole = " ".join(attempted)
+    shapes = [shape for a in [*attempted, whole] if a for shape in (a, repr(a)[1:-1])]
+    texts = {" ".join(shape.split()) for shape in shapes}
+    line = " ".join(line.split())
+    line = re.sub(r"""(?<!\w)(['"])(.+?)\1(?!\w)""",  # a quote, never the apostrophe of a word such as lead's
+                  lambda m: f"{m[1]}<text>{m[1]}" if any(m[2] in t for t in texts) else m[0], line)
     texts = [t for t in texts if len(t) >= QUOTED_MIN]
     out, i = [], 0
     while i < len(line):
@@ -338,13 +347,13 @@ def without_attempt(line: str, attempted: list[str]) -> str:
 
 def refused(config: dict, command: str | None, message: str = "", attempted: list[str] | None = None) -> None:
     """A `colony` command refused: a bug named for the command and its reason kind (reason_kind), with the refusal's
-    first line cut to LINE_MAX characters. The line never holds the text the agent tried to send, `attempted`, its
-    command line's arguments (without_attempt), nor a secret."""
+    message on one line, cut to LINE_MAX characters. The line never holds the text the agent tried to send,
+    `attempted`, its command line's arguments (without_attempt), nor a secret. The whole message is cleaned before
+    the cut, since a quote of a text with a newline in it spans lines, and a cut first left part of it."""
     if config:
         name = f"{cli.NAME} {command or '(no command)'}"
         kind = reason_kind(message)
-        first = (message.strip().splitlines() or [""])[0]
-        line = without_attempt(first, list(attempted or []))[:LINE_MAX]
+        line = without_attempt(message, list(attempted or []))[:LINE_MAX]
         bug(config, f"refused: {name}: {kind}", f"`{cli.NAME} {command or ''}` refused: {kind}", command=name,
             reason=kind, line=line)
 
