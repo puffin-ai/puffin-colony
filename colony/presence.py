@@ -14,6 +14,7 @@ status carries its folders, whether it holds the rest of the repo, and its loans
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import os
@@ -30,6 +31,9 @@ from colony.wait import LEAD_ENV
 
 STATUS_EVERY = 5 * 60  # a status comment is edited in place this often
 STATUS_STALE = 15 * 60  # three missed edits: the session counts as gone
+STATUS_KEEPALIVE = 10 * 60  # a status with nothing new is still edited this often, well inside STATUS_STALE
+STATUS_SPREAD = 60  # each name edits up to this many seconds after STATUS_EVERY, so sessions don't write as one
+CLOCK_FIELDS = {"at", "comment", "active", "waiting_since"}  # what changes with the clock alone, not with the work
 MARK = f"{cli.NAME}-status"
 HIDDEN = re.compile(rf"<!--\s*{MARK}\s+(\{{.*?\}})\s*-->", re.S)
 STREAM = re.compile(r"[a-z0-9][a-z0-9-]*")
@@ -382,6 +386,22 @@ def clean_grants(given, who: str) -> list[dict]:
     return found
 
 
+CLEARED = re.compile(r"\A\*\*([\w.-]+)\*\* stopped: ")  # a status `colony stop` cleared (cleared_body)
+
+
+def cleared_body(name: str, why: str) -> str:
+    """The text a stopped session's status comment is cleared to: it says the session stopped and `why`, without the
+    hidden copy, so no reader counts it as a status."""
+    return (f"**{name}** stopped: {why}, so this status was cleared "
+            f"on {computer()} at {time.strftime('%Y-%m-%d %H:%M UTC', time.gmtime())}")
+
+
+def cleared(text: str) -> str:
+    """The name of the session whose status a comment held before it was cleared (cleared_body), or ""."""
+    found = CLEARED.match(text or "")
+    return found[1].lower() if found and not HIDDEN.search(text) else ""
+
+
 TRUSTED = {"OWNER", "MEMBER", "COLLABORATOR"}  # GitHub's author_association for someone with access to the repo
 
 
@@ -623,16 +643,19 @@ def moved(config: dict, state: dict) -> bool:
 
 
 def keep(config: dict, status: Status, state: dict, now: float | None = None) -> bool:
-    """Edit this session's status comment in place, or post it the first time, at most every STATUS_EVERY seconds,
-    and at once on the fresh issue when the statuses' issue moved (moved). `state` remembers the comment's id and the
-    last edit. Returns whether it wrote. Each write first checks that the coordination issue is still open, and a
+    """Edit this session's status comment in place, or post it the first time, at most every STATUS_EVERY seconds and
+    its name's spread, and at once on the fresh issue when the statuses' issue moved (moved). A status that says
+    nothing new besides the time (fingerprint) waits for STATUS_KEEPALIVE, which still keeps it live. `state`
+    remembers the comment's id, the last edit and what it said. Returns whether it wrote. Each write first checks that the coordination issue is still open, and a
     closed one is left for the issue its moved note names (wait.coordination_issue), so a session whose issue a racing
     rotation closed moves by itself at its next status."""
     from colony import wait
 
     now = time.time() if now is None else now
-    if now - float(state.get("status_at", 0)) < STATUS_EVERY and not moved(config, state):
-        return False
+    since, same = now - float(state.get("status_at", 0)), state.get("status_print") == fingerprint(status)
+    if since < STATUS_EVERY + spread(status) or (same and since < STATUS_KEEPALIVE):
+        if not moved(config, state):
+            return False
     where(config, within=0)
     repo, text = config["project"]["repo"], body(status)
     comment = state.get("status_id")
@@ -653,7 +676,21 @@ def keep(config: dict, status: Status, state: dict, now: float | None = None) ->
         made = json.loads(wait.gh("api", f"repos/{repo}/issues/{where(config)}/comments", "-f", f"body={text}"))
         comment = made["id"]
     state["status_id"], state["status_at"], state["status_issue"] = comment, now, where(config)
+    state["status_print"] = fingerprint(status)
     return True
+
+
+def fingerprint(status: Status) -> str:
+    """What a status says besides the time (CLOCK_FIELDS), so keep can skip an edit that would change only that."""
+    data = {key: value for key, value in vars(status).items() if key not in CLOCK_FIELDS}
+    data["watch"] = {key: value for key, value in status.watch.items() if key not in CLOCK_FIELDS}
+    return hashlib.sha1(json.dumps(data, sort_keys=True, default=str).encode()).hexdigest()
+
+
+def spread(status: Status) -> int:
+    """This session's own seconds past STATUS_EVERY, by its name, the same at each edit, up to STATUS_SPREAD. A host,
+    one to a computer, whose pass comes every STATUS_EVERY (host.RUN_EVERY), keeps none, so no pass is skipped."""
+    return 0 if status.kind == "host" else int(hashlib.sha1(status.name.encode()).hexdigest()[:8], 16) % STATUS_SPREAD
 
 
 def keeper(config: dict, args, name: str, kind: str, lead: str = ""):

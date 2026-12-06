@@ -214,7 +214,7 @@ def check_results(config: dict, root, sha: str) -> list[str]:
         lines.append(f"- On the code host, {head}" + (f", {len(passed)} passed" if failed or pending else "") + ".")
         lines += [f"  - {c['name']} failed" + (f": {c['url']}" if c.get("url") else "") for c in failed]
     tree = batch._git(root, "rev-parse", f"{sha}^{{tree}}", check=False)
-    kept = checks.read_json(checks.ledger_path(checks.colony_home(config)), {})
+    kept = wait.read_json(checks.ledger_path(checks.colony_home(config)), {})
     entries = [e for e in (kept.values() if isinstance(kept, dict) else []) if isinstance(e, dict)
                and e.get("kind") != "ci" and (e.get("commit") == sha and not e.get("dirty")
                                               or (tree and e.get("tree") == tree))]

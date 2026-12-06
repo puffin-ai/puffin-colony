@@ -221,6 +221,10 @@ def load_config(path=None) -> dict:
         raise ColonyError(f"{path}: {e}") from None
     from colony import wait  # this repo's own state folder, never one another repo of the same name holds
 
+    try:
+        wait.github_settings(config)  # this computer's GitHub budget, read cache and wait for a rate limit
+    except ColonyError as e:
+        raise ColonyError(f"{path}: {e}") from None
     wait.claim_folder(project["name"], project["repo"])
     return config
 
@@ -544,7 +548,12 @@ def git_user() -> set[str]:
 
 def gh_login() -> str:
     """The signed-in gh user's login, lowercased, or an empty string when gh can't say."""
-    return _out(["gh", "api", "user", "--jq", ".login"]).lower()
+    from colony import wait
+
+    try:
+        return wait.gh("api", "user", "--jq", ".login").strip().lower()
+    except ColonyError:
+        return ""
 
 
 def default_person(config: dict) -> str:
@@ -765,7 +774,7 @@ def launch(config: dict, args, session: str, role: str, prompt: str, title: str 
     if args.dry_run:
         print("command:", shlex.join(argv))
         print("env:", " ".join(env))
-        print(f"dry run: {title} on account {account}, in {where}")
+        print(f"dry run: {opened_name(session, title)} on account {account}, in {where}")
         print(f"why: {why}")
         if unanswered:
             print(f"would stop: {mcp_step(unanswered, root, account, config_dir)}")
@@ -773,10 +782,10 @@ def launch(config: dict, args, session: str, role: str, prompt: str, title: str 
             print(f"would wait: {trust_step(title, where, account)}")
         return 0
     if unanswered:
-        raise ColonyError(f"{title} not opened: {mcp_step(unanswered, root, account, config_dir)}")
+        raise ColonyError(f"{opened_name(session, title)} not opened: {mcp_step(unanswered, root, account, config_dir)}")
     if shutil.which("claude") is None:
         raise ColonyError("claude is not on PATH")
-    print(f"Opening {title} on account {account}, in {where}. Why: {why}.", flush=True)
+    print(f"Opening {opened_name(session, title)} on account {account}, in {where}. Why: {why}.", flush=True)
     if untrusted:
         print(f"Tell the lead: {trust_step(title, where, account)}.", flush=True)
     from colony import capacity
@@ -1001,6 +1010,13 @@ def claim_lead(config: dict, args, stream: str, folders: list[str], orchestrator
     except (ColonyError, OSError, ValueError, KeyError) as e:
         print(f"{NAME}: the status comment waits for the first `{NAME} wait`: {e}", file=sys.stderr)
     return name, token
+
+
+def opened_name(session: str, title: str) -> str:
+    """The name an opened session answers to, which `colony post` addresses and an open names: a helper's own
+    session name, such as builder-6, and a group lead's title, its lead name. Never the window title
+    `<project>-<session>`, which no line reaches."""
+    return title if session == LEAD else session
 
 
 def rename_line(name: str) -> str:
@@ -1558,15 +1574,11 @@ def copy_skills(root: Path, names, keep: bool = False) -> tuple[list[str], list[
 
 
 def _gh_api(path: str, raw: bool = False) -> bytes:
-    """One read-only `gh api` call's output, or an error naming the call and gh's message."""
-    cmd = ["gh", "api", path] + (["-H", "Accept: application/vnd.github.raw+json"] if raw else [])
-    try:
-        run = subprocess.run(cmd, capture_output=True, timeout=60)
-    except (OSError, subprocess.SubprocessError) as e:
-        raise ColonyError(f"gh api {path}: {e}") from None
-    if run.returncode:
-        raise ColonyError(f"gh api {path} failed: {run.stderr.decode(errors='replace').strip()[:300]}")
-    return run.stdout
+    """One read-only `gh api` call's output, through this computer's GitHub gate (wait.gh), or an error naming the
+    call and gh's message."""
+    from colony import wait
+
+    return wait.gh("api", path, *(["-H", "Accept: application/vnd.github.raw+json"] if raw else []), binary=True)
 
 
 def _download(repo: str, commit: str, folder: str, target: Path) -> None:
@@ -2835,5 +2847,5 @@ def main(argv=None) -> int:
         print(f"{NAME}: {e}", file=sys.stderr)
         if config:  # a refused command is a Colony bug for the self-improving agent
             from colony import improve
-            improve.refused(config, args.command)
+            improve.refused(config, args.command, str(e), sys.argv[1:] if argv is None else list(argv))
         return 2

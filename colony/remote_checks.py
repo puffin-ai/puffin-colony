@@ -99,6 +99,24 @@ def place(config: dict, alive: list, on: str = "", here: bool = False,
 
 # The batch's side
 
+# What uv, pip and npm say when a lockfile or a package leaves this computer's platform out, so its install can never
+# pass here: batch.Batch.install then moves the batch to a live host that fits (fitting_hosts), or names them.
+LOCK_PLATFORM = re.compile(r"platform is not compatible with the lockfile|lockfile's supported environments"
+                           r"|doesn't support the current platform|unsupported platform|EBADPLATFORM", re.IGNORECASE)
+
+
+def fitting_hosts(config: dict, alive: list) -> list[str]:
+    """The live hosts that may run a batch whose install fails on this computer's platform (LOCK_PLATFORM), by name:
+    those on another system than this one, narrowed to the systems every `[placement]` entry allows when any is left.
+    A host whose status names no system is left out, since nothing says it fits."""
+    from colony import host, hosting, presence
+
+    systems = set(presence.OS_NAMES) - {host.system()}
+    for allowed in hosting.placement(config).values():
+        systems = (systems & set(allowed)) or systems
+    return sorted({status.computer for status in hosting.hosts(alive)
+                   if str((status.host or {}).get("os") or "") in systems})
+
 
 def placed(b) -> tuple[list, list, str]:
     """For a batch round: the live statuses, and the hosts its checks go to with why (place), from `colony batch`'s
@@ -119,11 +137,12 @@ def placed(b) -> tuple[list, list, str]:
 
 
 def run_round(b, r: int, cmd: str, areas, head: str, *, alive: list | None = None, comments=None,
-              sleep=time.sleep, now=time.time, hosts: list | None = None, why: str = "no free test slot here") \
-        -> dict | None:
+              sleep=time.sleep, now=time.time, hosts: list | None = None, why: str = "no free test slot here",
+              ref: str = "HEAD") -> dict | None:
     """Run round r's checks on a host: each of `hosts` in turn (place), or each picked host when none are given, until
     one replies with a result. Returns the reply, with the host's computer, or None when no host took it, so the round
-    runs here. `why` says why the hosts are asked."""
+    runs here. `why` says why the hosts are asked. `ref` is what the batch worktree pushes for the host to fetch, which
+    is `head`: its HEAD, or another commit, such as the start commit or a fixer's (batch.start_failures, check_fix)."""
     from colony import presence
 
     if alive is None:
@@ -138,7 +157,7 @@ def run_round(b, r: int, cmd: str, areas, head: str, *, alive: list | None = Non
     branch, sent = f"{b.tag}/check-{b.name}-r{r}-{head[:9]}", []
     hosts = pick(alive, set()) if hosts is None else hosts
     try:
-        return ask_hosts(b, r, cmd, areas, head, hosts, read, branch, lead, sent, sleep, now, why)
+        return ask_hosts(b, r, cmd, areas, head, hosts, read, branch, lead, sent, sleep, now, why, ref)
     finally:
         if sent:
             drop_branch(b, branch, head)
@@ -151,15 +170,15 @@ def drop_branch(b, branch: str, head: str) -> None:
     checks.delete_ci_branch(b.root, branch, head)
 
 
-def ask_hosts(b, r, cmd, areas, head, hosts, read, branch, lead, sent, sleep, now, why) -> dict | None:
-    """Ask each host in turn, sending the round's commit to `branch` once, before the first request, and noting it in
-    `sent`."""
+def ask_hosts(b, r, cmd, areas, head, hosts, read, branch, lead, sent, sleep, now, why, ref="HEAD") -> dict | None:
+    """Ask each host in turn, sending the round's commit, `ref`, to `branch` once, before the first request, and noting
+    it in `sent`."""
     from colony import hosting
 
     config, pushed = b.config, False
     for host in hosts:
         if not pushed:
-            b.git("push", "-u", "origin", f"HEAD:refs/heads/{branch}")
+            b.git("push", "-u", "origin", f"{ref}:refs/heads/{branch}")
             pushed = True
             sent.append(branch)
         data = {"id": uuid.uuid4().hex[:12], "to": host.computer, "lead": lead, "batch": b.name, "round": r,

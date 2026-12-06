@@ -123,7 +123,7 @@ A batch round's checks, the fast check and the full checks alike, run on the liv
 - While this computer has no free test slot, or is past its load limit (`[machine] busy_load`), every live host with a free slot is asked at once.
 - Otherwise a host is asked only when it has more room than this computer: more free test slots, the lower load per core breaking a tie.
 - The hosts are asked in turn, the most free slots first, the lower load per core breaking a tie.
-- `colony batch --on <computer>` names the host for every round. The batch refuses at its start a name that is neither a live host nor this computer.
+- `colony batch --on <computer>` names the host for every round. The batch refuses at its start a name that is neither a live host nor this computer. On another computer, the install and every check run there alone, never here ([A lead on a platform the lockfile leaves out](#a-lead-on-a-platform-the-lockfile-leaves-out)).
 - `colony batch --here` keeps the checks here, and asks a host only when no test slot is free here, as a batch did before.
 
 The reviewer, the walk and the fixers run on this computer. A host runs only a live lead's checks, and a round asks one like this:
@@ -135,6 +135,23 @@ The reviewer, the walk and the fixers run on this computer. A host runs only a l
 5. The batch takes that reply as the round's result, writes it to `checks-<round>.md` as a run here would, and says in one line which computer ran it. It deletes the round's branch, while it still holds the round's commit.
 
 A host acts only on a request one of the person's own logins wrote, for a live lead, and the batch counts only a reply from those logins. When the host can't run the command, because the program or a service is missing there, or the round checks an area `[project] check_env_areas` lists and the host has no `check_env_file`, it replies "can't run here: <why>", and the batch tries the next host. A host that doesn't take the request within 3 minutes is passed over the same way. With no live host, or none left to ask, the round runs here, waiting in this computer's queue for a slot, in arrival order and with no time-out. Approvals stay per computer: a request approves nothing on the host.
+
+### A lead on a platform the lockfile leaves out
+
+A lockfile can support only some platforms. A uv lockfile with `environments` for Linux and macOS is one, and so is an npm package that names its `os`. Then `install` can never pass on a Windows lead, so the batch moves its install and checks to a host that the lockfile supports.
+
+- **With `--on <host>`**, the host installs before each check it runs. Nothing installs or checks on the lead. That covers every round's checks, the start commit's check, which says whether a failure was there before the cards, and each fixer's own check, run on the fix's commit. The batch pushes each of those commits to its own check branch for the host to fetch.
+- **A host that doesn't take a round** stops the batch and never falls back to this computer. The stop names the line to go on with: `colony batch --resume --name <n> --on <host>` with the same cards.
+- **With no `--on` or `--here`**, an install that fails because the lockfile leaves this platform out has three outcomes:
+  - When exactly one live host fits, the batch moves there by itself and says so. `state.json` keeps the host, so `--resume` goes on there.
+  - When several fit, the batch stops and names them, with the exact `--on` line for each.
+  - When none fits, the batch stops and says to run `colony host` on one.
+
+  A host fits when its status names a system other than this computer's. When `[placement]` allows only some systems for an area, the batch keeps to those, unless that would leave no host. Any other install failure stops the batch as before.
+- **Steps that still run on the lead:** the reviewer and the fixers, as agents. The fixers' worktrees aren't installed. Regen needs packages here, so a batch whose cards both change a generated file still stops when its install can't run here. A fix that a `[gate] stop_cases` rule names is checked here too, and it holds when it can't run.
+- **The walk** tries the install here, and goes on without it when that fails.
+
+So a Windows lead whose lockfile supports only Linux and macOS runs `colony host` on a Mac or Linux computer once, then batches as usual. Run `colony batch --on <that computer> --name <n> --card …` when you know it in advance. Otherwise the batch finds it after the first install fails.
 
 ## CI on any commit
 

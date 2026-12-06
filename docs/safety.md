@@ -114,6 +114,8 @@ The protected branches are the base, the repo's default branch (origin's `HEAD`)
 
 **Where a line hides a merge.** The guard follows `sh -c`, `eval`, `sudo`, and git and gh aliases to the command they run, and refuses an `xargs` or a shell alias that builds a push or a merge. A `gh pr merge` that shares its line with a `cd`, a wrapper that moves it, such as `env -C` or `sudo -D`, or a `GH_` or `GIT_` variable is refused: run it on a line of its own, with `--repo` for another repo.
 
+**GitHub's rate limit.** When GitHub refuses one of the guard's own lookups for its rate limit, the guard can't know the answer, and a plain "could not say" or "doesn't name" would blame the call. So it refuses with the limit instead: `merge guard: refused, rate-limited, retry after 60 s: GitHub refused a lookup of the guard's for its rate limit, so the guard can't check this pull request yet`. While this computer waits out a limit a Colony session met ([configuration.md](configuration.md#github)), the guard asks GitHub nothing and names the seconds left. Any other guard's refusal while a lookup was limited gets a last line, `guard: rate-limited, retry after N s`, that says a reason above it may come from the limit. Nothing is let through: run the call again after that many seconds.
+
 **What it costs.** A merge into an allowed branch makes one `gh api` call, and a push makes none. The protected list itself comes from this computer: the working copy, origin's `HEAD` and origin's copy of colony.toml, so an agent that edits the working copy's `base` or `protect` can narrow it, though never below the default branch.
 
 ### What a hook can't do
@@ -231,6 +233,7 @@ The core and the stop list are instructions, not locks: a model can still get on
 
 - **Code and prompts go to Anthropic,** the same as in any Claude Code session.
 - **Cards, lines, the board, your Needs issue and PRs go to GitHub.** On a public repo they are public, so keep secrets and personal data out of them.
+- **Shared GitHub reads stay on this computer,** in `~/.colony/gh/reads/` in your home folder: the issue and PR bodies, comments and statuses a session read, kept for every session here under `[github] read_ttl` and deleted, once over an hour old, as new ones are kept. Delete the folder whenever you like ([configuration.md](configuration.md#github)).
 - **The batch reports are committed** to the batch branch: the review, walk and check summaries, the minutes and the PR body. The raw logs stay local.
 - **The researcher fetches public pages** to cite them, and pays for no source.
 - **Context7,** when you accept it, sends library lookups to its service. Playwright runs on your machine.

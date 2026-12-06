@@ -186,6 +186,8 @@ A card closed as not planned never lands. The lead's wait names the card that wa
 
 The lead's queue is its To do cards whose wait is over, oldest first. `colony card next` prints it, with the cards that still wait and what each one waits for. `colony card next --start` hands the first ready card to a free helper: the helper its title names when that one is free, else the first free helper of this lead, or the one `--helper` names. It posts the `start: this card` line, and sets the card's Status and Helper on the board. When the card goes to another helper than its title names, it renames the card first.
 
+The Helper field holds a card. Neither `--start` nor the lead's wait hands a card to one helper while another live helper holds it: the one its Helper field names, or one that has posted on it since the lead's last `start:` line for it, unless the lead has since posted a `stop:` line for that helper on the card. `--start` skips such a card for the next ready one, saying who holds it, and the wait leaves it, saying so once. A helper that stopped holds nothing, so its card is handed on, and the line says from whom, such as `#17 started: builder-3 has it now, moved from builder-6, which stopped, since it was next in your queue`.
+
 Every 10 minutes, with its stale-card check, the lead's wait reads the queue:
 
 - When a card's wait just ended, and the helper its title names is live and free, it starts the card for that helper, and the lead gets one line, such as `#14 started: builder-2 has it now, since #12 landed`. `[cards] auto_start` sets which cards start so: `"waits"` (the default) for cards that waited, `"all"` for any ready card, or `"off"` for none. A ready card whose title names no helper and whose body predicts size S starts for the first free helper, unless it is `"off"`, and its builder can take it to its own pull request with `colony batch --tiny`.
@@ -201,7 +203,7 @@ A helper's `done` line carries the list of the files its branch changed, read fr
 
 | It | When |
 | --- | --- |
-| Closes a card, as completed, with one line saying why | Its work is finished, and GitHub left it open: a merged pull request finishes it, on whatever branch it merged into, by `Closes #<n>` in its body or as the card's own branch `<helper>/<n>`; or its Status on the board is Done. It also closes each open issue titled `<helper>: <what>` that a merged pull request finishes, on the board or not, so a card closes without a board, and when the board's read lacks it. |
+| Closes a card, as completed, with one line saying why | Its work is finished, and GitHub left it open: a merged pull request finishes it, on whatever branch it merged into, by `Closes #<n>` in its body or as the card's own branch `<helper>/<n>`; or its Status on the board is Done. It also closes each open issue titled `<helper>: <what>` that a merged pull request finishes, on the board or not, so a card closes without a board, and when the board's read lacks it. When several merged pull requests finish a card, tidy goes by the one merged last. A reopen holds. If a person or a lead reopens a card after the pull request that would close it merged, the card stays open. It closes only when a newer pull request for it merges, or when its Status is Done. When GitHub can't say whether a card was reopened, tidy closes no card by a pull request on that run, and says so. |
 | Closes a card, as not planned, with one line saying why | It shows no update for `[limits] stale_days` (7) and its work started |
 | Moves a card to future-work, and closes it with one line saying why | It shows no update for 7 days and it is still To do |
 | Rotates the coordination issue or a Needs issue | It holds `[limits] issue_comments` (200) comments |
@@ -264,6 +266,8 @@ Each finished task joins the history, so the next prediction counts it. Short ti
 - a refused `colony` command;
 - a check run again with `--again` on code it already passed on;
 - a stuck wait, which is a `stale:` line in the lead's wait.
+
+A refused command's bug has the cause `refused: colony <command>: <reason>`, so refusals group by command and by why. The reason is a short kind read from the refusal's message: `secret`, `too-long`, `empty`, `local-path`, `no-session`, `unknown-name`, `not-your-card`, `wrong-kind`, `unsized`, `waiting`, `not-for-you`, `turned-off`, `usage`, or `other`. Its history line adds three fields: `command`, such as `colony post`; `reason`; and `line`, the refusal's message on one line, its whitespace collapsed, cut to 200 characters. The line never holds the text the agent tried to send, in any shape. Any run of 16 characters or more that the command's arguments also hold reads `<text>`, matched with whitespace collapsed and also as Python's repr escapes it. A quoted piece of the arguments of any length, such as the first word a `wrong-kind` refusal quotes, reads `'<text>'`. Anything that looks like a secret reads `<secret>`. The whole message is cleaned before the cut, so a quote of a sentence with a newline in it never leaves part of it behind. An issue names each reason with its count, and never the line, which may name a path on this computer.
 
 `colony improve bug <cause>` logs another bug by hand.
 

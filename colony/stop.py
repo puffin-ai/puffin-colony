@@ -303,8 +303,7 @@ def clear_status(config: dict, status, why: str = f"`{cli.NAME} stop` found it r
     did."""
     if not status.comment:
         return "Its status is no comment of the issue, so nothing was cleared"
-    text = (f"**{status.name}** stopped: {why}, so this status was cleared "
-            f"on {presence.computer()} at {time.strftime('%Y-%m-%d %H:%M UTC', time.gmtime())}")
+    text = presence.cleared_body(status.name, why)
     try:
         wait.gh("api", "-X", "PATCH", f"repos/{config['project']['repo']}/issues/comments/{status.comment}", "-f",
                 f"body={text}")

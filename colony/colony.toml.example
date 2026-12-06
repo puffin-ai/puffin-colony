@@ -180,9 +180,16 @@ archive_days = 7                   # `colony tidy` archives a board item Done th
                                    # its cap, keeping the lead 10% of each window; true: as any other account
 # helper_rate = 10                 # 5-hour percent one helper uses an hour, a guess until readings show the rate
 # scan_folders = ["~/.claude", "~/.claude-*", "~/.claude_*"]  # where `colony accounts scan` looks
+# prefer_hosts = ["Zerzar"]        # computers new sessions open on first while one has room; best set in
+                                   # this computer's colony.local.toml
 #
 # [subagents]                      # the subagent guard: builders run as helpers, never as subagents
 # max_running = 2                  # the most subagents one session runs at once; 0 lets none run
+#
+# [github]                         # one GitHub login's limits, shared by every session on this computer
+# calls_per_minute = 60            # the most gh calls this computer makes in any 60 seconds
+# read_ttl = 15                    # seconds one read's copy serves every session here; 0 shares none
+# max_wait = 60                    # the longest a call waits for the budget or a rate limit before it fails
 #
 # [machine]                        # what one helper, test run and build needs here; Colony reads the rest itself
 # helper_gb = 1                    # memory one helper session needs

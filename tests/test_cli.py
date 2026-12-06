@@ -477,10 +477,12 @@ def test_join_opens_the_builder_once_nothing_is_missing(home, host, config, caps
     live_lead()
     assert cli.join(config, builder_args(lead=None, dry_run=False)) == 0
     out = capsys.readouterr().out
-    assert "missing" not in out and "Opening demo-builder-1 on account first" in out
+    assert "missing" not in out and "Opening builder-1 on account first" in out
     args = cmux_log.read_text().splitlines()
     assert args[:3] == ["new-workspace", "--name", "demo-builder-1"]
-    assert "COLONY_SESSION=builder-1" in args and "COLONY_PERSON=ana" in args
+    # The name the open line prints is the session's own $COLONY_SESSION, which the lead's lines address.
+    printed = re.search(r"^Opening (\S+) on account", out, re.M)[1]
+    assert f"COLONY_SESSION={printed}" in args and "COLONY_PERSON=ana" in args
     assert "COLONY_LEAD=ana-main-lead" in args  # a helper belongs to one lead
     assert set(json.loads((home / ".colony" / "demo" / "ana-main-lead-opened.json").read_text())) == {"builder-1"}
 
@@ -490,7 +492,7 @@ def test_open_dry_run_opens_the_builder_in_cmux(home, config, capsys):
     assert cli.open_builder(config, builder_args("builder-1")) == 0
     out = capsys.readouterr().out
     assert f"--model m --effort medium --permission-mode auto {builder_prompt('builder-1')}" in no_settings(out)
-    assert "dry run: demo-builder-1 on account first, in a new cmux workspace" in out
+    assert "dry run: builder-1 on account first, in a new cmux workspace" in out
     assert not cmux_log.exists() or cmux_log.read_text().split() == ["workspace", "list"]  # only the probe ran
 
 
@@ -648,7 +650,7 @@ def test_research_opens_a_researcher_whose_brief_holds_the_question(config, caps
     assert "The question: Which queue fits a 10k jobs a day load?" in out
     assert "`knowledge/.types/research-report.md`" in out
     assert "{question}" not in out and "{knowledge}" not in out and "{project}" not in out
-    assert "dry run: demo-researcher on account first" in out
+    assert "dry run: researcher on account first" in out
 
 
 def test_a_leads_researcher_starts_with_its_leads_standing_orders(config, capsys, monkeypatch):
@@ -675,7 +677,7 @@ def test_tester_opens_a_tester_whose_brief_holds_the_release(config, capsys):
     assert 'lead "blocked: <the step, and whose it is>"' in out and "one findings list" in out
     assert "colony fixtures" in out and "colony findings next <release number>" in out
     assert "{release}" not in out and "{project}" not in out
-    assert "dry run: demo-tester on account first" in out
+    assert "dry run: tester on account first" in out
 
 
 def test_spec_names_the_vault_colony_toml_sets(host, capsys):
@@ -685,7 +687,7 @@ def test_spec_names_the_vault_colony_toml_sets(host, capsys):
     out = capsys.readouterr().out
     assert "You are the spec agent for demo." in out and "The feature: dark mode" in out
     assert "`docs/vault/specs/plans/<feature>/`" in out
-    assert "dry run: demo-spec on account first" in out
+    assert "dry run: spec on account first" in out
 
 
 def test_a_brief_setup_copied_into_the_repo_wins_over_the_package(config, host, capsys):

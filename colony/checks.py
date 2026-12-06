@@ -57,7 +57,7 @@ import time
 from pathlib import Path, PurePosixPath
 from typing import NamedTuple
 
-from colony import batch, cli, folders, portable
+from colony import batch, cli, folders, portable, wait
 
 SCOPES = ("related", "areas", "full")
 KINDS = ("fast", "checks", "full")  # the kinds of check a budget or a cap names
@@ -535,8 +535,6 @@ def fast_plan(config: dict, root: Path, scope: str | None = None) -> Plan:
 
 def colony_home(config: dict) -> Path:
     """Where this computer keeps the project's check runs and ledger: ~/.colony/<project>/checks."""
-    from colony import wait
-
     name = config["project"]["name"]
     return (HOME / name if HOME is not None else wait.state_folder(name)) / "checks"
 
@@ -584,23 +582,6 @@ def _locked(folder: Path):
         yield
 
 
-def read_json(path: Path, default):
-    """A JSON file's value, or `default` when it is missing or unreadable."""
-    try:
-        return json.loads(Path(path).read_text())
-    except (OSError, ValueError):
-        return default
-
-
-def write_json(path: Path, value) -> None:
-    """Write a value as JSON, whole, so a reader never sees half of it."""
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    part = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}")
-    part.write_text(json.dumps(value, indent=1), newline="\n")
-    os.replace(part, path)
-
-
 def ledger_path(folder: Path) -> Path:
     """The ledger's file in a project's checks folder."""
     return folder / "ledger.json"
@@ -609,17 +590,17 @@ def ledger_path(folder: Path) -> Path:
 def record(folder: Path, key: str, entry: dict) -> None:
     """Keep one result in the ledger, the newest LEDGER_KEPT of them."""
     with _locked(folder):
-        found = read_json(ledger_path(folder), {})
+        found = wait.read_json(ledger_path(folder), {})
         found = found if isinstance(found, dict) else {}
         found[key] = {**entry, "at": entry.get("at") or time.time()}
         if len(found) > LEDGER_KEPT:
             found = dict(sorted(found.items(), key=lambda item: item[1].get("at", 0))[-LEDGER_KEPT:])
-        write_json(ledger_path(folder), found)
+        wait.write_json(ledger_path(folder), found)
 
 
 def lookup(folder: Path, key: str) -> dict | None:
     """One result the ledger keeps, or None."""
-    found = read_json(ledger_path(folder), {})
+    found = wait.read_json(ledger_path(folder), {})
     entry = found.get(key) if isinstance(found, dict) else None
     return entry if isinstance(entry, dict) else None
 
@@ -712,7 +693,7 @@ def stop_pid_group(pid) -> None:
 def load(path: Path) -> dict:
     """A run's state as a reader sees it: a run whose runner is gone without a result counts as stopped, or as
     cancelled when it was asked to stop."""
-    state = read_json(path, {})
+    state = wait.read_json(path, {})
     if not isinstance(state, dict) or not state:
         return {}
     if state.get("status") in RUNNING:
@@ -768,7 +749,7 @@ def tidy_runs(folder: Path) -> None:
     """Remove the files of ended runs past the newest RUNS_KEPT."""
     ended = []
     for path in folder.glob("*.json"):
-        state = read_json(path, {})
+        state = wait.read_json(path, {})
         if isinstance(state, dict) and state.get("status") in ENDED:
             ended.append((state.get("created", 0), state.get("id", path.stem)))
     for _, run_id in sorted(ended)[:-RUNS_KEPT]:
@@ -830,15 +811,13 @@ def start(config: dict, root: Path, *, kind: str, label: str, command: str, key:
     limit = capacity.load_limit(config)
     if capacity.must_wait(limit):  # past the load limit, or others wait: the runner waits its turn (wait_for_room)
         state["load_limit"] = limit
-    write_json(path, state)
+    wait.write_json(path, state)
     log.write_text("", newline="\n")
     package = str(Path(__file__).resolve().parent.parent)
     # A worktree that goes away after runs its runner from the checkout it came from: Windows can't remove a folder
     # that is a running process's own folder, so the worktree stayed behind there.
-    subprocess.Popen([sys.executable, "-c", RUNNER, package, str(path)], cwd=cleanup["root"] if cleanup else root,
-                     env=env,
-                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                     **portable.own_group())
+    portable.start_group([sys.executable, "-c", RUNNER, package, str(path)], cwd=cleanup["root"] if cleanup else root,
+                         env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     return state
 
 
@@ -851,10 +830,10 @@ def runner(state_path: str) -> int:
     from colony import capacity
 
     path = Path(state_path)
-    state = read_json(path, {})
+    state = wait.read_json(path, {})
     _, log, mark = run_files(path.parent, state["id"])
     state.update(status="running", pid=os.getpid(), started=time.time())
-    write_json(path, state)
+    wait.write_json(path, state)
     pattern = state.get("failure_pattern") or ""
     cap = float(state.get("cap") or 0)
     why, code, capped, slots, no_slot = "", 0, False, {}, False
@@ -864,7 +843,7 @@ def runner(state_path: str) -> int:
         with log.open("a", errors="replace") as out, contextlib.ExitStack() as held:
             if state.get("load_limit"):
                 state["waiting"] = f"the load to drop under {state['load_limit']:.1f}"
-                write_json(path, state)
+                wait.write_json(path, state)
                 note = {"pid": os.getpid(), "session": os.environ.get(cli.SESSION_ENV, ""), "command": state["command"]}
                 try:
                     waited = capacity.wait_for_room(float(state["load_limit"]), note,
@@ -873,14 +852,14 @@ def runner(state_path: str) -> int:
                 except cli.ColonyError as e:
                     no_slot, why, waited = True, f"did not start: {e}", 0.0
                 state.pop("waiting", None)
-                write_json(path, state)
+                wait.write_json(path, state)
                 if waited >= 1:
                     out.write(f"colony: waited {span(waited)} for this computer's load to drop under "
                               f"{state['load_limit']:.1f}\n")
                     out.flush()
             if state.get("locks") and not no_slot:
                 state["waiting"] = ", ".join(name for name, _ in state["locks"])
-                write_json(path, state)
+                wait.write_json(path, state)
                 asked = time.time()
                 note = {"pid": os.getpid(), "session": os.environ.get(cli.SESSION_ENV, ""), "command": state["command"]}
                 try:
@@ -891,7 +870,7 @@ def runner(state_path: str) -> int:
                     no_slot, why = True, f"found no free slot: {e}"
                 state.pop("waiting", None)
                 state.update(slots=slots, started=time.time())
-                write_json(path, state)
+                wait.write_json(path, state)
                 if slots and time.time() - asked >= 1:
                     out.write(f"colony: waited {span(time.time() - asked)} for a free slot of "
                               f"{', '.join(slots)}\n")
@@ -903,11 +882,11 @@ def runner(state_path: str) -> int:
                     out.write(f"colony: install: {command}\n")
                     out.flush()
                 shell_cmd, use_shell, env = portable.shell(command, {**os.environ, **capacity.slot_env(slots)})
-                proc = subprocess.Popen(shell_cmd, shell=use_shell, cwd=state["root"], env=env,
-                                        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                        text=True, errors="replace", **portable.own_group())
+                proc = portable.start_group(shell_cmd, shell=use_shell, cwd=state["root"], env=env,
+                                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                            text=True, errors="replace")
                 state["child"] = proc.pid
-                write_json(path, state)
+                wait.write_json(path, state)
                 lines: queue.Queue = queue.Queue()
 
                 def read(stream=proc.stdout) -> None:
@@ -939,7 +918,7 @@ def runner(state_path: str) -> int:
                                 state.update(first_failure=text, first_failure_at=time.time())
                             if len(state["failures"]) < FAILURES_KEPT:
                                 state["failures"].append(text)
-                            write_json(path, state)
+                            wait.write_json(path, state)
                     if cap and not capped and time.time() - state["started"] > cap:
                         capped, why = True, f"stopped past its cap of {span(cap)}"
                         portable.stop_group(proc)
@@ -977,7 +956,7 @@ def runner(state_path: str) -> int:
     if state.get("cleanup"):  # before the result shows, so a watch that sees it finds the worktree gone
         subprocess.run(["git", "worktree", "remove", "--force", state["cleanup"]["path"]], cwd=state["cleanup"]["root"],
                        capture_output=True)
-    write_json(path, state)
+    wait.write_json(path, state)
     return 0
 
 
@@ -1205,7 +1184,7 @@ def check_status(config: dict, args) -> int:
         commit, tree, dirty = code_id(root)
     except (cli.ColonyError, batch.Stop, subprocess.CalledProcessError):
         return 0
-    found = read_json(ledger_path(colony_home(config)), {})
+    found = wait.read_json(ledger_path(colony_home(config)), {})
     found = found if isinstance(found, dict) else {}
     mine = [e for e in found.values() if isinstance(e, dict) and e.get("tree") == tree]
     for e in sorted(mine, key=lambda e: e.get("at", 0)):
@@ -1311,7 +1290,7 @@ def watch_log(log: Path, proc, on_first, pattern: str = "") -> threading.Thread:
 def wait_capped(proc, cap: float) -> int | None:
     """Wait for a check, stopping it with everything it started past `cap` seconds (0 is no cap); None when stopped."""
     try:
-        return proc.wait(timeout=cap or None)
+        return portable.waited(proc, cap or None)
     except subprocess.TimeoutExpired:
         portable.stop_group(proc)
         return None
@@ -1326,14 +1305,10 @@ def ci_key(sha: str) -> str:
 
 
 def _gh(*args: str, input_text: str | None = None) -> str:
-    """One gh command's output; a ColonyError when it fails."""
-    try:
-        run = subprocess.run(["gh", *args], capture_output=True, text=True, input=input_text, timeout=120)
-    except (OSError, subprocess.SubprocessError) as e:
-        raise cli.ColonyError(f"gh {' '.join(args[:2])}: {e}") from None
-    if run.returncode:
-        raise cli.ColonyError(f"gh {' '.join(args[:2])} failed: {run.stderr.strip()[:200]}")
-    return run.stdout
+    """One gh command's output, through this computer's GitHub gate (wait.gh); a ColonyError when it fails."""
+    from colony import wait
+
+    return wait.gh(*args, input_text=input_text, timeout=120)
 
 
 def _gh_json(*args: str, default=None):

@@ -17,9 +17,6 @@ from conftest import stub_path
 from test_wait import CONFIG, GH_STUB, NOT_MODIFIED, Clock, Gh, comment, ok
 from colony import cli, guards, messages, nudge, portable, presence, transport, wait, waits
 
-POSIX_ONLY = pytest.mark.skipif(portable.WINDOWS, reason="process ids are checked with ps, which Windows lacks")
-
-
 @pytest.fixture
 def gh(tmp_path, monkeypatch):
     """test_wait's stand-in gh, which plays back canned answers, first on PATH, with a temporary HOME."""
@@ -167,10 +164,14 @@ def fake_wait(folder) -> subprocess.Popen:
     return subprocess.Popen([sys.executable, str(program), "wait"])
 
 
-@POSIX_ONLY
+def sleeper() -> subprocess.Popen:
+    """A process that isn't a colony wait, which sleeps for 30 seconds."""
+    return subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+
+
 def test_a_new_wait_stops_the_older_one_for_its_session_by_its_exact_process_id(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
-    older, other = fake_wait(tmp_path), subprocess.Popen(["sleep", "30"])
+    older, other = fake_wait(tmp_path), sleeper()
     try:
         wait.write_json(wait.state_path("demo", "builder-2-listener"), {"pid": older.pid, "token": "old"})
         wait.claim_listener("demo", "builder-2")
@@ -184,11 +185,10 @@ def test_a_new_wait_stops_the_older_one_for_its_session_by_its_exact_process_id(
                 process.kill()
 
 
-@POSIX_ONLY
 def test_a_terminate_signal_ends_the_wait_cleanly(gh, capsys, monkeypatch):
     with pytest.raises(wait.Stopped):
         with wait.stop_on_terminate():
-            os.kill(os.getpid(), signal.SIGTERM)
+            signal.raise_signal(signal.SIGTERM)  # os.kill on itself would end the suite at once on Windows
             for _ in range(100):
                 time.sleep(0.01)
     assert signal.getsignal(signal.SIGTERM) is not wait._stopped  # the old handler is back
@@ -202,10 +202,9 @@ def test_a_terminate_signal_ends_the_wait_cleanly(gh, capsys, monkeypatch):
     assert not list(waits.folder("demo").glob("*.json"))  # off the computer's list of waits
 
 
-@POSIX_ONLY
 def test_colony_waits_lists_leftovers_and_stops_them_by_exact_id_only(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("HOME", str(tmp_path))
-    leftover, sleeper = fake_wait(tmp_path), subprocess.Popen(["sleep", "30"])
+    leftover, other = fake_wait(tmp_path), sleeper()
     try:
         wait.write_json(waits.folder("demo") / f"{leftover.pid}.json",
                         {"pid": leftover.pid, "session": "builder-2", "token": "old", "started": time.time() - 600})
@@ -215,14 +214,14 @@ def test_colony_waits_lists_leftovers_and_stops_them_by_exact_id_only(tmp_path, 
         out = capsys.readouterr().out
         assert f"- {leftover.pid}: builder-2, a leftover, for 10 min: 4242 listens for builder-2" in out
         assert "999999" not in out and not (waits.folder("demo") / "999999.json").exists()  # a gone wait is dropped
-        assert waits.run(CONFIG, Namespace(stop=[sleeper.pid], stop_leftovers=False)) == 1
-        assert f"{sleeper.pid}: not a colony wait on this computer, so left alone" in capsys.readouterr().out
-        assert sleeper.poll() is None
+        assert waits.run(CONFIG, Namespace(stop=[other.pid], stop_leftovers=False)) == 1
+        assert f"{other.pid}: not a colony wait on this computer, so left alone" in capsys.readouterr().out
+        assert other.poll() is None
         assert waits.run(CONFIG, Namespace(stop=None, stop_leftovers=True)) == 0
         assert capsys.readouterr().out == f"{leftover.pid}: stopped\n"
         assert leftover.wait(timeout=5) is not None
     finally:
-        for process in (leftover, sleeper):
+        for process in (leftover, other):
             if process.poll() is None:
                 process.kill()
 
@@ -884,7 +883,6 @@ def test_a_secret_or_binary_file_is_never_attached(home, monkeypatch, tmp_path, 
     assert home == []
 
 
-@POSIX_ONLY
 def test_a_link_is_never_attached_even_with_a_harmless_name(home, monkeypatch, tmp_path):
     monkeypatch.setenv(cli.SESSION_ENV, "lead")
     (tmp_path / ".ssh").mkdir()

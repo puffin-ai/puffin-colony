@@ -25,7 +25,7 @@ Paths may start with `~`. Every command checks the required keys when it starts,
 | `check_env_file` | no | `"~/.config/myapp/check.env"` | A local file of `KEY=VALUE` lines added to the checks' environment. A relative path starts at the checkout the command runs in, and when the file isn't there, at the repo's main checkout, so a helper's worktree and the merge worktree use the main checkout's `.env.local`. Keep it out of git. Colony never prints its values. When it names a database on another computer, such as a hosted Postgres, `colony merge` and `colony batch` print a note once a day with the host alone: every check run writes to that database, and a shared one slows as runs pile up. |
 | `check_env_areas` | no | `["backend"]` | The `[checks] areas` whose checks need `check_env_file`, such as the ones that reach the test database. A host without the file runs another computer's batch check when none of its areas is listed, and declines one that has a listed area, or names no area, since that command runs them all. Empty, the default, every check needs the file, as before. `colony batch` refuses a name `[checks] areas` doesn't hold. |
 | `deploy_environment` | no | `"Production"` | The GitHub deployment environment that is the live app, which hosts such as Vercel and Netlify record. `colony who` and `colony status` print its newest successful deploy and what landed on the base since. Default: `Production`. A hack config from before this key names it under `[hack]`, which still counts. |
-| `install` | no | `"npm ci"` | Runs in each new worktree: the batch's, the walker's and each fixer's. |
+| `install` | no | `"npm ci"` | Runs in each new worktree: the batch's, the walker's and each fixer's. A host runs it before each check it takes. With `colony batch --on <host>`, it runs on that host alone, besides regen's and the walk's. When it fails here because the lockfile leaves this platform out, the batch moves to a live host on a system that fits, or names those hosts ([checks.md](checks.md#a-lead-on-a-platform-the-lockfile-leaves-out)). |
 | `trailer` | no | `"Assisted-by: claude-code:claude-opus-5-5"` | The line every batch, fixer and retro commit ends with. Default: `Assisted-by: claude-code:<the fixer's model>`. |
 
 `check_env_file` accepts `export KEY=VALUE`, skips `#` lines, and strips quotes around a value.
@@ -363,12 +363,34 @@ Optional. The team's rules for its pool of accounts. Every key has a default. Se
 | `share_lead_accounts` | `false` | How helpers use the account a live lead or orchestrator runs on. False puts it in the one ranking by reset times with the rest: helpers share it at most one fewer than its cap, and only while the lead keeps 10% of each window until it resets, with one warning. True treats it as any other account. To keep helpers off an account always, put it in `reserve`. See [capacity.md](capacity.md#the-leads-own-account). |
 | `helper_rate` | `10` | The percent of the 5-hour window one busy helper uses an hour, a guess the fit check uses only until readings show the account's real rate. `0` checks only against measured rates. See [capacity.md](capacity.md#plan-around-resets). |
 | `scan_folders` | `["~/.claude", "~/.claude-*", "~/.claude_*"]` | Where `colony accounts scan` looks for signed-in settings folders the pool lacks. See [capacity.md](capacity.md#finding-accounts). |
+| `prefer_hosts` | `[]` | Computers a new session opens on first, highest first, by the names `colony who` shows. A listed computer with a free slot and a load per core under `[machine] busy_load` takes the session before an unlisted one, this computer included, whatever their shares of free slots. Usually set in this computer's `colony.local.toml`, such as `prefer_hosts = ["Zerzar"]`, so work goes to the person's own computer only when Zerzar is full, busy or down. See [capacity.md](capacity.md#opening-on-a-host). |
 
 ```toml
 [pool]
 order = "pace"
 reserve = ["admin"]
 max_busy = 3
+```
+
+## `[github]`
+
+Optional, usually in `colony.local.toml`, since it is one computer's. Every Colony session on a computer shares one GitHub login, and so its limits: 5,000 REST calls an hour, a separate GraphQL budget, and secondary limits on bursts that refuse a call with "API rate limit already exceeded" even with points left. Every `gh` call Colony makes goes through one gate per computer, `~/.colony/gh/`:
+
+- **A budget.** This computer makes at most `calls_per_minute` calls in any 60 seconds, however many sessions run. A call past it waits its turn. With the default, 60, 15 sessions on one computer make at most 3,600 calls an hour, which leaves room on the login's 5,000 for `gh` outside Colony and for the guard hook.
+- **Shared reads.** A read, such as `gh issue view`, `gh pr list`, `gh project item-list`, a `gh api` GET or a GraphQL query such as the board's items, comes from the copy another session on this computer got under `read_ttl` seconds ago. Any write from this computer drops every copy, so a session never reads its own change stale. The waits' poll of the coordination issue already shares one copy ([messages.md](messages.md#colony-wait)). A status comment is edited only when it says something new, and at least every 10 minutes so it stays live, each name at its own moment ([messages.md](messages.md#presence-heartbeats-and-status-comments)).
+- **A rate limit waits.** When GitHub refuses a call for its rate limit, the call waits until the login's limit resets, by `gh api rate_limit`, which GitHub doesn't count. For a secondary limit it backs off 5 seconds, then 10, 20, up to 5 minutes, each with up to half again as jitter. Then it runs again, so the call is not lost. Every session on the computer waits it out too, rather than spend calls GitHub would refuse. A wait longer than `max_wait` raises `rate-limited, retry after N s` instead, and the command fails with that line. `colony wait` sleeps it out and reads again. The guard hook's refusal says the same ([safety.md](safety.md#the-merge-guard)).
+
+| Key | Default | What it does |
+| --- | --- | --- |
+| `calls_per_minute` | `60` | The most `gh` calls this computer makes in any 60 seconds. |
+| `read_ttl` | `15` | Seconds a read's copy serves every session on this computer. `0` shares none. |
+| `max_wait` | `60` | The longest one call waits, in seconds, for the budget or a rate limit, before it fails with `rate-limited, retry after N s`. |
+
+```toml
+[github]
+calls_per_minute = 60
+read_ttl = 15
+max_wait = 60
 ```
 
 ## `[subagents]`

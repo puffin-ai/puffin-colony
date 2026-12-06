@@ -250,6 +250,59 @@ def time_left(limit: float) -> float:
     if left <= 0:
         raise OutOfTime(f"its checks took more than {deadline:g} seconds")
     return min(limit, left)
+
+
+# GitHub's rate limit. Every session on a computer shares one login's limit, and Colony notes in
+# ~/.colony/gh/calls.json until when it waits one out (wait.gh_limited). A guard lookup GitHub refuses for it, or one
+# made while the computer waits, would read as "can't say", which refuses a call for a reason it doesn't have; the
+# guard notes the limit instead, and its refusal says to retry after it (limited_reason, limit_line).
+GH_RATE = re.compile(r"rate limit|secondary rate|abuse detection|HTTP 429", re.I)  # as wait.GH_RATE
+LIMIT_RETRY = 60  # the seconds a refusal says to wait when GitHub gave none
+LIMITED: dict[str, float] = {}  # {"seconds": N} once a lookup of this call met the limit
+
+
+def gh_calls_path() -> Path:
+    """Colony's note of this computer's GitHub calls, in wait.gh_home, which COLONY_GH_HOME moves."""
+    return Path(os.environ.get("COLONY_GH_HOME") or Path.home() / ".colony" / "gh") / "calls.json"
+
+
+def limited_for() -> float:
+    """The seconds left of a rate limit this computer waits out, by calls.json, else 0."""
+    try:
+        until = json.loads(gh_calls_path().read_text()).get("until")
+    except (OSError, ValueError, AttributeError):
+        return 0.0
+    return max(0.0, float(until) - time.time()) if isinstance(until, (int, float)) else 0.0
+
+
+def gh_read(argv: list[str], cwd: str = "") -> subprocess.CompletedProcess:
+    """One of the guard's GitHub reads, `gh` with its arguments, within the guard's deadline. While this computer
+    waits out a rate limit it isn't made, and one GitHub refuses for the limit notes it in LIMITED; both come back
+    failed, as a read gh couldn't make."""
+    if (left := limited_for()) > 0:
+        LIMITED["seconds"] = max(LIMITED.get("seconds", 0.0), left)
+        return subprocess.CompletedProcess(argv, 1, "", "rate-limited")
+    run = subprocess.run(argv, cwd=cwd or None, capture_output=True, text=True, timeout=time_left(GH_TIMEOUT))
+    if run.returncode and GH_RATE.search(run.stderr or ""):
+        LIMITED["seconds"] = max(LIMITED.get("seconds", 0.0), limited_for() or LIMIT_RETRY)
+    return run
+
+
+def limited_reason(which: str) -> str:
+    """The merge guard's reason when a lookup for `which` met GitHub's rate limit, else ""."""
+    if not LIMITED:
+        return ""
+    return (f"rate-limited, retry after {round(LIMITED['seconds'])} s: GitHub refused a lookup of the guard's for "
+            f"its rate limit, so the guard can't check {which} yet")
+
+
+def limit_line(refusals: list[str]) -> list[str]:
+    """The refusals, and when a lookup met GitHub's rate limit and none says so, a line that says so: a reason above
+    it may come from the lookup GitHub refused, not from the call."""
+    if not LIMITED or any("rate-limited" in refusal for refusal in refusals):
+        return refusals
+    return [*refusals, f"guard: rate-limited, retry after {round(LIMITED['seconds'])} s: GitHub refused one of the "
+                       "guard's lookups for its rate limit, so a reason above may come from that, not from this call."]
 HOLDS_REF = "refs/colony/holds"  # origin's merge freeze and red holds, which `colony freeze` and `colony health` keep
 PR_MERGE_VALUE_OPTIONS = {"-t", "--subject", "-b", "--body", "-F", "--body-file", "--match-head-commit", "-A",
                           "--author-email"}
@@ -943,7 +996,7 @@ def host_toml(host: str, repo: str, ref: str = "") -> str | None:
     argv = ["gh", "api", *(["--hostname", host] if host and host != "github.com" else []),
             "-H", "Accept: application/vnd.github.raw", path]
     try:
-        run = subprocess.run(argv, capture_output=True, text=True, timeout=time_left(GH_TIMEOUT))
+        run = gh_read(argv)
     except (OSError, subprocess.SubprocessError):
         return None
     return run.stdout if run.returncode == 0 else None
@@ -1537,7 +1590,7 @@ def pr_target(target: str, repo: str, cwd: str) -> tuple[str, str, str]:
     argv = ["gh", "pr", "view", *([target] if target else []), *(["--repo", repo] if repo else []),
             "--json", "baseRefName,url,headRefName", "--jq", '.baseRefName + " " + .url + " " + .headRefName']
     try:
-        run = subprocess.run(argv, cwd=cwd or None, capture_output=True, text=True, timeout=time_left(GH_TIMEOUT))
+        run = gh_read(argv, cwd)
     except (OSError, subprocess.SubprocessError):
         return "", "", ""
     words = run.stdout.split() if run.returncode == 0 else []
@@ -1551,7 +1604,7 @@ def host_json(host: str, path: str) -> tuple[object, bool]:
     it has no such thing (HTTP 404), or (None, False) when it can't be read."""
     argv = ["gh", "api", *(["--hostname", host] if host and host != "github.com" else []), path]
     try:
-        run = subprocess.run(argv, capture_output=True, text=True, timeout=time_left(GH_TIMEOUT))
+        run = gh_read(argv)
     except (OSError, subprocess.SubprocessError):
         return None, False
     if run.returncode:
@@ -1617,8 +1670,8 @@ def holds_refusal(base: str, head: str, cwd: str, which: str, home: str, local: 
     hold on `base` itself counts, since this repo's colony.toml says nothing of that repo's integration branch."""
     holds = origin_holds(home)
     if holds is None:
-        return (f"origin's merge freeze, {HOLDS_REF}, could not be read, so the guard can't tell whether {base} is "
-                "frozen or red: merge once origin can be reached")
+        return limited_reason(which) or (f"origin's merge freeze, {HOLDS_REF}, could not be read, so the guard can't "
+                                         f"tell whether {base} is frozen or red: merge once origin can be reached")
     card = re.search(r"(?:^|/)(\d+)$", head)
     names = {head, f"#{card[1]}" if card else ""} - {""}
     reach, now = held_by(base, cwd) if local else [base], time.time()
@@ -1636,12 +1689,12 @@ def pr_allowed(base: str, home: str, cwd: str, which: str = "this pull request",
     or "". The yes comes from that repo's own default branch, and only when it is origin's repo; then a live freeze
     or red hold on the base still makes it wait (holds_refusal)."""
     if not base:
-        return f"`gh pr view` could not say which branch and repo {which} merges into"
+        return limited_reason(which) or f"`gh pr view` could not say which branch and repo {which} merges into"
     there, mine = repo_of(home), origin_repo(cwd)
     if not same_repo(there, mine):
         if other_permits(cwd, there, base):
             return holds_refusal(base, head, cwd, which, home, local=False)
-        return (f"{which} is in {there[1] or home}, not in this repo's origin, "
+        return limited_reason(which) or (f"{which} is in {there[1] or home}, not in this repo's origin, "
                 f"{mine[1] or 'which the guard cannot name'}, and [safety] merge_other on the repo's default branch "
                 f"doesn't name its {base or 'base'}")
     if Allowance(cwd, home).permits(base):
@@ -1649,7 +1702,8 @@ def pr_allowed(base: str, home: str, cwd: str, which: str = "this pull request",
         if not refusal:
             note_bundle(base, head, cwd, home)
         return refusal
-    return f"{which} merges into {base}, which [safety] merge_into on the repo's default branch doesn't name"
+    return limited_reason(which) or \
+        f"{which} merges into {base}, which [safety] merge_into on the repo's default branch doesn't name"
 
 
 def bundle_branches(cwd: str) -> tuple[str, str]:
@@ -1671,7 +1725,7 @@ def open_bundle(home: str, integration: str, release: str) -> dict | None:
     argv = ["gh", "pr", "list", "--repo", repo if host in ("", "github.com") else f"{host}/{repo}", "--base", release,
             "--head", integration, "--state", "open", "--limit", "5", "--json", "number,title,author,url"]
     try:
-        run = subprocess.run(argv, capture_output=True, text=True, timeout=time_left(GH_TIMEOUT))
+        run = gh_read(argv)
         found = json.loads(run.stdout) if run.returncode == 0 and run.stdout.strip() else []
     except (OSError, subprocess.SubprocessError, ValueError):
         return None
@@ -3145,7 +3199,7 @@ def check(tool: str, tool_input: dict, cwd: str, command: str) -> int:
     if tool.startswith("mcp__"):
         merged = tool_merges(tool, tool_input, cwd)
         if merged:
-            sys.stderr.write("\n".join(merge_refusals(merged)) + "\n")
+            sys.stderr.write("\n".join(limit_line(merge_refusals(merged))) + "\n")
             return 2
         return 0
     rewrites: list[str] = []
@@ -3182,7 +3236,7 @@ def check(tool: str, tool_input: dict, cwd: str, command: str) -> int:
     if scripted:
         refusals.append(SCRIPT_REFUSAL.format(reason="; ".join(dict.fromkeys(scripted))))
     if refusals:
-        sys.stderr.write("\n".join(refusals) + "\n")
+        sys.stderr.write("\n".join(limit_line(refusals)) + "\n")
         return 2
     if tool_input.get("run_in_background") is True:
         return 0
