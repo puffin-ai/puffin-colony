@@ -105,16 +105,79 @@ def test_a_failure_reading_the_stopped_tasks_never_stops_the_watchdog(woken, pos
     assert "watchdog: the stopped tasks were not read: the tasks folder can't be read" in capsys.readouterr().err
 
 
-def test_a_lead_idle_too_long_has_its_person_mentioned_once(woken, posted):
+@pytest.fixture
+def here(monkeypatch):
+    """This computer's name, zerzar."""
+    monkeypatch.setenv(presence.COMPUTER_ENV, "zerzar")
+
+
+def active_of(name: str) -> float:
+    return wait.read_json(watch.pulse_path("demo", name), {})["active"]
+
+
+def test_a_lead_idle_too_long_has_its_person_mentioned_once(woken, posted, here):
     pulse("ana-main-lead", ago=30, kind="lead", lead="", active_ago=(20 + 60 + 5) * 60)
+    since = watch.clock(active_of("ana-main-lead"))
     held: dict = {}
     lines = watchdog.tick(CONFIG, S, held)
-    assert posted == [("ana-main-lead", "urgent: ana-main-lead has done nothing for 1 h 25 min, with no helper busy and "
-                                        "no reason given; @ana, please look at its window on its computer", "colony")]
-    assert lines == ["ana-main-lead: has done nothing for 1 h 25 min, with no helper busy and no reason given; its "
-                     "person was told on GitHub"]
+    what = f"has done nothing since {since}, 1 h 25 min, with no helper busy, and it gave no reason"
+    assert posted == [("ana-main-lead", f"urgent: ana-main-lead {what}; @ana, please look at its window on zerzar",
+                       "colony")]
+    assert lines == [f"ana-main-lead: {what}; its person was told on GitHub"]
     watchdog.tick(CONFIG, S, held)
     assert len(posted) == 1
+
+
+def waits_past_due(name: str, by_minutes: float, why: str = "the person's yes on the plan") -> tuple[float, float]:
+    """A lead's pulse whose transcript moved a minute ago, and its wait, stated three hours ago, due `by_minutes`
+    ago; returns when it began and when it was due."""
+    now = time.time()
+    pulse(name, ago=30, kind="lead", lead="", active_ago=60)
+    since, until = now - 3 * 3600, now - by_minutes * 60
+    watch.set_intent("demo", name, "waiting", why, until=until, now=since)
+    return since, until
+
+
+def test_a_lead_whose_wait_is_past_due_reaches_its_person_even_while_its_transcript_moves(woken, posted, here):
+    waits_past_due("ana-main-lead", by_minutes=50)
+    watchdog.tick(CONFIG, S, {})
+    assert posted == []  # past due, but not yet by escalate_minutes: its own wait's urgent line is for that
+    since, until = waits_past_due("ana-main-lead", by_minutes=70)
+    lines = watchdog.tick(CONFIG, S, {})
+    what = (f"has been waiting on \"the person's yes on the plan\" since {watch.clock(since)}, due "
+            f"{watch.clock(until)}, now 1 h 10 min past it")
+    assert posted == [("ana-main-lead", f"urgent: ana-main-lead {what}; @ana, please look at its window on zerzar",
+                       "colony")]
+    assert lines == [f"ana-main-lead: {what}; its person was told on GitHub"]
+
+
+def test_an_orchestrator_past_due_reaches_its_own_person(woken, posted, here):
+    config = {**CONFIG, "people": {"logins": ["ana", "bo"]}}  # two people: only the name says whose it is
+    waits_past_due("bo-web-orchestrator", by_minutes=90, why="the web group's leads")
+    watchdog.tick(config, S, {})
+    [(to, sentence, _)] = posted
+    assert to == "bo-web-orchestrator"
+    assert sentence.startswith("urgent: bo-web-orchestrator has been waiting on \"the web group's leads\" since ")
+    assert sentence.endswith("now 1 h 30 min past it; @bo, please look at its window on zerzar")
+    assert watchdog.person_logins(config, "bo-orchestrator") == ["bo"]
+    assert watchdog.person_logins(config, "ana-main-lead") == ["ana"]
+
+
+def test_a_silent_leads_line_shows_once_stays_on_the_page_and_leaves_when_it_moves(woken, posted, here):
+    waits_past_due("ana-main-lead", by_minutes=70)
+    held: dict = {}
+    watchdog.tick(CONFIG, S, held)
+    watchdog.tick(CONFIG, S, held)
+    assert len(posted) == 1  # one mention for the stretch
+    [line] = statuspage.urgent_lines(CONFIG)
+    assert line.startswith("urgent: ana-main-lead on zerzar has been waiting on \"the person's yes on the plan\" "
+                           "since ")
+    watch.set_intent("demo", "ana-main-lead", "waiting", "the person's yes on the second plan", until=time.time() + 600)
+    watchdog.tick(CONFIG, S, held)
+    assert statuspage.urgent_lines(CONFIG) == [] and len(posted) == 1
+    waits_past_due("ana-main-lead", by_minutes=80)  # a new stretch: its new wait ran past due too
+    watchdog.tick(CONFIG, S, held)
+    assert len(posted) == 2 and len(statuspage.urgent_lines(CONFIG)) == 1
 
 
 def test_a_lead_whose_helper_works_is_not_idle(woken, posted):
@@ -293,6 +356,20 @@ def test_the_watchdog_keeps_the_page_only_when_asked_and_not_too_often(home, mon
     assert len(written) == 1 and "Progress: no board." in written[0]
     statuspage.keep(CONFIG, watch.Settings(), now + 6 * 60)
     assert len(written) == 2
+    assert statuspage.set_urgent(CONFIG, ["urgent: ana-main-lead on zerzar has done nothing since 10:00 UTC"])
+    assert not statuspage.set_urgent(CONFIG, ["urgent: ana-main-lead on zerzar has done nothing since 10:00 UTC"])
+    statuspage.keep(CONFIG, watch.Settings(), now + 7 * 60, soon=True)  # an urgent line changed: at once
+    assert len(written) == 3
+    assert "## Urgent\n\n- urgent: ana-main-lead on zerzar has done nothing since 10:00 UTC\n\n## Worth a look" in \
+        written[2]
+
+
+def test_the_status_page_opens_with_its_urgent_lines_only_while_there_are_any():
+    team, cards, now = team_and_cards()
+    text = statuspage.render(CONFIG, team, S, now, cards, urgent=["urgent: bo-web-orchestrator on zerzar has | been"])
+    assert text.index("## Urgent") < text.index("## Worth a look")
+    assert "- urgent: bo-web-orchestrator on zerzar has \\| been\n" in text
+    assert "## Urgent" not in statuspage.render(CONFIG, team, S, now, cards)
 
 
 def test_a_lead_whose_own_wait_saw_a_busy_helper_on_another_computer_is_not_idle(woken, posted):
@@ -301,6 +378,21 @@ def test_a_lead_whose_own_wait_saw_a_busy_helper_on_another_computer_is_not_idle
     wait.write_json(watch.pulse_path("demo", "ana-main-lead"), {**held, "busy": ["builder-9"]})
     watchdog.tick(CONFIG, S, {})
     assert posted == []
+
+
+def test_a_pass_with_no_session_alive_logs_a_card_running_late_as_a_bug(home, posted, monkeypatch):
+    """Card 3760: a card still open past 1.5 times its prediction is a Colony bug even when every session stopped,
+    since the watchdog's pass runs the check (improve.running_check), not only the lead's wait."""
+    from colony import improve
+
+    monkeypatch.setattr(cli, "running_sessions", lambda config: [])
+    monkeypatch.setattr(presence, "everyone", lambda config: ([], [], ""))
+    improve.append({"kind": "open", "card": 7, "tier": "S", "expected": {"edit": 2.0}, "session": "ana-main-lead",
+                    "helper": "builder-2", "at": time.time() - 10 * 60})
+    lines = watchdog.tick(CONFIG, S, {})
+    bugs = [r for r in improve.read() if r["kind"] == "bug"]
+    assert [(b["cause"], b["card"], b["running"]) for b in bugs] == [("slow task, running: no lead alive", 7, True)]
+    assert any(line.startswith("#7 (builder-2) runs past 1.5 times its prediction") for line in lines)
 
 
 def test_the_watchdog_belongs_to_no_session(monkeypatch):

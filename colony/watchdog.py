@@ -18,12 +18,14 @@ Each pass, every `[watch] every_minutes`, it:
    of Claude Code (capacity.claude_restarted) starts again every lead and helper that stopped, as `colony resume`
    does, but one a person stopped on purpose (capacity.restart), and names them in one line on the coordination
    issue (capacity.post_restart);
-4. mentions a lead's person on GitHub, whose phone hears it, when the lead has sat idle, with no helper busy and no
-   reason given or its reason past due, for `[watch] escalate_minutes` past `idle_minutes`. Its transcript says when
-   it last moved, and its own wait's last look says which of its helpers, on any computer, are busy;
+4. when a lead or an orchestrator has been silent too long (silence), mentions its person on GitHub, whose phone
+   hears it, once per stretch, and puts one urgent line on the status page until the session moves: its wait or hold
+   past due by `[watch] escalate_minutes`, or idle, with no helper busy and no reason given or its reason past due,
+   for `escalate_minutes` past `idle_minutes`. Its transcript says when it last moved, and its own wait's last look
+   says which of its helpers, on any computer, are busy;
 5. logs each card running past `[improve] bug_factor` times its prediction as a Colony bug, naming the step it is
    stuck in (improve.running_check), so a card whose sessions all stopped is still counted;
-6. keeps the status page current (statuspage.keep).
+6. keeps the status page current (statuspage.keep), with those urgent lines at its top.
 
 Its heartbeat, ~/.colony/<project>/watchdog.json, holds its process id and its last pass; a file lock makes one run per
 project on each computer. `colony watchdog stop` ends it by that exact process id. Started without --stay, it ends
@@ -179,11 +181,48 @@ def lead_here(config: dict, now: float) -> bool:
 
 
 def person_logins(config: dict, lead: str) -> list[str]:
-    """The GitHub logins of a named lead's person, `<person>-<stream>-lead`, sorted; [] when unknown."""
-    if not lead.endswith(f"-{cli.LEAD}") or "-" not in lead.removesuffix(f"-{cli.LEAD}"):
+    """The GitHub logins of a named lead's person, `<person>-<stream>-lead`, or an orchestrator's,
+    `<person>[-<area>]-orchestrator`, sorted; for any other name the project's one person's, else []."""
+    named = (lead.endswith(f"-{cli.LEAD}") and "-" in lead.removesuffix(f"-{cli.LEAD}")) or \
+        cli.orchestrator_named(lead)
+    if not named:
         logins = sorted(str(login).lower() for login in config.get("people", {}).get("logins", []))
         return logins if len(logins) == 1 else []
     return sorted(wait.person_logins(config, lead.split("-", 1)[0]))
+
+
+def silence(name: str, member, team: dict, s, now: float) -> tuple[str, str] | None:
+    """Whether a lead or an orchestrator, both of kind "lead", has been silent long enough that its person hears it,
+    as (the key of this stretch, what it did), else None:
+    - its wait or hold is past due by `escalate_minutes`, even while its transcript still moves; the stretch lasts
+      until it gives a new reason;
+    - or it has sat idle with no reason given, or its reason past due, and no helper busy, for `escalate_minutes` past
+      `idle_minutes`; the stretch lasts until its transcript moves.
+    A session that said it is done, waits for its usage limit, or has been quiet past `quit_hours` raises nothing."""
+    from colony import watch
+
+    if member.kind != "lead" or member.intent == "done" or member.limited:
+        return None
+    moved = watch.activity_of(Path(member.transcript)).get("active", 0.0) if member.transcript else 0.0
+    active = max(moved, member.active)
+    if active and now - active > s.quit_hours * 3600:
+        return None  # quiet for so long that its session has ended
+    if member.intent in watch.WAITS:
+        due = watch.due(member, s)
+        if now < due + s.escalate_minutes * 60:
+            return None
+        return f"escalate:{name}:{member.intent}:{member.since}", (
+            f"has been {member.intent} on \"{member.why or 'something'}\" since {watch.clock(member.since)}, due "
+            f"{watch.clock(due)}, now {watch.minutes(now - due)} past it")
+    if watch.busy_helpers(name, team, s, now) or (member.busy and now - member.seen < watch.BUSY_FRESH):
+        return None
+    quiet = now - active if active else 0.0
+    if quiet < (s.idle_minutes + s.escalate_minutes) * 60:
+        return None
+    said = f"its last word was {member.intent} on \"{member.why}\"" if member.intent and member.why else \
+        "it gave no reason"
+    return f"escalate:{name}:{active}", (f"has done nothing since {watch.clock(active)}, {watch.minutes(quiet)}, with "
+                                         f"no helper busy, and {said}")
 
 
 def tick(config: dict, s, held: dict, now: float | None = None) -> list[str]:
@@ -250,34 +289,29 @@ def tick(config: dict, s, held: dict, now: float | None = None) -> list[str]:
             lines += [f"this computer {what}; {line}" for line in done]
         elif not held.get("gone"):  # a listing that lost every session keeps the note until it is sure
             capacity.remember_seen(config, found)
-    for name, member in team.items():  # 4. a lead idle too long
-        if member.kind != "lead" or member.intent == "done" or member.limited:
+    from colony import presence, statuspage
+
+    urgent = []
+    for name, member in team.items():  # 4. a lead or an orchestrator silent too long
+        found_silence = silence(name, member, team, s, now)
+        if found_silence is None:
             continue
-        if member.intent in watch.WAITS and now < watch.due(member, s):
-            continue
-        if watch.busy_helpers(name, team, s, now) or (member.busy and now - member.seen < watch.BUSY_FRESH):
-            continue
-        moved = watch.activity_of(Path(member.transcript)).get("active", 0.0) if member.transcript else 0.0
-        active = max(moved, member.active)
-        quiet = now - active if active else 0.0
-        if quiet < (s.idle_minutes + s.escalate_minutes) * 60 or quiet > s.quit_hours * 3600:
-            continue  # not idle long enough, or quiet for so long that its session has ended
-        key = f"escalate:{name}:{active}"
+        key, what = found_silence
+        where = member.computer or presence.computer()
+        urgent.append(f"urgent: {name} on {where} {what}")
         if key in raised:
-            continue
+            continue  # its person heard it once in this stretch; the page keeps the line until the session moves
         raised[key] = now
-        what = f"has done nothing for {watch.minutes(quiet)}, " + (
-            "with no helper busy and no reason given" if not member.intent else
-            f"and its {member.intent} on \"{member.why}\" is past due")
         mention = " ".join(f"@{login}" for login in person_logins(config, name))
         sentence = f"urgent: {name} {what}; " + (f"{mention}, please " if mention else "please ") + \
-            f"look at its window on {member.computer or 'its computer'}"
+            f"look at its window on {where}"
         guards.post(config, name, sentence, cli.NAME)
         lines.append(f"{name}: {what}; its person was told on GitHub")
-    from colony import improve, statuspage
+    from colony import improve
 
     lines += improve.running_check(config, now)  # 5. a card past its prediction is a bug while it runs
-    if line := statuspage.keep(config, s, now):  # 6. the status page
+    changed = statuspage.set_urgent(config, urgent)
+    if line := statuspage.keep(config, s, now, soon=changed):  # 6. the status page, at once for a new urgent line
         lines.append(line)
     return lines
 
