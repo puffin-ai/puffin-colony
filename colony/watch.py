@@ -318,6 +318,9 @@ def note_done(config: dict, card: int | None, lead: str) -> None:
         set_intent(config["project"]["name"], session_name(), "waiting", what, on=lead if lead != cli.LEAD else "")
     except (cli.ColonyError, OSError) as e:
         print(f"{cli.NAME}: the intent was not noted: {e}", file=sys.stderr)
+    from colony import improve
+
+    improve.task_done(config, card)  # the self-improving agent closes the task, with its steps
 
 
 def describe_intent(held: dict, now: float) -> str:

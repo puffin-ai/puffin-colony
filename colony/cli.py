@@ -2335,6 +2335,9 @@ def take(config: dict, args) -> int:
     from colony import watch
 
     watch.note_take(config, args.card)  # its intent: working on the card
+    from colony import improve
+
+    improve.task_open(config, args.card, card.get("body") or "")  # the self-improving agent times the task from here
     start = f"origin/{config['project']['base']}"
     if subprocess.run(["git", "rev-parse", "--verify", "--quiet", f"origin/{card_branch(args.card)}"],
                       capture_output=True).returncode == 0:
@@ -2737,6 +2740,8 @@ def build_parser() -> argparse.ArgumentParser:
     testers.register(sub)
     from colony import repos  # the remembered repos: `colony repos`
     repos.register(sub)
+    from colony import improve  # the self-improving agent: `colony improve`
+    improve.register(sub)
     return parser
 
 
@@ -2758,6 +2763,7 @@ def main(argv=None) -> int:
     load_identity()
     if not getattr(args, "dry_run", False):
         first_run()
+    config = None
     try:
         if args.command not in repos.ANYWHERE:  # outside a repo, run in a remembered one (repos.py)
             moved = repos.run_there(sys.argv[1:] if argv is None else list(argv))
@@ -2784,4 +2790,7 @@ def main(argv=None) -> int:
             return args.run(config, args) or 0
     except ColonyError as e:
         print(f"{NAME}: {e}", file=sys.stderr)
+        if config:  # a refused command is a Colony bug for the self-improving agent
+            from colony import improve
+            improve.refused(config, args.command)
         return 2

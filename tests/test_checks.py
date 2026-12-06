@@ -523,6 +523,23 @@ def test_a_pass_on_the_same_code_is_reused_and_new_code_or_a_new_env_runs_again(
     assert lines(tmp_path / "count.txt") == ["run"] * 4
 
 
+def test_a_check_run_again_on_code_it_passed_on_is_a_colony_bug_with_its_tasks_slowest_step(card, config,
+                                                                                             monkeypatch):
+    from colony import improve
+
+    del config["checks"]
+    config["project"]["fast_check"] = "true"
+    monkeypatch.setenv(cli.SESSION_ENV, "builder-1")
+    improve.task_open(config, 7, "predicted: S, 2 min")
+    improve.step(config, "lock waits", 3)
+    assert checks.run_fast_check(config, fast_args()) == 0
+    assert checks.run_fast_check(config, fast_args()) == 0  # reused: no rerun
+    assert [r for r in improve.read() if r["kind"] == "bug"] == []
+    assert checks.run_fast_check(config, fast_args(again=True)) == 0
+    found = [r for r in improve.read() if r["kind"] == "bug"]
+    assert [(b["cause"], b["slowest"], b["card"]) for b in found] == [("check rerun", "lock waits", 7)]
+
+
 def test_the_same_check_on_the_same_code_is_joined_and_newer_code_cancels_the_older_run(card, config, capsys,
                                                                                          tmp_path):
     del config["checks"]
