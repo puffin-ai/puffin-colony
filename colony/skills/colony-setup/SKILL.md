@@ -1,6 +1,6 @@
 ---
 name: colony-setup
-description: What a session a person opened does first in a repo that runs Puffin Colony, or should. Use when the person says hi or opens a session without a task in a repo whose CLAUDE.md or AGENTS.md names Puffin Colony, when the first message is join [<lead>] or orchestrator [<area>], when a repo has no .colony/colony.toml and they want Colony, or when they ask to set up Puffin Colony.
+description: What a session a person opened does first in a repo that runs Puffin Colony, or should. Use when the person says hi or opens a session without a task in a repo whose CLAUDE.md or AGENTS.md names Puffin Colony, when the first message is join [<lead>], orchestrator [<area>] or o, when a repo has no .colony/colony.toml and they want Colony, or when they ask to set up Puffin Colony.
 ---
 
 # Colony setup
@@ -13,5 +13,6 @@ A session a person opens and types into is a lead, and never asks what it is. Ru
 - **Orchestrator mode**, when `team.shape` is orchestrator: `colony` claims no folders and never asks "What's mine?". It names this session `<person>-orchestrator`, or resumes a stopped one of that name. Only when the person already has an orchestrator alive does it say to ask which area this session runs, such as engine or marketing: then run `colony orchestrator <area>`, which names it `<person>-<area>-orchestrator` over no folders, or resumes a stopped one of that name. Then carry on as above, under the playbook's Orchestrator section.
 - **The first message is `join` or `join <lead>`:** run `colony join [<lead>]` instead, and be that lead's helper: load the `colony-builder` skill, and never ask the person anything.
 - **The first message is `orchestrator` or `orchestrator <area>`:** run `colony orchestrator [<area>]` instead, and be that orchestrator for this session, whatever the mode: `<person>-orchestrator` with no area, `<person>-<area>-orchestrator` with one.
+- **The first message is `o`:** it is short for `orchestrator`: run `colony o`, which does what `colony orchestrator` does with no area, and be the person's plain orchestrator, `<person>-orchestrator`, opened or resumed.
 
 A session `colony` opened has `COLONY_SESSION` set, and keeps its role for good.

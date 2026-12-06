@@ -1134,7 +1134,7 @@ def here(args) -> int:
     print(f"A session a person types into is {'an orchestrator' if orchestrating else 'a lead'}. (When their first "
           f"message was \"join\" or \"join <lead>\", run `{NAME} join [<lead>]` instead, and be that lead's helper; "
           f"when it was \"{ORCHESTRATOR}\" or \"{ORCHESTRATOR} <area>\", run `{NAME} {ORCHESTRATOR} [<area>]`, and be "
-          "that orchestrator.)")
+          f"that orchestrator; \"o\" is short for \"{ORCHESTRATOR}\", and runs `{NAME} o`.)")
     if quiet_lead(config, person):
         print(f"{person} wants a quiet lead ([people.{person}] quiet_lead = true): act on notifications silently, "
               "write to them only to converse or when they must act, and put your own status lines on the board, "
@@ -1207,10 +1207,15 @@ def orchestrate(config: dict, args) -> int:
     area the person's plain `<person>-orchestrator`, for this session only, whatever team.shape says, the way
     `colony join` makes a helper. It holds no folders, so no lead's claim clashes with it, and one person runs one per
     area. A stopped one resumes by its name. `--rename <new>` moves an orchestrator to a new name instead
-    (rename_orchestrator)."""
+    (rename_orchestrator), and `--retire` deletes a stopped one (retire_orchestrator). `colony o` runs it with no
+    area."""
     me = os.environ.get(SESSION_ENV, "").lower()
     if me and me != LEAD:
         raise ColonyError(f"this session is {me}, a helper for good: only a session a person types into orchestrates")
+    if getattr(args, "retire", False):
+        if getattr(args, "rename", None):
+            raise ColonyError("--retire and --rename don't go together: retire one, or rename it")
+        return retire_orchestrator(config, args)
     if getattr(args, "rename", None):
         return rename_orchestrator(config, args)
     return become_orchestrator(config, args, person_of(config, args), (args.area or "").lower())
@@ -1330,6 +1335,55 @@ def rename_orchestrator(config: dict, args) -> int:
         registry.tell(config, old, f"urgent: you are now {new}: stop your `{NAME} wait` and start it again in the "
                       f"background, so it reads the lines for {new}", new)
         print(f"{old} is alive here, and heard to start its wait again as {new}.")
+    return 0
+
+
+def retire_orchestrator(config: dict, args) -> int:
+    """`colony orchestrator <area or name> --retire`: delete a stopped orchestrator for good: its plan, its state files,
+    its handover and status among them, its registry entry, and every loan, borrow or ask this clone's registry holds
+    to it, so `colony leads` stops listing them. It refuses one alive here or on another computer, one this computer
+    doesn't hold, and runs nothing when GitHub can't say whether it is alive elsewhere. `--dry-run` lists what it would
+    delete."""
+    from colony import boot, folders as registry, presence, wait
+
+    if not args.area:
+        raise ColonyError(f"name the orchestrator to retire: `{NAME} {ORCHESTRATOR} <its area or name> --retire`")
+    name = orchestrator_called(person_of(config, args), args.area)
+    project = config["project"]["name"]
+    plan_file = boot.plan_path(config, name)
+    if not (name in registry.leads() or wait.heartbeat_path(project, name).exists() or plan_file.exists()):
+        raise ColonyError(f"this computer holds no orchestrator {name}: `{NAME} leads` lists the ones it holds")
+    alive, _, note = presence.everyone(config)
+    if note:
+        raise ColonyError(f"{note}; so {name} may be alive on another computer, and nothing was deleted: try again "
+                          "once GitHub reads")
+    if live := next((s for s in alive if s.name == name), None):
+        where = "here" if live.computer == presence.computer() else f"on {live.computer or 'another computer'}"
+        raise ColonyError(f"{name} is alive {where}: only a stopped orchestrator retires, so stop it first")
+    files = own_files(wait.state_path(project, LEAD).parent, name) + ([plan_file] if plan_file.exists() else [])
+    data = registry.load()
+
+    def to_it(grant: dict) -> bool:
+        return grant.get("to") == name or (grant.get("from") == name and "by" in grant)
+
+    grants = [g for key in registry.GRANTS for g in data[key] if to_it(g)]
+    loans = "; ".join(f"{g.get('from') if 'to' in g else g.get('by')}'s {registry.paths_text(g['paths'])}"
+                      for g in grants)
+    what = (f"{len(files)} file{'s' if len(files) != 1 else ''}" + (f" ({', '.join(p.name for p in files)})" if files
+                                                                     else "")
+            + (", its registry entry" if name in data["leads"] else "")
+            + (f", and {len(grants)} loan{'s' if len(grants) != 1 else ''} other leads made to it ({loans})" if grants
+               else ", and no loan other leads made to it"))
+    if getattr(args, "dry_run", False):
+        print(f"This would retire {name}, deleting {what}. Nothing ran.")
+        return 0
+    for path in files:
+        path.unlink(missing_ok=True)
+    with registry.changing() as held:
+        held["leads"].pop(name, None)
+        for key in registry.GRANTS:
+            held[key] = [g for g in held[key] if not to_it(g)]
+    print(f"Retired {name}: deleted {what}.")
     return 0
 
 
@@ -2455,9 +2509,18 @@ def build_parser() -> argparse.ArgumentParser:
                                            "orchestrator; with --rename, the orchestrator to rename, by area or name")
     p.add_argument("--rename", metavar="new", help="move a live or stopped orchestrator, this session's own when no "
                                                    "area is given, to a new area or name, and tell its group leads")
+    p.add_argument("--retire", action="store_true", help="delete a stopped orchestrator, named by area or name: its "
+                                                         "plan, handover, state files, registry entry and the loans "
+                                                         "to it")
+    p.add_argument("--person", help="whose session this is")
+    p.add_argument("--dry-run", action="store_true", help="check the claim, or list what --retire deletes, and run "
+                                                          "nothing")
+    p.set_defaults(run=orchestrate)
+    p = sub.add_parser("o", help=f"short for `{NAME} {ORCHESTRATOR}` with no area: open or resume your plain "
+                                 "orchestrator <person>-orchestrator")
     p.add_argument("--person", help="whose session this is")
     p.add_argument("--dry-run", action="store_true", help="check the claim, and run nothing")
-    p.set_defaults(run=orchestrate)
+    p.set_defaults(run=orchestrate, area=None)
     p = sub.add_parser("image", help="the lead: save a pasted image for a card on its branch card/<n>, for every "
                                      "helper to see")
     p.add_argument("card", type=int, help="the card's issue number")
