@@ -615,6 +615,30 @@ def test_a_fixer_runs_only_the_fast_check_of_its_findings_areas_whatever_the_gat
     assert "Run `fast all`" in batch.fixer_prompt(b, 1, [Finding("tools/x.sh", 0, "wrong")], repo, "fix")
 
 
+def test_the_fixer_and_reviewer_prompts_carry_the_retro_lessons(repo, config):
+    """Regression (puffin-calendar batches console-fixes-3, 2026-12-04-onboarding-redesign-2, 2026-12-03-why-here-2
+    and 2026-12-03-site-discovery-2976): a fixer changed code for a note the review didn't count, a fixer spent
+    turns on a browser check its worktree couldn't run, a reviewer's suggested fix went against the card, and a
+    reviewer left a stale docs line to a later docs commit that never came."""
+    config["gate"]["walk"] = True
+    b = batch.Batch.from_args(config, batch_args(repo, "11=card/a"))
+    fixer = batch.fixer_prompt(b, 1, [Finding("a.txt", 1, "wrong")], repo, "fix")
+    assert "Change code only for these findings, the ones the review counted." in fixer
+    assert "name it in your final reply as a possible card for the lead" in fixer
+    assert "starts `question for the lead:`" in fixer
+    assert "start no stack or browser, and say in one line that the walk covers it" in fixer and "390×844" not in fixer
+    b.screens, b.state["rounds"] = "once", [{"walk": "pass"}]  # screen checks `once`: no later round walks again
+    assert "390×844" in batch.fixer_prompt(b, 2, [Finding("a.txt", 1, "wrong")], repo, "fix")
+    config["gate"]["walk"] = False
+    b = batch.Batch.from_args(config, batch_args(repo, "11=card/a"))
+    assert "390×844" in batch.fixer_prompt(b, 1, [Finding("a.txt", 1, "wrong")], repo, "fix")
+    reviewer = batch.reviewer_prompt(b, 1, "card/a", None, "- none found")
+    assert "Each finding's smallest fix keeps the card's text and its done-when list." in reviewer
+    assert "start the finding with `question for the lead:`" in reviewer
+    assert "It counts now, even when a later docs commit may carry it." in reviewer
+    assert re.search(r"\{\w+\}", fixer + reviewer) is None
+
+
 def test_a_fixer_that_keeps_committing_is_never_counted_silent(tmp_path):
     log = tmp_path / "fixer.jsonl"
     proc = subprocess.Popen(["sh", "-c", "sleep 1.5; echo done"], stdout=subprocess.PIPE, text=True)

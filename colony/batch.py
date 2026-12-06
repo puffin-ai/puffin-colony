@@ -1182,14 +1182,20 @@ def fixer_check(b: Batch, items: list[Finding]) -> str:
 
 
 def fixer_prompt(b: Batch, r: int, items: list[Finding], checkout: Path, branch: str) -> str:
-    """Fill the fixer template with one card's findings and its check (fixer_check)."""
+    """Fill the fixer template with one card's findings and its check (fixer_check). With the walk on, the fixer
+    leaves the screens to the next round's walk, since a fixer's worktree runs no stack, unless the person's screen
+    checks are `once` and a round has walked already, so no later round walks (walk_skip)."""
     lines = []
     for f in items:
         place = f"{f.path}:{f.line} — " if f.path and f.line else f"{f.path} — " if f.path else ""
         lines.append(f"- {place}{f.text}")
+    walked = b.screens == "once" and any(x.get("walk") in ("pass", "fail") for x in b.state.get("rounds", []))
+    browser = ("Leave the screens to the next round's browser walk: start no stack or browser, and say in one line "
+               "that the walk covers it." if b.config["gate"].get("walk") and not walked else
+               "Then check the flow yourself in a browser at phone width 390×844, with touch input.")
     return fill(cli.package_file("prompts", "fixer.md"), project=b.tag, checkout=checkout, branch=branch, round=r,
                 batch=b.name, reports=b.reports, findings="\n".join(lines), checks=fixer_check(b, items),
-                trailer=b.trailer)
+                trailer=b.trailer, browser=browser)
 
 
 # The run
