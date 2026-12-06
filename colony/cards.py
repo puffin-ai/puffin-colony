@@ -11,7 +11,8 @@ the cards a merged pull request finished.
 - The lead's queue is its To do cards that wait for nothing still open, oldest first (queue_of). `colony card next`
   prints it, and `--start` hands the first one to a free helper. Every 10 minutes the lead's wait runs the same check
   (lead_lines, through cycle.stale_lines): it starts a card whose wait is over for the helper its title names, when
-  that helper is free, and tells a lead whose cards sit queued what to hand out next.
+  that helper is free, and tells a lead whose cards sit queued what to hand out next. Neither starts a card another
+  live helper holds, by its Helper field or by a line on it since its last start line (holder).
 - changed_files reads a branch's changed files from its diff against the base. A helper's done line carries that
   list (done_files), and `colony card files` prints it.
 - finishing maps each open card to the merged pull request that finished it, on whatever branch it merged into, which
@@ -556,6 +557,57 @@ def live_helpers(config: dict, lead: str) -> list[str]:
     return sorted({status.name.lower() for status in alive if status.kind == "helper" and status.lead.lower() == lead})
 
 
+def alive_helpers(config: dict) -> set[str]:
+    """Every live helper's name, of any lead, lowercased (presence.everyone)."""
+    from colony import presence
+
+    alive, _, _ = presence.everyone(config)
+    return {status.name.lower() for status in alive if status.kind == "helper"}
+
+
+START_LINE = re.compile(r"\bstart:", re.I)
+STOP_LINE = re.compile(r"\bfor\s+(\S+?):\s*stop:", re.I)
+
+
+def posted_since_start(config: dict, number: int, lead: str) -> list[str]:
+    """The senders, oldest first, of the comments on card `number` since the lead's last line holding `start:`, each
+    by its comment's sender's note (wait.note_of), leaving out a helper the lead stopped on the card since. A note can
+    be forged on a public repo, which at most holds a card back from the queue."""
+    found = json.loads(wait.gh("issue", "view", str(number), "--repo", config["project"]["repo"], "--json",
+                               "comments") or "{}")
+    since, stopped = [], set()
+    for comment in found.get("comments") or []:
+        body = comment.get("body") or ""
+        sender, lines = str(wait.note_of(body).get("from") or "").lower(), wait.without_note(body)
+        if sender == lead and START_LINE.search(lines):
+            since, stopped = [], set()
+        elif sender == lead:
+            stopped.update(name.lower() for name in STOP_LINE.findall(lines))
+        elif sender:
+            since.append(sender)
+    return [sender for sender in since if sender not in stopped]
+
+
+def holder(config: dict, item: dict, helper: str, lead: str, alive: set[str]) -> str:
+    """Another live helper that holds the card the queue would hand `helper`, said as the line names it: the one its
+    Helper field names, else the last one that posted on it since its last start line; "" when none does. A helper
+    that stopped holds nothing, so its card can be handed on."""
+    named = board.field_value(item, "Helper").lower()
+    if named and named != helper and named in alive:
+        return f"{named}, its Helper,"
+    for sender in reversed(posted_since_start(config, item["number"], lead)):
+        if sender != helper and sender in alive:
+            return f"{sender}, which posted on it since its last start line,"
+    return ""
+
+
+def moved_from(item: dict, helper: str) -> str:
+    """", moved from builder-6, which stopped" for a card whose Helper field names a helper other than `helper`; the
+    queue hands such a card on only once that helper stopped (holder)."""
+    named = board.field_value(item, "Helper").lower()
+    return f", moved from {named}, which stopped" if named and named != helper else ""
+
+
 def helper_room(config: dict) -> int:
     """How many more helpers this computer opens now (capacity.limits), 0 when it can't be read."""
     from colony import capacity
@@ -654,13 +706,25 @@ def lead_lines(config: dict, items: list[dict], now: datetime) -> list[str]:
     busy = busy_helpers(items)
     helpers = live_helpers(config, lead) if queue.ready else []
     free = [name for name in helpers if name not in busy]
-    queued = []
+    queued, alive = [], None
     for item, deps in queue.ready:
         number, named = item["number"], title_helper(item.get("title", ""))
         wanted = options["auto_start"] == "all" or (options["auto_start"] == "waits" and deps)
         if not named and free and options["auto_start"] != "off" and is_small(item.get("body") or ""):
             named, wanted = free[0], True  # a TINY card names no helper: the first free one takes it
         if wanted and named in free and str(number) not in started:
+            try:  # another live helper may hold it, by its Helper field or its lines since its start
+                alive = alive_helpers(config) if alive is None else alive
+                held, why = holder(config, item, named, lead, alive), ""
+            except (cli.ColonyError, OSError, ValueError, AttributeError) as e:
+                held, why = "?", f"GitHub couldn't say whether another helper holds it ({e})"
+            if held:
+                key = f"held:{number}:{held.split(',')[0]}"
+                if key not in told:
+                    told[key] = now.isoformat()
+                    lines.append(f"#{number} is ready, but {why or held + ' holds it'}, so the queue doesn't start "
+                                 f"it for {named}")
+                continue
             try:
                 start_card(config, number, named, item.get("title", ""))
             except (cli.ColonyError, OSError, ValueError, KeyError, subprocess.SubprocessError) as e:
@@ -670,7 +734,7 @@ def lead_lines(config: dict, items: list[dict], now: datetime) -> list[str]:
             started[str(number)] = now.isoformat()
             free.remove(named)
             since = f"{', '.join(queue.view.why(dep) for dep in deps)} landed" if deps else "it was next in your queue"
-            lines.append(f"#{number} started: {named} has it now, since {since}")
+            lines.append(f"#{number} started: {named} has it now{moved_from(item, named)}, since {since}")
             continue
         queued.append(item)
     room = helper_room(config) if queued and not free and mine_running else 0  # spread the queue over new helpers
@@ -935,28 +999,35 @@ def next_command(config: dict, args) -> int:
                                                           f"{'s' if len(queue.waiting) != 1 else ''} still wait"
                                                           if queue.waiting else ""))
         return 0
-    item, _ = queue.ready[0]
     from colony import capacity
 
-    busy, helpers = busy_helpers(items), live_helpers(config, lead)
+    busy, helpers, alive = busy_helpers(items), live_helpers(config, lead), alive_helpers(config)
     # a warm helper takes the card before a new one opens, one still priming too, before its status shows
     if capacity.warm_state(config).get(lead):
         warm = capacity.warm_helpers(config, lead, capacity.live_statuses(config), busy)
         helpers += [name for name in warm if name not in helpers]
-    named = title_helper(item.get("title", ""))
-    helper = (args.helper or "").lower()
-    if not helper:
-        if named and named not in busy and (not helpers or named in helpers):
-            helper = named
-        else:
-            helper = next((name for name in helpers if name not in busy), "")
-    if not helper:
-        raise cli.ColonyError(f"#{item['number']} is next, and no helper of yours is free: open one with "
-                              f"`{cli.NAME} helpers 1 --open`, or name one with --helper")
-    printed = start_card(config, item["number"], helper, item.get("title", ""))
-    if printed:
-        print(printed)
-    print(f"#{item['number']} started for {helper}" + (f", in place of {named}" if named and named != helper else ""))
+    for item, _ in queue.ready:  # the first ready card no other live helper holds (holder)
+        named = title_helper(item.get("title", ""))
+        helper = (args.helper or "").lower()
+        if not helper:
+            if named and named not in busy and (not helpers or named in helpers):
+                helper = named
+            else:
+                helper = next((name for name in helpers if name not in busy), "")
+        if not helper:
+            raise cli.ColonyError(f"#{item['number']} is next, and no helper of yours is free: open one with "
+                                  f"`{cli.NAME} helpers 1 --open`, or name one with --helper")
+        held = holder(config, item, helper, lead, alive)
+        if held:
+            print(f"#{item['number']} is ready, but {held} holds it, so it stays with that helper")
+            continue
+        printed = start_card(config, item["number"], helper, item.get("title", ""))
+        if printed:
+            print(printed)
+        instead = f", in place of {named}" if named and named != helper else ""
+        print(f"#{item['number']} started for {helper}{instead}{moved_from(item, helper)}")
+        return 0
+    print(f"nothing of {lead}'s is ready to start: another live helper holds each ready card")
     return 0
 
 
