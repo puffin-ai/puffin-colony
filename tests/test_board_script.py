@@ -1,6 +1,7 @@
 """Tests for colony/scripts/board, the any-agent board script, run in sh (and dash, where it is installed) against a
-stub gh. The stub serves the board issue's comments from a JSON file, logs every call, and runs each --jq program
-through jq, standing in for the jq gh carries inside."""
+stub gh. The stub serves the board issue's comments from a JSON file, logs every call, and answers each --jq program
+the script sends as gh's own jq would: through the real jq where it is installed, and else worked out in Python, so
+the tests need no jq."""
 import json
 import os
 import re
@@ -16,7 +17,7 @@ SCRIPT = Path(str(resources.files("colony"))) / "scripts" / "board"
 SHELLS = [shell for shell in ("sh", "dash") if shutil.which(shell)]
 REPO, ISSUE = "acme/app", 12
 STUB = r'''#!{python}
-import json, os, subprocess, sys
+import json, os, re, shutil, subprocess, sys
 from urllib.parse import parse_qs, urlsplit
 
 sys.stdout.reconfigure(newline="\n")  # as the real gh writes, on Windows too, where dash keeps a CR in $(...)
@@ -30,11 +31,68 @@ if db.get("fail"):
     sys.exit("HTTP 502: Bad Gateway")
 
 
+# The rows program the script's rows_jq writes, around the mention regex it puts in.
+ROWS_START = r'.[] | "\(.id)\t\(.user.login)\t\(.created_at)\t" + (if ((.body // "") | test("'
+ROWS_END = r'"; "i")) then "you" else "-" end) + "\t" + ((.body // "") | gsub("\r"; "") | gsub("\t"; "  ") | gsub("\n"; "\u001f"))'
+PATH_PROGRAM = re.compile(r"(?:\.[A-Za-z_]\w*)+")
+EACH_PROGRAM = re.compile(r"\.\[\]((?:\.[A-Za-z_]\w*)+)")
+TEMPLATE = re.compile(r'"(?:[^"\\]|\\\(\.[A-Za-z_][\w.]*\))*"')
+NEWER_BOARD = re.compile(r"\[\.\[\] \| select\(\.title == env\.BOARD_TITLE and \.number > (\d+)\) \| \.number\] \| min // empty")
+
+
+def field(data, dotted):
+    for key in dotted.strip(".").split("."):
+        data = data.get(key) if isinstance(data, dict) else None
+    return data
+
+
+def raw(value):
+    """A value as jq -r prints it."""
+    if isinstance(value, str):
+        return value
+    return json.dumps(value, indent=2) if isinstance(value, (dict, list)) else json.dumps(value)
+
+
+def results(data, program):
+    """What jq gives for each --jq program the board script sends, worked out here, so the stub needs no jq. A program
+    the stub doesn't know fails the call, so a new one in the script gets its stand-in here first."""
+    if program in (None, "."):
+        return [data]
+    if PATH_PROGRAM.fullmatch(program):
+        return [field(data, program)]
+    each = EACH_PROGRAM.fullmatch(program)
+    if each:
+        return [field(item, each.group(1)) for item in data]
+    if TEMPLATE.fullmatch(program):
+        return [re.sub(r"\\\((\.[\w.]+)\)", lambda m: raw(field(data, m.group(1))), program[1:-1])]
+    newer = NEWER_BOARD.fullmatch(program)
+    if newer:
+        found = [item["number"] for item in data
+                 if item["title"] == os.environ.get("BOARD_TITLE") and item["number"] > int(newer.group(1))]
+        return [min(found)] if found else []
+    if program.startswith(ROWS_START) and program.endswith(ROWS_END):
+        mention = json.loads('"' + program[len(ROWS_START):-len(ROWS_END)] + '"')
+        rows = []
+        for item in data:
+            body = item.get("body") or ""
+            mine = "you" if re.search(mention, body, re.I) else "-"
+            text = body.replace("\r", "").replace("\t", "  ").replace("\n", "\x1f")
+            rows.append("\t".join([raw(item["id"]), item["user"]["login"], item["created_at"], mine, text]))
+        return rows
+    sys.exit("stub gh: no stand-in for the --jq program " + program)
+
+
 def answer(data, program):
-    run = subprocess.run(["jq", "-r", program or "."], input=json.dumps(data), capture_output=True, text=True)
-    if run.returncode:
-        sys.exit("stub gh: jq failed: " + run.stderr)
-    sys.stdout.write(run.stdout)
+    """jq's answer, through the real jq where it is installed, so the stand-in above stays checked against it; else
+    the stand-in's."""
+    if shutil.which("jq"):
+        run = subprocess.run(["jq", "-r", program or "."], input=json.dumps(data), capture_output=True, text=True)
+        if run.returncode:
+            sys.exit("stub gh: jq failed: " + run.stderr)
+        sys.stdout.write(run.stdout)
+        return
+    for value in results(data, program):
+        sys.stdout.write(raw(value) + "\n")
 
 
 def save():
@@ -168,8 +226,6 @@ class Board:
 
 @pytest.fixture(params=SHELLS)
 def board(tmp_path, request) -> Board:
-    if shutil.which("jq") is None:
-        pytest.skip("the stub gh runs each --jq program through jq, which is not installed")
     return Board(tmp_path, request.param)
 
 
