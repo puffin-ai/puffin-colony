@@ -75,7 +75,8 @@ LEAD_ROLES, ALL_ROLES = ("lead",), ("lead", "helper")
 SPECIAL = ("rules", "answers", "imported")  # the top-level tables that hold no setting
 META = ("person.name", "person.setup")  # a personal profile's own facts, not orders
 TEXT_MAX, ITEM_MAX, RULE_MAX = 500, 200, 600
-COMMANDS = ("profile", "prefer", "checks")
+COMMANDS = ("profile", "prefer", "checks", "small")
+SMALL_LINES = 30  # about how many lines a lead may write itself under lead.small = self
 PROFILE_EVERY = 60  # seconds: a running wait reads the profiles again at most this often (watcher)
 
 
@@ -209,6 +210,14 @@ KEYS = (
          "once": "Have the walker check a batch's changed screens one time, and walk no fix round again.",
          "loop": "Walk a batch's changed screens, fix and walk again until the walk passes."},
         "here", choices=("here", "once", "loop"), roles=LEAD_ROLES, team=False),
+    # The person's small-change switch, which `colony small` sets (small_changes).
+    Key("lead.small", "choice", "ask", "Who writes a small change: `self` lets the lead or orchestrator the person "
+        f"talks with write a change of about {SMALL_LINES} lines itself, with no card and no helper; `helper` sends "
+        "every change to a helper as a card.",
+        {"self": f"You may write a change of about {SMALL_LINES} lines yourself, with no card and no helper; anything "
+                 "bigger goes to a helper as a card.",
+         "helper": "Hand every change to a helper as a card, even a small one: you never write it yourself."},
+        "self", choices=("self", "helper"), roles=LEAD_ROLES, team=False),
     Key("decisions.gates", "names", "both", "Kinds of work drafted first and built only after the person's yes on "
         "the draft, such as new screens or schema changes.",
         "Draft these first, and build them only after the person's yes on the draft: {value}.", ["new screens"],
@@ -831,6 +840,19 @@ def screen_checks(config: dict | None = None, person: str | None = None, root=No
     return value if value in BY_NAME["checks.screens"].choices else SCREEN_CHECKS
 
 
+SMALL_CHANGES = "self"  # lead.small when the person set none
+
+
+def small_changes(config: dict | None = None, person: str | None = None, root=None) -> str:
+    """The person's small-change switch, lead.small: self or helper, SMALL_CHANGES when unset or when the profiles
+    can't be read."""
+    try:
+        value = load(root, person, config=config).value("lead.small", SMALL_CHANGES)
+    except (cli.ColonyError, OSError, ValueError):
+        return SMALL_CHANGES
+    return value if value in BY_NAME["lead.small"].choices else SMALL_CHANGES
+
+
 def stricter(config: dict, name: str, value):
     """colony.toml's `value` for one of LIMITS, or the profile's when that is smaller (limit)."""
     found = limit(config, name)
@@ -1379,6 +1401,17 @@ def checks_cmd(args) -> int:
     return 0
 
 
+def small_cmd(args) -> int:
+    """`colony small [self|helper]`: set who writes a small change in the person's own profile, which follows them
+    across repos and computers, or print the value in force."""
+    if args.value is None:
+        print(f"Small changes: {small_changes(person=person_of(args) or None)}")
+        return 0
+    path, level, _ = change(args, lambda data, level: set_value(data, "lead.small", args.value))
+    print(f"Small changes: {args.value}: {written(path, level)}")
+    return 0
+
+
 def resolve_cmd(args) -> int:
     """`colony profile resolve <key> team|mine`: record the person's answer where the team's and their own profile
     disagree and neither is stricter, so they are asked once."""
@@ -1719,6 +1752,14 @@ def register(sub) -> None:
                         "walk, fix and walk again until it passes")
     person(p)
     p.set_defaults(run=checks_cmd)
+
+    p = sub.add_parser("small", help=f"set who writes a change of about {SMALL_LINES} lines, self or helper, in your "
+                                     "own profile; with no value, print the one in force")
+    p.add_argument("value", nargs="?", choices=BY_NAME["lead.small"].choices,
+                   help=f"self: the lead or orchestrator you talk with may write about {SMALL_LINES} lines itself; "
+                        "helper: every change goes to a helper")
+    person(p)
+    p.set_defaults(run=small_cmd)
 
     p = sub.add_parser("prefer", help="add, list or remove standing-order rules")
     rules = p.add_subparsers(dest="action", metavar="action", required=True)
