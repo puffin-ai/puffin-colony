@@ -948,17 +948,59 @@ class Batch:
         if proc.returncode:
             raise Stop(f"{step} exited {proc.returncode}: {(proc.stderr or proc.stdout).strip()[-600:]}")
 
-    def install(self, cwd: Path) -> None:
-        """Install packages in a new worktree when the config names an install command."""
-        if self.project.get("install"):
+    @property
+    def away(self) -> str:
+        """The host `--on` names when it isn't this computer, else "": the batch's install and every check run there,
+        never here, so a lead whose platform the lockfile leaves out can batch."""
+        from colony import presence
+
+        return self.on if self.on and self.on != presence.computer() else ""
+
+    def install(self, cwd: Path, here: bool = False) -> None:
+        """Install packages in a new worktree when the config names an install command. A batch that runs away, on
+        another host (away), installs only for a step that needs packages on this computer (`here`), such as regen or
+        the walk, since the host installs before each check it runs (remote_checks.run_here). With no --on or --here,
+        an install the lockfile's platforms leave out (remote_checks.LOCK_PLATFORM) moves the batch away (move_away)."""
+        if not self.project.get("install") or (self.away and not here):
+            return
+        try:
             self.shell("install", self.project["install"], cwd)
+        except Stop as e:
+            if here or self.on or self.here or not remote_checks.LOCK_PLATFORM.search(str(e)):
+                raise
+            self.move_away(str(e))
+
+    def move_away(self, why: str, alive: list | None = None) -> None:
+        """Move the batch to the one live host that fits (remote_checks.fitting_hosts) when its install can't run on
+        this computer's platform, and keep that in state.json for --resume; with no host or several, stop naming them
+        and the exact --on line to rerun with."""
+        from colony import presence
+
+        if alive is None:
+            try:
+                alive = presence.everyone(self.config)[0]
+            except (cli.ColonyError, OSError, ValueError, KeyError):
+                alive = []
+        fit = remote_checks.fitting_hosts(self.config, alive)
+        if len(fit) == 1:
+            self.on = self.state["on"] = fit[0]
+            self.save()
+            print(f"colony batch {self.name}: install can't run on this computer, whose platform the lockfile leaves "
+                  f"out, so the batch moves to {self.on}, the one live host that fits: install and every check run "
+                  "there", flush=True)
+            return
+        rerun = " or ".join(f"`{cli.NAME} batch --resume --name {self.name} --on {host}`" for host in fit)
+        where = (f"the live hosts that fit are {', '.join(fit)}, so rerun with the same cards as {rerun}" if fit else
+                 f"no live host on another system runs: run `{cli.NAME} host` on one, then rerun with the same cards as "
+                 f"`{cli.NAME} batch --resume --name {self.name} --on <host>`")
+        raise Stop(f"install can't run on this computer, whose platform the lockfile leaves out ({why[-300:]}); {where}")
 
     def install_for_regen(self) -> None:
         """Before regen: the worktree's install, once, then each package folder the regen command runs in
         (regen_folders) that the install left without node_modules, by its lockfile: `npm ci`, else `npm install`.
         assemble installs again after the last merge, since a later card may change the lockfile."""
         if self.wt not in self.installed:
-            self.install(self.wt)
+            self.install(self.wt, here=True)
             self.installed.add(self.wt)
         for folder in regen_folders(self.wt, self.project.get("regen", "")):
             path = self.wt / folder
@@ -1462,6 +1504,9 @@ def resume(b: Batch) -> None:
     started, clock = time.time(), time.strftime("%H:%M")
     b.state = {**b.state, **saved, "running": {}, "pid": os.getpid()}
     b.state.pop("result", None)
+    if not b.on and not b.here and b.state.get("on"):
+        b.on = str(b.state["on"])  # the host an earlier run moved to (Batch.move_away)
+        live_host(b.config, b.on)
     b.state["keep_open"] = sorted(b.keep_open | set(saved.get("keep_open") or []))  # a resume keeps the first run's too
     _git(b.root, "fetch", "origin")
     for card, branch in b.cards.items():
@@ -1539,7 +1584,13 @@ def walk_checkout(b: Batch, head: str) -> None:
         _git(b.walk_wt, "checkout", "--detach", head)
     else:
         _git(b.root, *folders.worktree_arguments(b.root, b.walk_wt, "--detach", start=head))
-        b.install(b.walk_wt)
+        try:
+            b.install(b.walk_wt, here=True)
+        except Stop as e:
+            if not b.away:
+                raise
+            print(f"colony batch {b.name}: the walk's install fails here while the checks run on {b.away}, so the "
+                  f"walker gets the worktree uninstalled: {e}", flush=True)
 
 
 def guide_round(b: Batch, r: int, head: str, changed: list[str]) -> str:
@@ -1922,6 +1973,8 @@ def start_failures(b: Batch, r: int, cmd: str) -> tuple[str, set[str]]:
         known[kept] = sorted(failing)
         b.save()
         return sha, failing
+    if b.away:
+        return sha, start_failures_away(b, r, cmd, sha, key, tree, kept)
     wt = b.worktrees / f"{b.tag}-batch-{b.name}-start"
     step, started, clock = f"start-checks-r{r}", time.time(), time.strftime("%H:%M")
     b.running(step, True)
@@ -1959,6 +2012,30 @@ def start_failures(b: Batch, r: int, cmd: str) -> tuple[str, set[str]]:
     known[kept] = sorted(failing)
     b.save()
     return sha, failing
+
+
+def start_failures_away(b: Batch, r: int, cmd: str, sha: str, key: str, tree: str, kept: str) -> set[str]:
+    """start_failures for a batch that runs away (Batch.away): the start commit's checks run on that host, which
+    installs first. None fail when it doesn't take them or can't install, which tells nothing, and nothing is kept."""
+    from colony import checks
+
+    step, started, clock = f"start-checks-r{r}", time.time(), time.strftime("%H:%M")
+    b.running(step, True)
+    try:
+        _, hosts, why = remote_checks.placed(b)
+        reply = remote_checks.run_round(b, r, cmd, [], sha, hosts=hosts, why=why, ref=sha) if hosts else None
+    finally:
+        b.running(step, False)
+        b.minute(step, (time.time() - started) / 60, clock=clock)
+    if reply is None:
+        return set()
+    lines = "\n".join(str(line) for line in reply.get("lines") or [])
+    failing = set() if reply.get("passed") else {failure_key(f) for f in parse_check_failures(lines)}
+    checks.keep(b, key, sha, tree, cmd, "pass" if reply.get("passed") else "fail", str(reply.get("last") or ""),
+                float(reply.get("seconds") or 0) / 60, failing)
+    b.state.setdefault("start_checks", {})[kept] = sorted(failing)
+    b.save()
+    return failing
 
 
 def split_on_start(b: Batch, r: int, cmd: str, failures: list[Finding]) -> tuple[list[Finding], list[Finding], str]:
@@ -2126,7 +2203,9 @@ def gate(b: Batch, r: int, last: bool = False) -> list[Finding]:
     remote, remote_reply = None, None  # the live host with the most room may run them (remote_checks.place)
     if planned.cmd is not None and not reused:
         b.running(f"checks-r{r}", True)
-        alive, hosts, why = ([], [], "") if b.dry or light else remote_checks.placed(b)
+        alive, hosts, why = ([], [], "") if b.dry or (light and not b.away) else remote_checks.placed(b)
+        if b.away and not hosts:
+            raise Stop(f"round {r}'s checks run only on {b.away}, which --on names, and it can't take them: {why}")
         if hosts:
             remote = futures.ThreadPoolExecutor(max_workers=1)
             remote_reply = remote.submit(remote_checks.run_round, b, r, cmd, areas, head, alive=alive, hosts=hosts,
@@ -2142,6 +2221,10 @@ def gate(b: Batch, r: int, last: bool = False) -> list[Finding]:
         if remote is not None:
             reply = remote_reply.result()
             remote.shutdown()
+            if reply is None and b.away:
+                raise Stop(f"round {r}'s checks run only on {b.away}, which --on names, and it didn't take them; once "
+                           f"`{cli.NAME} who` lists it live, go on with `{cli.NAME} batch --resume --name {b.name} "
+                           f"--on {b.away}` and the same cards")
             if reply is None:
                 proc, watcher = start_here()  # no host took them: wait for a slot here, as before
         if reply is not None:
@@ -2154,6 +2237,8 @@ def gate(b: Batch, r: int, last: bool = False) -> list[Finding]:
             elif not passed:
                 scoped.keep(b, key[0], key[1], key[2], cmd, "fail", line, check_minutes,
                             {failure_key(f) for f in check_findings})
+            if b.away and not passed and check_findings and not b.checks_only and not b.demo:
+                check_findings, on_start, start_sha = split_on_start(b, r, cmd, check_findings)  # on that host too
         elif reused:
             line = (f"reused: passed on this same code at {scoped.clock(reused.get('at', 0))}: "
                     f"{reused.get('line', '')}")
@@ -2360,9 +2445,22 @@ def hold_to_stop_cases(b: Batch, r: int, card: str, head: str, path: Path) -> di
 def check_fix(b: Batch, r: int, card: str, cmd: str, path: Path) -> str:
     """Run a fixer's check, `cmd` (fixer_check), in its worktree on the slots a round's checks take (hold_slots),
     appending to `fix-check-r<r>-<card>.log` in the reports; return "" when it passes, else its failing lines
-    (parse_check_failures). A run past the round's cap fails."""
+    (parse_check_failures). A run past the round's cap fails. A batch that runs away (Batch.away) runs it on that host,
+    on the fix's commit, and a host that doesn't take it leaves the fix to the next round's checks there."""
     from colony import checks
 
+    if b.away:
+        sha = _git(path, "rev-parse", "HEAD")
+        _, hosts, why = remote_checks.placed(b)
+        reply = remote_checks.run_round(b, r, cmd, [], sha, hosts=hosts, why=why, ref=sha) if hosts else None
+        if reply is None:
+            print(f"colony batch {b.name}: {b.away} didn't run the check of round {r}'s fix for "
+                  f"{card_lines.label(card)}, so the next round's checks there test it", flush=True)
+            return ""
+        lines = [str(line) for line in reply.get("lines") or []]
+        found = parse_check_failures("\n".join(lines))
+        return "" if reply.get("passed") else "; ".join(
+            [f.text for f in found[:FIX_LINES]] or lines[:FIX_LINES] or [str(reply.get("last") or "it failed")])
     log = b.reports / f"fix-check-r{r}-{card}.log"
     step, started, clock = f"fix-check-r{r}-{card}", time.time(), time.strftime("%H:%M")
     with contextlib.ExitStack() as slots:
