@@ -399,6 +399,34 @@ def test_check_cancel_returns_only_once_the_runner_has_recorded_the_cancel(card,
         runner.wait(timeout=10)
 
 
+def test_a_runner_records_its_result_while_windows_refuses_a_replace_of_the_runs_state(config, tmp_path,
+                                                                                     monkeypatch):
+    """Card 3708: on Windows a replace of a file another process has open fails with Access is denied, and a fast
+    check's follow reads the run's state five times a second. The runner's own write of that state then raised, so
+    a check that said NOT RUN ended "stopped" or "failed", as a batch test saw on 2026-12-06 under a full run."""
+    folder = checks.runs_dir(config)
+    folder.mkdir(parents=True, exist_ok=True)
+    path, _, _ = checks.run_files(folder, "fast-refused")
+    path.write_text(json.dumps({
+        "id": "fast-refused", "kind": "fast", "label": "fast check", "root": str(tmp_path), "key": "k",
+        "commit": "c", "tree": "t", "command": "echo checked", "pre": "", "cap": 0, "failure_pattern": "",
+        "ledger": str(checks.colony_home(config)), "failures": [], "status": "starting", "created": time.time()}))
+    replace, tries = os.replace, []
+
+    def refused_every_other_time(src, dst):  # as while a reader holds dst open
+        tries.append(dst)
+        if len(tries) % 2:
+            raise PermissionError(13, "Access is denied")
+        replace(src, dst)
+
+    monkeypatch.setattr(os, "replace", refused_every_other_time)
+    assert checks.runner(str(path)) == 0
+    monkeypatch.setattr(os, "replace", replace)
+    assert checks.load(path)["status"] == "pass"
+    assert checks.lookup(checks.colony_home(config), "k")["result"] == "pass"
+    assert not [p.name for p in folder.iterdir() if p.name.startswith(".")]  # no temp file left behind
+
+
 def test_colony_status_shows_a_batch_rounds_first_failure_and_the_running_checks(repo, config, stubs, capsys):
     config["gate"].update(review=False, walk=False, max_rounds=1)
     config["project"]["checks"] = "echo 'FAILED tests/test_db.py::test_x'; grep -qx a1 a.txt && exit 1; exit 0"
