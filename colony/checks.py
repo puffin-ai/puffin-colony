@@ -57,7 +57,7 @@ import time
 from pathlib import Path, PurePosixPath
 from typing import NamedTuple
 
-from colony import batch, cli, folders, portable
+from colony import batch, cli, folders, portable, wait
 
 SCOPES = ("related", "areas", "full")
 KINDS = ("fast", "checks", "full")  # the kinds of check a budget or a cap names
@@ -535,8 +535,6 @@ def fast_plan(config: dict, root: Path, scope: str | None = None) -> Plan:
 
 def colony_home(config: dict) -> Path:
     """Where this computer keeps the project's check runs and ledger: ~/.colony/<project>/checks."""
-    from colony import wait
-
     name = config["project"]["name"]
     return (HOME / name if HOME is not None else wait.state_folder(name)) / "checks"
 
@@ -592,15 +590,6 @@ def read_json(path: Path, default):
         return default
 
 
-def write_json(path: Path, value) -> None:
-    """Write a value as JSON, whole, so a reader never sees half of it."""
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    part = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}")
-    part.write_text(json.dumps(value, indent=1), newline="\n")
-    os.replace(part, path)
-
-
 def ledger_path(folder: Path) -> Path:
     """The ledger's file in a project's checks folder."""
     return folder / "ledger.json"
@@ -614,7 +603,7 @@ def record(folder: Path, key: str, entry: dict) -> None:
         found[key] = {**entry, "at": entry.get("at") or time.time()}
         if len(found) > LEDGER_KEPT:
             found = dict(sorted(found.items(), key=lambda item: item[1].get("at", 0))[-LEDGER_KEPT:])
-        write_json(ledger_path(folder), found)
+        wait.write_json(ledger_path(folder), found)
 
 
 def lookup(folder: Path, key: str) -> dict | None:
@@ -830,7 +819,7 @@ def start(config: dict, root: Path, *, kind: str, label: str, command: str, key:
     limit = capacity.load_limit(config)
     if capacity.must_wait(limit):  # past the load limit, or others wait: the runner waits its turn (wait_for_room)
         state["load_limit"] = limit
-    write_json(path, state)
+    wait.write_json(path, state)
     log.write_text("", newline="\n")
     package = str(Path(__file__).resolve().parent.parent)
     # A worktree that goes away after runs its runner from the checkout it came from: Windows can't remove a folder
@@ -854,7 +843,7 @@ def runner(state_path: str) -> int:
     state = read_json(path, {})
     _, log, mark = run_files(path.parent, state["id"])
     state.update(status="running", pid=os.getpid(), started=time.time())
-    write_json(path, state)
+    wait.write_json(path, state)
     pattern = state.get("failure_pattern") or ""
     cap = float(state.get("cap") or 0)
     why, code, capped, slots, no_slot = "", 0, False, {}, False
@@ -864,7 +853,7 @@ def runner(state_path: str) -> int:
         with log.open("a", errors="replace") as out, contextlib.ExitStack() as held:
             if state.get("load_limit"):
                 state["waiting"] = f"the load to drop under {state['load_limit']:.1f}"
-                write_json(path, state)
+                wait.write_json(path, state)
                 note = {"pid": os.getpid(), "session": os.environ.get(cli.SESSION_ENV, ""), "command": state["command"]}
                 try:
                     waited = capacity.wait_for_room(float(state["load_limit"]), note,
@@ -873,14 +862,14 @@ def runner(state_path: str) -> int:
                 except cli.ColonyError as e:
                     no_slot, why, waited = True, f"did not start: {e}", 0.0
                 state.pop("waiting", None)
-                write_json(path, state)
+                wait.write_json(path, state)
                 if waited >= 1:
                     out.write(f"colony: waited {span(waited)} for this computer's load to drop under "
                               f"{state['load_limit']:.1f}\n")
                     out.flush()
             if state.get("locks") and not no_slot:
                 state["waiting"] = ", ".join(name for name, _ in state["locks"])
-                write_json(path, state)
+                wait.write_json(path, state)
                 asked = time.time()
                 note = {"pid": os.getpid(), "session": os.environ.get(cli.SESSION_ENV, ""), "command": state["command"]}
                 try:
@@ -891,7 +880,7 @@ def runner(state_path: str) -> int:
                     no_slot, why = True, f"found no free slot: {e}"
                 state.pop("waiting", None)
                 state.update(slots=slots, started=time.time())
-                write_json(path, state)
+                wait.write_json(path, state)
                 if slots and time.time() - asked >= 1:
                     out.write(f"colony: waited {span(time.time() - asked)} for a free slot of "
                               f"{', '.join(slots)}\n")
@@ -907,7 +896,7 @@ def runner(state_path: str) -> int:
                                         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                         text=True, errors="replace", **portable.own_group())
                 state["child"] = proc.pid
-                write_json(path, state)
+                wait.write_json(path, state)
                 lines: queue.Queue = queue.Queue()
 
                 def read(stream=proc.stdout) -> None:
@@ -939,7 +928,7 @@ def runner(state_path: str) -> int:
                                 state.update(first_failure=text, first_failure_at=time.time())
                             if len(state["failures"]) < FAILURES_KEPT:
                                 state["failures"].append(text)
-                            write_json(path, state)
+                            wait.write_json(path, state)
                     if cap and not capped and time.time() - state["started"] > cap:
                         capped, why = True, f"stopped past its cap of {span(cap)}"
                         portable.stop_group(proc)
@@ -977,7 +966,7 @@ def runner(state_path: str) -> int:
     if state.get("cleanup"):  # before the result shows, so a watch that sees it finds the worktree gone
         subprocess.run(["git", "worktree", "remove", "--force", state["cleanup"]["path"]], cwd=state["cleanup"]["root"],
                        capture_output=True)
-    write_json(path, state)
+    wait.write_json(path, state)
     return 0
 
 
