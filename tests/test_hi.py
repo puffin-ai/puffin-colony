@@ -427,6 +427,79 @@ def test_rename_refuses_a_taken_name_an_unknown_orchestrator_and_no_name(home, c
     assert "ana-feedback-orchestrator" in presence.registry()  # a dry run moves nothing
 
 
+def test_colony_o_names_the_plain_orchestrator_just_as_colony_orchestrator_does(home, config, github, capsys):
+    assert cli.main(["orchestrator", "--dry-run"]) == 0
+    long = capsys.readouterr().out
+    assert cli.main(["o", "--dry-run"]) == 0
+    assert capsys.readouterr().out == long and "would be the orchestrator ana-orchestrator" in long
+    assert cli.main(["o"]) == 0
+    out = capsys.readouterr().out
+    assert "This session is the orchestrator ana-orchestrator, over no folders" in out
+    assert "COLONY_SESSION=lead COLONY_LEAD=ana-orchestrator COLONY_PERSON=ana" in out
+    assert set(presence.registry()) == {"ana-orchestrator"}
+    assert '"o" is short for "orchestrator", and runs `colony o`' in hi(capsys)  # the first message `o`
+
+
+def feedback_orchestrator_with_a_loan(config, capsys):
+    """ana-feedback-orchestrator with a plan and a handover, and ana-web-lead, alive here, lending it web/."""
+    from colony import boot, folders
+
+    assert orchestrate(config, "feedback") == 0
+    name = "ana-feedback-orchestrator"
+    boot.write_plan(config, name, {"request": "the testers' feedback", "lead": name, "person": "ana",
+                                   "shape": "orchestrator", "groups": []})
+    wait.write_json(boot.handover_path(config, name), {"who": name, "at": time.time()})
+    assert cli.claim(config, argparse.Namespace(stream="web", folders=["web/"], person=None)) == 0
+    with folders.changing() as data:
+        data["lent"].append({"from": "ana-web-lead", "to": name, "paths": ["web/"], "cards": [7], "at": time.time()})
+    capsys.readouterr()
+    return name
+
+
+def test_retire_deletes_a_stopped_orchestrators_plan_handover_state_registry_entry_and_the_loans_to_it(
+        home, config, github, capsys):
+    from colony import boot, folders
+
+    name = feedback_orchestrator_with_a_loan(config, capsys)
+    stop(home, name)
+    github.comments[:] = [c for c in github.comments if name not in c["body"]]  # its status comment is gone too
+    state = home / ".colony" / "demo"
+    assert cli.main(["leads"]) == 0
+    assert f"lends web/ to {name} for #7" in capsys.readouterr().out
+    assert orchestrate(config, "feedback", retire=True, dry_run=True) == 0
+    dry = capsys.readouterr().out
+    assert f"This would retire {name}, deleting" in dry and "Nothing ran." in dry
+    assert f"plan-{name}.json" in dry and f"{name}-handover.json" in dry and f"{name}.heartbeat" in dry
+    assert "its registry entry" in dry and "1 loan other leads made to it (ana-web-lead's web/)" in dry
+    assert boot.plan_path(config, name).exists() and name in presence.registry()  # a dry run deletes nothing
+    assert orchestrate(config, name, retire=True) == 0  # named in full this time
+    out = capsys.readouterr().out
+    assert f"Retired {name}: deleted" in out and f"{name}-status.json" in out and "1 loan other leads made to it" in out
+    assert not [p.name for p in state.iterdir() if p.name.startswith(name) and p.suffix != ".lock"]
+    assert not boot.plan_path(config, name).exists()
+    assert name not in presence.registry() and "ana-web-lead" in presence.registry()
+    assert not folders.load()["lent"]
+    assert cli.main(["leads"]) == 0
+    assert name not in capsys.readouterr().out  # no loan to it, and no registry entry, is listed any more
+
+
+@pytest.mark.parametrize("where", ["here", "PC-2"])
+def test_retire_refuses_a_live_orchestrator_here_or_on_another_computer_and_one_this_computer_lacks(
+        home, config, github, capsys, where):
+    name = feedback_orchestrator_with_a_loan(config, capsys)
+    if where != "here":  # it stopped here, and runs on another computer now
+        stop(home, name)
+        github.comments[:] = [c for c in github.comments if name not in c["body"]]
+        github.add(lead(name=name, computer=where))
+    with pytest.raises(cli.ColonyError, match=f"{name} is alive {'here' if where == 'here' else 'on PC-2'}"):
+        orchestrate(config, "feedback", retire=True)
+    assert name in presence.registry() and (home / ".colony" / "demo" / f"plan-{name}.json").exists()
+    with pytest.raises(cli.ColonyError, match="holds no orchestrator ana-web-orchestrator"):
+        orchestrate(config, "web", retire=True)
+    with pytest.raises(cli.ColonyError, match="name the orchestrator to retire"):
+        orchestrate(config, retire=True)
+
+
 def test_a_second_lead_avoids_the_first_ones_folders(home, config, github, capsys):
     github.add(lead(folders=["apps/api/"]))
     with pytest.raises(cli.ColonyError, match="apps/api/db/ overlaps apps/api/ of ana-engine-lead"):
