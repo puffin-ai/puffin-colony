@@ -23,7 +23,9 @@ Each pass, every `[watch] every_minutes`, it:
    past due by `[watch] escalate_minutes`, or idle, with no helper busy and no reason given or its reason past due,
    for `escalate_minutes` past `idle_minutes`. Its transcript says when it last moved, and its own wait's last look
    says which of its helpers, on any computer, are busy;
-5. keeps the status page current (statuspage.keep), with those urgent lines at its top.
+5. logs each card running past `[improve] bug_factor` times its prediction as a Colony bug, naming the step it is
+   stuck in (improve.running_check), so a card whose sessions all stopped is still counted;
+6. keeps the status page current (statuspage.keep), with those urgent lines at its top.
 
 Its heartbeat, ~/.colony/<project>/watchdog.json, holds its process id and its last pass; a file lock makes one run per
 project on each computer. `colony watchdog stop` ends it by that exact process id. Started without --stay, it ends
@@ -305,8 +307,11 @@ def tick(config: dict, s, held: dict, now: float | None = None) -> list[str]:
             f"look at its window on {where}"
         guards.post(config, name, sentence, cli.NAME)
         lines.append(f"{name}: {what}; its person was told on GitHub")
+    from colony import improve
+
+    lines += improve.running_check(config, now)  # 5. a card past its prediction is a bug while it runs
     changed = statuspage.set_urgent(config, urgent)
-    if line := statuspage.keep(config, s, now, soon=changed):  # 5. the status page, at once for a new urgent line
+    if line := statuspage.keep(config, s, now, soon=changed):  # 6. the status page, at once for a new urgent line
         lines.append(line)
     return lines
 

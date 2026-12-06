@@ -481,7 +481,7 @@ Which Colony code runs for the repo on this computer. Colony reads it only from 
 Optional. The self-improving agent's settings, used while the person's profile has `improve.enabled` on ([profiles.md](profiles.md), [cycle.md](cycle.md#self-improve)). There are no fixed time budgets: each task's time is predicted per step from similar past tasks in the clone's history.
 
 - `similar`, 10 by default: how many of the nearest past tasks a prediction counts.
-- `bug_factor`, 1.5 by default: a task that takes longer than this many times its expected time is a Colony bug. It must be above 1.
+- `bug_factor`, 1.5 by default: a task that takes longer than this many times its expected time is a Colony bug, while it runs too. It must be above 1.
 - `every_minutes`, 60 by default: how often the lead's wait runs a round while bugs come in. A batch runs one when it ends, too.
 - `top`, 3 by default: how many of the most frequent causes a round files an issue for.
 - `repo`, `puffin-ai/puffin-colony` by default: the repo, as owner/name, that the issues go to.

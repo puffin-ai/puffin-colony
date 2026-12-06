@@ -267,6 +267,17 @@ Each finished task joins the history, so the next prediction counts it. Short ti
 - a check run again with `--again` on code it already passed on;
 - a stuck wait, which is a `stale:` line in the lead's wait.
 
+**A card running late.** A card still in progress past `bug_factor` times its prediction is logged as a bug while it runs, so a card that never finishes is counted too. The watchdog checks on every pass, so the check runs even when every session has stopped. The lead's wait checks too. Each card is logged once, and its done line does not count it a second time. Its cause is `slow task, running: <step>`, naming the step the card is stuck in, first match first:
+
+1. `no lead alive`;
+2. `no helper alive`;
+3. `lock wait`, when its helper waits in line for a `colony lock`;
+4. `waiting for a batch`, or `waiting on purpose` or `holding on purpose`, from the helper's `colony intent`;
+5. `refused command: colony <command>: <reason>`, for a refusal since the card opened;
+6. else `<step> past its prediction`, for the step furthest past its own prediction, where `edit` is the time no step accounts for.
+
+The line, such as "#7 (builder-1) runs past 1.5 times its prediction, 4 min against 2 min: stuck on lock wait", goes to the live orchestrator. With none alive, it goes to the lead's wait or the watchdog's log. Until the card is done, the status page lists it under "Running past it now". A card opened more than 48 hours ago counts as history, so an old record never floods a round.
+
 A refused command's bug has the cause `refused: colony <command>: <reason>`, so refusals group by command and by why. The reason is a short kind read from the refusal's message: `secret`, `too-long`, `empty`, `local-path`, `no-session`, `unknown-name`, `not-your-card`, `wrong-kind`, `unsized`, `waiting`, `not-for-you`, `turned-off`, `usage`, or `other`. Its history line adds three fields: `command`, such as `colony post`; `reason`; and `line`, the refusal's message on one line, its whitespace collapsed, cut to 200 characters. The line never holds the text the agent tried to send, in any shape. Any run of 16 characters or more that the command's arguments also hold reads `<text>`, matched with whitespace collapsed and also as Python's repr escapes it. A quoted piece of the arguments of any length, such as the first word a `wrong-kind` refusal quotes, reads `'<text>'`. Anything that looks like a secret reads `<secret>`. The whole message is cleaned before the cut, so a quote of a sentence with a newline in it never leaves part of it behind. An issue names each reason with its count, and never the line, which may name a path on this computer.
 
 `colony improve bug <cause>` logs another bug by hand.

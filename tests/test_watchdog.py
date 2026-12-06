@@ -380,6 +380,21 @@ def test_a_lead_whose_own_wait_saw_a_busy_helper_on_another_computer_is_not_idle
     assert posted == []
 
 
+def test_a_pass_with_no_session_alive_logs_a_card_running_late_as_a_bug(home, posted, monkeypatch):
+    """Card 3760: a card still open past 1.5 times its prediction is a Colony bug even when every session stopped,
+    since the watchdog's pass runs the check (improve.running_check), not only the lead's wait."""
+    from colony import improve
+
+    monkeypatch.setattr(cli, "running_sessions", lambda config: [])
+    monkeypatch.setattr(presence, "everyone", lambda config: ([], [], ""))
+    improve.append({"kind": "open", "card": 7, "tier": "S", "expected": {"edit": 2.0}, "session": "ana-main-lead",
+                    "helper": "builder-2", "at": time.time() - 10 * 60})
+    lines = watchdog.tick(CONFIG, S, {})
+    bugs = [r for r in improve.read() if r["kind"] == "bug"]
+    assert [(b["cause"], b["card"], b["running"]) for b in bugs] == [("slow task, running: no lead alive", 7, True)]
+    assert any(line.startswith("#7 (builder-2) runs past 1.5 times its prediction") for line in lines)
+
+
 def test_the_watchdog_belongs_to_no_session(monkeypatch):
     for name in ("CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CLAUDE_PID", "COLONY_SESSION", "COLONY_LEAD",
                  "COLONY_LEAD_TOKEN"):
