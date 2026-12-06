@@ -6,9 +6,10 @@ command, runs the tests for the changed code and the repo's guard tests, `[check
 fast_check` for the areas the change touches. "areas", the default without `related`, runs the check command for
 those areas, as Colony always did. "full" runs `[project] checks` for every area, which `--full` asks for on
 `colony fast-check`, `colony check run` and `colony batch`. A test belongs to a changed file by its name (test_x.py,
-x_test.go, x.test.ts, x.spec.tsx, XTest.java, x_spec.rb), by `[checks] tests`, or because it is the change itself
-(related_tests). A change to code that no test names, with no guard and no fast check to cover it, runs the area's
-check command instead, so a change never goes unchecked.
+x_test.go, x.test.ts, x.spec.tsx, XTest.java, x_spec.rb), by `[checks] tests`, because it imports the changed Python
+module, with `[checks] importers` (importer_tests), or because it is the change itself (related_tests), and the fast
+check prints each test it picked and why. A change to code that no test names, with no guard and no fast check to
+cover it, runs the area's check command instead, so a change never goes unchecked.
 
 Budgets. Each kind of check has a time budget in seconds, `[checks] budgets`: `fast` for `colony fast-check`,
 `checks` for `colony check run` and a batch round, `full` for the full suite. A command follows a run's output up to
@@ -106,6 +107,7 @@ class Plan(NamedTuple):
     tests: list[str]
     untested: list[str]
     outside: bool = False
+    why: dict | None = None  # each test it picked, and why: its reasons in a few words, which run_scoped prints
 
 
 # Settings
@@ -116,7 +118,7 @@ def settings(config: dict) -> dict:
     table = config.get("checks") or {}
     related = table.get("related") or ""
     return {"scope": table.get("scope") or ("related" if related else "areas"), "related": related,
-            "own": table.get("own") or "",
+            "own": table.get("own") or "", "importers": table.get("importers", False),
             "guards": table.get("guards") or [], "tests": dict(table.get("tests") or {}),
             "budgets": {**BUDGETS, **(table.get("budgets") or {})}, "caps": dict(table.get("caps") or {}),
             "reuse": table.get("reuse", True), "failure": table.get("failure") or "", "locks": table.get("locks") or []}
@@ -203,6 +205,9 @@ def validate(config: dict) -> None:
         run = entry.get("run", "") if isinstance(entry, dict) else entry
         if not isinstance(run, str) or ("{tests}" not in run and "{files}" not in run):
             raise cli.ColonyError(f"{where} needs {{tests}} or {{files}} in its command, where the paths go")
+    if not isinstance(s["importers"], bool):
+        raise cli.ColonyError("[checks] importers is true or false: whether a changed Python module runs the tests "
+                              "that import it")
     if s["own"] and (not isinstance(s["own"], str) or ("{tests}" not in s["own"] and "{test}" not in s["own"])):
         raise cli.ColonyError("[checks] own is a command with {test}, run once per test file, or {tests}, run once "
                               "for them all: the tests of the changed paths no check area names")
@@ -296,12 +301,62 @@ def guard_paths(config: dict, files: list[str], root: Path) -> list[str]:
     return expand(patterns, files, root)
 
 
-def related_tests(config: dict, root: Path, changed: list[str], extra=()) -> tuple[list[str], list[str]]:
+def module_names(path: str) -> list[str]:
+    """The dotted names a Python file is imported by: its whole path, and each shorter tail of two parts or more, so
+    colony/batch.py gives colony.batch, and src/puffin/store.py gives src.puffin.store and puffin.store. A package's
+    __init__.py is its folder."""
+    parts = list(PurePosixPath(path).with_suffix("").parts)
+    if parts and parts[-1] == "__init__":
+        parts.pop()
+    return [".".join(parts[i:]) for i in range(len(parts)) if i == 0 or len(parts) - i >= 2]
+
+
+def imports(text: str, module: str) -> bool:
+    """Whether Python source imports a module, at any indent: `import colony.batch`, `from colony.batch import x`, or
+    `from colony import batch`, its names in parentheses too."""
+    name = re.escape(module)
+    if re.search(rf"^[ \t]*(?:import[ \t]+(?:[^\n#]*,[ \t]*)?{name}|from[ \t]+{name})(?![\w])", text, re.M):
+        return True
+    package, _, last = module.rpartition(".")
+    if not package:
+        return False
+    for names in re.findall(rf"^[ \t]*from[ \t]+{re.escape(package)}[ \t]+import[ \t]+(\([^)]*\)|[^\n#]*)", text, re.M):
+        if last in (re.split(r"\s+as\s+", n.strip())[0] for n in names.strip("()").replace("\\", "").split(",")):
+            return True
+    return False
+
+
+def importer_tests(root: Path, path: str, tests: list[str], texts: dict[str, str]) -> list[str]:
+    """The Python tests among `tests` that import the module at `path` (imports), reading each one once into `texts`."""
+    names = module_names(path)
+    found = []
+    for test in tests:
+        if test not in texts:
+            try:
+                texts[test] = (root / test).read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                texts[test] = ""
+        if any(imports(texts[test], name) for name in names):
+            found.append(test)
+    return found
+
+
+def related_tests(config: dict, root: Path, changed: list[str], extra=(), why: dict | None = None) \
+        -> tuple[list[str], list[str]]:
     """The tests for a change, and the changed files no test names. A changed test is its own test; a changed file
     in a test folder that is not a test, such as conftest.py or a helper, runs its folder; a code file runs the tests
     `[checks] tests` maps it to, and those whose subject is its own (subject), the nearest ones when several folders
-    hold one. `extra` adds tests, such as the ones a round before failed. Paths under `[checks] skip` count for
-    nothing. The guards come apart (guard_paths)."""
+    hold one, and, with `[checks] importers`, a Python module runs every Python test that imports it
+    (importer_tests). `extra` adds tests, such as the ones a round before failed. Paths under `[checks] skip` count
+    for nothing. The guards come apart (guard_paths). `why`, when given, gets each test's reasons."""
+    why = {} if why is None else why
+
+    def pick(test: str, reason: str) -> None:
+        picked.append(test)
+        reasons = why.setdefault(test, [])
+        if reason not in reasons:
+            reasons.append(reason)
+
     files = tracked(root)
     by_subject: dict[str, list[str]] = {}
     holders = set()  # the folders that hold a test, at any depth below them
@@ -309,31 +364,40 @@ def related_tests(config: dict, root: Path, changed: list[str], extra=()) -> tup
         if is_test_file(path):
             by_subject.setdefault(subject(path), []).append(path)
             holders.update(str(folder) for folder in PurePosixPath(path).parents if str(folder) != ".")
-    skip, mapped = (config.get("checks") or {}).get("skip") or [], settings(config)["tests"]
-    picked, untested = [*expand(extra, files, root)], []
+    s = settings(config)
+    skip, mapped = (config.get("checks") or {}).get("skip") or [], s["tests"]
+    py_tests = [path for path in files if path.endswith(".py") and is_test_file(path)] if s["importers"] else []
+    texts: dict[str, str] = {}
+    picked: list[str] = []
+    untested = []
+    for test in expand(extra, files, root):
+        pick(test, "asked for, such as a test that failed before")
     for path in changed:
         if batch.matches(path, skip):
             continue
         if is_test_file(path):
             if (root / path).exists():
-                picked.append(path)
+                pick(path, "changed")
             continue
         if in_test_folder(path):
             # A test's helper, fixture or conftest.py: the nearest folder above it that holds tests runs.
             folder = next((str(f) for f in PurePosixPath(path).parents if str(f) in holders), "")
             if folder:
-                picked.append(folder)
+                pick(folder, f"{path} changed, a helper of the tests in it")
             else:
                 untested.append(path)
             continue
-        found = expand([t for pattern, tests in mapped.items() if batch.matches(path, [pattern]) for t in tests],
-                       files, root)
+        found = [(test, f"[checks] tests maps {path} to it") for test in expand(
+            [t for pattern, tests in mapped.items() if batch.matches(path, [pattern]) for t in tests], files, root)]
         named = by_subject.get(subject(path), [])
         if named:
             best = max(nearness(path, test) for test in named)
-            found += [test for test in named if nearness(path, test) == best]
+            found += [(test, f"named after {path}") for test in named if nearness(path, test) == best]
+        if py_tests and path.endswith(".py") and (root / path).exists():
+            found += [(test, f"imports {path}") for test in importer_tests(root, path, py_tests, texts)]
         if found:
-            picked += found
+            for test, reason in found:
+                pick(test, reason)
         else:
             untested.append(path)
     return sorted(dict.fromkeys(picked)), untested
@@ -344,17 +408,21 @@ def _quoted(paths) -> str:
     return " ".join(shlex.quote(path) for path in paths)
 
 
-def related_steps(config: dict, root: Path, changed: list[str], extra=()) -> tuple[list[str], list[str], list[str]]:
+def related_steps(config: dict, root: Path, changed: list[str], extra=(), why: dict | None = None) \
+        -> tuple[list[str], list[str], list[str]]:
     """The commands that run the tests for a change and the guards (`[checks] related`, filled in), the tests picked,
     and the changed files no test names. With one command, every path goes to it. With a table of check areas, each
     area gets the paths in it, and an entry `{ run, in }` runs in its folder with the paths from there. A command
-    runs only when a placeholder it holds has paths."""
+    runs only when a placeholder it holds has paths. `why`, when given, gets each test's reasons (related_tests)."""
     related = settings(config)["related"]
     if not related:
         return [], [], []
-    tests, untested = related_tests(config, root, changed, extra)
+    why = {} if why is None else why
+    tests, untested = related_tests(config, root, changed, extra, why)
     files = tracked(root)
     guards = guard_paths(config, files, root)
+    for guard in guards:
+        why.setdefault(guard, []).append("a guard test, [checks] guards")
     skip = (config.get("checks") or {}).get("skip") or []
     changed_now = [p for p in changed if not batch.matches(p, skip) and (root / p).exists()]
     entries = related.items() if isinstance(related, dict) else [("", related)]
@@ -412,7 +480,8 @@ def scoped(config: dict, root: Path, changed: list[str], areas: list[str] | None
         return Plan(compose(own) if own else None, [], own_tests, [], outside)
     if scope == "areas" or not related:
         return Plan(compose([batch.check_command(config, base, areas), *own]), areas, own_tests, [], outside)
-    steps, tests, untested = related_steps(config, root, changed, extra)
+    why: dict = {}
+    steps, tests, untested = related_steps(config, root, changed, extra, why)
     if everywhere:
         steps.append(batch.check_command(config, base, areas))
     elif isinstance(related, dict) and areas:
@@ -426,7 +495,7 @@ def scoped(config: dict, root: Path, changed: list[str], areas: list[str] | None
     if not steps and (untested or not changed):
         steps = [batch.check_command(config, base, areas)]
     steps = list(dict.fromkeys(steps))  # the fast check and every area's check can be the same command
-    return Plan(compose(steps) if steps else None, areas, tests, untested, outside)
+    return Plan(compose(steps) if steps else None, areas, tests, untested, outside, why)
 
 
 def own_steps(config: dict, root: Path, outside: list[str]) -> tuple[list[str], list[str], bool]:
@@ -997,6 +1066,8 @@ def run_scoped(config: dict, root: Path, plan: Plan, *, kind: str, label: str, a
     if plan.cmd is None:
         print(f"{label}: not run, {batch.NO_CHECK_AREA}")
         return NOT_RUN_EXIT
+    for test, reasons in (plan.why or {}).items():
+        print(f"picked {test}: {'; '.join(reasons)}")
     for path in plan.untested[:10]:
         print(f"note: no test names {path}; " + ("the guards and the fast check cover it" if
                                                   settings(config)["guards"] or config["project"].get("fast_check")

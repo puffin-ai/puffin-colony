@@ -1,3 +1,20 @@
 [safety]
 merge_into = ["main"]
 push_tags = ["v*"]
+
+# Colony's own fast check: a builder's `colony fast-check` runs only the tests that cover its change, in seconds,
+# and the full suite stays for CI and a release (`colony fast-check --full`). docs/checks.md says how it picks them.
+# Each computer's [accounts.<name>] go in its untracked .colony/colony.local.toml.
+[project]
+mode = "hack"
+name = "puffin-colony"
+repo = "puffin-ai/puffin-colony"
+checks = "uv run --with pytest python -X utf8 -m pytest -q tests"
+
+[checks]
+related = "uv run --with pytest python -X utf8 -m pytest -q {tests}"
+importers = true                   # colony/<mod>.py runs tests/test_<mod>.py and every test that imports colony.<mod>
+skip = ["docs/", "README.md", "CHANGELOG.md", "CONTRIBUTING.md", "CODE_OF_CONDUCT.md", "SECURITY.md"]
+# A change to these runs the full suite, as tests/conftest.py does: the package's settings and lockfile, and the
+# hooks, which the tests load by path.
+tests = { "pyproject.toml" = ["tests"], "uv.lock" = ["tests"], "colony/hooks/" = ["tests"] }
