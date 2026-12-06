@@ -171,10 +171,13 @@ The host writes its own log, `~/.colony/<project>/host.log`, on every system: a 
 
 ## Opening on a host
 
-When a `colony host` runs on another computer, the lead's opens, `colony helpers <n> --open`, `colony open <name>` and an orchestrator's group lead, pick the computer for each session. The account comes first, under its one cap across computers. Then the session goes to the live computer with the most room where that account is signed in, by one rule:
+When a `colony host` runs on another computer, the lead's opens, `colony helpers <n> --open`, `colony open <name>` and an orchestrator's group lead, pick the computer for each session. The account comes first, under its one cap across computers. Then the session goes to the live computer with the most room where that account is signed in, by one rule. A host counts only while it has a free slot and its load per core is under `[machine] busy_load`:
 
-1. While this computer has no free slot, past its [load limit](#the-load-limit) or running its most helpers, the session goes at once to the live host with a free slot, and waits in the load queue only when no host takes it.
-2. Otherwise it goes to the computer with the most free helper slots as a share of its cap: a host's `max_helpers` from its status, this computer's helper limit. The lower load per core breaks a tie, and this computer wins a full tie.
+1. While this computer has no free slot, past its [load limit](#the-load-limit) or running its most helpers, the session goes at once to the live host with a free slot. `colony open` waits in the load queue only when no host takes it. A wave of `colony helpers --open` never opens past this computer's slots: when no host takes the session, the helpers left wait for a later wave.
+2. Otherwise a computer named in `[pool] prefer_hosts` goes first, the earlier in the list the better. For example, `prefer_hosts = ["Zerzar"]` in the Mac's `colony.local.toml` sends every session to Zerzar while it has room, and to the Mac only when Zerzar is full, busy or down.
+3. Among computers the list ranks the same, the session goes to the one with the most free helper slots as a share of its cap: a host's `max_helpers` from its status, this computer's helper limit. The lower load per core breaks a tie, and this computer wins a full tie.
+
+A host opens no helper past its own helper cap, whichever computer asked: it replies "not opened", such as "it runs its most helpers, 3 of 3".
 
 So computers fill in step with their size: a 4-helper laptop with 2 slots free and an 8-helper host with 4 free both have half free, and the lower load per core takes the next session. The lead counts the sessions it sent a host until that host's next status shows them, so one wave never sends all its helpers to one host on one reading. Each line says where it opens. A person's `colony join` always opens here. With no live host, everything opens here as before.
 

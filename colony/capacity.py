@@ -83,7 +83,7 @@ def read(project: str, name: str) -> dict:
 
 ORDERS = ("pace", "reset", "listed")
 POOL_KEYS = ("order", "out_at", "near_at", "near_hours", "reserve", "max_busy", "wave", "wave_seconds", "stale_minutes",
-             "share_lead_accounts", "helper_rate", "scan_folders", "warm")
+             "share_lead_accounts", "helper_rate", "scan_folders", "warm", "prefer_hosts")
 SCAN_FOLDERS = ("~/.claude", "~/.claude-*", "~/.claude_*")  # where `colony accounts scan` looks for settings folders
 
 
@@ -105,6 +105,7 @@ class Policy:
     helper_rate: float = 10.0  # the 5-hour window's percent one busy helper uses an hour, until readings show it
     scan_folders: tuple = SCAN_FOLDERS
     warm: int = 0  # helpers a lead keeps open, idle and primed, so a card starts in seconds (warm_helpers)
+    prefer_hosts: tuple = ()  # computers a new session opens on first, highest first, while one has room (hosting.choose)
 
 
 def number(table: dict, key: str, default, low: float, high: float | None = None, whole: bool = False,
@@ -147,6 +148,9 @@ def policy(config: dict) -> Policy:
     if not isinstance(scan, list) or not all(isinstance(item, str) and item.strip() for item in scan):
         raise cli.ColonyError(f"{cli.CONFIG_NAME}: [pool] scan_folders is a list of folders, such as "
                               '["~/.claude", "~/.claude-*"]')
+    prefer = table.get("prefer_hosts", [])
+    if not isinstance(prefer, list) or not all(isinstance(item, str) and item.strip() for item in prefer):
+        raise cli.ColonyError(f'{cli.CONFIG_NAME}: [pool] prefer_hosts is a list of computer names, such as ["Zerzar"]')
     from colony import profile  # a profile's pool.max_busy binds placement too, the stricter of the two
 
     busy = profile.stricter(config, "pool.max_busy", number(table, "max_busy", 3, 1, whole=True))
@@ -156,7 +160,8 @@ def policy(config: dict) -> Policy:
                   # a reading is fetched again once it is cli.USAGE_STALE old, so a shorter limit would never be met
                   stale_minutes=number(table, "stale_minutes", 15, cli.USAGE_STALE / 60),
                   share_lead_accounts=share, helper_rate=number(table, "helper_rate", 10, 0, 100),
-                  scan_folders=tuple(scan), warm=number(table, "warm", 0, 0, whole=True))
+                  scan_folders=tuple(scan), warm=number(table, "warm", 0, 0, whole=True),
+                  prefer_hosts=tuple(item.strip() for item in prefer))
 
 
 def cap(config: dict, name: str, pool: Policy) -> int:
@@ -757,8 +762,6 @@ def open_wave(config: dict, args, count: int, taken: set[str]) -> tuple[int, str
                                                       here, gone, held)
         taken.add(name)
         counts.setdefault(account, set()).add(name)
-        if lead and not args.dry_run:
-            wait.expect_status(config["project"]["name"], lead, name)
         # every wave asks the computer with the most room (hosting.choose), but the fallback for a request no host
         # answered opens here, so it never replays as another open request
         opening = argparse.Namespace(**{**vars(args), "name": name, "here": False, "account": account,
@@ -767,11 +770,18 @@ def open_wave(config: dict, args, count: int, taken: set[str]) -> tuple[int, str
         sent = sum(map(len, hosting.planned.values()))
         prompt = (cli.warm_prompt(name, config, orders) if getattr(args, "warm", False)
                   else cli.builder_prompt(name, config, orders, card=getattr(args, "card", None)))
-        code = cli.launch(config, opening, name, "builder", prompt)
+        try:
+            code = cli.launch(config, opening, name, "builder", prompt)
+        except hosting.NoRoom as e:  # no slot here and no host takes it: never past this computer's cap
+            taken.discard(name)
+            counts[account].discard(name)
+            return opened, str(e)
         if code and pinned is not None and getattr(args, "queue", False):  # the host said no: wait for its next slot
             return opened, f"{pinned.computer} did not open {name}"
         if code:
             raise cli.ColonyError(f"{name} did not open: claude ended with {code}")
+        if lead and not args.dry_run:
+            wait.expect_status(config["project"]["name"], lead, name)
         if names:
             names.pop(0)
         if sum(map(len, hosting.planned.values())) == sent:  # it opened here, before this computer's reading shows it
