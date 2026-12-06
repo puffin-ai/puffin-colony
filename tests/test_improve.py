@@ -267,6 +267,14 @@ def test_a_refusal_line_is_cut_to_200_characters_with_its_secrets_taken_out(repo
     ("a line stays under 300 characters, and this one has 301", "too-long"),
     ("say what you are waiting on, such as colony intent waiting \"#42 to land\"", "empty"),
     ("colony intent is off in hack mode", "turned-off"),
+    ("a line never carries a secret, and this one holds a token", "secret"),
+    ("COLONY_SESSION is not set: this is not a Colony session", "no-session"),
+    ("@bob names no login colony.toml knows: add it to [people] logins (you are lead)", "unknown-name"),
+    ("card #12 touches apps/web, outside sam-lead's folders (apps/api): post `question:` to sam-lead", "not-your-card"),
+    ("card #12 touches apps/web, which ana-lead holds: post `question:` to sam-lead, which can borrow it",
+     "not-your-card"),
+    ("card #12 has no size, so nobody can judge its time: give it one", "unsized"),
+    ("card #12 waits for #11, which has not landed: your lead starts it once it lands", "waiting"),
     ("something else went wrong", "other"),
 ])
 def test_each_refusal_gets_its_reason_kind(message, kind):
@@ -323,6 +331,27 @@ def test_a_round_files_one_issue_per_top_cause_and_sends_the_orchestrator_one_li
     assert "Refused because: not-your-card (2)." in body
     assert improve.run_round(config, "this hour") == []  # every bug went into the last round
     assert len([c for c in github if c[:2] == ("issue", "create")]) == 1
+
+
+def test_a_round_files_refusals_by_command_and_reason_with_a_count_and_never_the_text_tried(repo, github, capsys,
+                                                                                         monkeypatch):
+    """Card 3728: refusals filed as one bucket per command, as #266, #269 and #274 were, said nothing a helper could
+    fix. Each command and reason now gets its own issue, and no issue or history line holds what the agent sent."""
+    config = config_with(repo, "top = 3")
+    monkeypatch.setattr(improve, "orchestrator", lambda config: "")
+    monkeypatch.setenv(cli.SESSION_ENV, "builder-1")
+    sentence = "done: the calendar keeps its draft between visits on every device " * 5
+    for words in (["report", sentence], ["report", sentence[:150]], ["report", ""]):
+        assert run(capsys, *words)[0] == 2
+    assert [(b["cause"], b["reason"]) for b in kinds("bug")] == [("refused: colony report: too-long", "too-long")] * 2 \
+        + [("refused: colony report: empty", "empty")]
+    assert "calendar keeps" not in improve.history_path().read_text(encoding="utf-8")
+    improve.run_round(config, "this hour")
+    created = {c[c.index("--title") + 1]: c[c.index("--body") + 1] for c in github if c[:2] == ("issue", "create")}
+    assert sorted(created) == ["improve: refused: colony report: empty", "improve: refused: colony report: too-long"]
+    assert "Refused because: too-long (2)." in created["improve: refused: colony report: too-long"]
+    assert "Refused because: empty (1)." in created["improve: refused: colony report: empty"]
+    assert not any("calendar keeps" in body for body in created.values())
 
 
 def test_with_no_orchestrator_alive_the_round_line_comes_back(repo, github, monkeypatch):
