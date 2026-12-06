@@ -213,6 +213,15 @@ KEYS = (
         "the draft, such as new screens or schema changes.",
         "Draft these first, and build them only after the person's yes on the draft: {value}.", ["new screens"],
         roles=LEAD_ROLES),
+    # The self-improving agent (improve.py): it logs each task's steps and Colony's own bugs, and files issues for the
+    # top causes.
+    Key("improve.enabled", "choice", "ask", "Whether Colony improves itself: `on` logs each finished task's steps and "
+        "each Colony bug, such as a slow task, a refused command or a check rerun, and files issues in Colony's own "
+        "repo for the top causes; `off` logs nothing.",
+        {"on": "Self-improve Colony: log each finished task's steps and Colony's bugs, and file issues for the top "
+               "causes.",
+         "off": "Don't log tasks or Colony bugs for self-improvement."},
+        "on", choices=("on", "off"), roles=LEAD_ROLES),
 )
 BY_NAME = {key.name: key for key in KEYS}
 COMBINE_TEXT = {"stricter": "the stricter wins", "smaller": "the smaller wins", "both": "both apply",
@@ -955,10 +964,12 @@ QUESTIONS = (
     Question("decisions.never_raise", "Any topics agents should never raise with you? Comma-separated."),
     Question("budgets.dollars_per_day", "The most a session may spend a day on paid services and model calls "
              "without asking you, in dollars?"),
+    Question("improve.enabled", "Self-improve Colony: on or off? On logs each finished task's steps and Colony's own "
+             "bugs, such as slow tasks and refused commands, and files issues in Colony's repo for the top causes."),
 )
 DEFAULTS = {"decisions.autonomy": "routine", "decisions.answer_wait_minutes": 30, "decisions.without_answer": "hold",
             "monitoring.report": "progress", "tests.full_suite": "release", "merge.policy": "pr",
-            "decisions.never_raise": [], "budgets.dollars_per_day": 0}
+            "decisions.never_raise": [], "budgets.dollars_per_day": 0, "improve.enabled": "on"}
 
 
 def needs_setup(person: str | None = None) -> bool:

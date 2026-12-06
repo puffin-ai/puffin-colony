@@ -84,6 +84,7 @@ Colony writes `[person] name`, whose profile it is, and `[person] setup`, the da
 | `intake.plan` | `show` or `start` | the stricter wins | Whether a lead shows you its plan for a request, its task groups, owners and done-when results, and waits for your yes, or starts at once and posts the plan for the record |
 | `checks.screens` | `here`, `once` or `loop` | personal and session only | How a batch checks its changed screens: `here` asks you to look first, then the walker walks; `once` walks one time, with no walk in later fix rounds; `loop` walks, fixes and walks again until the walk passes. `colony checks` sets it |
 | `decisions.gates` | list | both apply | Kinds of work drafted first and built only after your yes on the draft, such as new screens or schema changes |
+| `improve.enabled` | `on` or `off` | you are asked once | Whether Colony improves itself: `on`, the default, logs each finished task's steps against its prediction and Colony's own bugs, and files issues in Colony's repo for the top causes ([cycle.md](cycle.md#self-improve)); `off` logs and files nothing |
 
 The `pool.*` and `machine.*` keys have the names and units of the same keys in `colony.toml`'s `[pool]` and `[machine]` tables, so one name means one thing in both places.
 
@@ -123,6 +124,8 @@ Free-text rules from every level all apply. The orders a session sees say which 
 ## Setup, asked once
 
 The first time a lead starts for you, it asks a short set of questions, each with a default, and writes your personal profile. It asks them in its first reply, before any request, as its briefing's last line says, so its reply to your first request holds the plan alone. It never asks again. In a terminal, `colony profile setup` asks the questions itself. In an agent's session it prints them for the lead to ask in one message, and the lead writes your answers with `colony profile setup --set <key>=<value> ...`, or `--defaults`. A question you skip keeps a value your profile already holds, else takes Colony's default, unless the team profile sets that key: then nothing is written, so the team's value and its later changes apply to you. `colony profile setup --again` asks again.
+
+Its last question is "Self-improve Colony: on or off?", with `on` as the default, which writes `improve.enabled`. `colony profile set improve.enabled off` turns it off later.
 
 ## Learning from corrections
 

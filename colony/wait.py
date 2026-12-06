@@ -1130,7 +1130,13 @@ def stale_check(config: dict):
         every = float(getattr(cycle, "STALE_CHECK_MINUTES", DIGEST_MINUTES)) * 60
     except Exception:
         return None
-    return lambda: stale_lines(config, datetime.now(timezone.utc)), every
+
+    def check() -> list[str]:
+        from colony import improve  # the self-improving agent logs each stuck wait, and runs its hourly round
+
+        lines = stale_lines(config, datetime.now(timezone.utc))
+        return lines + improve.lead_check(config, lines)
+    return check, every
 
 
 def add_stale(state: dict, stale) -> None:

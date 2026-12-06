@@ -211,6 +211,15 @@ protect = []                       # more branches to protect beside the base an
 within_hours = 24                  # how far back both look for sessions that showed life; both also check the
                                    # [services.<name>] tables above, and resume runs a failing one's restart
 
+# Self-improve (docs/cycle.md#self-improve): optional, each key shown holds its default, and it runs while the
+# person's profile has improve.enabled on.
+# [improve]
+# similar = 10                     # how many of the nearest past tasks each step's prediction counts
+# bug_factor = 1.5                 # a task past this many times its expected time is a Colony bug
+# every_minutes = 60               # how often the lead's wait runs a round while bugs come in
+# top = 3                          # how many top causes a round files an issue for
+# repo = "puffin-ai/puffin-colony" # where the issues go
+
 # Watch (docs/watch.md): optional, and each key shown holds its default.
 # [watch]
 # idle_minutes = 20                # a session doing nothing this long, with no reason given, is idle

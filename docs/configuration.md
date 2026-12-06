@@ -444,6 +444,22 @@ Optional. Each `[locks.<name>]` table sets one named lock's `slots`, how many ru
 slots = 1
 ```
 
+## `[improve]`
+
+Optional. The self-improving agent's settings, used while the person's profile has `improve.enabled` on ([profiles.md](profiles.md), [cycle.md](cycle.md#self-improve)). There are no fixed time budgets: each task's time is predicted per step from similar past tasks in the clone's history.
+
+- `similar`, 10 by default: how many of the nearest past tasks a prediction counts.
+- `bug_factor`, 1.5 by default: a task that takes longer than this many times its expected time is a Colony bug. It must be above 1.
+- `every_minutes`, 60 by default: how often the lead's wait runs a round while bugs come in. A batch runs one when it ends, too.
+- `top`, 3 by default: how many of the most frequent causes a round files an issue for.
+- `repo`, `puffin-ai/puffin-colony` by default: the repo, as owner/name, that the issues go to.
+
+```toml
+[improve]
+bug_factor = 1.5
+top = 3
+```
+
 ## `[safety]`
 
 What the merge guard lets agents land, and which branches it protects. See [safety.md](safety.md#the-merge-guard). Both keys take branch names and patterns, such as `release/*`. A table with neither key, or no table, is the safe default: agents merge nothing and open pull requests. While a bundle, the pull request from the integration branch into the release branch, is open, a merge into the integration branch goes through at once, and the guard comments on the bundle, naming what joined it: see [safety.md](safety.md#the-merge-guard).

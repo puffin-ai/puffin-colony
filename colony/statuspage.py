@@ -57,6 +57,10 @@ def render(config: dict, team: dict, s, now: float, cards: list | None = None, n
                          f"{cell(card.title[:80])} |")
         if len(cards) > CARDS_SHOWN:
             lines.append(f"\n{len(cards) - CARDS_SHOWN} more cards are on the board.")
+    from colony import improve  # the self-improving agent's finished tasks, by step, and Colony's bugs
+
+    if speed := improve.status_lines(config, now):
+        lines += ["", *speed]
     from colony import forecast  # each account's room, when it was read, and its forecast (the team workstream)
 
     lines += ["", "## Accounts", "", f"Read on {presence.computer()}; a reading past [pool] stale_minutes says so, and "

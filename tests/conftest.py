@@ -144,6 +144,16 @@ def own_locks(monkeypatch, tmp_path):
 
 
 @pytest.fixture(autouse=True)
+def own_improve_history(monkeypatch, tmp_path):
+    """Each test keeps the self-improving agent's history in its own file, so no test writes to the clone's real
+    .colony/improve. It returns the real history_path, for the test of it."""
+    from colony import improve
+    real = improve.history_path
+    monkeypatch.setattr(improve, "history_path", lambda: tmp_path / "improve" / "history.jsonl")
+    return real
+
+
+@pytest.fixture(autouse=True)
 def no_usage_refresh(monkeypatch, outside_a_colony_session):  # after the clearing, which would drop it
     """No test runs the real `claude -p /usage`. A test of refresh_usage clears this and puts a stub on PATH."""
     monkeypatch.setenv(cli.NO_REFRESH_ENV, "1")

@@ -293,7 +293,7 @@ def test_the_keys_command_lists_every_key(capsys):
 
 def test_setup_asks_once_in_an_agent_session_and_writes_the_answers(home, capsys):
     out = run(capsys, "profile", "setup")[1]
-    assert "Ask the person these 8 questions once" in out and "1. How much may your leads decide alone" in out
+    assert "Ask the person these 9 questions once" in out and "1. How much may your leads decide alone" in out
     assert not (config_home() / "profile.toml").exists() and profile.needs_setup()
     code, out, _ = run(capsys, "profile", "setup", "--set", "decisions.autonomy=ask",
                        "--set", "decisions.never_raise=pricing, the office move")
@@ -309,7 +309,7 @@ def test_setup_asks_once_in_an_agent_session_and_writes_the_answers(home, capsys
 
 
 def test_setup_in_a_terminal_asks_each_question_and_enter_keeps_the_default(home, monkeypatch, capsys):
-    answers = iter(["ask", "soon", "45", "", "", "", "branches", "integration, next", "", "3"])
+    answers = iter(["ask", "soon", "45", "", "", "", "branches", "integration, next", "", "3", ""])
     monkeypatch.setattr(profile.portable, "is_terminal", lambda stream: True)
     monkeypatch.setattr("builtins.input", lambda prompt="": next(answers))
     code, out, _ = run(capsys, "profile", "setup")

@@ -1079,6 +1079,10 @@ def run_scoped(config: dict, root: Path, plan: Plan, *, kind: str, label: str, a
     env = batch.checks_env(config, where)
     commit, tree, dirty = code_id(root)
     key = ledger_key(tree, plan.cmd, env_digest(config, where))
+    if getattr(args, "again", False) and reusable_pass(config, key):  # a rerun on code that passed is a Colony bug
+        from colony import improve
+
+        improve.bug(config, "check rerun", f"a {kind} check ran again with --again on code it passed on")
     if not getattr(args, "again", False) and (hit := reusable_pass(config, key)):
         if cleanup:
             batch._git(Path(cleanup["root"]), "worktree", "remove", "--force", cleanup["path"], check=False)

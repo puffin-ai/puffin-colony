@@ -2215,7 +2215,10 @@ def lock_command(config: dict, args) -> int:
     minutes = LOCK_WAIT_MINUTES if args.wait is None else args.wait
     text = command[0] if len(command) == 1 else shlex.join(command)
     note = {"pid": os.getpid(), "session": os.environ.get(cli.SESSION_ENV, ""), "command": text}
-    with hold(args.name, count, minutes, note) as slot:
+    from colony import improve  # the self-improving agent times the wait, and a test run, as steps of the task
+
+    asked = time.time()
+    with hold(args.name, count, minutes, note) as slot, improve.timed(config, args.name, asked):
         env = {**os.environ, SLOT_ENV: str(slot)}
         if len(command) == 1:  # one string: a shell line, such as "pytest -q && npm test"
             run_args, use_shell, env = portable.shell(command[0], env)
