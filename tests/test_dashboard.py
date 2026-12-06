@@ -557,6 +557,62 @@ def test_an_old_card_in_review_gets_no_branch_or_line_from_the_card_its_builder_
     assert flight.index("#41") < flight.index("#39")  # the card its builder is on comes first
 
 
+def test_the_page_is_for_the_person_dashboard_names_with_person_else_colony_person(home, monkeypatch):
+    served = []
+
+    class Idle:
+        def serve_forever(self, poll_interval):
+            raise KeyboardInterrupt
+
+        def server_close(self):
+            pass
+
+    monkeypatch.setattr(dashboard, "server", lambda reader, port: served.append(reader.viewer) or Idle())
+    monkeypatch.setenv(cli.PERSON_ENV, "serdar")
+    for argv in (["dashboard", "--no-open", "--person", "Burak"], ["dashboard", "--no-open"]):
+        args = cli.build_parser().parse_args(argv)
+        assert args.run(CONFIG, args) == 0
+    assert served == ["burak", "serdar"]
+
+
+def test_the_viewer_sees_only_their_own_waits_and_decisions_and_others_read_only_on_labeled_computers(
+        home, monkeypatch):
+    now = noon()
+    mac = "Buraks-MacBook-Pro"
+    fixture_team(monkeypatch, now, extra=[
+        presence.Status("burak-mail-lead", "lead", person="burak", computer=mac, at=now - 60,
+                        watch={"intent": "working", "why": "#50", "since": now - 600}),
+        presence.Status("builder-21", "helper", lead="burak-mail-lead", computer=mac, at=now - 60,
+                        watch={"intent": "working", "why": "#50", "report": "the mail queue drains"}),
+        presence.Status("builder-22", "helper", lead="burak-mail-lead", computer=mac, at=now - 60,
+                        waiting="Bash", waiting_since=now - 600, watch={"intent": "working", "why": "#51"})])
+    decisions.record(CONFIG, kind="ask", question="send burak's mail on fridays", default="yes",
+                     status=decisions.PENDING, lead="burak-mail-lead", person="burak")
+    decisions.record(CONFIG, kind="scope", question="drop burak's digest", default="no",
+                     status=decisions.ANSWERED, lead="burak-mail-lead", answer="yes, drop it")
+    reader = dashboard.Reader(CONFIG, clock=lambda: now, viewer="serdar")
+    page = built(reader, now, 3)
+    needs, decided = part(page, "needs"), part(page, "decided")
+    assert "burak" not in needs and "builder-22" not in needs  # no wait or decision of Burak's
+    assert "spend $5 on a test run" in needs and "builder-5 waits on a Bash prompt" in needs  # Serdar's own stay
+    assert "burak" not in decided and "keep the old login page" in decided
+    sessions, others = part(page, "now"), part(page, "others")
+    assert "burak" not in sessions and "builder-21" not in sessions
+    assert '<span class="name">pc-2 (yours)</span>' in sessions  # this computer
+    assert '<span class="name">pc-7 (yours)</span>' in sessions  # Serdar's host status names it his
+    assert f'<span class="name">{mac} (Burak)</span>' in others and '<h3 class="sub">Burak</h3>' in others
+    assert '<span class="dot working"></span>mail' in others  # Burak's lead, with what his helpers work on
+    assert "builder-21" in others and "the mail queue drains" in others and "builder-22" in others
+    assert "<button" not in others and 'data-focus="builder-21"' not in others  # read-only
+    burak = next(i for i in decisions.read_ledger(CONFIG)["items"] if i["question"].startswith("send burak"))
+    with pytest.raises(cli.ColonyError, match="waits on burak, not on you"):
+        reader.act({"do": "answer", "id": burak["id"], "words": "no"})
+    with pytest.raises(cli.ColonyError, match="burak's session"):
+        reader.act({"do": "focus", "name": "builder-22"})
+    assert next(i for i in decisions.read_ledger(CONFIG)["items"] if i["id"] == burak["id"])["status"] == \
+        decisions.PENDING
+
+
 def test_ideas_skip_a_tables_head_row(home, monkeypatch):
     root = home / "repo"
     (root / ".colony").mkdir(parents=True)
