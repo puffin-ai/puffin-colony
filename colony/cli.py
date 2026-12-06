@@ -2840,5 +2840,5 @@ def main(argv=None) -> int:
         print(f"{NAME}: {e}", file=sys.stderr)
         if config:  # a refused command is a Colony bug for the self-improving agent
             from colony import improve
-            improve.refused(config, args.command)
+            improve.refused(config, args.command, str(e), sys.argv[1:] if argv is None else list(argv))
         return 2
