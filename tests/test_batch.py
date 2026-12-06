@@ -470,9 +470,21 @@ def test_a_fixer_stopped_as_silent_after_it_committed_has_its_commits_merged_bef
 def test_a_fixer_silent_before_its_first_commit_starts_again_at_once_and_its_fix_lands(repo, config, stubs, capsys,
                                                                                        monkeypatch):
     """Regression (bench trace, rank 1): a fixer that stalled with no commit left its findings open for the next
-    round, which often stopped the batch, instead of starting again at once."""
+    round, which often stopped the batch, instead of starting again at once.
+
+    The first run is silent from the moment the stub says it hushed, its .hushed marker, with no wall clock in the
+    test: under a full suite's load the restart, given 1 second too, took longer than that to start and commit, was
+    stopped as silent as well, and its findings stayed open (card 3770). The restart runs under the real
+    FIXER_SILENT_SECONDS."""
     monkeypatch.setenv("COLONY_STUB_MODE", "hush-once")
-    monkeypatch.setattr(batch, "FIXER_SILENT_SECONDS", 1)
+    hushed, watch = Path(f"{stubs['claude']}.hushed"), batch.watch_agent
+
+    def silent_once_hushed(proc, log, stall=None, moved=None):
+        if log.name == "fix-r1-12.jsonl":  # each poll with no line asks moved(); it says no once the stub hushed
+            return watch(proc, log, 0, lambda: not hushed.exists())
+        return watch(proc, log, stall, moved)
+
+    monkeypatch.setattr(batch, "watch_agent", silent_once_hushed)
     assert batch.run_batch(config, batch_args(repo, "11=card/a", "12=card/b")) == 0
     out = capsys.readouterr().out
     assert "the fixer for #12 in round 1 was stopped: fix-r1-12 was silent " in out and "It starts again now." in out
