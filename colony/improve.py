@@ -807,10 +807,9 @@ def file_card(config: dict, cause: str, stats: dict, issue: int, label: str) -> 
         lead = colony_lead(config)
         if not lead:
             return "no card: no lead to make it for"
-        others = [i for i in issues if not str(i.get("title", "")).startswith(CARD_TITLE)]  # another cause's card
-        try:
+        try:  # another cause's card counts against the lead's limit, and is no duplicate of this one (kin)
             number, _ = tidy.new_card(config, title, body, "S", lead, f"Fix Colony's top cause this round: {cause}",
-                                      issues=others)
+                                      issues=issues, kin=CARD_TITLE)
         except tidy.Duplicate as e:  # an open card names this already: add to it, as make_card says
             wait.gh("issue", "comment", str(e.number), "--repo", repo, "--body", body)
             return f"added to card #{e.number}"

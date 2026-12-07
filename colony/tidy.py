@@ -239,11 +239,13 @@ class Duplicate(cli.ColonyError):
 
 
 def make_card(config: dict, title: str, body: str, size: str, lead: str, capped: bool = True,
-              issues: list[dict] | None = None) -> int:
+              issues: list[dict] | None = None, kin: str = "") -> int:
     """Make a card, an issue on the board as To do with its Lead and Size, and return its number. It refuses in hack
     mode, at the lead's `[limits] open_cards_per_lead` when `capped`, and on a duplicate of an open issue (Duplicate).
     `colony batch` makes the findings its last round leaves open uncapped, since they come from finished work.
-    `issues` are the repo's open issues when the caller read them already."""
+    `issues` are the repo's open issues when the caller read them already. An open issue whose title starts with
+    `kin`, a family of cards with one title pattern such as a self-improve round's `Colony fix: <cause>`, counts
+    against the limit but is never taken for a duplicate, since its title differs from this one only by its cause."""
     if wait.hack(config):
         raise cli.ColonyError("hack mode has no cards: hand a task out with a `start:` line on the board")
     repo, lead = config["project"]["repo"], lead.lower()
@@ -259,7 +261,7 @@ def make_card(config: dict, title: str, body: str, size: str, lead: str, capped:
     if capped and count >= limit:
         raise cli.ColonyError(f"{lead} has {count} open cards, and [limits] open_cards_per_lead is {limit}: close or "
                               "finish one first")
-    same = duplicate(title, issues)
+    same = duplicate(title, [i for i in issues if not (kin and str(i.get("title", "")).startswith(kin))])
     if same is not None:
         raise Duplicate(same["number"], same.get("title", ""))
     from colony import cards, presence
@@ -295,11 +297,11 @@ def card_new(config: dict, args) -> int:
 
 
 def new_card(config: dict, title: str, body: str, size: str, lead: str, summary: str = "",
-             waits: list[int] = (), issues: list[dict] | None = None) -> tuple[int, list[str]]:
+             waits: list[int] = (), issues: list[dict] | None = None, kin: str = "") -> tuple[int, list[str]]:
     """`colony card new`'s path, for it and for a self-improve round's card (improve.file_card): check the body's
     `Folders:` line, write its `Waits for:`, `Summary:` and derived `predicted:` lines, make the card (make_card, with
-    its open-card limit and duplicate check against `issues`, the repo's open issues, read when None), and return its
-    number with the lines `card new` prints."""
+    its open-card limit and duplicate check against `issues`, the repo's open issues, read when None, and `kin`), and
+    return its number with the lines `card new` prints."""
     from colony import cards, cycle
 
     if not wait.hack(config) and not cli.card_folders(body or ""):  # hack mode refuses every card, in make_card
@@ -314,7 +316,7 @@ def new_card(config: dict, title: str, body: str, size: str, lead: str, summary:
         body = f"{body.rstrip()}\n\n{derived}"
     if issues is None and not wait.hack(config):
         issues = open_issues(config["project"]["repo"], bodies=True)
-    number = make_card(config, title, body, size, lead, issues=issues)
+    number = make_card(config, title, body, size, lead, issues=issues, kin=kin)
     lines = [f"#{number} {title} (Status=To do, Lead={lead}, Size={size})"]
     if waits:
         open_numbers = {issue.get("number") for issue in issues or []}

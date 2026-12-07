@@ -900,6 +900,21 @@ def test_a_round_makes_no_card_past_the_leads_open_card_limit_and_says_so(repo, 
     assert made_in(calls, "puffin-ai/puffin-colony")  # the issues are still filed
 
 
+def test_another_causes_open_card_counts_against_the_limit_but_is_no_duplicate(repo, monkeypatch):
+    """Regression (builder-6's review of #329): the round left every other cause's `Colony fix:` card out of the
+    issues it handed card new, so they weren't taken for duplicates. With no board, the open-card limit counts those
+    same issues, so the lead's other `Colony fix:` cards didn't count, and a round made a card past the limit."""
+    full = [{"number": 60, "title": "builder-1: card 60", "body": "Folders: src/"},
+            {"number": 70, "title": "Colony fix: stuck wait: on the board", "body": "Folders: .colony/bin/"}]
+    [line], calls = card_round(repo, monkeypatch, full, limit=2)
+    assert made_in(calls, "ana/demo") == []
+    assert "no card: ana-colony-lead has 2 open cards" in line
+    # under the limit, the same near title of another cause is no duplicate, so the card is made
+    [line], calls = card_round(repo, monkeypatch, full, limit=3)
+    [card] = made_in(calls, "ana/demo")
+    assert card[card.index("--title") + 1] == "Colony fix: stuck wait" and "card #80 for ana-colony-lead" in line
+
+
 def rounds(*found: tuple[str, dict]) -> None:
     """Round records with their version and each cause's count, minutes and tokens a task."""
     for n, (version, causes) in enumerate(found):
