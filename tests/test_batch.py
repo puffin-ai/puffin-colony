@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from colony import batch, cards, checks, cli, configs, portable, transport, wait
+from colony import batch, cards, checks, cli, configs, improve, portable, transport, wait
 from colony.batch import Finding
 
 RUBRIC = ["bugs", "security and privacy", "data loading", "contract and write path",
@@ -470,9 +470,21 @@ def test_a_fixer_stopped_as_silent_after_it_committed_has_its_commits_merged_bef
 def test_a_fixer_silent_before_its_first_commit_starts_again_at_once_and_its_fix_lands(repo, config, stubs, capsys,
                                                                                        monkeypatch):
     """Regression (bench trace, rank 1): a fixer that stalled with no commit left its findings open for the next
-    round, which often stopped the batch, instead of starting again at once."""
+    round, which often stopped the batch, instead of starting again at once.
+
+    The first run is silent from the moment the stub says it hushed, its .hushed marker, with no wall clock in the
+    test: under a full suite's load the restart, given 1 second too, took longer than that to start and commit, was
+    stopped as silent as well, and its findings stayed open (card 3770). The restart runs under the real
+    FIXER_SILENT_SECONDS."""
     monkeypatch.setenv("COLONY_STUB_MODE", "hush-once")
-    monkeypatch.setattr(batch, "FIXER_SILENT_SECONDS", 1)
+    hushed, watch = Path(f"{stubs['claude']}.hushed"), batch.watch_agent
+
+    def silent_once_hushed(proc, log, stall=None, moved=None):
+        if log.name == "fix-r1-12.jsonl":  # each poll with no line asks moved(); it says no once the stub hushed
+            return watch(proc, log, 0, lambda: not hushed.exists())
+        return watch(proc, log, stall, moved)
+
+    monkeypatch.setattr(batch, "watch_agent", silent_once_hushed)
     assert batch.run_batch(config, batch_args(repo, "11=card/a", "12=card/b")) == 0
     out = capsys.readouterr().out
     assert "the fixer for #12 in round 1 was stopped: fix-r1-12 was silent " in out and "It starts again now." in out
@@ -607,8 +619,12 @@ def test_a_fixers_own_running_command_counts_as_work_until_it_ends(tmp_path):
     ended = {"type": "system", "subtype": "task_notification", "task_id": "bg1", "status": "completed"}
     script = f"echo '{json.dumps(started)}'; sleep 1.5; echo '{json.dumps(ended)}'; sleep 30"
     proc = batch.portable.start_group(["sh", "-c", script], stdout=subprocess.PIPE, text=True)
-    clock = time.monotonic()
-    stream, how = batch.watch_agent(proc, tmp_path / "fixer.jsonl", 0.3, lambda: False)
+    clock, log = time.monotonic(), tmp_path / "fixer.jsonl"
+
+    def moved() -> bool:  # until its first line, the shell is still starting, which a loaded computer makes slow
+        return not log.exists() or "task_started" not in log.read_text()
+
+    stream, how = batch.watch_agent(proc, log, 0.3, moved)
     assert how == "stalled" and time.monotonic() - clock > 1.5 and '"task_notification"' in stream
     running: set[str] = set()
     call = {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "t2", "name": "Bash"}]}}
@@ -2639,6 +2655,40 @@ def test_a_round_merges_the_base_first_when_the_base_holds_newer_check_scripts(r
     b = batch.Batch(config, "b1", {"11": "card/a", "12": "card/b"}, "main", repo, ("one", ""))
     prompt = batch.reviewer_prompt(b, 2, merged["after"], state["rounds"][0], "", merged["before"])
     assert f"{state['rounds'][0]['head']}..{merged['before']}" in prompt
+
+
+def test_a_batch_with_a_fix_round_and_a_failed_walk_records_each_cards_quality(repo, config, stubs, monkeypatch):
+    """Regression (builder-6's review of #3761): nothing checked that a real batch writes each round's `fixed` and
+    `by_card` and calls record_quality, so dropping any of them failed no test."""
+    monkeypatch.setattr(batch, "walk_skip", lambda settings, rounds, changed, screens=None: "" if not rounds else
+                        "round 1 walked")
+
+    def walk_round(b, r, head, changed):  # round 1's walker fails on #12's file
+        (b.reports / f"walk-{r}.md").write_text("walk: fail\nform: fail\nform — the line is wrong — shots/form.png — "
+                                                "b.txt:1\n")
+
+    monkeypatch.setattr(batch, "walk_round", walk_round)
+    assert batch.run_batch(config, batch_args(repo, "11=card/a", "12=card/b")) == 0
+    quality = {r["card"]: {key: r[key] for key in improve.QUALITY if key in r}
+               for r in improve.read() if r["kind"] == "quality"}
+    # the review's 3 findings and the walk's are on b.txt, #12's file: one fix round for #12 alone
+    assert quality == {11: {"review_open": 0, "fix_rounds": 0, "walk_failed": False},
+                       12: {"review_open": 3, "fix_rounds": 1, "walk_failed": True}}
+
+
+def test_a_batch_that_carries_findings_over_records_each_cards_quality(repo, config, stubs, monkeypatch):
+    """Regression (builder-8's review of #299): only the clean path's record_quality was tested, so a batch whose last
+    round left findings open, now cards, could record no quality and fail no test."""
+    from colony import tidy
+
+    monkeypatch.setattr(tidy, "make_card", lambda config, title, body, size, lead, capped=True: 101)
+    monkeypatch.setenv("COLONY_STUB_MODE", "stubborn")
+    assert batch.run_batch(config, batch_args(repo, "11=card/a", "12=card/b")) == 0
+    quality = {r["card"]: {key: r[key] for key in improve.QUALITY if key in r}
+               for r in improve.read() if r["kind"] == "quality"}
+    # the 3 findings stay open on b.txt, #12's file, through rounds 1 and 2's fixers, and round 3 carries them over
+    assert quality == {11: {"review_open": 0, "fix_rounds": 0, "walk_failed": False},
+                       12: {"review_open": 3, "fix_rounds": 2, "walk_failed": False}}
 
 
 def test_the_check_scripts_default_to_the_repo_files_the_check_commands_name(repo, config, stubs):
