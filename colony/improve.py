@@ -880,7 +880,8 @@ def trend_words(n: int, before: int | None) -> str:
 
 def rounds_of(records: list[dict], top: int, now: float) -> list[RoundRow]:
     """Each round's bugs by cause, the bugs logged after the round before and up to it, as run_round grouped them,
-    with each cause's trend against the round before; then the bugs since the last round. The newest ROUNDS_SHOWN."""
+    its top causes with each one's trend against the round before; then every cause since the last round. The newest
+    ROUNDS_SHOWN."""
     bugs = [r for r in records if r["kind"] == "bug"]
     rows: list[RoundRow] = []
     start, before = float("-inf"), None
@@ -888,9 +889,9 @@ def rounds_of(records: list[dict], top: int, now: float) -> list[RoundRow]:
     def row(label: str, at: float, end: float, is_open: bool) -> Counter:
         counts = Counter(b.get("cause") or "unknown" for b in bugs if start < float(b.get("at", 0)) <= end)
         if counts or not is_open:
+            shown = counts.most_common(None if is_open else top)
             rows.append(RoundRow(label, at, sum(counts.values()), [
-                (cause, n, None if before is None else before.get(cause, 0)) for cause, n in counts.most_common(top)],
-                is_open))
+                (cause, n, None if before is None else before.get(cause, 0)) for cause, n in shown], is_open))
         return counts
     for mark in sorted((r for r in records if r["kind"] == "round"), key=lambda r: float(r.get("at", 0))):
         at = float(mark.get("at", 0))

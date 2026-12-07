@@ -2313,7 +2313,8 @@ def improve_html(shown, costs: dict[str, str], repo: str, now: float) -> str:
     took = cycle.duration_text
 
     def task_html(task) -> str:
-        words = (f"#{task.card} {task.tier}: {took(task.minutes)}, expected {took(task.expected)}"
+        named = f"#{task.card} " if task.card is not None else ""  # a task logged with no card links nowhere
+        words = (f"{named}{task.tier}: {took(task.minutes)}, expected {took(task.expected)}"
                  f", ideal {took(task.ideal)}")
         title = link(words, issue_url(repo, task.card))
         extra = "".join(f'<span class="bug">Colony bug: {e(cause)}</span>' for cause in task.bugs)

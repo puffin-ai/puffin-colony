@@ -833,6 +833,39 @@ def test_an_overrun_is_a_colony_bug_with_its_cause_and_each_round_shows_its_tren
     assert "since the last round</b> · 1 bug: stuck wait (1, new)" in panel
 
 
+def test_the_bugs_since_the_last_round_keep_every_cause_past_the_top(home, history):
+    from colony import improve
+
+    t0 = noon() - 3600
+    log(history,
+        {"kind": "bug", "cause": "slow task: edit", "at": t0},
+        {"kind": "bug", "cause": "slow task: tests", "at": t0 + 1},
+        {"kind": "bug", "cause": "stuck wait", "at": t0 + 2},
+        {"kind": "bug", "cause": "refused: colony post: too-long", "at": t0 + 3},
+        {"kind": "round", "label": "r1", "bugs": 4, "at": t0 + 10},
+        {"kind": "bug", "cause": "slow task: edit", "at": t0 + 20},
+        {"kind": "bug", "cause": "slow task: tests", "at": t0 + 21},
+        {"kind": "bug", "cause": "stuck wait", "at": t0 + 22},
+        {"kind": "bug", "cause": "slow task: lock waits", "at": t0 + 23})
+    since = "Colony bugs since the last round: " + ", ".join(
+        f"{cause} (1, {trend})" for cause, trend in (("slow task: edit", "same"), ("slow task: tests", "same"),
+                                                     ("stuck wait", "same"), ("slow task: lock waits", "new")))
+    assert since + "." in "\n".join(improve.page_lines(CONFIG, noon()))  # all four, past [improve] top (3)
+    panel = html.unescape(part(dashboard.render(dashboard.View(
+        "demo", "acme/demo", noon(), improve=dashboard.improve_report(CONFIG, noon()))), "improve"))
+    assert "slow task: lock waits (1, new)" in panel
+    assert "r1</b> · 4 bugs: slow task: edit (1), slow task: tests (1), stuck wait (1)</span>" in panel  # its top 3
+
+
+def test_a_task_logged_with_no_card_links_nowhere(home, history):
+    log(history, {"kind": "task", "tier": "S", "minutes": 3, "expected": {"edit": 2}, "ideal": {"edit": 1},
+                  "steps": {"edit": 3}, "slowest": "edit", "at": noon() - 60})
+    panel = html.unescape(part(dashboard.render(dashboard.View(
+        "demo", "acme/demo", noon(), improve=dashboard.improve_report(CONFIG, noon()))), "improve"))
+    assert "S: 3 min, expected 2 min, ideal 1 min" in panel
+    assert "#None" not in panel and "/issues/None" not in panel
+
+
 def test_the_panel_and_colony_improve_show_one_report(home, history, capsys, monkeypatch):
     from colony import improve
 
