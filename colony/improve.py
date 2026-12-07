@@ -32,8 +32,10 @@ repo for the top causes, so a slow or refused path gets fixed instead of repeate
   kind, such as `refused: colony post: too-long` (reason_kind), and keeps the refusal's message on one line, cut
   to 200 characters, with the text the agent tried to send, in any shape, and any secret taken out.
 - **Rounds.** After each batch, and in the lead's wait once `[improve] every_minutes` (60) passed while bugs came in,
-  the improver groups the bugs since the last round by cause, and for each of the `[improve] top` (3) causes files one
-  issue in `[improve] repo` (Colony's own), or adds to the open one with the same title. The issue holds causes,
+  the improver groups the bugs since the last round by cause key (cause_key: a slow task stuck on a refused command
+  counts as that refusal), and for each of the `[improve] top` (3) causes files one issue in `[improve] repo`
+  (Colony's own), or adds to the oldest open one for the same key, found by listing the open issues (issue_for), so a
+  cause never gets a second open issue; `colony improve dedupe` closes any such duplicate. The issue holds causes,
   counts, sizes and minutes only: never a card title, a path, a command's output or the project's name. The
   orchestrator gets one line, such as "3 Colony bugs this hour: top cause slow task: lock waits (2), fix #251 for a
   lead's helper; overhead lock waits 4 min a task", the step whose expected time is furthest above its ideal over the
@@ -727,26 +729,104 @@ def short(text) -> str:
     return watch.short_text(text, 200)
 
 
+# One open issue per cause
+
+
+KINDS = frozenset([kind for kind, _ in REASONS] + ["other"])  # a refusal's reason kinds (reason_kind)
+STUCK_ON_REFUSAL = re.compile(r"^slow task(?:, [^:]+)?: refused command: (.+)$")  # stuck_step's refusal, in a cause
+ISSUES_LISTED = 1000  # open issues on [improve] repo read at most, to find each cause's
+
+
+def cause_key(cause) -> str:
+    """A cause's one key, so the same cause under several texts groups and files as one: its words with their
+    whitespace collapsed, and a slow task stuck on a refused command (stuck_step), such as `slow task, running:
+    refused command: colony report: too-long`, as that refusal, `refused: colony report: too-long`."""
+    text = " ".join(str(cause or "").split()) or "unknown"
+    found = STUCK_ON_REFUSAL.match(text)
+    return f"refused: {found[1]}" if found else text
+
+
+def bug_key(record: dict) -> str:
+    """A bug's cause key (cause_key)."""
+    return cause_key(record.get("cause"))
+
+
+def refusal_parts(key: str) -> tuple[str, str] | None:
+    """A refusal key's command and reason kind, such as ("colony report", "too-long"), with "" for the reason of one
+    written before refusals carried it, such as `refused: colony report`; None for any other cause."""
+    if not key.startswith("refused: "):
+        return None
+    rest = key[len("refused: "):]
+    command, cut, kind = rest.rpartition(": ")
+    return (command, kind) if cut and kind in KINDS else (rest, "")
+
+
+def improve_issues(repo: str) -> list[dict]:
+    """The open `improve: <cause>` issues on `repo`, oldest first, each {"number", "key"}. Listed, never searched,
+    since the code host's search lags a just-made issue and matched one text of a cause only."""
+    listed = json.loads(wait.gh("issue", "list", "--repo", repo, "--state", "open", "--json", "number,title",
+                                "--limit", str(ISSUES_LISTED)) or "[]")
+    return sorted(({"number": int(item["number"]), "key": cause_key(str(item["title"])[len(TITLE):])}
+                   for item in listed if str(item.get("title") or "").startswith(TITLE)), key=lambda i: i["number"])
+
+
+def homes(issues: list[dict]):
+    """The key each cause's issue is kept under, as a function of the key: the key itself, except a refusal whose
+    command has an open issue from before refusals carried a reason, such as `refused: colony report`, which holds
+    every reason of that command, so its later issues by reason are its duplicates."""
+    legacy = {parts[0] for i in issues if (parts := refusal_parts(i["key"])) and not parts[1]}
+
+    def home(key: str) -> str:
+        parts = refusal_parts(key)
+        return f"refused: {parts[0]}" if parts and parts[0] in legacy else key
+    return home
+
+
+def issue_for(key: str, issues: list[dict]) -> int | None:
+    """The open issue that holds this cause key: the oldest one kept under its home (homes), or None."""
+    home = homes(issues)
+    return next((i["number"] for i in issues if home(i["key"]) == home(key)), None)
+
+
 def file_issue(config: dict, cause: str, bugs: list[dict], label: str, tasks: dict | None = None) -> int:
-    """The open issue for this cause in [improve] repo, with these bugs added as a comment, or a new one."""
-    repo, title = settings(config)["repo"], f"{TITLE}{cause}"
-    body = issue_body(cause, bugs, label, tasks)
-    listed = json.loads(wait.gh("issue", "list", "--repo", repo, "--state", "open", "--search", f'"{title}" in:title',
-                                "--json", "number,title", "--limit", "20") or "[]")
-    found = sorted(item["number"] for item in listed if item.get("title") == title)
-    if found:
-        wait.gh("issue", "comment", str(found[-1]), "--repo", repo, "--body", body)
-        return found[-1]
-    url = wait.gh("issue", "create", "--repo", repo, "--title", title, "--body", body)
+    """The open issue for this cause's key in [improve] repo (issue_for), with these bugs added as a comment, or a new
+    one titled `improve: <key>`, so a cause never gets a second open issue."""
+    repo, key = settings(config)["repo"], cause_key(cause)
+    body = issue_body(key, bugs, label, tasks)
+    found = issue_for(key, improve_issues(repo))
+    if found is not None:
+        wait.gh("issue", "comment", str(found), "--repo", repo, "--body", body)
+        return found
+    url = wait.gh("issue", "create", "--repo", repo, "--title", f"{TITLE}{key}", "--body", body)
     return int(url.strip().rstrip("/").rsplit("/", 1)[-1])
+
+
+def dedupe(config: dict, dry_run: bool = False) -> list[str]:
+    """Close each open improve issue on [improve] repo that another, older one holds the same cause for (issue_for),
+    as a duplicate of that oldest one, with a link, and copy none of its comments. A line per issue, said as done or,
+    with `dry_run`, as it would be."""
+    repo = settings(config)["repo"]
+    issues = improve_issues(repo)
+    lines = []
+    for issue in issues:
+        keep = issue_for(issue["key"], issues)
+        if keep is None or keep == issue["number"]:
+            continue
+        if not dry_run:
+            wait.gh("issue", "close", str(issue["number"]), "--repo", repo, "--reason", "not planned", "--comment",
+                    f"Duplicate of #{keep}: the same cause, `{issue['key']}`, is tracked there. Closed by "
+                    f"`{cli.NAME} improve dedupe`.")
+        lines.append(f"{'Would close' if dry_run else 'Closed'} #{issue['number']} ({issue['key']}) as a duplicate of "
+                     f"#{keep}.")
+    return lines
 
 
 def cause_stats(bugs: list[dict], tasks: dict) -> dict[str, dict]:
     """Each cause's bugs this round, with the minutes and tokens a task of the finished tasks its bugs came from, from
     `tasks`, each card's newest finished task: {cause: {"count", "minutes", "tokens"}}, None where no task says."""
     found: dict[str, dict] = {}
-    for cause, n in Counter(b.get("cause") or "unknown" for b in bugs).most_common():
-        cards = dict.fromkeys(b.get("card") for b in bugs if (b.get("cause") or "unknown") == cause)
+    for cause, n in Counter(bug_key(b) for b in bugs).most_common():
+        cards = dict.fromkeys(b.get("card") for b in bugs if bug_key(b) == cause)
         mine = [tasks[card] for card in cards if card in tasks]
         minutes = [float(t["minutes"]) for t in mine if isinstance(t.get("minutes"), (int, float))]
         tokens = [float(t["tokens"]) for t in mine if isinstance(t.get("tokens"), (int, float))]
@@ -867,7 +947,7 @@ def run_round(config: dict, label: str, now: float | None = None, dry_run: bool 
     if not bugs:
         return []
     s = settings(config)
-    top = Counter(b.get("cause") or "unknown" for b in bugs).most_common(int(s["top"]))
+    top = Counter(bug_key(b) for b in bugs).most_common(int(s["top"]))
     if dry_run:
         return [f"This would file {len(top)} issue{'s' if len(top) != 1 else ''} in {s['repo']}, for "
                 + ", ".join(f"{cause} ({n})" for cause, n in top) + f", and a card for {top[0][0]}. Nothing ran."]
@@ -876,7 +956,7 @@ def run_round(config: dict, label: str, now: float | None = None, dry_run: bool 
     stats = cause_stats(bugs, tasks)
     append({"kind": "round", "label": label, "bugs": len(bugs), "causes": stats, "version": __version__,
             "at": now})  # first, so a second lead finds it done
-    issues = {cause: file_issue(config, cause, [b for b in bugs if (b.get("cause") or "unknown") == cause], label,
+    issues = {cause: file_issue(config, cause, [b for b in bugs if bug_key(b) == cause], label,
                                 tasks) for cause, _ in top}
     card = file_card(config, top[0][0], stats[top[0][0]], issues[top[0][0]], label)
     line = round_line(bugs, top, issues, label, overhead(config, records), card)
@@ -1060,7 +1140,7 @@ def page_lines(config: dict, now: float, shown: int = 10) -> list[str]:
             f"{step} {cycle.duration_text(minutes)}" for step, minutes in gap.items()) + "."]
     if bugs:
         lines += ["", "Colony bugs since the last round: " + ", ".join(
-            f"{cause} ({n})" for cause, n in Counter(b.get("cause") or "unknown" for b in bugs).most_common()) + "."]
+            f"{cause} ({n})" for cause, n in Counter(bug_key(b) for b in bugs).most_common()) + "."]
     return lines + trend
 
 
@@ -1117,6 +1197,13 @@ def round_cmd(config: dict, args) -> int:
     return 0
 
 
+def dedupe_cmd(config: dict, args) -> int:
+    """`colony improve dedupe [--dry-run]`: close each duplicate open improve issue on [improve] repo (dedupe)."""
+    lines = dedupe(config, dry_run=args.dry_run)
+    print("\n".join(lines) if lines else f"No duplicate open improve issue on {settings(config)['repo']}.")
+    return 0
+
+
 def register(sub) -> None:
     """cli.py's route to this module: `colony improve` and its actions."""
     p = sub.add_parser("improve", help="the self-improving agent: the last tasks' steps and Colony's bugs; log a step "
@@ -1138,3 +1225,7 @@ def register(sub) -> None:
     a.add_argument("--label", default="now", help="how the line names the round, such as \"this hour\"")
     a.add_argument("--dry-run", action="store_true", help="say what it would file, and file nothing")
     a.set_defaults(run=round_cmd)
+    a = actions.add_parser("dedupe", help="close each open improve issue whose cause an older open one holds, as its "
+                                          "duplicate, with a link")
+    a.add_argument("--dry-run", action="store_true", help="say what it would close, and close nothing")
+    a.set_defaults(run=dedupe_cmd)

@@ -102,6 +102,7 @@ See [messages.md](messages.md#getting-every-line-through).
 | `colony improve step <step> <minutes> [--card N]` | Logs minutes of one step of a task that Colony doesn't time itself: open, startup reading, edit, tests, lock waits, review, merge, release or upgrade. |
 | `colony improve bug <cause> [what] [--card N]` | Logs a Colony bug by its cause, such as `stuck wait`, with what happened and no paths or output. |
 | `colony improve round [--label L] [--dry-run]` | Runs a round at once. It groups the bugs since the last one by cause, files one issue per top cause in `[improve] repo`, makes a size S card for its top cause through `card new`'s path, or adds to the open card for that cause, and sends the orchestrator one line. `--dry-run` says what it would file. |
+| `colony improve dedupe [--dry-run]` | Closes each open improve issue on `[improve] repo` whose cause an older open one holds, as a duplicate of the oldest, with a `Duplicate of #<n>` comment, and copies no comment. `--dry-run` says what it would close. |
 | `colony retro --name <batch> [--skip]` | Runs the retro agent on a batch's reports, and opens a PR when it finds a lesson. Records in the batch's `state.json` that the retro ran, so `colony tidy` may remove the reports. `--skip` marks the batch as needing no retro, and runs nothing. |
 
 ## Checks
