@@ -1365,6 +1365,44 @@ def test_a_holder_lets_go_of_its_slot_while_a_waiter_reads_its_note(host, monkey
     assert capacity.holders("batch-checks", folder) == [] and not (folder / "batch-checks.0.json").exists()
 
 
+@pytest.mark.parametrize("queue", ["load", "lock"])
+def test_a_ticket_whose_note_could_not_be_deleted_keeps_its_lock_file_so_the_next_look_clears_it(host, monkeypatch,
+                                                                                                   tmp_path, queue):
+    """builder-70's review of #373: when a waiter's ticket note stayed, its delete refused for good (wait.remove_json
+    false), the waiter still deleted the ticket's lock file. A note with no lock file reads as a live ticket
+    (tickets), so it stayed first in line and held back every later waiter. Its lock file now stays, free, and the
+    next look clears the note as stale."""
+    load()
+    monkeypatch.setattr(capacity, "LOAD_GAP", 0)
+    folder = tmp_path / "locks"
+    where = capacity.queue_dir() if queue == "load" else capacity.lock_queue_dir("test-db", folder)
+    remove, refused = wait.remove_json, []
+
+    def refuse_mine(path):  # the waiter's own ticket note, as while another reader holds it open
+        if Path(path).parent == where and f"-{os.getpid()}" in Path(path).stem:  # the one ahead's ticket is pid 1
+            refused.append(Path(path).name)
+            return False
+        return remove(path)
+
+    ahead = contextlib.ExitStack()
+    if queue == "load":
+        ahead.enter_context(queued("builder-1", time.time() - 60))
+    else:
+        ahead.enter_context(capacity.hold("test-db", 1, None, {"session": "builder-1"}, folder))
+    monkeypatch.setattr(capacity, "SLEEP", lambda seconds: ahead.close())  # the one ahead goes
+    monkeypatch.setattr(wait, "remove_json", refuse_mine)
+    if queue == "load":
+        capacity.wait_for_room(6.0, {"session": "builder-2", "command": "pytest"})
+    else:
+        with capacity.hold("test-db", 1, None, {"session": "builder-2"}, folder):
+            pass
+    monkeypatch.setattr(wait, "remove_json", remove)
+    [note] = refused
+    assert (where / note).exists() and (where / note).with_suffix(".lock").exists()
+    left = capacity.load_queue() if queue == "load" else capacity.lock_queue("test-db", folder)
+    assert left == [] and not (where / note).exists()
+
+
 def test_a_lock_that_times_out_exits_non_zero_with_one_line_and_never_runs_its_command(host, monkeypatch, capfd):
     load()
     monkeypatch.setattr(capacity, "SLEEP", lambda seconds: None)

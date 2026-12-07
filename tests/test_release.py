@@ -599,6 +599,25 @@ def test_only_releases_the_chosen_pull_requests_from_a_branch_of_their_own(world
     assert world.holds() == []  # the integration branch isn't what goes out, so nothing is frozen
 
 
+def test_a_partial_release_sends_the_chosen_works_screenshots_alone(world):
+    """builder-70's review of #373, nit 3: the --only path sends the screens message after its own pull request
+    opens, as the whole release does, with the chosen work's screens and none of the work left for later."""
+    twelve = world.on_main(commit(world.clone, {"b.txt": "twelve\n", **walk_report({"home": "home"})}, "batch 12"))
+    thirteen = world.on_main(commit(world.clone, {"c.txt": "thirteen\n", **walk_report({"/form": "form"}, "b2")},
+                                    "batch 13"))
+    shots(world, "demo/batch-two", {"home": "home"})
+    chosen = shots(world, "demo/batch-three", {"/form": "form"}, "b2")
+    world.answer("prs-merged-main.json", [merged_pr(13, thirteen, "demo/batch-three"),
+                                          merged_pr(12, twelve, "demo/batch-two")])
+    assert run(world.config(), only=[13]) == 0
+    [(to, message, opened)] = world.said
+    assert (to, opened) == ("@ana", 1)
+    assert message.partition("\n")[0].startswith("@ana the release https://github.com/acme/demo/pull/")
+    assert "ships 1 changed screen" in message
+    assert f"/{chosen}/.colony/reports/b2/form-desktop.png?raw=true" in message
+    assert "### home" not in message and "home-desktop.png" not in message
+
+
 def test_a_second_partial_release_on_one_day_takes_the_next_name(world):
     twelve = world.on_main(commit(world.clone, {"b.txt": "twelve\n"}, "batch 12"))
     world.answer("prs-merged-main.json", [merged_pr(12, twelve, "demo/batch-two")])
