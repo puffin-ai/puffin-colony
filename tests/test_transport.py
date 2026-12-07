@@ -18,7 +18,10 @@ here = pathlib.Path(__file__).resolve().parent
 with open(here / "calls.jsonl", "a") as log:
     body = [sys.stdin.buffer.read().decode("utf-8")] if "--body-file" in sys.argv else []  # a long body comes on stdin
     log.write(json.dumps(sys.argv[1:] + body) + "\\n")
-sys.stdout.write("https://github.com/acme/demo/issues/12#issuecomment-1\\n")
+if sys.argv[1:3] == ["issue", "view"]:  # a helper's done line reads its card first (cards.ui_done)
+    sys.stdout.write(json.dumps({"body": "predicted: S"}))
+else:
+    sys.stdout.write("https://github.com/acme/demo/issues/12#issuecomment-1\\n")
 """
 GITHUB = {"project": {"repo": "acme/demo", "name": "demo"}}
 
@@ -98,10 +101,12 @@ def test_post_is_a_command_on_the_command_line(gh, tmp_path):
                          capture_output=True, text=True, cwd=host, env=env)
     assert run.returncode == 0, run.stderr
     assert run.stdout == "#41 for lead: done, builder-2/41 pushed (from builder-2)\n"
-    # The comment goes first; then the done line looks for the board to move the card to In review.
-    assert gh()[0] == ["issue", "comment", "41", "--repo", "owner/myapp",
+    # The done line reads its card for its UI checks, then the comment goes; then it looks for the board to move the
+    # card to In review.
+    assert gh()[0][:3] == ["issue", "view", "41"]
+    assert gh()[1] == ["issue", "comment", "41", "--repo", "owner/myapp",
                        "--body", "for lead: done, builder-2/41 pushed (from builder-2)"]
-    assert gh()[1][:2] == ["project", "list"]
+    assert gh()[2][:2] == ["project", "list"]
     bad = subprocess.run([sys.executable, "-m", "colony", "post", "the next one", "lead", "hi"],
                          capture_output=True, text=True, cwd=host, env=env)
     assert bad.returncode == 2 and "another session's name" in bad.stderr
@@ -186,7 +191,8 @@ def test_a_long_sentence_with_no_sentence_end_within_the_limit_is_still_refused(
     ("builder-2", "lead", "blocked — main is red", "for lead: blocked: main is red (from builder-2)"),
     ("lead", "builder-2", "answer use one table", "for builder-2: answer: use one table (from lead)"),
 ])
-def test_a_kind_word_with_no_colon_is_given_one_not_refused(gh, monkeypatch, session, to, sentence, line):
+def test_a_kind_word_with_no_colon_is_given_one_not_refused(gh, sized_card, monkeypatch, session, to, sentence,
+                                                            line):
     from colony import board
 
     monkeypatch.setattr(board, "set_fields", lambda config, card, pairs: pairs)  # a done's board move
@@ -228,7 +234,7 @@ def test_a_body_too_long_for_a_command_line_goes_to_gh_on_stdin(gh):
     ("lead", "urgent: stop this card", {}, []),
     ("builder-2", "done, builder-2/41 pushed", {"features": {"board": False}}, []),
 ])
-def test_a_helpers_done_moves_its_card_to_in_review(gh, monkeypatch, session, sentence, features, moved):
+def test_a_helpers_done_moves_its_card_to_in_review(gh, sized_card, monkeypatch, session, sentence, features, moved):
     from colony import board
 
     calls = []
@@ -239,7 +245,7 @@ def test_a_helpers_done_moves_its_card_to_in_review(gh, monkeypatch, session, se
     assert calls == moved and len(gh()) == 1
 
 
-def test_a_board_that_fails_leaves_the_done_line_sent(gh, monkeypatch, capsys):
+def test_a_board_that_fails_leaves_the_done_line_sent(gh, sized_card, monkeypatch, capsys):
     from colony import board
 
     def refuse(config, card, pairs):
