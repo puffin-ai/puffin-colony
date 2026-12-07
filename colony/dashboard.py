@@ -14,8 +14,10 @@ The page shows rather than tells, top to bottom, on Puffin's glass look:
    its cards done, in flight and left, said in words too, and its live helpers inside, each with what its card does,
    its note for that card, its card number and account, and a bar of its time against its card's prediction, orange
    when over (floor). A lead that is gone shows grey, never as building. A lead with nothing live shrinks to a grey
-   pill, and every gone helper folds into one count pill. A session whose pulse here went stale counts as gone
-   (words_of), and a lead with a fresh pulse here shows here alone (place_of).
+   pill, a lead gone a day or more reads stale with when it was last seen (stale_words), and every gone helper folds
+   into one count pill. A card closed on GitHub counts as done (progress.survey), so it never shows in review. A
+   session whose pulse here went stale counts as gone (words_of), and a lead with a fresh pulse here shows here alone
+   (place_of).
    Sessions, Needs you and You decided are the viewer's own (Owners): the person who runs the dashboard, their leads
    and their helpers. Every other person's leads and helpers show under Others, on their computers, read-only, with
    no button and none of their decisions; each computer says whose it is, "pc-2 (yours)" or "macbook (Burak)". Their
@@ -98,6 +100,7 @@ CARD = re.compile(r"#(\d+)")
 SHORT = {"working": "working", "waiting": "waiting", "holding": "waiting", "limited": "waiting", "prompt": "stuck",
          "done": "done", "idle": "idle", "gone": "gone"}  # watch.standing's word, as the page says it
 FLIGHT = ("In progress", "In review")  # the board's columns of cards being built
+STALE_AFTER = 24 * 60 * 60  # a lead gone this long, with nothing live, reads stale: its cards are no one's live work
 HELPER_BRANCH = re.compile(r"[A-Za-z0-9_.-]+/(\d+)")  # a helper's branch, <helper>/<card>
 BATCH_BRANCH = re.compile(r"[A-Za-z0-9_.-]+/(?:batch|retro)-\d{4}-\d\d-\d\d-([a-z0-9-]+)")  # a lead's batch
 DECISION = re.compile(r"D\d{1,6}")
@@ -797,21 +800,37 @@ def floor(config: dict, team: dict, cards: dict, held_plans: list[dict], s, now:
         left = len([c for c in cards.values() if c.lead == lead and c.status in (*FLIGHT, "To do")])
         if cards and not left:
             continue  # nothing left on the board and nobody live: nothing for the person to see
-        pills.append((f"{label_of(lead, group, people)} · {left} left" if cards else
-                      f"{label_of(lead, group, people)} · {'lead gone' if lead in team else 'not seen'}", lead))
+        stale = stale_words(team.get(lead), now)
+        if cards:
+            said = f"{left} left" + (f" · {stale}" if stale else "")
+        else:
+            said = stale or ("lead gone" if lead in team else "not seen")
+        pills.append((f"{label_of(lead, group, people)} · {said}", lead))
     for m in sorted(team.values(), key=lambda m: m.name):
         if m.kind == "lead" and m.name not in shown and m.name not in group_of and owners.mine(owners.of(m.name)):
             left = len([c for c in cards.values() if c.lead == m.name and c.status in (*FLIGHT, "To do")])
             if left:
-                pills.append((f"{label_of(m.name, None, people)} · {left} left", m.name))
-    return machines, pills, gone, gone_theirs(others, team, cards, group_of, shown, owners, people)
+                stale = stale_words(m, now)
+                pills.append((f"{label_of(m.name, None, people)} · {left} left" + (f" · {stale}" if stale else ""),
+                              m.name))
+    return machines, pills, gone, gone_theirs(others, team, cards, group_of, shown, owners, people, now)
+
+
+def stale_words(member, now: float) -> str:
+    """How a lead with nothing live reads once it is gone STALE_AFTER or more: `stale · lead last seen 3 days ago`,
+    so its tile or pill never reads as live work. "" for a lead gone less long, or never seen."""
+    if member is None or not member.seen or now - member.seen < STALE_AFTER:
+        return ""
+    days = int((now - member.seen) // (24 * 60 * 60))
+    return f"stale · lead last seen {days} day{'s' if days != 1 else ''} ago"
 
 
 def gone_theirs(others: list[tuple[str, list[Machine]]], team: dict, cards: dict, group_of: dict, shown: set,
-                owners: Owners, people: set) -> list[tuple[str, list[Machine]]]:
+                owners: Owners, people: set, now: float) -> list[tuple[str, list[Machine]]]:
     """Others with each other person's lead that has nothing live but cards left: a grey tile, `lead gone` or `lead
-    not seen`, with a row per open card, on the computer its last status named, read-only. The viewer's own such
-    lead is a grey pill under Sessions instead."""
+    not seen`, or stale with when its lead was last seen once it is gone a day (stale_words), with a row per open
+    card, on the computer its last status named, read-only. The viewer's own such lead is a grey pill under Sessions
+    instead."""
     leads = {lead for lead, group in group_of.items() if not group.get("done_at")}
     leads |= {m.name for m in team.values() if m.kind == "lead"} | {c.lead for c in cards.values() if c.lead}
     found: dict[str, list[Machine]] = {person: list(machines) for person, machines in others}
@@ -828,7 +847,7 @@ def gone_theirs(others: list[tuple[str, list[Machine]]], team: dict, cards: dict
         done, flight = len([c for c in mine if c.status == "Done"]), len([c for c in mine if c.status in FLIGHT])
         todo = len(open_cards) - flight
         state = "gone" if member else "unseen"
-        words = [{"gone": "lead gone", "unseen": "lead not seen"}[state],
+        words = [stale_words(member, now) or {"gone": "lead gone", "unseen": "lead not seen"}[state],
                  f"{done} of {done + flight + todo} done", f"{flight + todo} left"]
         rows = [Row(c.helper or "no one", "off", c.number, c.plain, line=f"{c.status}, no one on it")
                 for c in open_cards]

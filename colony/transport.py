@@ -57,6 +57,9 @@ def prefix(config: dict) -> str:
 
 
 COMMENT_MAX = 65000  # GitHub keeps a comment of at most 65,536 characters
+# A body longer than this goes to gh on stdin, not as an argument: Windows refuses a command line over 32767
+# characters with "The filename or extension is too long", which stopped every post with a long attachment (#266).
+ARGUMENT_MAX = 8000
 COMMENT_URL = re.compile(r"#issuecomment-(\d+)")
 
 
@@ -91,7 +94,11 @@ def send(config: dict, to: str, line: str, card: int | None = None) -> Sent:
     if len(body) > COMMENT_MAX:
         raise cli.ColonyError(f"a comment holds at most {COMMENT_MAX} characters, and this one has {len(body)}: attach "
                               "a shorter file, or share it with a link")
-    out = wait.gh("issue", "comment", str(number), "--repo", repo, "--body", body).strip()
+    if len(body) > ARGUMENT_MAX:  # a long body goes on stdin: on Windows the command line holds 32767 characters
+        out = wait.gh("issue", "comment", str(number), "--repo", repo, "--body-file", "-", input_text=body,
+                      binary=True).decode("utf-8", "replace").strip()
+    else:
+        out = wait.gh("issue", "comment", str(number), "--repo", repo, "--body", body).strip()
     url = out.splitlines()[-1].strip() if out else ""
     url = url if url.startswith("http") else ""
     found = COMMENT_URL.search(url)

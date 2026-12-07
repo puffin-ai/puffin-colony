@@ -510,10 +510,8 @@ def batch_step(config: dict, card) -> str:
     the person's merge`, since a batch's result is `done` once its pull request is open."""
     from colony import batch, recover
 
-    tag, worktrees = config["project"]["name"], config["project"].get("worktrees")
     states = []
-    for path in [] if not worktrees else Path(worktrees).expanduser().glob(
-            f"{tag}-batch-*/{batch.REPORTS}/*/state.json"):
+    for path in [folder / "state.json" for folder in batch.worktree_reports(config)]:
         try:
             state = json.loads(path.read_text(encoding="utf-8"))
             if isinstance(state, dict) and str(card) in {str(held) for held in state.get("cards") or {}}:
