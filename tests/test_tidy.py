@@ -145,6 +145,20 @@ def test_card_new_makes_the_issue_and_puts_it_on_the_board_as_to_do_with_its_lea
         "#41 builder-2: the login form (Status=To do, Lead=ana-lead, Size=M)", derived]
 
 
+def test_card_new_warns_the_lead_about_a_word_take_reads_as_no_path(gh, capsys, tmp_path, monkeypatch):  # noqa: F811
+    """#276: prose on a Folders: line, such as `(asked`, `near`, `the`, was read as folders by take."""
+    monkeypatch.setattr(cli, "repo_root", lambda: tmp_path)
+    quiet(gh, items=[card(1, "In progress")])
+    gh.answer("issue create", "https://github.com/acme/demo/issues/41\n")
+    gh.answer("fields(first", fields_answer(*FULL))
+    gh.answer("project item-add", {"id": "PVTI_41"})
+    args = parse("card", "new", "builder-2: login", "--body", "Folders: src/ (near the form)\npredicted: M, 60 min",
+                 "--size", "M")
+    assert args.run(CONFIG, args) == 0
+    assert "warning: the Folders: line's 'near', 'the', 'form' read as no path, so `colony take` skips them" in \
+        capsys.readouterr().out
+
+
 def test_card_new_writes_its_plain_summary_line_first_which_progress_reads_back(gh, capsys):  # noqa: F811
     from colony import progress
 

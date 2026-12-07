@@ -342,6 +342,97 @@ def test_a_rest_owners_card_with_files_is_refused_only_for_a_file_another_lead_h
         take(config, 13)
 
 
+# Take's refusals name the next command (#276: 87 outside the lead's folders, 18 in another lead's, 3 not a helper,
+# 2 no Folders line, 22 from prose read as paths)
+
+
+def test_prose_on_a_folders_line_is_never_read_as_a_path_and_every_path_still_is(home, config, github, board,
+                                                                                  monkeypatch):
+    """Regression (#276): `(asked`, `near`, `the` and `line` became folders `asked/`, `near/`, `the/` and `line/`,
+    outside the lead's folders, and take refused the card."""
+    github.add(lead(name="ana-web-lead", folders=["apps/web/"]))
+    as_helper(monkeypatch, "builder-1", "ana-web-lead")
+    card_says(monkeypatch, github, "Folders: apps/web/ (asked of sam-lead, near the form's line)")
+    assert take(config, 12) == 0 and board == [12]
+    card_says(monkeypatch, github, "Folders: apps/web/ and (the API) apps/api/.")  # a path in prose still counts
+    with pytest.raises(cli.ColonyError, match="touches apps/api/, outside ana-web-lead's folders"):
+        take(config, 13)
+    card_says(monkeypatch, github, "Folders: apps/web/\nFiles: apps/web/form.ts (the submit), apps/api/db.py")
+    with pytest.raises(cli.ColonyError, match="touches apps/api/db.py, outside"):
+        take(config, 14)
+
+
+def test_a_card_outside_the_leads_folders_names_the_borrow_or_claim_its_lead_runs(home, config, github, board,
+                                                                                  monkeypatch):
+    github.add(lead(name="ana-web-lead", folders=["apps/web/"]))
+    github.add(lead(name="sam-api-lead", person="sam", folders=["apps/api/"]))
+    as_helper(monkeypatch, "builder-1", "ana-web-lead")
+    card_says(monkeypatch, github, "Folders: apps/api/db/, tools/")
+    with pytest.raises(cli.ColonyError) as refused:
+        take(config, 12)
+    assert str(refused.value) == (
+        "card #12 touches apps/api/db/, tools/, outside ana-web-lead's folders (apps/web/): post `question:` to "
+        "ana-web-lead, which runs `colony borrow apps/api/db/ --card 12` and `colony claim --add tools/`, then take "
+        "it again; take no card outside them")
+
+
+def test_a_card_in_another_leads_folders_names_the_borrow_its_lead_runs(home, config, github, board, monkeypatch):
+    owner = lead(name="ana-student-lead")
+    owner.rest = True
+    github.add(owner)
+    github.add(lead(name="sam-rules-lead", person="sam", folders=["guide/rules/testing.md"]))
+    as_helper(monkeypatch, "builder-1", "ana-student-lead")
+    card_says(monkeypatch, github, "Folders: guide/rules/\nFiles: guide/rules/commits.md, guide/rules/testing.md")
+    with pytest.raises(cli.ColonyError, match=r"touches guide/rules/testing.md, which sam-rules-lead holds: post "
+                                              r"`question:` to ana-student-lead, which runs `colony borrow "
+                                              r"guide/rules/testing.md --card 13`, then take it again"):
+        take(config, 13)
+
+
+def test_a_lead_with_no_folders_is_told_the_claim_or_borrow_to_run(home, config, github, board, monkeypatch):
+    for name, since in (("ana-launch-lead", 100.0), ("ana-walkfix-lead", 200.0)):
+        status = lead(name=name)
+        status.rest, status.since = True, since
+        github.add(status)
+    as_helper(monkeypatch, "builder-1", "ana-walkfix-lead")
+    card_says(monkeypatch, github, "Folders: apps/web/")
+    with pytest.raises(cli.ColonyError, match=r"ana-walkfix-lead runs `colony claim --add apps/web/`, or `colony "
+                                              r"borrow apps/web/ --card 12`, before a helper takes it"):
+        take(config, 12)
+
+
+def test_take_outside_a_helper_names_who_runs_what(home, config, github, board, monkeypatch):
+    card_says(monkeypatch, github, "Folders: apps/web/")
+    as_lead(monkeypatch, "ana-web-lead")
+    with pytest.raises(cli.ColonyError, match=r"take is for a helper, and this session is the lead: hand the card out "
+                                              r'with `colony post 12 <helper> "start: …"`'):
+        take(config, 12)
+    monkeypatch.delenv(cli.SESSION_ENV)
+    with pytest.raises(cli.ColonyError, match=r"start one with `colony join <lead>`, or run `colony take 12` in the "
+                                              r"helper's own session"):
+        take(config, 12)
+
+
+def test_a_card_with_no_folders_line_names_the_edit_its_lead_makes(home, config, github, board, monkeypatch):
+    as_helper(monkeypatch, "builder-1", "ana-web-lead")
+    card_says(monkeypatch, github, "Files: apps/web/form.ts")
+    with pytest.raises(cli.ColonyError, match=r"card #12 names no folders: post `question:` to ana-web-lead, which "
+                                              r"adds a `Folders:` line to the card's body with `gh issue edit 12 "
+                                              r"--body-file <file>`, then take it again"):
+        take(config, 12)
+
+
+def test_a_leads_start_line_warns_it_before_its_helper_is_refused(home, config, github, monkeypatch, capsys):
+    github.add(lead(name="ana-web-lead", folders=["apps/web/"]))
+    github.add(lead(name="sam-api-lead", person="sam", folders=["apps/api/"]))
+    wait.warn_take(config, 12, "Folders: apps/web/", "builder-1", lead="ana-web-lead")
+    assert capsys.readouterr().err == ""
+    wait.warn_take(config, 12, "Folders: apps/api/", "builder-1", lead="ana-web-lead")
+    assert capsys.readouterr().err.startswith(
+        "warning: builder-1's `colony take 12` will refuse it: card #12 touches apps/api/, outside ana-web-lead's "
+        "folders (apps/web/): post `question:` to ana-web-lead, which runs `colony borrow apps/api/ --card 12`")
+
+
 def test_a_refusal_without_files_names_the_narrower_folders_line_that_would_pass(home, host, config, github, board,
                                                                                 monkeypatch):
     github.add(lead(name="ana-checks-lead", folders=["tools/agent_checks.py", "tools/test_agent_checks.py"]))

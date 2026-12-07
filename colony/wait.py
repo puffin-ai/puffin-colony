@@ -1986,7 +1986,7 @@ def post(config: dict, args) -> int:
 
         found = gh("issue", "view", str(card), "--repo", config["project"]["repo"], "--json", "body")
         cards.refuse_unsized(config, int(card), json.loads(found or "{}").get("body") or "")
-        warn_take(config, int(card), json.loads(found or "{}").get("body") or "", to, lead_name(config, args))
+        warn_take(config, int(card), json.loads(found or "{}").get("body") or "", to, args)
     from colony import hosting  # a card [placement] keeps off the helper's system goes to another helper
 
     if starts and card is not None and not on_board and hosting.placement(config):
@@ -2087,13 +2087,15 @@ def dry_post(lines: list[str], where: str) -> int:
     return 0
 
 
-def warn_take(config: dict, card: int, body: str, helper: str, lead: str) -> None:
+def warn_take(config: dict, card: int, body: str, helper: str, args=None, lead: str = "") -> None:
     """Before a lead's `start:` line goes out, warn the lead on stderr when its helper's `colony take` would refuse
     the card by its folders (folders.take_refusal), with the command that clears it, so the lead runs that first
-    instead of waiting on the helper's question. It never stops the line: the live leads may be out of reach."""
+    instead of waiting on the helper's question. The lead is `lead`, else this session's (lead_name). It never stops
+    the line: the live leads, or this session's lead, may be out of reach."""
     from colony import folders, presence
 
     try:
+        lead = lead or lead_name(config, args)
         alive, _, _ = presence.everyone(config)
         why = folders.take_refusal(config, alive, lead, card, body, helper)
     except (cli.ColonyError, OSError, ValueError, KeyError, TypeError):
