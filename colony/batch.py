@@ -27,8 +27,9 @@ walks only the screens the changed files feed (`[walk] screens`), with the brows
 The person's screen-check switch, `colony checks here|once|loop` (profile.screen_checks), read each round, shapes the
 walk: `here`, the default, has the person walk first: a guide agent opens the changed screen in a visible browser on
 this computer, signed in with a test account and never a real one (guide_round), then the round asks the lead and
-waits `[gate] walk_after_minutes` for `colony walked`, whose answer stands in for the walker's (person_walk). With no
-answer in time the round falls back to `once`. `once` walks one time, and no later round walks again, even after a
+waits `[gate] walk_after_minutes` for `colony walked`, whose answer stands in for the walker's (person_walk);
+`colony walked <name> walker` ends the wait at once and sends the walker. With no answer in time the round falls back
+to `once`. `once` walks one time, and no later round walks again, even after a
 failed walk; `loop` walks again after a failed walk until one passes (walk_skip).
 A batch runs at most MAX_ROUNDS rounds: after the last, each finding still open becomes a card the pull request lists, while failing checks still stop it (carry_over). An agent that hits its account's rate limit, a 429 that lasts
 RATE_LIMIT_GRACE seconds or a message that gives up on it, is stopped and its step runs again on the person's next
@@ -1568,12 +1569,23 @@ def walk_after(config: dict) -> float:
 
 def walked(config: dict, args) -> int:
     """Run `colony walked <name> pass|fail [what]`: leave the person's walk for the batch round waiting on it, as a walk
-    report (parse_walk) that stands in for the walker's."""
+    report (parse_walk) that stands in for the walker's. `colony walked <name> walker` ends the round's wait for the
+    person at once and hands the walk to the walker, whose report is the round's: no pass or fail is made up, and the
+    batch's screen checks stay as they were (person_walk)."""
     folder = _find_reports(config, args.name, args)
     if folder is None:
         print(f"colony walked: no batch named {args.name} on this computer")
         return 1
     what = " ".join(args.what).strip()
+    if args.result == "walker":
+        if what:
+            print("colony walked: `walker` hands the walk to the walker and takes no words; a person's finding goes in "
+                  'a fail, such as: colony walked <name> fail "the save does nothing"')
+            return 1
+        (folder / WALKED).write_text("walk: walker\n\nThe person did not walk the screens: the walker walks them now.\n",
+                                     newline="\n")
+        print(f"colony walked: batch {args.name}'s round waiting on the person sends its walker now")
+        return 0
     if args.result == "fail" and not what:
         print('colony walked: a fail says what failed, such as: colony walked <name> fail "the save does nothing"')
         return 1
@@ -1653,7 +1665,9 @@ def person_walk(b: Batch, r: int, changed: list[str], where: str = "") -> str:
     lead, who asks them, naming `where` the guide left the browser when it did, and wait for the answer `colony walked`
     leaves. Returns the answer, a walk report starting `walk: pass` or `walk: fail`, kept as walked-<r>.md; or "" when
     none came in time, which marks the batch's screen checks as fallen back to `once` from round r (`once_from` in
-    state.json), or when there is no wait: 0 minutes, a dry run, or a batch with no lead to ask."""
+    state.json); when `colony walked <name> walker` handed the walk to the walker, at the next WALK_POLL, with the
+    screen checks left as they were; or when there is no wait: 0 minutes, a dry run, or a batch with no lead to ask.
+    The walk line names all three answers, its screens cut to fit the line."""
     minutes = walk_after(b.config)
     if not person_waits(b):
         return ""
@@ -1662,11 +1676,17 @@ def person_walk(b: Batch, r: int, changed: list[str], where: str = "") -> str:
     (b.reports / WALKED).unlink(missing_ok=True)  # an answer left before this round asked is not this round's
     fed, loose = walk_screens(b.config, changed)
     screens = fed or loose
+    ask = (f"; ask the person to try them, then run `{cli.NAME} walked {b.name} pass` or `fail \"<what>\"`, or "
+           f"`walker` to send the walker now, else it walks in {minutes:g} min")
+    head, least = f"walk: round {r} changed ", 20  # the screens keep at least `least` characters
+    if where and len(head) + least + len(f"; {where}") + len(ask) > wait.MAX_LINE:
+        where = where[:wait.MAX_LINE - len(head) - least - len(ask) - 3] + "…"
+    tail = (f"; {where}" if where else "") + ask
+    room = max(least, min(100, wait.MAX_LINE - len(head) - len(tail)))
     what = ", ".join(screens[:3]) + (f" and {len(screens) - 3} more" if len(screens) > 3 else "")
-    what = (what if len(what) <= 100 else what[:99] + "…") or "no screen, so the flows the last walk failed"
-    sentence = (f"walk: round {r} changed {what}; " + (f"{where}; " if where else "") +
-                f"ask the person to try them, then run `{cli.NAME} walked {b.name} pass` or `fail \"<what>\"`, or "
-                f"the walker walks in {minutes:g} min")
+    what = what or "no screen, so the flows the last walk failed"
+    what = what if len(what) <= room else what[:room - 1] + "…"
+    sentence = f"{head}{what}{tail}"
     try:
         transport.send(b.config, b.lead, wait.checked(wait.compose(b.lead, sentence, f"batch-{b.name}"), sentence))
     except (cli.ColonyError, OSError) as e:
@@ -1678,6 +1698,10 @@ def person_walk(b: Batch, r: int, changed: list[str], where: str = "") -> str:
         if path.exists():
             answer = path.read_text()
             path.rename(b.reports / f"walked-{r}.md")
+            if parse_walk(answer) is None:  # `colony walked <name> walker`: no pass or fail, the walker walks now
+                print(f"colony batch {b.name}: round {r}'s walk goes to the walker now, as `{cli.NAME} walked` asked",
+                      flush=True)
+                return ""
             return answer
         if time.time() >= end:
             print(f"colony batch {b.name}: no walk from the person in {minutes:g} min, so the walker walks once",
