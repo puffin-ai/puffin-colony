@@ -3,6 +3,7 @@ tasks and recalibrated after each finished one; its steps in the history and on 
 refused command, a check rerun and a stuck wait logged as Colony bugs with their slowest step; and a round that files
 one issue per top cause and sends the orchestrator one line."""
 import json
+import os
 import subprocess
 from pathlib import Path
 
@@ -303,6 +304,100 @@ def test_an_old_open_task_is_history_not_a_card_running_now(running):
     later = T0 + (improve.RUNNING_HOURS + 1) * 3600
     assert improve.running_check(running, later, everyone("lead-a", "builder-1")) == []
     assert kinds("bug") == []
+
+
+@pytest.fixture
+def done_card(running, monkeypatch, tmp_path):
+    """Card 3773: #7 done-posted at T0 + 1 min against its 2 min, still In review on the board, with batch
+    worktrees under tmp_path/worktrees and none there yet."""
+    running["project"]["worktrees"] = str(tmp_path / "worktrees")
+    monkeypatch.setattr(improve, "in_review", lambda config, now: {7})
+    improve.task_done(running, 7, now=T0 + 60)
+    return running
+
+
+def batch_state(config: dict, name: str, **state) -> None:
+    folder = Path(config["project"]["worktrees"]) / f"demo-batch-{name}" / ".colony" / "reports" / name
+    folder.mkdir(parents=True)
+    (folder / "state.json").write_text(json.dumps({"batch": name, "cards": {"7": "builder-1/7"}, **state}))
+
+
+def test_a_done_card_no_batch_picks_up_is_a_bug_once_named_no_batch_started(done_card):
+    assert improve.running_check(done_card, T0 + 3.9 * 60, everyone("lead-a")) == []  # under 1.5 times 2 min since done
+    lines = improve.running_check(done_card, T0 + 5 * 3600, everyone("lead-a"))  # the onboarding case: hours, no batch
+    assert lines == ["#7 (builder-1) waits past 1.5 times its prediction since its done line, 299 min against 2 min: "
+                     "stuck on no batch started"]
+    found = kinds("bug")
+    assert [(b["cause"], b["card"], b["done"], b.get("running")) for b in found] == [
+        ("slow task, after done: no batch started", 7, T0 + 60, None)]
+    assert improve.running_check(done_card, T0 + 6 * 3600, everyone("lead-a")) == []  # once per done line
+    assert len(kinds("bug")) == 1
+
+
+@pytest.mark.parametrize("state, step", [
+    ({"pid": os.getpid()}, "batch running"),
+    ({"pid": os.getpid(), "result": "stopped: by SIGTERM"}, "batch failed"),
+    ({"pid": 0}, "batch failed"),  # no result, and its process ended
+    ({"pid": os.getpid(), "result": "done"}, "waiting for the person's merge"),
+    ({"pid": os.getpid(), "result": "reviewed: open 2, fast check pass"}, "batch reviewed only"),
+])
+def test_a_done_card_waiting_past_its_prediction_is_named_for_its_batchs_state(done_card, state, step):
+    batch_state(done_card, "b4", **state)
+    batch_state(done_card, "b9", cards={"8": "builder-2/8"})  # another card's batch says nothing about #7
+    lines = improve.running_check(done_card, T0 + 3600, everyone("lead-a"))
+    assert lines[0].endswith(f"stuck on {step}") and kinds("bug")[0]["cause"] == f"slow task, after done: {step}"
+
+
+def test_a_done_card_in_several_batches_is_named_for_the_newest(done_card):
+    """Regression (builder-8's review of #305): a card in a stopped batch and then in a newer running one waits on the
+    running one, so the newest state.json that holds it names the step."""
+    batch_state(done_card, "b4", pid=os.getpid(), result="stopped: by SIGTERM")
+    batch_state(done_card, "b5", pid=os.getpid())
+    reports = Path(done_card["project"]["worktrees"])
+    os.utime(reports / "demo-batch-b4" / ".colony" / "reports" / "b4" / "state.json", (T0, T0))
+    os.utime(reports / "demo-batch-b5" / ".colony" / "reports" / "b5" / "state.json", (T0 + 60, T0 + 60))
+    assert improve.batch_step(done_card, 7) == "batch running"
+
+
+def test_a_merged_card_raises_nothing(done_card, monkeypatch):
+    monkeypatch.setattr(improve, "in_review", lambda config, now: {8})  # #7 is Done on the board
+    assert improve.running_check(done_card, T0 + 3600, everyone("lead-a")) == []
+    monkeypatch.setattr(improve, "in_review", lambda config, now: None)  # the board can't be read: no guess
+    assert improve.running_check(done_card, T0 + 3600, everyone("lead-a")) == []
+    assert kinds("bug") == []
+
+
+def test_a_done_card_opened_again_runs_and_is_not_waiting(done_card):
+    improve.task_open(done_card, 7, card_text(), now=T0 + 120)
+    lines = improve.running_check(done_card, T0 + 3600, everyone("lead-a", "builder-1"))
+    assert [b["cause"] for b in kinds("bug")] == ["slow task, running: edit past its prediction"] and len(lines) == 1
+
+
+def test_the_waiting_line_goes_to_the_orchestrator_and_the_status_page_until_the_merge(done_card, monkeypatch):
+    told = []
+    monkeypatch.setattr(improve, "orchestrator", lambda config: "ana-orchestrator")
+    monkeypatch.setattr(folders, "tell", lambda config, to, sentence, sender: told.append((to, sentence)))
+    assert improve.running_check(done_card, T0 + 3600, everyone("lead-a")) == []
+    assert told == [("ana-orchestrator", "#7 (builder-1) waits past 1.5 times its prediction since its done line, "
+                                         "59 min against 2 min: stuck on no batch started")]
+    page = statuspage.render(done_card, {}, watch.settings(done_card), T0 + 3700)
+    assert "Waiting past it since done: #7 stuck on no batch started." in page
+    monkeypatch.setattr(improve, "in_review", lambda config, now: set())  # merged: Done on the board
+    assert "Waiting past it" not in statuspage.render(done_card, {}, watch.settings(done_card), T0 + 3800)
+
+
+def test_the_board_is_read_at_most_every_few_minutes(repo, monkeypatch):
+    from colony import progress
+
+    reads = []
+    monkeypatch.setattr(improve, "_review", {"at": None, "cards": None})
+    monkeypatch.setattr(progress, "cards_or_note", lambda config: reads.append(1) or (
+        [progress.Card(7, "t", "In review"), progress.Card(8, "t", "Done")], None))
+    assert improve.in_review({}, T0) == {7}
+    assert improve.in_review({}, T0 + (improve.REVIEW_MINUTES * 60 - 1)) == {7} and len(reads) == 1
+    assert improve.in_review({}, T0 + improve.REVIEW_MINUTES * 60) == {7} and len(reads) == 2
+    monkeypatch.setattr(progress, "cards_or_note", lambda config: ([], "Progress: unknown"))
+    assert improve.in_review({}, T0 + 3 * improve.REVIEW_MINUTES * 60) is None
 
 
 def test_the_factor_comes_from_colony_toml(repo):

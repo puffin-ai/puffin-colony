@@ -278,6 +278,16 @@ Each finished task joins the history, so the next prediction counts it. Short ti
 
 The line, such as "#7 (builder-1) runs past 1.5 times its prediction, 4 min against 2 min: stuck on lock wait", goes to the live orchestrator. With none alive, it goes to the lead's wait or the watchdog's log. Until the card is done, the status page lists it under "Running past it now". A card opened more than 48 hours ago counts as history, so an old record never floods a round.
 
+**A card waiting after its done line.** A card can be done-posted and then never merged, for example when no batch picks it up. A card still In review on the board past `bug_factor` times its prediction since its done line is logged as a bug too. A merge moves a card to Done, so a merged card raises nothing, and nothing is raised when the board can't be read. The same checks run it on every pass. Each done line is logged once. Its cause is `slow task, after done: <step>`. The step comes from the state of the newest batch on this computer that holds the card:
+
+1. `no batch started`, when no batch holds it;
+2. `batch running`, when its batch has no result and its process runs;
+3. `batch failed`, when its batch stopped or its process ended;
+4. `batch reviewed only`, for a review-only run;
+5. `waiting for the person's merge`, when its batch opened its pull request.
+
+The line, such as "#7 (builder-1) waits past 1.5 times its prediction since its done line, 300 min against 2 min: stuck on no batch started", goes where a running card's line goes. While the card is In review, the status page lists it under "Waiting past it since done". The board is read at most every 10 minutes, and only when such a card is due. A card opened again runs, so the running check counts it instead.
+
 A refused command's bug has the cause `refused: colony <command>: <reason>`, so refusals group by command and by why. The reason is a short kind read from the refusal's message: `secret`, `too-long`, `empty`, `local-path`, `no-session`, `unknown-name`, `not-your-card`, `wrong-kind`, `unsized`, `waiting`, `not-for-you`, `turned-off`, `usage`, or `other`. Its history line adds three fields: `command`, such as `colony post`; `reason`; and `line`, the refusal's message on one line, its whitespace collapsed, cut to 200 characters. The line never holds the text the agent tried to send, in any shape. Any run of 16 characters or more that the command's arguments also hold reads `<text>`, matched with whitespace collapsed and also as Python's repr escapes it. A quoted piece of the arguments of any length, such as the first word a `wrong-kind` refusal quotes, reads `'<text>'`. Anything that looks like a secret reads `<secret>`. The whole message is cleaned before the cut, so a quote of a sentence with a newline in it never leaves part of it behind. An issue names each reason with its count, and never the line, which may name a path on this computer.
 
 `colony improve bug <cause>` logs another bug by hand.

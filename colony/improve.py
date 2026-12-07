@@ -393,6 +393,69 @@ def open_tasks(records: list[dict], now: float) -> list[dict]:
     return found[::-1]
 
 
+def done_tasks(records: list[dict], now: float) -> list[tuple[dict, dict]]:
+    """Each card whose newest `open` or `task` record is a `task`, finished in the last RUNNING_HOURS, with the `open`
+    record it ended: the cards done-posted since, oldest first. A card opened again runs, and is open_tasks'."""
+    seen: set = set()
+    found = []
+    for i in range(len(records) - 1, -1, -1):
+        record = records[i]
+        if record["kind"] in ("task", "open") and record.get("card") not in seen:
+            seen.add(record.get("card"))
+            if record["kind"] == "task" and now - float(record.get("at", 0)) < RUNNING_HOURS * 3600:
+                opened = next((r for r in reversed(records[:i]) if r["kind"] == "open"
+                               and r.get("card") == record.get("card")), {})
+                found.append((record, opened))
+    return found[::-1]
+
+
+REVIEW_MINUTES = 10  # the board's In review cards are read at most this often, as the watchdog checks each pass
+_review: dict = {"at": None, "cards": None}
+
+
+def in_review(config: dict, now: float) -> set | None:
+    """The numbers of the board's In review cards: done-posted and not yet merged, since a merge moves a card to Done.
+    None when the board is off or can't be read, so no card counts as waiting on a guess. Read at most every
+    REVIEW_MINUTES."""
+    from colony import progress
+
+    at = _review["at"]
+    if at is not None and 0 <= now - at < REVIEW_MINUTES * 60:
+        return _review["cards"]
+    cards, note = progress.cards_or_note(config)
+    _review.update(at=now, cards=None if note else {card.number for card in cards if card.status == "In review"})
+    return _review["cards"]
+
+
+def batch_step(config: dict, card) -> str:
+    """Where a done-posted card waits, from the state of the newest batch on this computer that holds it: `no batch
+    started`, `batch running`, `batch failed` (stopped, or its process ended), `batch reviewed only`, or `waiting for
+    the person's merge`, since a batch's result is `done` once its pull request is open."""
+    from colony import batch, recover
+
+    tag, worktrees = config["project"]["name"], config["project"].get("worktrees")
+    states = []
+    for path in [] if not worktrees else Path(worktrees).expanduser().glob(
+            f"{tag}-batch-*/{batch.REPORTS}/*/state.json"):
+        try:
+            state = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(state, dict) and str(card) in {str(held) for held in state.get("cards") or {}}:
+                states.append((path.stat().st_mtime, state))
+        except (OSError, ValueError):
+            continue
+    if not states:
+        return "no batch started"
+    state = max(states, key=lambda found: found[0])[1]
+    result = str(state.get("result") or "")
+    if result.startswith("done"):
+        return "waiting for the person's merge"
+    if result.startswith("reviewed"):
+        return "batch reviewed only"
+    if result or not recover.alive(state.get("pid")):
+        return "batch failed"
+    return "batch running"
+
+
 def lock_waiting(helper: str) -> bool:
     """Whether `helper` waits in line for a named lock on this computer (capacity.lock_queue)."""
     from colony import capacity
@@ -438,8 +501,9 @@ def running_check(config: dict, now: float | None = None, alive: list | None = N
     """The watchdog's part, so it runs with every session stopped, and the lead's wait's (lead_check): each task that
     runs past `[improve] bug_factor` times its prediction is logged as a Colony bug now, once per task, named for the
     step it is stuck in (stuck_step), so a card that never finishes is still a bug; task_done counts it no second time.
-    Each bug's line goes to the live orchestrator, else back to the caller. The live sessions are read only when a
-    task is late. It never raises, and does nothing with improve off."""
+    A card done-posted and not merged past it since its done line is one too (waiting_check). Each bug's line goes to
+    the live orchestrator, else back to the caller. The live sessions are read only when a task is late. It never
+    raises, and does nothing with improve off."""
     from colony import cycle
 
     now = time.time() if now is None else now
@@ -451,11 +515,9 @@ def running_check(config: dict, now: float | None = None, alive: list | None = N
         late = [(opened, expected_total(opened)) for opened in open_tasks(records, now)
                 if not late_while_running(records, opened)]
         late = [(opened, total) for opened, total in late if (now - float(opened.get("at", now))) / 60 > factor * total]
-        if not late:
-            return []
-        if alive is None:
+        lines = waiting_check(config, records, now, factor)
+        if late and alive is None:
             alive = live_sessions(config)
-        lines = []
         for opened, total in late:
             minutes = (now - float(opened["at"])) / 60
             stuck = stuck_step(config, records, opened, now, alive)
@@ -476,6 +538,35 @@ def running_check(config: dict, now: float | None = None, alive: list | None = N
     except Exception as e:  # a logging step never stops the watchdog or the wait that called it
         print(f"{cli.NAME}: self-improve's running check did not run: {e}", file=sys.stderr)
         return []
+
+
+def waiting_check(config: dict, records: list[dict], now: float, factor: float) -> list[str]:
+    """running_check's part for a card done-posted and not yet merged, still In review on the board, past `factor`
+    times its prediction since its done line: logged as a Colony bug once per done line, named for where its batch
+    stands (batch_step), so a card no batch ever picks up is a bug too. Its lines. The board is read only when such a
+    card is due."""
+    from colony import cycle
+
+    logged = {(r.get("card"), r.get("done")) for r in records if r["kind"] == "bug" and r.get("done") is not None}
+    due = [(task, opened, sum((task.get("expected") or {}).values())) for task, opened in done_tasks(records, now)
+           if (task.get("card"), task.get("at")) not in logged]
+    due = [(task, opened, total) for task, opened, total in due if (now - float(task["at"])) / 60 > factor * total]
+    if not due or not (review := in_review(config, now)):
+        return []
+    lines = []
+    for task, opened, total in due:
+        if task.get("card") not in review:
+            continue
+        minutes = (now - float(task["at"])) / 60
+        stuck = batch_step(config, task.get("card"))
+        append({"kind": "bug", "cause": f"slow task, after done: {stuck}", "card": task.get("card"),
+                "slowest": stuck, "done": task.get("at"),
+                "what": f"a {task.get('tier', 'S')} task done-posted {cycle.duration_text(minutes)} ago and not "
+                        f"merged, against its expected {cycle.duration_text(total)}, stuck on {stuck}", "at": now})
+        who = f" ({opened['helper']})" if opened.get("helper") else ""
+        lines.append(f"#{task.get('card')}{who} waits past {factor:g} times its prediction since its done line, "
+                     f"{cycle.duration_text(minutes)} against {cycle.duration_text(total)}: stuck on {stuck}")
+    return lines
 
 
 def live_sessions(config: dict) -> list | None:
@@ -655,7 +746,12 @@ def page_lines(config: dict, now: float, shown: int = 10) -> list[str]:
     bugs = since_round(records)
     running = {(o.get("card"), o.get("at")) for o in open_tasks(records, now)}
     late = [b for b in records if b["kind"] == "bug" and b.get("running") and (b.get("card"), b.get("opened")) in running]
-    if not tasks and not bugs and not late:
+    done = {(task.get("card"), task.get("at")) for task, _ in done_tasks(records, now)}
+    waiting = [b for b in records if b["kind"] == "bug" and (b.get("card"), b.get("done")) in done]
+    if waiting:  # shown while the board has it In review, and not on a guess when the board can't be read
+        review = in_review(config, now) or set()
+        waiting = [b for b in waiting if b.get("card") in review]
+    if not tasks and not bugs and not late and not waiting:
         return []
     from colony import cycle
 
@@ -665,6 +761,9 @@ def page_lines(config: dict, now: float, shown: int = 10) -> list[str]:
     if late:
         lines += ["Running past it now: " + "; ".join(f"#{b.get('card')} stuck on {b.get('slowest')}" for b in late)
                   + ".", ""]
+    if waiting:
+        lines += ["Waiting past it since done: " + "; ".join(f"#{b.get('card')} stuck on {b.get('slowest')}"
+                                                             for b in waiting) + ".", ""]
     if tasks:
         lines += ["| Card | Tier | Time | Expected | Ideal | Slowest step | Steps |",
                   "| --- | --- | --- | --- | --- | --- | --- |"]
