@@ -236,6 +236,22 @@ def write_json(path: Path, value) -> None:
         part.unlink(missing_ok=True)
 
 
+def remove_json(path: Path) -> bool:
+    """Delete a JSON file write_json wrote, if it is there, and say whether it is gone. On Windows a delete refused
+    for access, as while read_json in another thread or process has the file open (WinError 32), tries again for
+    about a second, then leaves the file for a later look. Raised, a lock holder's note that a waiter was reading
+    stopped a batch as it let go of its slot, as a taste test saw now and then on Windows (capacity.hold)."""
+    for attempt in range(REPLACE_TRIES):
+        try:
+            Path(path).unlink(missing_ok=True)
+            return True
+        except PermissionError:
+            if not portable.WINDOWS or attempt == REPLACE_TRIES - 1:
+                return False
+            time.sleep(0.01 * (attempt + 1))
+    return False
+
+
 def clear_leftovers(path: Path) -> None:
     """Remove the temp files of `path` that failed writes left, over LEFTOVER_AGE seconds old; a newer one is a write
     still under way."""

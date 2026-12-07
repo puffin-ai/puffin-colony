@@ -2149,7 +2149,9 @@ def load_queue(folder: Path | None = None) -> list[dict]:
 def tickets(where: Path) -> list[dict]:
     """The tickets waiting in the queue folder `where`, first in line first, each with its name as "ticket". A ticket
     whose waiter died, its file lock free, is stale, and goes. Its lock file goes only once closed, since Windows
-    deletes no open file, and stays for a later look while another reader still has it open."""
+    deletes no open file, and stays for a later look while another reader still has it open. It goes only once the
+    note has: a note whose delete was refused keeps its lock file, so the next look finds it stale again, where a
+    note with no lock file would read as a live ticket, first in line for good."""
     found = []
     for note in sorted(where.glob("*.json")) if where.is_dir() else []:
         path = note.with_suffix(".lock")
@@ -2157,9 +2159,9 @@ def tickets(where: Path) -> list[dict]:
             with open(path, "a") as handle, portable.lock(handle, block=False) as free:
                 stale = bool(free)
             if stale:
-                note.unlink(missing_ok=True)
-                with suppress(OSError):
-                    path.unlink(missing_ok=True)
+                if wait.remove_json(note):
+                    with suppress(OSError):
+                        path.unlink(missing_ok=True)
                 continue
         held = wait.read_json(note, {})
         if isinstance(held, dict):
@@ -2211,8 +2213,9 @@ def wait_for_room(limit: float, note: dict, minutes: float = LOAD_WAIT_MINUTES, 
                 SLEEP(LOAD_POLL)
             wait.write_json(last, {"at": time.time()})
         finally:
-            (where / f"{ticket}.json").unlink(missing_ok=True)
-    (where / f"{ticket}.lock").unlink(missing_ok=True)
+            gone = wait.remove_json(where / f"{ticket}.json")
+    if gone:  # a note left behind keeps its lock file, now free, so the next look clears it as stale (tickets)
+        (where / f"{ticket}.lock").unlink(missing_ok=True)
     return time.time() - began
 
 
@@ -2253,7 +2256,7 @@ def holders(name: str, folder: Path | None = None) -> list[dict]:
         if path.exists():
             with open(path, "a") as handle, portable.lock(handle, block=False) as free:
                 if free:
-                    note.unlink(missing_ok=True)
+                    wait.remove_json(note)
                     continue
         held = wait.read_json(note, {})
         if isinstance(held, dict):
@@ -2327,23 +2330,26 @@ def hold(name: str, count: int, minutes: float | None, note: dict, folder: Path 
     if stack is None:
         where = lock_queue_dir(name, folder)
         where.mkdir(parents=True, exist_ok=True)
-        ticket = f"{time.time():017.6f}-{os.getpid()}-{next(TICKETS)}"
+        ticket, gone = f"{time.time():017.6f}-{os.getpid()}-{next(TICKETS)}", True
         try:
             with open(where / f"{ticket}.lock", "a") as handle, portable.lock(handle, block=False):
                 wait.write_json(where / f"{ticket}.json", {**note, "since": time.time()})
                 try:
                     slot, stack = wait_in_line(ticket)
                 finally:
-                    (where / f"{ticket}.json").unlink(missing_ok=True)
+                    gone = wait.remove_json(where / f"{ticket}.json")
         finally:
+            # A note left behind keeps its lock file, now free, so the next look clears it as stale (tickets): with
+            # none, it would read as a live ticket, first in line for good.
             with suppress(OSError):  # Windows deletes no file another reader still has open; a later look does
-                (where / f"{ticket}.lock").unlink(missing_ok=True)
+                if gone:
+                    (where / f"{ticket}.lock").unlink(missing_ok=True)
     with stack:
         wait.write_json(folder / f"{name}.{slot}.json", {**note, "slot": slot, "since": time.time()})
         try:
             yield slot
         finally:
-            (folder / f"{name}.{slot}.json").unlink(missing_ok=True)
+            wait.remove_json(folder / f"{name}.{slot}.json")  # a waiter may be reading it (holders)
 
 
 @contextmanager

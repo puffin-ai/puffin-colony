@@ -419,6 +419,85 @@ def test_a_long_warning_drops_the_lead_names_to_stay_one_line(world):
     assert len(line) < wait.MAX_LINE and "#100, #101" in line and "lead-number" not in line
 
 
+# The screens it ships
+
+
+def walk_report(screens: dict[str, str], folder: str = "b1", r: int = 1) -> dict:
+    """A batch's walk report for round `r`, as `commit` takes it, whose `taste:` lines score each screen at desktop
+    and phone width, with `screens` giving the screenshot names' stem."""
+    lines = "".join(f"taste: {screen} {width} — Plain words. — pass — fine — {stem}-{width}.png — web/page.tsx\n"
+                    for screen, stem in screens.items() for width in ("desktop", "phone"))
+    return {f".colony/reports/{folder}/walk-{r}.md": "walk: pass\n" + lines}
+
+
+def shots(world, head: str, screens: dict[str, str], folder: str = "b1") -> str:
+    """The batch branch `head`'s screenshots of `screens`, as walk_report names them, pushed to its shots branch as
+    the batch does (batch.save_shots), on a side branch off main, never main itself; return its commit."""
+    git(world.clone, "checkout", "-q", "-b", "shots-tmp")
+    sha = commit(world.clone, {f".colony/reports/{folder}/{stem}-{width}.png": f"png {stem} {width}"
+                               for stem in screens.values() for width in ("desktop", "phone")}, f"{head} shots")
+    git(world.clone, "push", "-q", "origin", f"HEAD:refs/heads/shots/{head}")
+    git(world.clone, "checkout", "-q", "main")
+    git(world.clone, "branch", "-q", "-D", "shots-tmp")
+    return sha
+
+
+def test_a_release_sends_the_person_one_message_with_each_changed_screens_screenshots(world):
+    """Card 3862: the person saw what shipped only when they walked production. Opening the release pull request
+    sends them one message with its link and each released batch's screenshots, by screen and width; a screen two
+    batches changed shows the later one's."""
+    first = world.on_main(commit(world.clone, {"b.txt": "one\n", **walk_report({"/form": "form", "home": "home"})},
+                                 "batch 12"))
+    later = world.on_main(commit(world.clone, {"c.txt": "two\n", **walk_report({"/form": "form-2"}, "b2", 2)},
+                                 "batch 13"))
+    first_shots = shots(world, "demo/batch-b1", {"/form": "form", "home": "home"})
+    later_shots = shots(world, "demo/batch-b2", {"/form": "form-2"}, "b2")
+    world.answer("prs-merged-main.json", [merged_pr(13, later, "demo/batch-b2"), merged_pr(12, first, "demo/batch-b1")])
+    assert run(world.config(extra=NO_FREEZE)) == 0
+    [(to, message, opened)] = world.said
+    assert (to, opened) == ("@ana", 1)  # to the person, once the pull request is open
+    line, _, shown = message.partition("\n")
+    assert line == ("@ana the release https://github.com/acme/demo/pull/20 ships 2 changed screens: the desktop and "
+                    "phone screenshots of each are below (from ana-lead)")
+    assert shown.startswith("<!-- colony-attachment -->")  # no wait reads the screenshots as lines
+    blob = "https://github.com/acme/demo/blob"
+    assert shown.index("### /form") < shown.index("### home")
+    for sha, path in ((later_shots, "b2/form-2-desktop.png"), (later_shots, "b2/form-2-phone.png"),
+                      (first_shots, "b1/home-desktop.png"), (first_shots, "b1/home-phone.png")):
+        assert f"({blob}/{sha}/.colony/reports/{path}?raw=true)" in shown
+    assert "b1/form-desktop.png" not in shown
+    assert shown.index("desktop:") < shown.index("phone:")
+    assert ".png" not in git(world.clone, "ls-tree", "-r", "--name-only", "origin/main")  # the release ships no image
+
+
+def test_a_release_that_changes_no_screen_sends_no_message(world):
+    """Card 3862: a release whose batches walked no screen, or scored none against the taste rubric, sends nothing,
+    and nor does a screenshot its shots branch doesn't hold, or a batch with no shots branch."""
+    plain = world.on_main(commit(world.clone, {"b.txt": "one\n", ".colony/reports/b1/walk-1.md": "walk: pass\n"},
+                                 "batch 12"))
+    lost = world.on_main(commit(world.clone, {"c.txt": "two\n", **walk_report({"/form": "form"}, "b2")}, "batch 13"))
+    gone = world.on_main(commit(world.clone, {"d.txt": "three\n", **walk_report({"/list": "list"}, "b3")}, "batch 14"))
+    shots(world, "demo/batch-b2", {"/other": "other"}, "b2")  # not the screenshots its report names
+    world.answer("prs-merged-main.json", [merged_pr(14, gone, "demo/batch-b3"), merged_pr(13, lost, "demo/batch-b2"),
+                                          merged_pr(12, plain, "demo/batch-b1")])
+    assert run(world.config(extra=NO_FREEZE)) == 0
+    assert len(world.created()) == 1 and world.said == []
+
+
+def test_screenshots_that_cant_be_read_leave_the_release_opened(world, monkeypatch, capsys):
+    """Card 3862: the message comes after the pull request is open, so a failure in it says so and stops nothing."""
+    sha = world.on_main(commit(world.clone, {"b.txt": "one\n", **walk_report({"/form": "form"})}, "batch 12"))
+    shots(world, "demo/batch-b1", {"/form": "form"})
+    world.answer("prs-merged-main.json", [merged_pr(12, sha, "demo/batch-b1")])
+
+    def broken(root, work):
+        raise cli.ColonyError("git show failed")
+    monkeypatch.setattr(release, "screens", broken)
+    assert run(world.config(extra=NO_FREEZE)) == 0
+    assert len(world.created()) == 1 and world.said == []
+    assert "didn't get the release's screenshots: git show failed" in capsys.readouterr().err
+
+
 # The merge freeze
 
 
@@ -518,6 +597,25 @@ def test_only_releases_the_chosen_pull_requests_from_a_branch_of_their_own(world
     assert body.startswith("Releases a chosen part of `main` into `prod`: 1 pull request.")
     assert "## Left for a later release\n- #12 demo: batch 12, from @ana" in body
     assert world.holds() == []  # the integration branch isn't what goes out, so nothing is frozen
+
+
+def test_a_partial_release_sends_the_chosen_works_screenshots_alone(world):
+    """builder-70's review of #373, nit 3: the --only path sends the screens message after its own pull request
+    opens, as the whole release does, with the chosen work's screens and none of the work left for later."""
+    twelve = world.on_main(commit(world.clone, {"b.txt": "twelve\n", **walk_report({"home": "home"})}, "batch 12"))
+    thirteen = world.on_main(commit(world.clone, {"c.txt": "thirteen\n", **walk_report({"/form": "form"}, "b2")},
+                                    "batch 13"))
+    shots(world, "demo/batch-two", {"home": "home"})
+    chosen = shots(world, "demo/batch-three", {"/form": "form"}, "b2")
+    world.answer("prs-merged-main.json", [merged_pr(13, thirteen, "demo/batch-three"),
+                                          merged_pr(12, twelve, "demo/batch-two")])
+    assert run(world.config(), only=[13]) == 0
+    [(to, message, opened)] = world.said
+    assert (to, opened) == ("@ana", 1)
+    assert message.partition("\n")[0].startswith("@ana the release https://github.com/acme/demo/pull/")
+    assert "ships 1 changed screen" in message
+    assert f"/{chosen}/.colony/reports/b2/form-desktop.png?raw=true" in message
+    assert "### home" not in message and "home-desktop.png" not in message
 
 
 def test_a_second_partial_release_on_one_day_takes_the_next_name(world):

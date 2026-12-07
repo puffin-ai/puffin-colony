@@ -1342,6 +1342,88 @@ def test_a_held_lock_makes_the_next_run_wait_then_names_its_holder(host, monkeyp
                                                             argv=["--", "true"])) == 0
 
 
+def test_a_holder_lets_go_of_its_slot_while_a_waiter_reads_its_note(host, monkeypatch, tmp_path):
+    """Card 3862: on Windows a delete of a file another thread has open fails with WinError 32, so a holder that let
+    go while a waiter read its note (holders) raised, and its batch stopped: a taste test failed now and then under
+    the release, transport and batch tests together. A refused delete now tries again on Windows; elsewhere, where
+    it is a real refusal, it raises nothing and leaves the note, which the next look clears as stale. The lock
+    itself is the platform's own (portable.lock), so the test runs as its platform is."""
+    windows, folder, unlink, refused = portable.WINDOWS, tmp_path / "locks", Path.unlink, []
+
+    def refused_twice(self, *args, **kwargs):  # as while a waiter's read_json has the note open
+        if self.name == "batch-checks.0.json" and len(refused) < 2:
+            refused.append(self)
+            raise PermissionError(13, "The process cannot access the file because it is being used")
+        return unlink(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", refused_twice)
+    with capacity.hold("batch-checks", 1, None, {"session": "lead", "command": "round 1's checks"}, folder) as slot:
+        assert slot == 0 and (folder / "batch-checks.0.json").is_file()
+    assert len(refused) == (2 if windows else 1)
+    assert (folder / "batch-checks.0.json").exists() is not windows
+    monkeypatch.setattr(Path, "unlink", unlink)
+    assert capacity.holders("batch-checks", folder) == [] and not (folder / "batch-checks.0.json").exists()
+
+
+@pytest.mark.parametrize("queue", ["load", "lock"])
+def test_a_ticket_whose_note_could_not_be_deleted_keeps_its_lock_file_so_the_next_look_clears_it(host, monkeypatch,
+                                                                                                   tmp_path, queue):
+    """builder-70's review of #373: when a waiter's ticket note stayed, its delete refused for good (wait.remove_json
+    false), the waiter still deleted the ticket's lock file. A note with no lock file reads as a live ticket
+    (tickets), so it stayed first in line and held back every later waiter. Its lock file now stays, free, and the
+    next look clears the note as stale."""
+    load()
+    monkeypatch.setattr(capacity, "LOAD_GAP", 0)
+    folder = tmp_path / "locks"
+    where = capacity.queue_dir() if queue == "load" else capacity.lock_queue_dir("test-db", folder)
+    remove, refused = wait.remove_json, []
+
+    def refuse_mine(path):  # the waiter's own ticket note, as while another reader holds it open
+        if Path(path).parent == where and f"-{os.getpid()}" in Path(path).stem:  # the one ahead's ticket is pid 1
+            refused.append(Path(path).name)
+            return False
+        return remove(path)
+
+    ahead = contextlib.ExitStack()
+    if queue == "load":
+        ahead.enter_context(queued("builder-1", time.time() - 60))
+    else:
+        ahead.enter_context(capacity.hold("test-db", 1, None, {"session": "builder-1"}, folder))
+    monkeypatch.setattr(capacity, "SLEEP", lambda seconds: ahead.close())  # the one ahead goes
+    monkeypatch.setattr(wait, "remove_json", refuse_mine)
+    if queue == "load":
+        capacity.wait_for_room(6.0, {"session": "builder-2", "command": "pytest"})
+    else:
+        with capacity.hold("test-db", 1, None, {"session": "builder-2"}, folder):
+            pass
+    monkeypatch.setattr(wait, "remove_json", remove)
+    [note] = refused
+    assert (where / note).exists() and (where / note).with_suffix(".lock").exists()
+    left = capacity.load_queue() if queue == "load" else capacity.lock_queue("test-db", folder)
+    assert left == [] and not (where / note).exists()
+
+
+@pytest.mark.parametrize("queue", ["load", "lock"])
+def test_a_stale_ticket_whose_note_could_not_be_deleted_keeps_its_lock_file_for_the_next_look(host, tmp_path,
+                                                                                               monkeypatch, queue):
+    """builder-70's re-check of #373: tickets() itself deleted a stale ticket's lock file when the delete of its note
+    was refused, so the next look read the note as a live ticket, first in line for good. The lock file now stays,
+    and the next look clears both."""
+    where = capacity.queue_dir() if queue == "load" else capacity.lock_queue_dir("test-db", tmp_path / "locks")
+    where.mkdir(parents=True)
+    wait.write_json(where / "0000000001.000000-9.json", {"session": "gone", "since": 1})
+    (where / "0000000001.000000-9.lock").write_text("")  # free: its waiter died
+    look = (lambda: capacity.load_queue()) if queue == "load" else (lambda: capacity.lock_queue("test-db",
+                                                                                                tmp_path / "locks"))
+    remove = wait.remove_json
+    monkeypatch.setattr(wait, "remove_json", lambda path: False)  # refused, as while another reader has it open
+    assert look() == []
+    assert (where / "0000000001.000000-9.json").exists() and (where / "0000000001.000000-9.lock").exists()
+    assert look() == []  # still stale, never a live ticket
+    monkeypatch.setattr(wait, "remove_json", remove)
+    assert look() == [] and list(where.iterdir()) == []
+
+
 def test_a_lock_that_times_out_exits_non_zero_with_one_line_and_never_runs_its_command(host, monkeypatch, capfd):
     load()
     monkeypatch.setattr(capacity, "SLEEP", lambda seconds: None)
