@@ -17,8 +17,8 @@ repo for the top causes, so a slow or refused path gets fixed instead of repeate
   request merged, and each merged revert of its pull request, which `colony tidy` adds when it finds one
   (tidy.finished_steps, tidy.revert_steps). Each comes later than the task, as a `quality` record for the same card,
   and quality_of joins them to the task they follow; a reopen is recorded at its own time, and a revert at the time
-  the pull request it reverts merged. `colony improve`, the
-  status page and the dashboard's Speed panel show it beside the task's time (quality_words).
+  the pull request it reverts merged. `colony improve`, the status page and the dashboard's Improve panel show it
+  beside the task's time (quality_words), all from one report (report).
 - **The steps.** open, startup reading, edit, tests, lock waits, review, merge, release and upgrade. `colony lock`
   times its wait as `lock waits`, and a command under a lock named for tests as `tests`; `colony improve step` logs any
   other. What no step accounts for counts as `edit`.
@@ -45,6 +45,7 @@ import sys
 import time
 from collections import Counter
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 
 from colony import cli, portable, wait
@@ -810,17 +811,102 @@ def after_batch(config: dict, name: str) -> list[str]:
         return []
 
 
-# The status page's section
+# What `colony improve`, the status page and the dashboard's Improve panel show: one report, from the history
 
 
-def page_lines(config: dict, now: float, shown: int = 10) -> list[str]:
-    """The status page's section: the last finished tasks with their quality and steps, and the bugs since the last
-    round by cause. [] with improve off or nothing logged."""
+ROUNDS_SHOWN = 5  # the newest rounds a report keeps, with the bugs since the last one
+
+
+@dataclass
+class TaskRow:
+    """One finished task: its time against its prediction, its quality (quality_of), and the causes of the Colony bugs
+    its overrun logged, while it ran or at its done line (overruns)."""
+
+    card: int | None
+    tier: str
+    minutes: float
+    expected: float
+    ideal: float
+    slowest: str
+    steps: dict[str, float]
+    quality: dict
+    bugs: list[str]
+
+
+@dataclass
+class RoundRow:
+    """One round's bugs by cause, the most first, each (cause, count, its count the round before, or None for the
+    first round shown); `open` marks the bugs since the last round, which no round has grouped yet."""
+
+    label: str
+    at: float
+    bugs: int
+    causes: list[tuple[str, int, int | None]]
+    open: bool = False
+
+
+@dataclass
+class Report:
+    """What self-improve shows: the last finished tasks, newest first, the cards running or waiting past their
+    prediction now, Colony's overhead by step, and the newest rounds, oldest first."""
+
+    factor: float
+    tasks: list[TaskRow]
+    late: list[dict]
+    waiting: list[dict]
+    overhead: dict[str, float]
+    rounds: list[RoundRow]
+
+
+def overruns(records: list[dict], task: dict) -> list[str]:
+    """The causes of the slow-task bugs logged for this task: from its card's task before it up to its done line, so
+    one logged while it ran (running_check) counts as well as one at its done line (task_done)."""
+    card, end = task.get("card"), float(task.get("at", 0))
+    start = max((float(r.get("at", 0)) for r in records if r["kind"] == "task" and r.get("card") == card
+                 and float(r.get("at", 0)) < end), default=float("-inf"))
+    return [str(r.get("cause")) for r in records if r["kind"] == "bug" and r.get("card") == card
+            and str(r.get("cause") or "").startswith("slow task") and start < float(r.get("at", 0)) <= end]
+
+
+def trend_words(n: int, before: int | None) -> str:
+    """A cause's count against the round before: "new", "up from 1", "down from 4" or "same", and "" with no round
+    before."""
+    if before is None:
+        return ""
+    if not before:
+        return "new"
+    return "same" if n == before else f"{'up' if n > before else 'down'} from {before}"
+
+
+def rounds_of(records: list[dict], top: int, now: float) -> list[RoundRow]:
+    """Each round's bugs by cause, the bugs logged after the round before and up to it, as run_round grouped them,
+    with each cause's trend against the round before; then the bugs since the last round. The newest ROUNDS_SHOWN."""
+    bugs = [r for r in records if r["kind"] == "bug"]
+    rows: list[RoundRow] = []
+    start, before = float("-inf"), None
+
+    def row(label: str, at: float, end: float, is_open: bool) -> Counter:
+        counts = Counter(b.get("cause") or "unknown" for b in bugs if start < float(b.get("at", 0)) <= end)
+        if counts or not is_open:
+            rows.append(RoundRow(label, at, sum(counts.values()), [
+                (cause, n, None if before is None else before.get(cause, 0)) for cause, n in counts.most_common(top)],
+                is_open))
+        return counts
+    for mark in sorted((r for r in records if r["kind"] == "round"), key=lambda r: float(r.get("at", 0))):
+        at = float(mark.get("at", 0))
+        before, start = row(str(mark.get("label") or ""), at, at, False), at
+    row("since the last round", now, float("inf"), True)
+    return rows[-ROUNDS_SHOWN:]
+
+
+def report(config: dict, now: float, shown: int = 10) -> Report | None:
+    """The one report `colony improve`, the status page (page_lines) and the dashboard's Improve panel all show, from
+    the history. None with improve off or nothing logged."""
     if not enabled(config):
-        return []
+        return None
     records = read()
+    s = settings(config)
     tasks = [r for r in records if r["kind"] == "task"][-shown:]
-    bugs = since_round(records)
     running = {(o.get("card"), o.get("at")) for o in open_tasks(records, now)}
     late = [b for b in records if b["kind"] == "bug" and b.get("running") and (b.get("card"), b.get("opened")) in running]
     done = {(task.get("card"), task.get("at")) for task, _ in done_tasks(records, now)}
@@ -828,37 +914,61 @@ def page_lines(config: dict, now: float, shown: int = 10) -> list[str]:
     if waiting:  # shown while the board has it In review, and not on a guess when the board can't be read
         review = in_review(config, now) or set()
         waiting = [b for b in waiting if b.get("card") in review]
-    if not tasks and not bugs and not late and not waiting:
+    rounds = rounds_of(records, int(s["top"]), now)
+    if not tasks and not rounds and not late and not waiting:
+        return None
+    rows = [TaskRow(t.get("card"), str(t.get("tier") or ""), float(t.get("minutes", 0)),
+                    float(sum((t.get("expected") or {}).values())), float(sum((t.get("ideal") or {}).values())),
+                    str(t.get("slowest") or ""), dict(t.get("steps") or {}), quality_of(records, t),
+                    overruns(records, t)) for t in reversed(tasks)]
+    return Report(float(s["bug_factor"]), rows, late, waiting, overhead(config, records), rounds)
+
+
+def round_words(row: RoundRow) -> str:
+    """A round's causes in words, such as "slow task: edit (3, up from 1), refused: colony post: too-long (2, new)"."""
+    return ", ".join(f"{cause} ({n}" + (f", {t}" if (t := trend_words(n, before)) else "") + ")"
+                     for cause, n, before in row.causes)
+
+
+def page_lines(config: dict, now: float, shown: int = 10) -> list[str]:
+    """The status page's section and `colony improve`'s text, from report: the last finished tasks with their quality,
+    steps and any Colony bug their overrun logged, the overhead, and each round's top causes with their trend. []
+    with improve off or nothing logged."""
+    found = report(config, now, shown)
+    if found is None:
         return []
     from colony import cycle
 
     lines = ["## Colony's own speed", "", "Self-improve is on: each finished task's time and quality against the time "
              "expected from similar past tasks and the ideal at frontier speed; past "
-             f"{settings(config)['bug_factor']:g} times the expected it is a Colony bug, while it runs too. Quality is "
+             f"{found.factor:g} times the expected it is a Colony bug, while it runs too. Quality is "
              "the review's open count, the fix rounds, a failed walk and a reopen or revert after merge.", ""]
-    if late:
-        lines += ["Running past it now: " + "; ".join(f"#{b.get('card')} stuck on {b.get('slowest')}" for b in late)
-                  + ".", ""]
-    if waiting:
+    if found.late:
+        lines += ["Running past it now: " + "; ".join(f"#{b.get('card')} stuck on {b.get('slowest')}"
+                                                     for b in found.late) + ".", ""]
+    if found.waiting:
         lines += ["Waiting past it since done: " + "; ".join(f"#{b.get('card')} stuck on {b.get('slowest')}"
-                                                             for b in waiting) + ".", ""]
-    if tasks:
-        lines += ["| Card | Tier | Time | Quality | Expected | Ideal | Slowest step | Steps |",
-                  "| --- | --- | --- | --- | --- | --- | --- | --- |"]
-        for task in reversed(tasks):
-            held = task.get("steps") or {}
-            steps = ", ".join(f"{name} {cycle.duration_text(held[name])}" for name in STEPS if name in held)
-            lines.append(f"| #{task.get('card')} | {task.get('tier')} | {cycle.duration_text(task.get('minutes', 0))} "
-                         f"| {quality_words(quality_of(records, task))} "
-                         f"| {cycle.duration_text(sum((task.get('expected') or {}).values()))} | "
-                         f"{cycle.duration_text(sum((task.get('ideal') or {}).values()))} | "
-                         f"{task.get('slowest') or '-'} | {steps or '-'} |")
-    if gap := overhead(config, records):
+                                                             for b in found.waiting) + ".", ""]
+    if found.tasks:
+        lines += ["| Card | Tier | Time | Quality | Expected | Ideal | Slowest step | Steps | Colony bug |",
+                  "| --- | --- | --- | --- | --- | --- | --- | --- | --- |"]
+        for task in found.tasks:
+            steps = ", ".join(f"{name} {cycle.duration_text(task.steps[name])}" for name in STEPS if name in task.steps)
+            lines.append(f"| #{task.card} | {task.tier} | {cycle.duration_text(task.minutes)} "
+                         f"| {quality_words(task.quality)} | {cycle.duration_text(task.expected)} | "
+                         f"{cycle.duration_text(task.ideal)} | {task.slowest or '-'} | {steps or '-'} | "
+                         f"{'; '.join(task.bugs) or '-'} |")
+    if found.overhead:
         lines += ["", "Colony's overhead, expected above ideal a task: " + ", ".join(
-            f"{step} {cycle.duration_text(minutes)}" for step, minutes in gap.items()) + "."]
-    if bugs:
-        lines += ["", "Colony bugs since the last round: " + ", ".join(
-            f"{cause} ({n})" for cause, n in Counter(b.get("cause") or "unknown" for b in bugs).most_common()) + "."]
+            f"{step} {cycle.duration_text(minutes)}" for step, minutes in found.overhead.items()) + "."]
+    closed = [row for row in found.rounds if not row.open]
+    if closed:
+        lines += ["", "Rounds, newest last, each with its top causes against the round before:"]
+        lines += [f"- {row.label or 'a round'}, {time.strftime('%d %b %H:%M', time.localtime(row.at))}: "
+                  f"{row.bugs} bug{'s' if row.bugs != 1 else ''}: {round_words(row)}" for row in closed]
+    for row in found.rounds:
+        if row.open:
+            lines += ["", f"Colony bugs since the last round: {round_words(row)}."]
     return lines
 
 

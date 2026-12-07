@@ -261,7 +261,7 @@ Colony watches its own speed and files issues against itself. It runs while the 
 
 A reopen is recorded at its own time, not at the time tidy found it. A revert is recorded at the time the pull request it reverts merged, not at the time the revert merged. So each joins the part it happened to, even when the card's next part was done before tidy ran or before the revert merged.
 
-`colony batch` adds the first three once its pull request opens. A record's quality is the newest of each field from its `done` line up to the card's next task, `reopened` counts its reopens, and `reverted` its reverts. `colony improve`, the status page and the dashboard's Speed panel show it in words beside the task's time, such as "2 open in review, 1 fix round, walk failed, reopened, reverted". A task with none of it yet reads "not batched yet".
+`colony batch` adds the first three once its pull request opens. A record's quality is the newest of each field from its `done` line up to the card's next task, `reopened` counts its reopens, and `reverted` its reverts. `colony improve`, the status page and the dashboard's Improve panel show it, all from one report, in words beside the task's time, such as "2 open in review, 1 fix round, walk failed, reopened, reverted". A task with none of it yet reads "not batched yet".
 
 **Predictions.** Each task's time is predicted per step, with no model call and no network:
 
