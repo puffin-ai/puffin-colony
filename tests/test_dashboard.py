@@ -796,140 +796,187 @@ def test_ideas_skip_a_tables_head_row(home, monkeypatch):
     assert link == "https://github.com/acme/demo/blob/HEAD/.colony/future-work.md"
 
 
-def timed(m) -> dict:
-    return {"median": m, "min": m, "max": m, "samples": 0 if m is None else 1, "sources": []}
-
-
-def bench_case(total, steps=None, sources=(), **more) -> dict:
-    return {"total": {**timed(total), "sources": list(sources),
-                      "partial": int(any(m is None for m in (steps or {}).values())), "gaps": {}},
-            "steps": {name: timed(m) for name, m in (steps or {}).items()}, **more}
-
-
-def bench_result(folder, run: str, made_at: str, cases: dict, kind: str = "run", **more) -> None:
-    (folder / f"{run}.json").write_text(json.dumps({"run": run, "kind": kind, "made_at": made_at, "cases": cases,
-                                                    **more}), encoding="utf-8")
-
-
-def test_speed_shows_the_latest_full_bench_run_against_the_baseline_and_marks_a_failed_run_never_as_a_time(
-        home, monkeypatch):
-    root = home / "repo"
-    results = root / "bench" / "results"
-    results.mkdir(parents=True)
-    monkeypatch.setattr(cli, "repo_root", lambda: root)
-    config = {**CONFIG, "bench": {"results": "bench/results"}}
-    steps = {"helper_open": 7.7, "build": 5.2, "checks": 0.0, "review": 0.5, "merge": 0.4}
-    bench_result(results, "baseline", "2026-12-01T11:00:00Z", {"one-line-fix": bench_case(49.2),
-                                                              "simple-question": bench_case(0.4)}, kind="baseline")
-    bench_result(results, "2026-12-02-1", "2026-12-02T08:00:00Z", {"one-line-fix": bench_case(3.2, steps),
-                                                                  "simple-question": bench_case(0.2)})
-    bench_result(results, "2026-12-02-6", "2026-12-02T21:00:00Z", {
-        "one-line-fix": bench_case(14.3, steps, sources=["card #2835"]),
-        "simple-question": bench_case(2.4, sources=["simple-question"])},
-                 colony_version="0.7.9")
-    bench_result(results, "2026-12-03-1", "2026-12-03T04:00:00Z", {
-        "one-line-fix": bench_case(0.3, {"plan": 0.3, "helper_open": None}, failed_step="helper_open",
-                                   error=f"colony open failed: no room; Reports: {home}/reports/x.md"),
-        "simple-question": bench_case(2.4)})
-    (results / "notes.json").write_text('{"run": "notes", "kind": "run"}', encoding="utf-8")  # no cases: skipped
-    (results / "broken.json").write_text("{", encoding="utf-8")
-
-    shown = dashboard.speed(config)
-    assert [c.cards for c in shown.cases] == [["2835"], []]  # a case's cards come from its sources
-    page = dashboard.render(dashboard.View("demo", "acme/demo", noon(), speed=shown))
-    speed = html.unescape(part(page, "speed"))
-    assert "Latest full run · 2026-12-02-6 · 2 Dec 2026 · Colony 0.7.9" in speed
-    assert "One line fix: 14 min, was 49 at the start and 3.2 the run before" in speed
-    assert "Simple question: 2.4 min, was 0.4 at the start and 0.2 the run before" in speed
-    assert "0.3 min" not in speed  # the failed run is never a time
-    assert "2026-12-03-1</b> failed run, not timed: one line fix: its open helper step failed: colony open failed: " \
-           "no room" in speed
-    assert str(home) not in page and "reports" not in speed  # a path in the error stays off the page
-    bar = re.search(r'<details class="case"><summary>.*?One line fix.*?</details>', speed).group(0)
-    assert re.findall(r'title="([a-z ]+): ', bar) == ["open helper", "build", "review", "merge"]  # no untimed step
-    assert 'style="width:55.8%" title="open helper: 7.7 min"' in bar
-
-    bench_result(results, "2026-12-04-1", "2026-12-04T09:00:00Z", {"one-line-fix": bench_case(6.1, steps),
-                                                                  "simple-question": bench_case(1.9)})
-    newer = dashboard.speed(config)
-    assert newer.run == "2026-12-04-1" and not newer.failed
-    assert dashboard.case_words(newer.cases[0]) == "One line fix: 6.1 min, was 49 at the start and 14 the run before"
-    assert dashboard.speed(CONFIG) is None and 'id="speed"' not in dashboard.render(
-        dashboard.View("demo", "acme/demo", noon()))
-
-
-def test_speed_shows_each_cases_quality_from_the_history_beside_its_time(home, monkeypatch):
+@pytest.fixture
+def history(home, monkeypatch):
+    """A self-improve history file of the test's own, so no test reads or writes the clone's."""
     from colony import improve
 
+    path = home / "history.jsonl"
+    monkeypatch.setattr(improve, "history_path", lambda: path)
+    return path
+
+
+def log(path, *records: dict) -> None:
+    from colony import improve
+
+    for record in records:
+        improve.append(record, path)
+
+
+def test_improve_shows_each_cards_time_quality_and_steps_from_the_history(home, history):
+    t0 = noon() - 3600
+    log(history,
+        {"kind": "task", "card": 7, "tier": "S", "minutes": 3, "expected": {"edit": 2}, "ideal": {"edit": 1},
+         "steps": {"edit": 2, "tests": 1}, "slowest": "edit", "tokens": 1_500_000, "tokens_how": "measured",
+         "at": t0},
+        {"kind": "quality", "card": 7, "review_open": 2, "fix_rounds": 1, "walk_failed": True, "at": t0 + 10},
+        {"kind": "task", "card": 8, "tier": "M", "minutes": 12, "expected": {"edit": 10}, "ideal": {"edit": 5},
+         "steps": {"edit": 12}, "slowest": "edit", "at": t0 + 100})
+    shown = dashboard.improve_report(CONFIG, noon())
+    assert [(t.card, t.minutes, t.expected, t.bugs) for t in shown.tasks] == [(8, 12.0, 10.0, []), (7, 3.0, 2.0, [])]
+    page = dashboard.render(dashboard.View("demo", "acme/demo", noon(), improve=shown))
+    panel = html.unescape(part(page, "improve"))
+    assert "<h2>Improve</h2>" in panel and "Cards · the last 2" in panel
+    assert panel.index("#8 M: 12 min") < panel.index("#7 S: 3 min")  # newest first
+    row = next(r for r in re.findall(r'<details class="case">.*?</details>', panel) if "#7 S: 3 min" in r)
+    assert "#7 S: 3 min, expected 2 min, ideal 1 min" in row
+    assert 'href="https://github.com/acme/demo/issues/7"' in row
+    assert '<span class="quality">2 open in review, 1 fix round, walk failed</span>' in row
+    assert '<span class="cost">tokens 1.5M measured</span>' in row
+    assert re.findall(r'title="([a-z ]+): ', row) == ["edit", "tests"]  # its steps as one bar, in STEPS order
+    assert "Colony bug" not in row and "not batched yet" in panel  # card 8 has no quality yet
+
+
+def test_an_overrun_is_a_colony_bug_with_its_cause_and_the_panel_shows_the_one_trend_by_cause(home, history):
+    """Each round shows its top causes, and the trend is improve.trend's table, the one `colony improve` prints
+    (card 3763), never a second one worked out again from the bug records."""
+    from colony import improve
+
+    t0 = noon() - 3600
+    log(history,
+        {"kind": "task", "card": 8, "tier": "M", "minutes": 30, "expected": {"edit": 10}, "ideal": {"edit": 5},
+         "steps": {"edit": 30}, "slowest": "edit", "at": t0},
+        {"kind": "bug", "cause": "slow task: edit", "card": 8, "slowest": "edit", "at": t0},
+        {"kind": "round", "label": "this hour", "bugs": 1, "at": t0 + 200,
+         "causes": {"slow task: edit": {"count": 1}}},
+        {"kind": "bug", "cause": "slow task: lock waits", "card": 9, "running": True, "opened": t0 + 250,
+         "at": t0 + 300},
+        {"kind": "task", "card": 9, "tier": "S", "minutes": 9, "expected": {"edit": 2}, "ideal": {"edit": 1},
+         "steps": {"edit": 1, "lock waits": 8}, "slowest": "lock waits", "at": t0 + 310},
+        {"kind": "bug", "cause": "slow task: edit", "card": 5, "at": t0 + 320},
+        {"kind": "bug", "cause": "slow task: edit", "card": 6, "at": t0 + 330},
+        {"kind": "bug", "cause": "refused: colony post: too-long", "at": t0 + 340},
+        {"kind": "round", "label": "in batch b1", "bugs": 4, "at": t0 + 400,
+         "causes": {"slow task: edit": {"count": 2, "minutes": 12}, "slow task: lock waits": {"count": 1}}},
+        {"kind": "bug", "cause": "stuck wait", "card": 11, "at": t0 + 500})
+    shown = dashboard.improve_report(CONFIG, noon())
+    assert {t.card: t.bugs for t in shown.tasks} == {9: ["slow task: lock waits"], 8: ["slow task: edit"]}
+    page = dashboard.render(dashboard.View("demo", "acme/demo", noon(), improve=shown))
+    panel = html.unescape(part(page, "improve"))
+    assert re.search(r'<details class="case over"><summary>.*?#9 S: 9 min, expected 2 min.*?'
+                     r'<span class="bug">Colony bug: slow task: lock waits</span>', panel)
+    assert "Past 1.5 times its expected time a card is a Colony bug" in panel
+    assert "this hour</b> · 1 bug: slow task: edit (1)</span>" in panel
+    assert "in batch b1</b> · 4 bugs: slow task: edit (2), slow task: lock waits (1), " \
+           "refused: colony post: too-long (1)</span>" in panel
+    assert "since the last round</b> · 1 bug: stuck wait (1)</span>" in panel
+    assert "up from" not in panel and "(1, new)" not in panel  # no trend of the panel's own
+    assert "<h3 class=\"sub\">Trend by cause</h3>" in panel
+    assert "<tr><td>slow task: edit</td><td>2 bugs, 12 min a task</td><td>worse: 1 bug</td></tr>" in panel
+    assert "<tr><td>slow task: lock waits</td><td>1 bug</td><td>new</td></tr>" in panel
+    page = "\n".join(improve.page_lines(CONFIG, noon()))  # the same table on the status page and in colony improve
+    assert "| slow task: edit | 2 bugs, 12 min a task | worse: 1 bug |" in page and page.count("Trend by cause") == 1
+
+
+def test_a_bug_logged_after_a_tasks_done_line_shows_on_that_task_not_the_cards_next_one(home, history):
+    """Builder-2's probe on #335: card 8 waited past its prediction after its done line, then its fix round ran fast.
+    The waiting bug names the done line it follows, so it belongs to that task alone."""
+    t0 = noon() - 3600
+    log(history,
+        {"kind": "task", "card": 8, "tier": "S", "minutes": 3, "expected": {"edit": 2}, "ideal": {"edit": 1},
+         "steps": {"edit": 3}, "slowest": "edit", "at": t0},
+        {"kind": "bug", "cause": "slow task, after done: no batch started", "card": 8, "slowest": "no batch started",
+         "done": t0, "at": t0 + 600},
+        {"kind": "task", "card": 8, "tier": "S", "minutes": 1, "expected": {"edit": 2}, "ideal": {"edit": 1},
+         "steps": {"edit": 1}, "slowest": "edit", "at": t0 + 900})
+    shown = dashboard.improve_report(CONFIG, noon())
+    assert [(t.card, t.minutes, t.bugs) for t in shown.tasks] == [
+        (8, 1.0, []), (8, 3.0, ["slow task, after done: no batch started"])]
+
+
+def test_the_bugs_since_the_last_round_keep_every_cause_past_the_top(home, history):
+    from colony import improve
+
+    t0 = noon() - 3600
+    log(history,
+        {"kind": "bug", "cause": "slow task: edit", "at": t0},
+        {"kind": "bug", "cause": "slow task: tests", "at": t0 + 1},
+        {"kind": "bug", "cause": "stuck wait", "at": t0 + 2},
+        {"kind": "bug", "cause": "refused: colony post: too-long", "at": t0 + 3},
+        {"kind": "round", "label": "r1", "bugs": 4, "at": t0 + 10},
+        {"kind": "bug", "cause": "slow task: edit", "at": t0 + 20},
+        {"kind": "bug", "cause": "slow task: tests", "at": t0 + 21},
+        {"kind": "bug", "cause": "stuck wait", "at": t0 + 22},
+        {"kind": "bug", "cause": "slow task: lock waits", "at": t0 + 23})
+    since = "Colony bugs since the last round: " + ", ".join(
+        f"{cause} (1)" for cause in ("slow task: edit", "slow task: tests", "stuck wait", "slow task: lock waits"))
+    assert since + "." in "\n".join(improve.page_lines(CONFIG, noon()))  # all four, past [improve] top (3)
+    panel = html.unescape(part(dashboard.render(dashboard.View(
+        "demo", "acme/demo", noon(), improve=dashboard.improve_report(CONFIG, noon()))), "improve"))
+    assert "slow task: lock waits (1)" in panel
+    assert "r1</b> · 4 bugs: slow task: edit (1), slow task: tests (1), stuck wait (1)</span>" in panel  # its top 3
+
+
+def test_a_task_logged_with_no_card_links_nowhere(home, history):
+    log(history, {"kind": "task", "tier": "S", "minutes": 3, "expected": {"edit": 2}, "ideal": {"edit": 1},
+                  "steps": {"edit": 3}, "slowest": "edit", "at": noon() - 60})
+    panel = html.unescape(part(dashboard.render(dashboard.View(
+        "demo", "acme/demo", noon(), improve=dashboard.improve_report(CONFIG, noon()))), "improve"))
+    assert "S: 3 min, expected 2 min, ideal 1 min" in panel
+    assert "#None" not in panel and "/issues/None" not in panel
+
+
+def test_the_panel_and_colony_improve_show_one_report(home, history, capsys, monkeypatch):
+    from colony import improve
+
+    one = improve.Report(2.0, [improve.TaskRow(4, "S", 9.0, 2.0, 1.0, "edit", {"edit": 9.0}, {}, ["slow task: edit"],
+                                          "1.5M measured")],
+                         [], [], {}, [])
+    monkeypatch.setattr(improve, "report", lambda config, now, shown=10: one)
+    assert dashboard.improve_report(CONFIG, noon()) is one
+    text = "\n".join(improve.page_lines(CONFIG, noon()))
+    assert "| #4 | S | 9 min | not batched yet | 1.5M measured | 2 min | 1 min | edit | edit 9 min | slow task: edit |" in text
+    monkeypatch.setattr(improve, "report", lambda config, now, shown=10: None)
+    assert improve.page_lines(CONFIG, noon()) == [] and dashboard.improve_report(CONFIG, noon()) is None
+
+
+def test_the_bench_speed_panel_is_gone(home, history, monkeypatch):
     root = home / "repo"
     results = root / "bench" / "results"
     results.mkdir(parents=True)
-    monkeypatch.setattr(cli, "repo_root", lambda: root)
+    monkeypatch.setattr(dashboard.cli, "repo_root", lambda: root)
+    (results / "run.json").write_text(json.dumps({"run": "r1", "kind": "run", "made_at": "2026-12-02T21:00:00Z",
+                                                  "cases": {"one-line-fix": {"total": {"median": 14.3}}}}))
     config = {**CONFIG, "bench": {"results": "bench/results"}}
-    improve.append({"kind": "task", "card": 2835, "minutes": 14.3, "at": 100.0})
-    improve.append({"kind": "quality", "card": 2835, "review_open": 2, "fix_rounds": 1, "walk_failed": False,
-                    "at": 200.0})
-    improve.append({"kind": "quality", "card": 2835, "reopened_at": "2026-12-06T13:47:00Z", "at": 300.0})
-    bench_result(results, "2026-12-02-6", "2026-12-02T21:00:00Z", {
-        "one-line-fix": bench_case(14.3, sources=["card #2835"]), "small-fix": bench_case(5.0, sources=["card #2836"]),
-        "two-cards": bench_case(9.0, sources=["card #2835", "card #2836"]), "simple-question": bench_case(2.4)})
-    shown = dashboard.speed(config)
-    assert [c.quality for c in shown.cases] == [
-        "2 open in review, 1 fix round, reopened", "no quality recorded on this computer",
-        "#2835 2 open in review, 1 fix round, reopened; #2836 no quality recorded on this computer", ""]
-    speed = html.unescape(dashboard.speed_html(shown))
-    assert ('One line fix: 14 min</span><span class="quality">2 open in review, 1 fix round, reopened</span>'
-            in speed)
-    assert "Quality: the review's open count, the fix rounds, a failed walk and a reopen after merge" in speed
+    assert not hasattr(dashboard, "speed") and not hasattr(dashboard, "Speed")
+    page = dashboard.Reader(config, clock=noon).html()
+    assert 'id="speed"' not in page and ">Speed<" not in page and "One line fix" not in page
+    assert 'id="improve"' not in page  # nothing logged: no panel
 
 
-def test_speeds_cost_is_each_cards_measured_or_predicted_tokens_named_as_such_and_never_invented(home, monkeypatch):
-    from colony import cycle
-
-    root, account = home / "repo", home / "acct"
-    root.mkdir()
-    monkeypatch.setattr(cycle, "main_root", lambda: root)
-    config = {**CONFIG, "accounts": {"main": {"config_dir": str(account)}}}
-
-    def card(builder: str, body: str) -> dict:
-        return {"title": f"{builder}: a bench card", "body": body, "comments": [
-            {"createdAt": "2026-12-02T10:00:00Z", "body": f"for {builder}: start this card (from lead)"},
-            {"createdAt": "2026-12-02T10:30:00Z", "body": f"for lead: done, {builder}/1 pushed (from {builder})"}]}
-    cards = {"11": card("builder-1", "predicted: S, 3 min, 9M tokens"), "12": card("builder-2", "predicted: S, 3 min, "
-             "2M tokens"), "13": card("builder-3", "predicted: S, 10 min")}
-    asked: list[str] = []
-
-    def gh(*args):
-        asked.append(args[2])
-        return json.dumps(cards[args[2]])
-    monkeypatch.setattr(dashboard.wait, "gh", gh)
-    folder = account / "projects" / cycle.project_folder(root)
-    folder.mkdir(parents=True)
-    lines = [{"type": "user", "timestamp": "2026-12-02T09:59:00Z", "message": {"content": "You are builder-1."}},
-             {"type": "assistant", "timestamp": "2026-12-02T10:05:00Z", "requestId": "r1",
-              "message": {"id": "a", "usage": {"input_tokens": 1_200_000, "output_tokens": 300_000}}},
-             {"type": "assistant", "timestamp": "2026-12-02T11:05:00Z", "requestId": "r2",  # after its done line
-              "message": {"id": "b", "usage": {"input_tokens": 5_000_000}}}]
-    (folder / "s1.jsonl").write_text("\n".join(json.dumps(line) for line in lines) + "\n", encoding="utf-8")
-
-    reader = dashboard.Reader(config, clock=noon)
-    shown = dashboard.Speed("bench/results", "2026-12-02-6", cases=[
-        dashboard.Case("one-line-fix", 14.3, cards=["11"]), dashboard.Case("small-bug-fix", 5.6, cards=["12"]),
-        dashboard.Case("hard-fix", 30.0, cards=["13"]), dashboard.Case("simple-question", 2.4)])
-    start = noon()
-    reader.bench_costs(shown, start)
-    reader.bench_costs(shown, start + 30)  # within the minute: no second read
-    assert asked == ["11"] and [c.cost for c in shown.cases] == [
-        "1.5M tokens measured", "tokens not read yet", "tokens not read yet", "no card, no tokens recorded"]
-    reader.bench_costs(shown, start + 60)
-    reader.bench_costs(shown, start + 120)
-    reader.bench_costs(shown, start + 180)  # every card read: nothing more
-    assert asked == ["11", "12", "13"]
-    assert [c.cost for c in shown.cases] == ["1.5M tokens measured", "2.0M tokens predicted",
-                                             "no tokens recorded on this computer", "no card, no tokens recorded"]
-    speed = html.unescape(dashboard.speed_html(shown))
-    assert '<span class="cost">1.5M tokens measured</span>' in speed and "Colony records no dollars per card" in speed
-    assert "it has no real per-token price, so it shows no cost" in speed and "Cost:" not in speed
+def test_improves_tokens_are_each_tasks_recorded_tokens_and_read_no_card_on_github(home, history, monkeypatch):
+    """Each card shows the tokens its task's record holds (improve.tokens_words), measured, predicted or none, as
+    `colony improve` does, and the panel reads no card on GitHub for them."""
+    asked: list = []
+    monkeypatch.setattr(dashboard.wait, "gh", lambda *args: asked.append(args) or "{}")
+    t0 = noon() - 3600
+    log(history,
+        {"kind": "task", "card": 11, "tier": "S", "minutes": 3, "tokens": 1_500_000, "tokens_how": "measured",
+         "at": t0},
+        {"kind": "task", "card": 12, "tier": "S", "minutes": 3, "tokens": 2_000_000, "tokens_how": "predicted",
+         "at": t0 + 10},
+        {"kind": "task", "card": 13, "tier": "S", "minutes": 3, "tokens": None, "tokens_how": "none", "at": t0 + 20})
+    shown = dashboard.improve_report(CONFIG, noon())
+    assert [(t.card, t.tokens) for t in shown.tasks] == [(13, "none recorded"), (12, "2.0M predicted"),
+                                                         (11, "1.5M measured")]
+    panel = html.unescape(dashboard.improve_html(shown, "o/r", noon()))
+    for words in ("tokens 1.5M measured", "tokens 2.0M predicted", "tokens none recorded"):
+        assert f'<span class="cost">{words}</span>' in panel
+    assert "Colony has no real per-token price, so it shows no cost" in panel and "Cost:" not in panel
+    reader = dashboard.Reader(CONFIG, clock=noon)
+    monkeypatch.setattr(reader, "github", lambda now: None)  # the page's own minute of GitHub reads, apart
+    assert "tokens 1.5M measured" in html.unescape(reader.html())
+    assert asked == [] and not hasattr(dashboard, "card_cost") and not hasattr(reader, "card_costs")
 
 
 def test_commits_come_from_the_local_branch_work_merges_into_and_link_to_github(home, monkeypatch):
