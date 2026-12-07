@@ -3289,7 +3289,8 @@ def run_rounds(b: Batch) -> int:
                 return 0
             fix_round(b, r, findings)
     except Refused as stop:
-        print(f"colony batch {b.name} stopped: {stop}\nReports: {b.reports}, as they were")
+        # never `stopped:`, which tells the lead to make a card of the cause and resume: a refusal stopped nothing
+        print(f"colony batch {b.name}: --resume refused: {stop}\nReports: {b.reports}, as they were")
         return 1
     except (Stop, OSError) as stop:
         b.state["running"] = {}

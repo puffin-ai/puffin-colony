@@ -833,7 +833,9 @@ def test_a_refused_resume_leaves_the_batchs_state_and_reports_as_they_were(repo,
     args = Namespace(**{**vars(batch_args(repo, "11=card/a")), "resume": True})
     for _ in range(2):  # the second resume is refused for the same reason as the first
         assert batch.run_batch(config, args) == 1
-        assert "the batch already ended (done)" in capsys.readouterr().out
+        out = capsys.readouterr().out
+        # a refusal is no stop, which the playbook tells the lead to make a card of and resume
+        assert "colony batch b1: --resume refused: the batch already ended (done)" in out and "stopped:" not in out
     assert {name: (reports / name).read_text() for name in before} == before
     assert improve.batch_step(config, 11) == "waiting for the person's merge"
 
