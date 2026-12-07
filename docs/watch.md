@@ -79,8 +79,24 @@ Each pass, every `every_minutes`, it:
 1. starts again a wait that stopped: a session on this computer whose wait stopped while the session sits idle is woken with a prompt to start its wait again, unless it said it is done or waits for its usage limit;
 2. tells an idle session about a background task of its that something stopped from outside, such as the agent tool or a crash, with what to start again. It reads the task files recovery keeps, and says what the session's own Stop hook would say at the end of its next turn, so the session hears it once ([safety.md](safety.md#recovery));
 3. when no lead's wait runs on this computer, does that wait's part: wakes the sessions whose usage limit reset, and after a sleep, a restart of the computer or a restart of Claude Code starts again every lead and helper that stopped, but one a person stopped on purpose, and names them in one line on the coordination issue ([capacity.md](capacity.md#sleep-and-wake));
-4. mentions a lead's person on GitHub, so their phone hears it, when the lead has sat idle with no helper busy, on any computer, and no reason given, for `escalate_minutes` (60) past `idle_minutes`;
-5. keeps the status page current.
+4. raises a lead or an orchestrator on this computer that has been silent too long to its person, as [who hears what](#who-hears-a-silent-lead) says;
+5. logs each card running past `[improve] bug_factor` times its prediction as a Colony bug, naming the step it is stuck in ([cycle.md](cycle.md#self-improve));
+6. keeps the status page current.
+
+### Who hears a silent lead
+
+A lead or an orchestrator is silent too long in either of two cases:
+
+- **Past due:** its wait or hold is past due by `escalate_minutes` (60), even while its transcript still moves. A wait with no end time is due `intent_hours` (4) after it began.
+- **Idle:** it has done nothing, with no helper busy on any computer and no reason given or its reason past due, for `escalate_minutes` past `idle_minutes`.
+
+Who hears what, and when:
+
+1. **The session itself** hears it first. Its own wait gives it one `urgent:` line as soon as its wait or hold is past due, or once it has been idle for `idle_minutes`.
+2. **Its person** hears it next, through the watchdog on the session's computer, so it works after the session has ended. Their phone gets one GitHub mention for each stretch, on the session's card or the coordination issue. The mention says who is silent, since when, on which computer, and what the session said it waited on, such as `urgent: bo-web-orchestrator has been waiting on "the web group's leads" since 14:05 UTC, due 15:00 UTC, now 1 h 30 min past it; @bo, please look at its window on zerzar`. A lead's person comes from its name, `<person>-<stream>-lead`, and an orchestrator's from `<person>[-<area>]-orchestrator`.
+3. **The status page** gets the same line, in an Urgent section at its top. The watchdog writes the page at once when that section changes, and keeps the line there until the session moves. A wait or hold past due moves when the session gives a new reason with `colony intent`, and an idle session moves when its transcript does. A new stretch brings a new mention.
+
+A session that said it is done, waits for its usage limit to reset, or has been quiet past `quit_hours` raises nothing.
 
 The lead's wait starts the watchdog by itself when `[watch] watchdog` is on (the default) and none runs on its computer. `colony watchdog start` starts it by hand, and `colony watchdog status` says whether it runs, its last pass and its log. Started so, it ends after `quit_hours` (24) with no session alive on the computer.
 
@@ -90,7 +106,7 @@ For a watchdog the computer keeps running across restarts and logins, run `colon
 
 ## The status page
 
-The status page is one pinned issue, `Colony: status`, whose body the watchdog keeps current: a link the person can open on a phone. It shows what is worth a look, the cards' progress with their predictions and when the work left ends, each account read on the watchdog's computer with when it was read and its forecast, and each lead and helper with what it does and why, its last report and its helper agents. A reading past `[pool] stale_minutes` says so, so an old number is never taken for today's; `colony watch` shows the same accounts with how long ago each was read. See [capacity.md](capacity.md#fresh-readings).
+The status page is one pinned issue, `Colony: status`, whose body the watchdog keeps current: a link the person can open on a phone. While a lead or an orchestrator is silent too long, the page opens with its urgent line ([who hears a silent lead](#who-hears-a-silent-lead)). It shows what is worth a look, the cards' progress with their predictions and when the work left ends, each account read on the watchdog's computer with when it was read and its forecast, and each lead and helper with what it does and why, its last report and its helper agents. A reading past `[pool] stale_minutes` says so, so an old number is never taken for today's; `colony watch` shows the same accounts with how long ago each was read. See [capacity.md](capacity.md#fresh-readings).
 
 The watchdog writes it at most every `page_minutes` (5), only when something changed, and at least every 30 minutes so a reader sees it is alive. `colony watch --page` writes it at once and prints its link. Colony makes the issue the first time, and pins it when the repo has room for one more pinned issue. Set `[watch] page = false` to keep no page.
 
@@ -126,6 +142,7 @@ Every 30 seconds the page fetches itself again and swaps its body in place, so n
    **In progress** holds each card a live builder is on, with the builder, its branch and its note for that card, a stuck one first. **Planned** holds the To do cards of live leads and the newest ideas in future-work. A card no live session holds, because its builder stopped or its lead is gone, folds under "Older, no one on it (N)" in its column.
 8. **Today:** a lane per lead, from its group's or its session's start to now while it runs, to its group's end when the group closed, or to its last sign, with a white tick for each pull request of its merged today and a line at now. A merge counts for a lead when its branch names a card on the lead's board (`<helper>/<card>`) or a plan group (`puffin/batch-<date>-<group>`). A lead whose times aren't known has no lane.
 9. **The plan and You decided:** each plan group as a stacked bar of its lead's cards, running first and the done ones folded, where a closed group shows done whatever the board still holds; and the decisions answered in the last 24 hours with the answer.
+10. **Speed:** only when `[bench] results` names a folder of bench results ([configuration.md](configuration.md#bench)). Each case of the latest full run is one line in words, such as "One line fix: 14 min, was 49 at the start and 3.2 the run before". The heading gives the run's date, and the Colony version when the result file holds `colony_version`. A run is full when every case in it was timed. Beside each case, its cost: the tokens of the card its result names, measured in its helper's Claude Code transcripts on this computer, the way `colony stats` counts them, else the tokens its prediction line names, each marked "measured" or "predicted". A case with neither says "no tokens recorded on this computer", and one with no card, such as a question, says so. Colony records no dollars per card. Click a case to see its timed steps, such as open helper, build, checks, review and merge, as one bar. Each newer run with a failed step or an untimed step is listed under "Since then" as "failed run, not timed", with the reason and no time. A path in the reason is hidden. A new result file shows at the next build of the page.
 
 Every card, pull request, issue, decision, branch and commit links to GitHub and opens in a new tab.
 
@@ -135,7 +152,7 @@ Press **Open** on a session, or click a lead or a helper, to bring its terminal 
 
 The page uses Puffin's glass look, frosted panels on warm charcoal, amber for what waits, orange for work in flight, green for done, and it follows your system's light or dark theme. It fits a phone without scrolling sideways, and loads no script, font or image from anywhere.
 
-It costs almost nothing. It makes no model call and never fetches a usage reading: it shows the readings Colony already saved. It reads only what Colony already keeps: the state folder on this computer, and on GitHub the status comments, the board and the merged pull requests. It reads GitHub at most once a minute, one of the three each time, the oldest first, so none is more than three minutes old, unless you press Refresh. The commits come from your local git, with no network call. A reload builds the page again at most every 30 seconds, and with no browser open it reads nothing.
+It costs almost nothing. It makes no model call and never fetches a usage reading: it shows the readings Colony already saved. It reads only what Colony already keeps: the state folder on this computer, and on GitHub the status comments, the board and the merged pull requests. It reads GitHub at most once a minute, one of the three each time, the oldest first, so none is more than three minutes old, unless you press Refresh. With `[bench] results` set, it also reads each bench card once for its cost, at most one card a minute, and keeps what it read while it runs. The commits come from your local git, with no network call. A reload builds the page again at most every 30 seconds, and with no browser open it reads nothing.
 
 The server binds 127.0.0.1 alone and answers only a request addressed to `127.0.0.1` or `localhost`. A GET only reads. A button's POST must come from the page itself, by its Origin, and carry the random token the server minted when it started and put in the page, so another web page can't press a button for you. Like the status page, it shows no path on a computer, no command output and no secret.
 

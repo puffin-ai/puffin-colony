@@ -1,9 +1,10 @@
 """The status page: one pinned issue, `Colony: status`, whose body the watchdog keeps current, so a person has one link
 that opens on a phone.
 
-The page shows the person's switches (`colony checks`, `colony small`), what is worth a look, the cards' progress against their
-predictions with when the work left ends, each account read on the watchdog's computer with when it was read and its
-forecast, and each lead and helper with what it does and why, its last report and its helper agents. It holds what
+The page opens with an Urgent section while the watchdog finds a lead or an orchestrator silent too long
+(watchdog.silence), one line each until that session moves. Then it shows the person's switches (`colony checks`,
+`colony small`), what is worth a look, the cards' progress against their predictions with when the work left ends,
+each account read on the watchdog's computer with when it was read and its forecast, and each lead and helper with what it does and why, its last report and its helper agents. It holds what
 the status comments already hold, plus card numbers and titles: never a path on a computer, a command's output, or a secret.
 
 The watchdog writes it every `[watch] page_minutes` while `[watch] page` is true (keep), and only when it changed,
@@ -32,8 +33,10 @@ def cell(text) -> str:
     return " ".join(str(text or "").split()).replace("|", "\\|") or "-"
 
 
-def render(config: dict, team: dict, s, now: float, cards: list | None = None, note: str | None = None) -> str:
-    """The page's Markdown, from the team the watch sees (watch.team_now) and the cards (progress.cards_or_note)."""
+def render(config: dict, team: dict, s, now: float, cards: list | None = None, note: str | None = None,
+           urgent: list[str] | None = None) -> str:
+    """The page's Markdown, from the team the watch sees (watch.team_now), the cards (progress.cards_or_note), and the
+    watchdog's urgent lines (urgent_lines), which open the page while there are any."""
     from colony import presence, profile, progress, watch
 
     cards = cards or []
@@ -41,7 +44,10 @@ def render(config: dict, team: dict, s, now: float, cards: list | None = None, n
     lines = [f"# {config['project']['name']}: team status", "",
              f"{STAMP_LINE}{stamp} from {presence.computer()}. While a watchdog runs, this page changes at most every "
              f"{s.page_minutes:g} minutes, and is stamped at least every {REFRESH // 60} minutes.", "",
-             *profile.switch_lines(config), "", "## Worth a look", ""]
+             *profile.switch_lines(config), ""]
+    if urgent:
+        lines += ["## Urgent", "", *(f"- {cell(line)}" for line in urgent), ""]
+    lines += ["## Worth a look", ""]
     found = [item for member in team.values() for item in watch.findings(member, s, now, team)]
     lines += [f"- {line}" for line in watch.lines_of(found, s)] or \
         ["Nothing: every session works, waits on purpose, or is done."]
@@ -142,9 +148,28 @@ def publish(config: dict, text: str, force: bool = False, now: float | None = No
     return url
 
 
-def keep(config: dict, s, now: float | None = None) -> str:
-    """The watchdog's part: write the page when `[watch] page` is on and `page_minutes` passed since the last try.
-    Returns a line for its log when it wrote or failed, else ""."""
+def urgent_path(config: dict):
+    return wait.state_path(config["project"]["name"], "status-page-urgent")
+
+
+def urgent_lines(config: dict) -> list[str]:
+    """The urgent lines the watchdog on this computer last found (set_urgent)."""
+    held = wait.read_json(urgent_path(config), [])
+    return [str(line) for line in held if isinstance(line, str)] if isinstance(held, list) else []
+
+
+def set_urgent(config: dict, lines: list[str]) -> bool:
+    """Keep the watchdog's urgent lines for the page: each lead or orchestrator silent too long, as long as it stays
+    so. Returns whether they changed."""
+    if urgent_lines(config) == lines:
+        return False
+    wait.write_json(urgent_path(config), lines)
+    return True
+
+
+def keep(config: dict, s, now: float | None = None, soon: bool = False) -> str:
+    """The watchdog's part: write the page when `[watch] page` is on and `page_minutes` passed since the last try, or
+    at once with `soon`, when its urgent lines changed. Returns a line for its log when it wrote or failed, else ""."""
     from colony import progress, watch
 
     now = time.time() if now is None else now
@@ -152,14 +177,14 @@ def keep(config: dict, s, now: float | None = None) -> str:
         return ""
     path = state_path(config).with_name("status-page-tried.json")
     tried = wait.read_json(path, 0)
-    if isinstance(tried, (int, float)) and now - tried < s.page_minutes * 60:
+    if not soon and isinstance(tried, (int, float)) and now - tried < s.page_minutes * 60:
         return ""
     wait.write_json(path, now)
     try:
         team, _ = watch.team_now(config, now)
         cards, note = progress.cards_or_note(config)
         before = wait.read_json(state_path(config), {})
-        url = publish(config, render(config, team, s, now, cards, note), now=now)
+        url = publish(config, render(config, team, s, now, cards, note, urgent_lines(config)), now=now)
         after = wait.read_json(state_path(config), {})
         return f"the status page changed: {url}" if after != before else ""
     except (cli.ColonyError, OSError, ValueError, KeyError) as e:

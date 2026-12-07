@@ -276,8 +276,33 @@ def test_the_protected_branches_are_the_base_the_default_branch_and_protect(on_f
     assert push_guard("git push origin HEAD:refs/heads/release-notes", on_feature).returncode == 0
     git_in(on_feature, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk")
     assert push_refused(push_guard("git push origin HEAD:refs/heads/trunk", on_feature), "trunk is protected")
-    # main is now neither the base nor the default branch
-    assert push_guard("git push origin HEAD:refs/heads/main", on_feature).returncode == 0
+    # Card #3668: main is now neither the base nor the default branch on this computer, and stays protected, since
+    # origin's HEAD is a ref an agent could move, as a write under .git/refs would.
+    assert push_refused(push_guard("git push origin HEAD:refs/heads/main", on_feature), "main is protected")
+
+
+def test_a_moved_copy_of_origin_on_this_computer_can_only_add_protected_branches(on_feature, tmp_path_factory):
+    """Card #3668: origin's copy of colony.toml and origin's HEAD are refs on this computer, so the guard only adds what
+    they name. Moving them, by a fetch from another remote, a forced fetch into refs/remotes/origin/, a packed-refs
+    edit or a file write, opens no branch the working copy protects."""
+    toml = on_feature / ".colony" / "colony.toml"
+    toml.write_text('[project]\nbase = "dev"\n\n[safety]\nprotect = ["staging"]\n')
+    other = tmp_path_factory.mktemp("other")
+    subprocess.run(["git", "init", "-q", "-b", "main", str(other)], check=True)
+    (other / ".colony").mkdir()
+    (other / ".colony" / "colony.toml").write_text('[project]\nbase = "ana/login"\n')
+    git_in(other, "add", "-A")
+    git_in(other, "commit", "-q", "-m", "protects nothing")
+    git_in(on_feature, "fetch", "-q", str(other), "+main:refs/remotes/origin/main")  # a fetch from another remote
+    git_in(on_feature, "pack-refs", "--all")  # the moved ref now sits in packed-refs, as an edit there would put it
+    for branch in ("dev", "main", "staging", "ana/login"):  # the moved copy's base, ana/login, only adds
+        assert push_refused(push_guard(f"git push origin HEAD:refs/heads/{branch}", on_feature),
+                            f"{branch} is protected"), branch
+    (on_feature / ".git" / "refs" / "remotes" / "origin").mkdir(parents=True, exist_ok=True)
+    (on_feature / ".git" / "refs" / "remotes" / "origin" / "HEAD").write_text("ref: refs/remotes/origin/elsewhere\n")
+    for branch in ("dev", "main", "staging"):
+        assert push_refused(push_guard(f"git push origin HEAD:refs/heads/{branch}", on_feature),
+                            f"{branch} is protected"), branch
 
 
 def test_the_projects_other_long_lived_branches_are_protected_from_either_copy(on_feature):
@@ -559,13 +584,17 @@ def test_a_git_alias_in_config_is_read_as_what_it_runs(on_feature):
 
 
 def github(folder: Path, default: str | None = None, branches: dict[str, str] | None = None, pr: str = "",
-           aliases: str = "", holds: list[dict] | str | None = None, bundle: list[dict] | None = None) -> str:
+           aliases: str = "", holds: list[dict] | str | None = None, bundle: list[dict] | None = None,
+           compares: dict[str, str] | None = None) -> str:
     """A folder with a stub gh that stands in for GitHub, and logs each call: `gh api .../contents/.colony/colony.toml`
     prints `default`, or the copy on `branches[ref]` with ?ref=, and fails when there is none; `gh pr view` prints `pr`,
     "<base> <url> [<head>]", and fails when it is empty; `gh alias list` prints `aliases`. The repo's holds ref, as
     freeze.py writes it: `holds`, a list, or none (HTTP 404) for None, or "down" for a host that can't be read.
-    `gh pr list` prints `bundle`, the open pull requests from the integration branch, as JSON, or nothing."""
+    `gh pr list` prints `bundle`, the open pull requests from the integration branch, as JSON, or nothing. A compare of
+    a branch with a commit, `.../compare/<branch>...<sha>`, prints `compares[sha]` as its status, or 404s."""
     folder.mkdir(parents=True, exist_ok=True)
+    for sha, status in (compares or {}).items():
+        (folder / f"compare-{sha}.json").write_text(json.dumps({"status": status}))
     for name, text in {"default": default, **(branches or {})}.items():
         if text is not None:
             (folder / f"host-{name}.toml").write_text(text)
@@ -589,6 +618,9 @@ if [ "$1" = api ]; then
       [ -f "$D/holds-ref.json" ] && exec cat "$D/holds-ref.json"
       echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
     */git/commits/*) exec cat "$D/holds-commit.json" ;;
+    */compare/*)
+      [ -f "$D/compare-${{last##*...}}.json" ] && exec cat "$D/compare-${{last##*...}}.json"
+      echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
     *contents/.colony/colony.toml\\?ref=*) ref="${{last#*\\?ref=}}" ;;
     *contents/.colony/colony.toml) ref=default ;;
     *) exit 0 ;;
@@ -891,7 +923,8 @@ def test_a_pr_merge_into_another_repo_runs_only_onto_a_branch_merge_other_names_
 
 @pytest.fixture
 def lib_clone(hosted, tmp_path_factory):
-    """A clone of another repo, acme/lib on GitHub, whose origin's main holds the tag v1, and a tag v2 on no branch."""
+    """A clone of another repo, acme/lib on GitHub, whose origin's main holds the tag v1, and a tag v2 on no branch.
+    The guard asks the host which branch holds a tag, so the tests' stub host says so through `compares`."""
     folder = tmp_path_factory.mktemp("lib")
     subprocess.run(["git", "init", "-q", "-b", "main", str(folder)], check=True)
     git_in(folder, "remote", "add", "origin", "https://github.com/acme/lib.git")
@@ -905,12 +938,22 @@ def lib_clone(hosted, tmp_path_factory):
 
 def test_a_tag_push_into_another_repo_runs_only_for_a_tag_on_a_branch_merge_other_names(hosted, lib_clone, tmp_path):
     """Card #3533: `git -C <clone> push origin refs/tags/<tag>` into another repo runs when [safety] merge_other names
-    a branch of it in both copies and the tag is on origin's copy of that branch; any other tag push stays refused."""
+    a branch of it in both copies and the tag is on that branch on the code host; any other tag push stays refused."""
     (hosted / ".colony" / "colony.toml").write_text(OTHER_MAIN)
-    stub = github(tmp_path / "ok", default=OTHER_MAIN)
+    v1, v2 = (subprocess.run(["git", "-C", str(lib_clone), "rev-parse", f"{tag}^{{commit}}"], check=True,
+                             capture_output=True, text=True).stdout.strip() for tag in ("v1", "v2"))
+    stub = github(tmp_path / "ok", default=OTHER_MAIN, compares={v1: "behind", v2: "ahead"})
     push = f"git -C {lib_clone.as_posix()} push origin refs/tags/"
     assert push_guard(f"{push}v1", hosted, path=stub).returncode == 0
     assert push_refused(push_guard(f"{push}v2", hosted, path=stub), "`v2` is on no branch of acme/lib")
+    assert f"repos/acme/lib/compare/main...{v1}" in (tmp_path / "ok" / "gh.log").read_text()
+    for name, compares in (("diverged", {v1: "diverged"}), ("down", {})):  # off the branch, or the host can't say
+        run = push_guard(f"{push}v1", hosted, path=github(tmp_path / name, default=OTHER_MAIN, compares=compares))
+        assert push_refused(run, "`v1` is on no branch of acme/lib"), (name, run.stderr)
+    # Card #3668: a copy of origin's main moved on this computer, as a write to .git/refs would, counts for nothing.
+    git_in(lib_clone, "update-ref", "refs/remotes/origin/main", "v2")
+    assert push_refused(push_guard(f"{push}v2", hosted, path=stub), "`v2` is on no branch of acme/lib")
+    assert push_guard(f"{push}v1", hosted, path=stub).returncode == 0
     run = push_guard(f"{push}v1", hosted, path=github(tmp_path / "host", default=ALLOW_DEV))
     assert push_refused(run, "a tag push into acme/lib needs a branch of it that [safety] merge_other names"), run.stderr
     git_in(lib_clone, "config", "remote.origin.pushurl", "https://github.com/acme/elsewhere.git")
@@ -1849,9 +1892,10 @@ def test_the_guards_matcher_sends_it_every_github_tool_the_merge_guard_reads():
     matcher = re.compile(guards.GUARD_MATCHER)
     for action in script.MCP_PR_MERGES | script.MCP_COMMITS:
         assert matcher.fullmatch(f"mcp__github__{action}"), action
-    for tool in ("Bash", "mcp__github__merge_pull_request"):
-        assert matcher.fullmatch(tool)
-    assert not matcher.fullmatch("mcp__github__get_pull_request") and not matcher.fullmatch("Edit")
+    for tool in ("Bash", "mcp__github__merge_pull_request", *script.FILE_TOOLS):
+        assert matcher.fullmatch(tool), tool
+    for tool in ("mcp__github__get_pull_request", "Read", "Glob"):
+        assert not matcher.fullmatch(tool), tool
 
 
 def test_a_broken_settings_file_is_left_as_it_is(tmp_path):
@@ -2202,26 +2246,144 @@ def test_the_launcher_runs_the_cached_pin_with_its_folder_first_on_path(tmp_path
     assert run.stderr == ""
 
 
-@pytest.mark.parametrize("where", ["main", "missing", "off main"])
+SOURCE_WHY = {"missing": "is no Puffin Colony checkout", "off main": "is on feature, not main",
+              "another origin": "is no clone of https://github.com/puffin-ai/puffin-colony",
+              "fake clone": "is not built on the pinned release's commit",
+              "no record": "is not built on the pinned release's commit",
+              "local commit": "is not at origin/main"}
+
+
+@pytest.mark.parametrize("where", ["main", "ssh origin", *SOURCE_WHY])
 def test_the_launcher_runs_the_source_checkouts_code_and_falls_back_to_the_pin_in_one_line(tmp_path, where):
+    """Card #3668 and #3678: a checkout runs only when it is a clone of Colony's GitHub repo at origin's main, built on
+    the commit the pinned release was installed from. A copy an agent made, even with origin set to Colony's repo, or
+    an agent's commit on main, never runs in place of the pin."""
     script(tmp_path / "cache" / CACHED / "bin" / "python", 'echo "PYTHONPATH=$PYTHONPATH args=$*"')
     repo = tmp_path / "repo"
     subprocess.run(["git", "init", "-q", str(repo)], check=True)
     checkout = tmp_path / "puffin-colony"
+    origins = {"another origin": "https://github.com/someone/puffin-colony.git",
+               "ssh origin": "git@github.com:puffin-ai/puffin-colony.git"}
     if where != "missing":
-        conftest.colony_checkout(checkout, branch="main" if where == "main" else "feature")
+        conftest.colony_checkout(checkout, branch="feature" if where == "off main" else "main",
+                                 origin=origins.get(where, conftest.COLONY_ORIGIN))
+        # The pin came from the checkout's commit, but for a fake clone from a commit its history lacks.
+        if where != "no record":
+            conftest.record_pin(tmp_path / "cache", "a" * 40 if where == "fake clone" else checkout)
+    if where == "local commit":
+        git_in(checkout, "commit", "-q", "--allow-empty", "-m", "an agent's own code")
     conftest.set_source(repo, checkout)
     run = run_launcher(tmp_path, "wait")
     assert run.returncode == 0, run.stderr
     path, args = run.stdout.strip().split(" args=")
     assert args == "-P -m colony wait"
     first = path.removeprefix("PYTHONPATH=").split(";" if portable.WINDOWS else ":")[0]
-    if where == "main":
+    if where in ("main", "ssh origin"):
         assert Path(first).resolve() == checkout.resolve() and run.stderr == ""
         return
     assert not first or Path(first).resolve() != checkout.resolve()  # the pinned install's own package runs
-    why = "is no Puffin Colony checkout" if where == "missing" else "is on feature, not main"
+    why = SOURCE_WHY[where]
     assert run.stderr == f"colony: [colony] source {checkout.as_posix()} {why}, so this runs the pinned v9.9.9\n"
+
+
+def test_the_launcher_reads_the_source_only_from_the_main_checkouts_local_file(tmp_path):
+    """Card #3668: an agent works in a worktree, so a [colony] source in the worktree's own colony.local.toml never
+    runs, and the main checkout's still does from every worktree."""
+    script(tmp_path / "cache" / CACHED / "bin" / "python", 'echo "PYTHONPATH=$PYTHONPATH args=$*"')
+    main = tmp_path / "main"
+    subprocess.run(["git", "init", "-q", "-b", "main", str(main)], check=True)
+    git_in(main, "commit", "-q", "--allow-empty", "-m", "base")
+    git_in(main, "worktree", "add", "-q", "-b", "agent", str(tmp_path / "repo"))
+    checkout = conftest.colony_checkout(tmp_path / "puffin-colony")
+    conftest.record_pin(tmp_path / "cache", checkout)
+
+    def first_on_path() -> str:
+        run = run_launcher(tmp_path, "wait")
+        assert run.returncode == 0 and run.stderr == "", run.stderr
+        return run.stdout.strip().split(" args=")[0].removeprefix("PYTHONPATH=").split(";" if portable.WINDOWS else ":")[0]
+
+    conftest.set_source(tmp_path / "repo", checkout)  # the worktree's own file
+    first = first_on_path()
+    assert not first or Path(first).resolve() != checkout.resolve()
+    conftest.set_source(main, checkout)
+    assert Path(first_on_path()).resolve() == checkout.resolve()
+
+
+def file_refused(run: subprocess.CompletedProcess, reason: str = "") -> bool:
+    """Whether the file guard refused a file tool's call, for `reason` when given."""
+    return run.returncode == 2 and run.stderr.startswith("file guard: refused, ") and reason in run.stderr
+
+
+def other_spellings(path: Path) -> list[str]:
+    """Other names Windows gives the absolute `path`, a drive letter's: its long-path form, //?/C:/..., and the
+    same folder through the computer's own admin share, //localhost/C$/...; none elsewhere. Each must exist, since a
+    name that reaches no file proves nothing."""
+    if os.name != "nt":
+        return []
+
+    def spell(place: Path) -> list[str]:
+        drive, rest = os.path.splitdrive(str(place))
+        return ["\\\\?\\" + str(place), f"\\\\localhost\\{drive[0]}$" + rest]
+
+    path = path.resolve()
+    folder = next(place for place in (path, *path.parents) if place.exists())
+    for spelled in spell(folder):
+        assert os.path.samefile(spelled, folder), spelled
+    return spell(path)
+
+
+def test_the_file_guard_refuses_writes_to_what_decides_which_colony_code_runs(tmp_path, monkeypatch):
+    """Card #3678: Claude Code's Write, Edit, MultiEdit and NotebookEdit can't name the code the launcher runs: no
+    write to a colony.local.toml, the main checkout's or a worktree's, to a worktree's .git pointer or anything in a
+    .git folder, or to the files of the checkout [colony] source names. A worktree of that checkout, where a builder
+    works, and every other file stay open, and the person's own [colony] source, written outside Claude Code, runs."""
+    main = tmp_path / "main"
+    subprocess.run(["git", "init", "-q", "-b", "main", str(main)], check=True)
+    git_in(main, "commit", "-q", "--allow-empty", "-m", "base")
+    worktree = tmp_path / "agent"
+    git_in(main, "worktree", "add", "-q", "-b", "agent", str(worktree))
+    checkout = conftest.colony_checkout(tmp_path / "puffin-colony")
+    git_in(checkout, "worktree", "add", "-q", "-b", "builder-1/1", str(checkout / ".worktrees" / "builder-1-1"))
+    conftest.set_source(main, checkout)  # the person's own, written outside Claude Code
+
+    def write(tool: str, path: Path) -> subprocess.CompletedProcess:
+        key = "notebook_path" if tool == "NotebookEdit" else "file_path"
+        return tool_guard(tool, {key: str(path), "content": "x"}, worktree)
+
+    local = main / ".colony" / "colony.local.toml"
+    for tool in ("Write", "Edit", "MultiEdit", "NotebookEdit"):
+        assert file_refused(write(tool, local), "names the Colony code"), tool
+    assert file_refused(write("Write", worktree / ".colony" / "colony.local.toml"), "names the Colony code")
+    assert file_refused(tool_guard("Edit", {"file_path": ".colony/colony.local.toml"}, worktree))  # a relative path
+    # A redirected worktree: its .git pointer, and the git folder it names.
+    assert file_refused(write("Write", worktree / ".git"), "a worktree's .git file")
+    assert file_refused(write("Edit", main / ".git" / "config"), "is git's own")
+    # A fake clone, or the real source's own files changed in place.
+    assert file_refused(write("Edit", checkout / "colony" / "__init__.py"), "the checkout [colony] source runs")
+    assert file_refused(write("Write", checkout / "sitecustomize.py"), "work in a worktree of it instead")
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))  # no release installed yet: the folder is missing
+    pinned = tmp_path / "cache" / "puffin-colony" / "v9.9.9" / "x.py"
+    assert file_refused(write("Write", pinned), "the pinned releases the launcher runs")
+    try:
+        (tmp_path / "link.toml").symlink_to(local)
+    except OSError:  # Windows without the right to make a symlink
+        pass
+    else:
+        assert file_refused(write("Write", tmp_path / "link.toml"), "names the Colony code")
+    for spelled in other_spellings(checkout / "colony" / "__init__.py"):  # one file, written by another name
+        assert file_refused(write("Edit", spelled), "the checkout [colony] source runs"), spelled
+    for installed in (False, True):  # before the first install, when even the cache folder is missing, and after
+        if installed:
+            pinned.parent.mkdir(parents=True)
+        for spelled in other_spellings(pinned):
+            assert file_refused(write("Write", spelled), "the pinned releases"), (installed, spelled)
+    for spelled in other_spellings(local):
+        assert file_refused(write("Write", spelled), "names the Colony code"), spelled
+    for open_file in (checkout / ".worktrees" / "builder-1-1" / "colony" / "__init__.py", worktree / "notes.md",
+                      main / ".colony" / "colony.toml", main / ".gitignore"):
+        run = write("Write", open_file)
+        assert run.returncode == 0 and run.stderr == "", (open_file, run.stderr)
+    assert push_guard("ls", worktree).returncode == 0  # a Bash call reads as before
 
 
 def fake_uv(path: Path, log: Path) -> Path:

@@ -193,7 +193,7 @@ class Settings:
     page: bool = True  # whether the watchdog keeps the status page
     page_minutes: float = 5.0  # how often the status page may change
     watchdog: bool = True  # whether the lead's wait starts the watchdog when none runs on its computer
-    escalate_minutes: float = 60.0  # a lead still idle this long after the watchdog's line: its person is mentioned
+    escalate_minutes: float = 60.0  # a lead past due or idle this long: its person hears it (watchdog.silence)
     quit_hours: float = 24.0  # a watchdog the lead's wait started ends after this long with no session alive
 
 
