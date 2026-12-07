@@ -2033,6 +2033,7 @@ def post(config: dict, args) -> int:
 
         found = gh("issue", "view", str(card), "--repo", config["project"]["repo"], "--json", "body")
         cards.refuse_unsized(config, int(card), json.loads(found or "{}").get("body") or "")
+        warn_take(config, int(card), json.loads(found or "{}").get("body") or "", to, args)
     from colony import hosting  # a card [placement] keeps off the helper's system goes to another helper
 
     if starts and card is not None and not on_board and hosting.placement(config):
@@ -2131,6 +2132,31 @@ def dry_post(lines: list[str], where: str) -> int:
     for line in lines:
         print(f"dry run, nothing posted: {where} {line}")
     return 0
+
+
+def warn_take(config: dict, card: int, body: str, helper: str, args=None, lead: str = "") -> None:
+    """Before a lead's `start:` line goes out, warn the lead on stderr when its helper's `colony take` would refuse
+    the card by its folders (folders.take_refusal), with the command that clears it, so the lead runs that first
+    instead of waiting on the helper's question. The lead is `lead`, else this session's (lead_name).
+
+    It makes no call to GitHub, since every start line would pay for one: it reads this computer's leads and the
+    clone's registry (presence.local), which hold the lead's own folders and borrows. So it warns only a lead with
+    folders of its own; the rest of the repo's holder needs every lead's statuses, and gets no warning. A path another
+    computer's lead holds reads as free there, so the command it names may be `claim --add` where take's names
+    `borrow`. It never stops the line."""
+    from colony import folders, presence
+
+    try:
+        lead = lead or lead_name(config, args)
+        alive = folders.local_view(presence.local(config))
+        me = folders.view_of(alive, lead)
+        if me is None or not me.folders:
+            return
+        why = folders.take_refusal(config, alive, lead, card, body, helper)
+    except (cli.ColonyError, OSError, ValueError, KeyError, TypeError):
+        return
+    if why:
+        print(f"warning: {helper}'s `{cli.NAME} take {card}` will refuse it: {why}", file=sys.stderr)
 
 
 def in_review(config: dict, card: int) -> None:

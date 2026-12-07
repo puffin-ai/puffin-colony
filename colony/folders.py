@@ -341,22 +341,59 @@ def why_not_take(config: dict, alive: list, lead: str, card: int, paths: list[st
         outside = [path for path in paths if not covered(path, own + extra)]
         if outside:
             return (f"card #{card} touches {', '.join(outside)}, outside {lead}'s folders ({', '.join(own)}): post "
-                    f"`question:` to {lead}, which can borrow them for the card with `{cli.NAME} borrow`, and take no "
-                    "card outside them")
+                    f"`question:` to {lead}, which runs {unlock_command(config, alive, lead, card, outside, now)}, "
+                    "then take it again; take no card outside them")
         return ""
     owner = rest_owner(config, alive, now)
     if owner and owner != lead:
-        if all(covered(path, extra) for path in paths):
+        missing = [path for path in paths if not covered(path, extra)]
+        if not missing:
             return ""
-        return (f"{lead} holds no folders, and {owner} holds the rest of the repo: {lead} claims this card's folders "
-                f"with `{cli.NAME} claim --add`, or borrows them with `{cli.NAME} borrow`, before a helper takes it")
+        return (f"{lead} holds no folders, and {owner} holds the rest of the repo: {lead} runs `{cli.NAME} claim --add "
+                f"{' '.join(missing)}`, or {unlock_command(config, alive, lead, card, missing, now)}, before a helper "
+                "takes it")
     held = [(path, theirs, other) for other, owned in presence.held_by_others(alive, lead, config).items()
             for path in paths for theirs in owned if presence.overlaps(path, theirs) and not covered(path, extra)]
     if held:
-        path, _, other = held[0]
-        return (f"card #{card} touches {path}, which {other} holds: post `question:` to {lead}, which can borrow it "
-                f"with `{cli.NAME} borrow`, and take no card in another lead's folders")
+        other = held[0][2]
+        theirs = list(dict.fromkeys(path for path, _, by in held if by == other))
+        every = list(dict.fromkeys(path for path, _, _ in held))
+        return (f"card #{card} touches {', '.join(theirs)}, which {other} holds: post `question:` to {lead}, which "
+                f"runs {unlock_command(config, alive, lead, card, every, now)}, then take it again; take no card in "
+                "another lead's folders")
     return ""
+
+
+def unlock_command(config: dict, alive: list, lead: str, card: int, paths: list[str], now: float | None = None) -> str:
+    """The exact command `lead` runs so its helper may take card `card` with these refused paths, in backticks:
+    `colony borrow <paths> --card <n>` for the paths a live lead holds (holders), and `colony claim --add <paths>` for
+    the ones none does, joined by `and`."""
+    found = holders(config, alive, lead, paths, now)
+    held = list(dict.fromkeys(path for owned in found.values() for path in owned))
+    free = [path for path in paths if path not in held]
+    parts = [f"`{cli.NAME} borrow {' '.join(held)} --card {card}`"] if held else []
+    parts += [f"`{cli.NAME} claim --add {' '.join(free)}`"] if free else []
+    return " and ".join(parts)
+
+
+def take_refusal(config: dict, alive: list, lead: str, card: int, body: str, me: str = "") -> str:
+    """Why a helper of `lead` may not take card `card` with this body, by its folders (why_not_take), or "" when it
+    may: for `colony take`, and for the warning a lead's `start:` line gives before its helper is refused. A card with
+    a `Files:` line is checked by those files, so a broad `Folders:` line that names a parent of another lead's path
+    doesn't refuse it; without one, the refusal names the narrower `Folders:` line that would pass (narrower)."""
+    from colony import cards
+
+    folders = cli.card_folders(body)
+    if not folders:
+        return (f"card #{card} names no folders: post `question:` to {lead}, which adds a `Folders:` line to the "
+                f"card's body with `gh issue edit {card} --body-file <file>`, then take it again")
+    files = cards.line_paths(body, cards.FILES, file=True)
+    why = why_not_take(config, alive, lead, card, files or folders)
+    if why and not files:
+        narrow = narrower(config, alive, lead, card, folders)
+        if narrow:
+            why += f"; or use Folders: {', '.join(narrow)}, which {me or 'its helper'} may take"
+    return why
 
 
 def narrower(config: dict, alive: list, lead: str, card: int, paths: list[str], now: float | None = None) -> list[str]:

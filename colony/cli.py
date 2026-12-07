@@ -2321,15 +2321,44 @@ def join(config: dict, args) -> int:
     return launch(config, args, name, "builder", builder_prompt(name, config, orders))
 
 
+def listed_words(listed: str) -> tuple[list[str], list[str]]:
+    """A card's `Folders:` or `Files:` line read as (paths, prose): the paths it lists, and the words beside them
+    that are no path, which take once read as folders `the/` and `and/` and refused (#276). Each word loses the
+    brackets, quotes and stops around it, as in `(asked of sam-lead).`. A word with a `/` or a `.` in it is a path,
+    inside brackets too, so no path a card names escapes take's check. A bare word, such as `and` or `Makefile`, is a
+    path only when it names a file or folder at the repo's top, or when the line holds nothing but bare words, as in
+    `Folders: docs tests`; otherwise it is prose, and `colony card new` warns about it. After builder-2's first cut
+    (8f974b2)."""
+    words = []
+    for part in re.split(r"[,\s]+", listed.replace("`", " ")):
+        word = part.strip("'\"[]{};()")
+        word = word if word.endswith("/") else word.rstrip(".,:;")
+        if word.strip(" ./"):
+            words.append(word)
+    shaped = [word for word in words if "/" in word or "." in word.strip(".")]
+    if not shaped or len(shaped) == len(words):
+        return words, []
+    try:
+        top = repo_root()
+    except ColonyError:
+        top = Path.cwd()
+    paths = [word for word in words if word in shaped or (top / word).exists()]
+    return paths, [word for word in words if word not in paths]
+
+
+def path_words(listed: str) -> list[str]:
+    """The paths a card's `Folders:` or `Files:` line lists, without the prose beside them (listed_words)."""
+    return listed_words(listed)[0]
+
+
 def card_folders(text: str) -> list[str]:
-    """The folders a card's body names on its `Folders:` line, such as `Folders: apps/web/, tools/`."""
+    """The folders a card's body names on its `Folders:` line, such as `Folders: apps/web/, tools/` (path_words)."""
     from colony import presence
 
     for line in text.splitlines():
         found = re.match(r"^\W*folders?\W*:\s*(.+)$", line.strip(), re.I)
         if found:
-            parts = re.split(r"[,\s]+", found[1].replace("`", " "))
-            return [presence.folder(part) for part in parts if part.strip(" ./")]
+            return [presence.folder(part) for part in path_words(found[1])]
     return []
 
 
@@ -2397,26 +2426,22 @@ def take(config: dict, args) -> int:
 
     me = os.environ.get(SESSION_ENV, "").lower()
     lead = os.environ.get(wait.LEAD_ENV, "").lower()
-    if not me or me == LEAD or not lead:
-        raise ColonyError(f"take is for a helper, with {SESSION_ENV} and {wait.LEAD_ENV} set")
+    if me == LEAD:
+        raise ColonyError(f"take is for a helper, and this session is the lead: hand the card out with "
+                          f"`{NAME} post {args.card} <helper> \"start: …\"`, and its helper runs `{NAME} take "
+                          f"{args.card}`")
+    if not me or not lead:
+        raise ColonyError(f"take is for a helper, with {SESSION_ENV} and {wait.LEAD_ENV} set: start one with "
+                          f"`{NAME} join <lead>`, or run `{NAME} take {args.card}` in the helper's own session")
     card = json.loads(wait.gh("issue", "view", str(args.card), "--repo", config["project"]["repo"], "--json", "body"))
-    folders = card_folders(card.get("body") or "")
-    if not folders:
-        raise ColonyError(f"card #{args.card} names no folders: ask {lead} to add a `Folders:` line")
-    from colony import folders as registry
+    from colony import cards, folders as registry
 
+    if not card_folders(card.get("body") or ""):
+        raise ColonyError(registry.take_refusal(config, [], lead, args.card, card.get("body") or "", me))
     alive, _, note = presence.everyone(config)  # the lead's folders, and its loans and borrows, on any computer
     if note:
         print(note, file=sys.stderr)
-    from colony import cards
-
-    files = cards.line_paths(card.get("body") or "", cards.FILES, file=True)
-    why = registry.why_not_take(config, alive, lead, args.card, files or folders)
-    if why and not files:
-        narrow = registry.narrower(config, alive, lead, args.card, folders)
-        if narrow:
-            why += f"; or use Folders: {', '.join(narrow)}, which {me} may take"
-    if why:
+    if why := registry.take_refusal(config, alive, lead, args.card, card.get("body") or "", me):
         raise ColonyError(why)
     from colony import hosting  # a card [placement] keeps off this computer's system goes to another helper
 
