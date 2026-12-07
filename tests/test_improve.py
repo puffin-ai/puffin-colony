@@ -854,6 +854,8 @@ def test_a_round_groups_a_slow_task_stuck_on_a_refusal_with_that_refusal(repo, m
     assert line.startswith("3 Colony bugs this hour: top cause refused: colony report: too-long (2), fix #400")
     created = [c for c in calls if c[:2] == ("issue", "create") and c[c.index("--repo") + 1] == "puffin-ai/puffin-colony"]
     assert [c[c.index("--title") + 1] for c in created] == ["improve: refused: colony report: too-long"]
+    [shown] = improve.rounds_of(improve.read(), 1, time.time())  # the page shows the round as the round grouped it
+    assert shown.causes == [("refused: colony report: too-long", 2)]
 
 
 def test_dedupe_closes_each_duplicate_as_a_duplicate_of_the_oldest_open_issue_of_its_cause(repo, monkeypatch):

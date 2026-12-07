@@ -21,8 +21,8 @@ repo for the top causes, so a slow or refused path gets fixed instead of repeate
   request merged, and each merged revert of its pull request, which `colony tidy` adds when it finds one
   (tidy.finished_steps, tidy.revert_steps). Each comes later than the task, as a `quality` record for the same card,
   and quality_of joins them to the task they follow; a reopen is recorded at its own time, and a revert at the time
-  the pull request it reverts merged. `colony improve`, the
-  status page and the dashboard's Speed panel show it beside the task's time (quality_words).
+  the pull request it reverts merged. `colony improve`, the status page and the dashboard's Improve panel show it
+  beside the task's time (quality_words), all from one report (report).
 - **The steps.** open, startup reading, edit, tests, lock waits, review, merge, release and upgrade. `colony lock`
   times its wait as `lock waits`, and a command under a lock named for tests as `tests`; `colony improve step` logs any
   other. What no step accounts for counts as `edit`.
@@ -54,6 +54,7 @@ import sys
 import time
 from collections import Counter
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 
 from colony import cli, portable, wait
@@ -1057,12 +1058,28 @@ def stats_words(stats: dict | None) -> str:
     return f"{n:g} bug{'s' if n != 1 else ''}" + (f", {' and '.join(per)} a task" if per else "")
 
 
-def trend_lines(records: list[dict]) -> list[str]:
+@dataclass
+class Trend:
     """Each cause of the last round and the one before, against the round before and against the last release, the
-    mean a round of the rounds an earlier Colony version ran, so each release is measured against the one before."""
+    mean a round of the rounds an earlier Colony version ran, so each release is measured against the one before: the
+    table `colony improve`, the status page (trend_lines) and the dashboard's Improve panel show."""
+
+    version: str | None
+    previous: str | None  # the release before, when its rounds are in the history
+    head: list[str]
+    rows: list[list[str]]
+
+    def intro(self) -> str:
+        return ("Trend by cause: the last round against the round before" + (
+            f" and against Colony {self.previous}, the release before {self.version}" if self.previous else "")
+            + "; fewer bugs, minutes and tokens a task is better.")
+
+
+def trend(records: list[dict]) -> Trend | None:
+    """The trend by cause (Trend), from the rounds that recorded their causes; None before the first."""
     rounds = [r for r in records if r["kind"] == "round" and isinstance(r.get("causes"), dict)]
     if not rounds:
-        return []
+        return None
     last, before = rounds[-1], (rounds[-2] if len(rounds) > 1 else None)
     version = last.get("version")
     earlier = [r for r in rounds if r.get("version") and r.get("version") != version]
@@ -1070,10 +1087,7 @@ def trend_lines(records: list[dict]) -> list[str]:
     release = release_stats([r for r in earlier if r.get("version") == previous]) if previous else None
     causes = list(dict.fromkeys([*last["causes"], *(before or {}).get("causes", {})]))
     head = ["Cause", "Last round", "Round before"] + ([f"Colony {previous}, a round"] if release is not None else [])
-    lines = ["", "Trend by cause: the last round against the round before" + (
-        f" and against Colony {previous}, the release before {version}" if release is not None else "") + "; fewer "
-        "bugs, minutes and tokens a task is better.", "", "| " + " | ".join(head) + " |",
-        "| " + " | ".join("---" for _ in head) + " |"]
+    rows = []
     for cause in causes:
         now = last["causes"].get(cause)
         cells = [cause, stats_words(now)]
@@ -1085,21 +1099,118 @@ def trend_lines(records: list[dict]) -> list[str]:
         if release is not None:
             then = release.get(cause)
             cells.append(f"{verdict(now, then)}: {stats_words(then)}" if then else "new" if now else "none")
-        lines.append("| " + " | ".join(cells) + " |")
-    return lines
+        rows.append(cells)
+    return Trend(version, previous if release is not None else None, head, rows)
 
 
-# The status page's section
+def trend_lines(records: list[dict]) -> list[str]:
+    """The trend by cause (trend) as the status page's Markdown table; [] before the first round that recorded its
+    causes."""
+    return trend_lines_of(trend(records))
 
 
-def page_lines(config: dict, now: float, shown: int = 10) -> list[str]:
-    """The status page's section: the last finished tasks with their quality and steps, and the bugs since the last
-    round by cause. [] with improve off or nothing logged."""
-    if not enabled(config):
+def trend_lines_of(found: Trend | None) -> list[str]:
+    """A Trend as a Markdown table, [] for None."""
+    if found is None:
         return []
+    return ["", found.intro(), "", "| " + " | ".join(found.head) + " |",
+            "| " + " | ".join("---" for _ in found.head) + " |"] + ["| " + " | ".join(row) + " |" for row in found.rows]
+
+
+# What `colony improve`, the status page and the dashboard's Improve panel show: one report, from the history
+
+
+ROUNDS_SHOWN = 5  # the newest rounds a report keeps, with the bugs since the last one
+
+
+@dataclass
+class TaskRow:
+    """One finished task: its time against its prediction, its quality (quality_of), and the causes of the Colony bugs
+    its overrun logged, while it ran or at its done line (overruns), and its tokens in words (tokens_words)."""
+
+    card: int | None
+    tier: str
+    minutes: float
+    expected: float
+    ideal: float
+    slowest: str
+    steps: dict[str, float]
+    quality: dict
+    bugs: list[str]
+    tokens: str = "none recorded"  # tokens_words of its record
+
+
+@dataclass
+class RoundRow:
+    """One round's bugs by cause, the most first, each (cause, count); `open` marks the bugs since the last round,
+    which no round has grouped yet. The trend across rounds is the report's Trend, not the round's."""
+
+    label: str
+    at: float
+    bugs: int
+    causes: list[tuple[str, int]]
+    open: bool = False
+
+
+@dataclass
+class Report:
+    """What self-improve shows: the last finished tasks, newest first, the cards running or waiting past their
+    prediction now, Colony's overhead by step, the newest rounds, oldest first, and the trend by cause (trend)."""
+
+    factor: float
+    tasks: list[TaskRow]
+    late: list[dict]
+    waiting: list[dict]
+    overhead: dict[str, float]
+    rounds: list[RoundRow]
+    trend: Trend | None = None
+
+
+def overruns(records: list[dict], task: dict) -> list[str]:
+    """The causes of the slow-task bugs logged for this task: from its card's task before it up to its done line, so
+    one logged while it ran (running_check) counts as well as one at its done line (task_done), and one logged after
+    its done line (waiting_check), which names that done line in its `done` field, whenever it came. A bug with a
+    `done` field belongs only to the task it names, never to the card's next task."""
+    card, end = task.get("card"), float(task.get("at", 0))
+    start = max((float(r.get("at", 0)) for r in records if r["kind"] == "task" and r.get("card") == card
+                 and float(r.get("at", 0)) < end), default=float("-inf"))
+
+    def ours(r: dict) -> bool:
+        if r.get("done") is not None:
+            return float(r["done"]) == end
+        return start < float(r.get("at", 0)) <= end
+    return [str(r.get("cause")) for r in records if r["kind"] == "bug" and r.get("card") == card
+            and str(r.get("cause") or "").startswith("slow task") and ours(r)]
+
+
+def rounds_of(records: list[dict], top: int, now: float) -> list[RoundRow]:
+    """Each round's bugs by cause, the bugs logged after the round before and up to it, as run_round grouped them,
+    its top causes; then every cause since the last round. The newest ROUNDS_SHOWN."""
+    bugs = [r for r in records if r["kind"] == "bug"]
+    rows: list[RoundRow] = []
+    start = float("-inf")
+
+    def row(label: str, at: float, end: float, is_open: bool) -> None:
+        counts = Counter(bug_key(b) for b in bugs if start < float(b.get("at", 0)) <= end)
+        if counts or not is_open:
+            rows.append(RoundRow(label, at, sum(counts.values()), counts.most_common(None if is_open else top),
+                                 is_open))
+    for mark in sorted((r for r in records if r["kind"] == "round"), key=lambda r: float(r.get("at", 0))):
+        at = float(mark.get("at", 0))
+        row(str(mark.get("label") or ""), at, at, False)
+        start = at
+    row("since the last round", now, float("inf"), True)
+    return rows[-ROUNDS_SHOWN:]
+
+
+def report(config: dict, now: float, shown: int = 10) -> Report | None:
+    """The one report `colony improve`, the status page (page_lines) and the dashboard's Improve panel all show, from
+    the history. None with improve off or nothing logged."""
+    if not enabled(config):
+        return None
     records = read()
+    s = settings(config)
     tasks = [r for r in records if r["kind"] == "task"][-shown:]
-    bugs = since_round(records)
     running = {(o.get("card"), o.get("at")) for o in open_tasks(records, now)}
     late = [b for b in records if b["kind"] == "bug" and b.get("running") and (b.get("card"), b.get("opened")) in running]
     done = {(task.get("card"), task.get("at")) for task, _ in done_tasks(records, now)}
@@ -1107,41 +1218,68 @@ def page_lines(config: dict, now: float, shown: int = 10) -> list[str]:
     if waiting:  # shown while the board has it In review, and not on a guess when the board can't be read
         review = in_review(config, now) or set()
         waiting = [b for b in waiting if b.get("card") in review]
-    trend = trend_lines(records)
-    if not tasks and not bugs and not late and not waiting and not trend:
+    rounds, trended = rounds_of(records, int(s["top"]), now), trend(records)
+    if not tasks and not rounds and not late and not waiting and trended is None:
+        return None
+    rows = [TaskRow(t.get("card"), str(t.get("tier") or ""), float(t.get("minutes", 0)),
+                    float(sum((t.get("expected") or {}).values())), float(sum((t.get("ideal") or {}).values())),
+                    str(t.get("slowest") or ""), dict(t.get("steps") or {}), quality_of(records, t),
+                    overruns(records, t), tokens_words(t)) for t in reversed(tasks)]
+    return Report(float(s["bug_factor"]), rows, late, waiting, overhead(config, records), rounds,
+                  trended)
+
+
+def stuck_words(bug: dict) -> str:
+    """A late or waiting card in words, such as "#41 stuck on review", or "a task stuck on review" with no card."""
+    named = f"#{bug['card']}" if bug.get("card") is not None else "a task"
+    return f"{named} stuck on {bug.get('slowest')}"
+
+
+def round_words(row: RoundRow) -> str:
+    """A round's causes in words, such as "slow task: edit (3), refused: colony post: too-long (2)"."""
+    return ", ".join(f"{cause} ({n})" for cause, n in row.causes)
+
+
+def page_lines(config: dict, now: float, shown: int = 10) -> list[str]:
+    """The status page's section and `colony improve`'s text, from report: the last finished tasks with their quality,
+    steps and any Colony bug their overrun logged, the overhead, each round's top causes, and the trend by cause
+    (trend_lines). [] with improve off or nothing logged."""
+    found = report(config, now, shown)
+    if found is None:
         return []
     from colony import cycle
 
     lines = ["## Colony's own speed", "", "Self-improve is on: each finished task's time and quality against the time "
              "expected from similar past tasks and the ideal at frontier speed; past "
-             f"{settings(config)['bug_factor']:g} times the expected it is a Colony bug, while it runs too. Quality is "
+             f"{found.factor:g} times the expected it is a Colony bug, while it runs too. Quality is "
              "the review's open count, the fix rounds, a failed walk and a reopen or revert after merge. Tokens are "
              "measured in the helper's transcripts on this computer, else predicted by its card; Colony has no "
              "per-token price, so no cost is shown.", ""]
-    if late:
-        lines += ["Running past it now: " + "; ".join(f"#{b.get('card')} stuck on {b.get('slowest')}" for b in late)
-                  + ".", ""]
-    if waiting:
-        lines += ["Waiting past it since done: " + "; ".join(f"#{b.get('card')} stuck on {b.get('slowest')}"
-                                                             for b in waiting) + ".", ""]
-    if tasks:
-        lines += ["| Card | Tier | Time | Quality | Tokens | Expected | Ideal | Slowest step | Steps |",
-                  "| --- | --- | --- | --- | --- | --- | --- | --- | --- |"]
-        for task in reversed(tasks):
-            held = task.get("steps") or {}
-            steps = ", ".join(f"{name} {cycle.duration_text(held[name])}" for name in STEPS if name in held)
-            lines.append(f"| #{task.get('card')} | {task.get('tier')} | {cycle.duration_text(task.get('minutes', 0))} "
-                         f"| {quality_words(quality_of(records, task))} | {tokens_words(task)} "
-                         f"| {cycle.duration_text(sum((task.get('expected') or {}).values()))} | "
-                         f"{cycle.duration_text(sum((task.get('ideal') or {}).values()))} | "
-                         f"{task.get('slowest') or '-'} | {steps or '-'} |")
-    if gap := overhead(config, records):
+    if found.late:
+        lines += ["Running past it now: " + "; ".join(stuck_words(b) for b in found.late) + ".", ""]
+    if found.waiting:
+        lines += ["Waiting past it since done: " + "; ".join(stuck_words(b) for b in found.waiting) + ".", ""]
+    if found.tasks:
+        lines += ["| Card | Tier | Time | Quality | Tokens | Expected | Ideal | Slowest step | Steps | Colony bug |",
+                  "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"]
+        for task in found.tasks:
+            steps = ", ".join(f"{name} {cycle.duration_text(task.steps[name])}" for name in STEPS if name in task.steps)
+            lines.append(f"| #{task.card} | {task.tier} | {cycle.duration_text(task.minutes)} "
+                         f"| {quality_words(task.quality)} | {task.tokens} | {cycle.duration_text(task.expected)} | "
+                         f"{cycle.duration_text(task.ideal)} | {task.slowest or '-'} | {steps or '-'} | "
+                         f"{'; '.join(task.bugs) or '-'} |")
+    if found.overhead:
         lines += ["", "Colony's overhead, expected above ideal a task: " + ", ".join(
-            f"{step} {cycle.duration_text(minutes)}" for step, minutes in gap.items()) + "."]
-    if bugs:
-        lines += ["", "Colony bugs since the last round: " + ", ".join(
-            f"{cause} ({n})" for cause, n in Counter(bug_key(b) for b in bugs).most_common()) + "."]
-    return lines + trend
+            f"{step} {cycle.duration_text(minutes)}" for step, minutes in found.overhead.items()) + "."]
+    closed = [row for row in found.rounds if not row.open]
+    if closed:
+        lines += ["", "Rounds, newest last, each with its top causes:"]
+        lines += [f"- {row.label or 'a round'}, {time.strftime('%d %b %H:%M', time.localtime(row.at))}: "
+                  f"{row.bugs} bug{'s' if row.bugs != 1 else ''}: {round_words(row)}" for row in closed]
+    for row in found.rounds:
+        if row.open:
+            lines += ["", f"Colony bugs since the last round: {round_words(row)}."]
+    return lines + trend_lines_of(found.trend)
 
 
 def status_lines(config: dict, now: float) -> list[str]:
