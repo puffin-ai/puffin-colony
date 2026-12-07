@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from colony import board, checks, cli, freeze, release, tidy, transport, wait
+from conftest import HOLDS_REFUSAL, refuse_holds
 
 GH_STUB = """#!{python}
 import json, pathlib, sys
@@ -483,6 +484,19 @@ def test_a_release_pr_that_fails_to_open_lifts_its_freeze(world):
         run(world.config())
     assert world.holds() == []
     assert "main is open again: the release pull request was not opened" in world.said[-1][1]
+
+
+def test_a_refused_holds_push_stops_the_release_before_its_pull_request_with_origins_reason(world):
+    """Card puffin-calendar#3982: origin refused the push of refs/colony/holds, and the release said only git's
+    `failed to push some refs`. It stops before the pull request, naming origin's reason and the fix, so it never
+    goes out with the integration branch open."""
+    world.on_main(commit(world.clone, {"b.txt": "fresh\n"}, "batch 12"))
+    refuse_holds(world.origin)
+    with pytest.raises(freeze.Refused, match="origin refused the push of refs/colony/holds, so nothing is held") as e:
+        run(world.config())
+    assert HOLDS_REFUSAL in str(e.value) and str(e.value).endswith(freeze.REFUSED_FIX)
+    assert "failed to push some refs" not in str(e.value)
+    assert world.created() == [] and world.holds() == []
 
 
 def test_unreadable_holds_stop_the_release_with_a_plain_error(world, monkeypatch):
