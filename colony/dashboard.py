@@ -38,10 +38,12 @@ The page shows rather than tells, top to bottom, on Puffin's glass look:
    done and grey once it stopped, a white tick for each pull request of its merged today, and a line at now (lanes).
    A lane Colony can't place is left out, never guessed.
 8. The plan as stacked bars of each group's cards, and the decisions of the last DECIDED_HOURS.
-9. Speed, only when `[bench] results` names a folder of bench results (speed): each case of the latest full run in
-   words beside the baseline and the full run before, with its card's quality from the self-improving agent's
-   history (quality_text) and its tokens, measured or predicted (card_cost), a click opening its steps as one bar,
-   and each newer run with an untimed case marked "failed run, not timed" with why, never shown as a time. Each bench card is read on GitHub once, at most one per GITHUB_EVERY (bench_costs).
+9. Improve, while self-improve is on and has logged something: the report `colony improve` prints
+   (improve.report, improve_report), never a copy of it. The cards running or waiting past their prediction now; each
+   of the last finished cards with its time against its expected and ideal, each Colony bug its overrun logged with
+   its cause, its quality, and its tokens, measured or predicted, as its task's record holds them (improve.TaskRow),
+   a click opening its steps as one bar; Colony's overhead; each round's top causes; and the trend by cause that
+   `colony improve` prints (improve.Trend). It reads nothing on GitHub for the cards' tokens.
 
 Every card, pull request, issue, decision, branch and commit links to GitHub and opens in a new tab. Each session's
 Open button, and a click on a lead or a helper whose session saved its cmux ids (watch.cmux_of), brings its terminal
@@ -80,8 +82,12 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from typing import TYPE_CHECKING
 
 from colony import __version__, cli, wait
+
+if TYPE_CHECKING:
+    from colony import improve as improve_module
 
 PORT = 7777
 REFRESH = 30  # seconds: the page fetches itself again this often, and is built again at most this often
@@ -402,7 +408,7 @@ class View:
     asked: list[Ask] = field(default_factory=list)  # What you asked for: the viewer's task groups not done
     older_progress: list[Item] = field(default_factory=list)  # cards in progress with no live helper on them
     older_todo: list[Item] = field(default_factory=list)  # To do cards of leads no longer live
-    speed: Speed | None = None  # the bench results, when [bench] results names a folder
+    improve: improve_module.Report | None = None  # the Improve panel's report (improve.report), or None
     merge_yes: list[str] = field(default_factory=list)  # each person's time-limited merge yes, and its approvals (decisions)
 
 
@@ -1152,186 +1158,16 @@ def ideas(config: dict) -> tuple[list[Idea], str]:
     return shown[::-1][:IDEAS_SHOWN], link
 
 
-STEP_WORDS = {"plan": "plan", "helper_open": "open helper", "take": "take", "build": "build",
-              "prompt_wait": "prompt wait", "checks_queue": "checks queue", "checks": "checks", "review": "review",
-              "walk": "walk", "rework": "rework", "merge": "merge"}  # a bench step's name in words
-FAILED_SHOWN = 3  # the newest failed runs since the latest full one; the rest fold under "n more"
-PATHLIKE = re.compile(r"(?:[A-Za-z]:)?[\\/]\S*")  # a path in a failed step's error, kept off the page
-
-
-@dataclass
-class Case:
-    """One bench case in Speed: the latest full run's minutes, the baseline's and the full run's before, and its
-    steps, each (words, minutes)."""
-
-    name: str
-    minutes: float | None
-    baseline: float | None = None
-    before: float | None = None
-    steps: list[tuple[str, float]] = field(default_factory=list)
-    cards: list[str] = field(default_factory=list)  # the card numbers its result names as its sources
-    cost: str = ""  # its cards' tokens in words, and where they come from (cost_words)
-    quality: str = ""  # its cards' quality in words, from the self-improving agent's history (quality_text)
-
-
-@dataclass(frozen=True)
-class Cost:
-    """A card's tokens and where they come from: "measured" in its helper's transcripts on this computer,
-    "predicted" by its prediction line, or "none" when neither holds them."""
-
-    tokens: float | None
-    how: str
-
-
-@dataclass
-class Failed:
-    """A bench run newer than the latest full one with a case that wasn't timed, and why."""
-
-    run: str
-    at: str  # its date in words
-    why: str
-
-
-@dataclass
-class Speed:
-    """The Speed panel: the latest full run, its cases, and the failed runs since. `where` is the `[bench] results`
-    setting, shown as it is written, which is a path from the repo top."""
-
-    where: str
-    run: str = ""
-    at: str = ""
-    version: str = ""
-    cases: list[Case] = field(default_factory=list)
-    failed: list[Failed] = field(default_factory=list)
-
-
-def bench_results(config: dict) -> list[dict]:
-    """The bench result files in `[bench] results`, oldest first by made_at, each a run or a baseline with cases; a
-    file that isn't one, or doesn't parse, is skipped."""
-    where = str((config.get("bench") or {}).get("results") or "").strip()
-    try:
-        folder = cli.repo_root() / where
-        paths = sorted(folder.glob("*.json"))
-    except (cli.ColonyError, OSError, ValueError):
-        return []
-    found = []
-    for path in paths:
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        if isinstance(data, dict) and data.get("kind") in ("run", "baseline") and isinstance(data.get("cases"), dict):
-            found.append(data)
-    return sorted(found, key=lambda d: str(d.get("made_at") or ""))
-
-
-def median(part) -> float | None:
-    value = part.get("median") if isinstance(part, dict) else None
-    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
-
-
-def untimed(case: dict) -> str:
-    """Why a run's case has no time, in words, or "" when it was timed with every step it has: a failed step, steps
-    with no time, or no total."""
-    total = case.get("total") if isinstance(case.get("total"), dict) else {}
-    if case.get("failed_step") or case.get("error"):
-        step = STEP_WORDS.get(str(case.get("failed_step")), str(case.get("failed_step") or "a"))
-        error = " ".join(PATHLIKE.sub("…", str(case.get("error") or "")).split())
-        return f"its {step} step failed" + (f": {watch_text(error)}" if error else "")
-    if total.get("partial"):
-        gaps = [STEP_WORDS.get(str(s), str(s)) for s in total.get("gaps") or {}]
-        return f"its {', '.join(gaps)} steps were not timed" if gaps else "a step was not timed"
-    return "" if median(total) is not None else "it has no total"
-
-
-def day(made_at) -> str:
-    try:
-        when = datetime.strptime(str(made_at), "%Y-%m-%dT%H:%M:%SZ")
-    except ValueError:
-        return ""
-    return f"{when.day} {when:%b %Y}"
-
-
-def quality_text(cards: list[str], records: list[dict]) -> str:
-    """A case's quality in words from the history's records (improve.card_quality): one card's alone, several each
-    after its number, "" for a case with no card, and "no quality recorded on this computer" for a card the history
-    holds no finished task for."""
+def improve_report(config: dict, now: float):
+    """The Improve panel's report, the one `colony improve` prints (improve.report), or None with self-improve off,
+    nothing logged, or a history that can't be read, which says so on stderr."""
     from colony import improve
 
-    def words(number: str) -> str:
-        found = improve.card_quality(records, int(number))
-        return "no quality recorded on this computer" if found is None else improve.quality_words(found)
-    if len(cards) == 1:
-        return words(cards[0])
-    return "; ".join(f"#{n} {words(n)}" for n in cards)
-
-
-def speed(config: dict) -> Speed | None:
-    """Speed, from the bench results `[bench] results` names, or None when it names none. A run is full when every
-    case in it was timed; a newer run that isn't is listed as failed, never shown as a time."""
-    where = str((config.get("bench") or {}).get("results") or "").strip()
-    if not where:
+    try:
+        return improve.report(config, now)
+    except (cli.ColonyError, OSError, ValueError, KeyError, TypeError) as e:
+        print(f"{cli.NAME}: the dashboard shows no Improve panel: {e}", file=sys.stderr)
         return None
-    results = bench_results(config)
-    baselines = [r for r in results if r["kind"] == "baseline"]
-    runs = [r for r in results if r["kind"] == "run" and r["cases"]]
-    full = [r for r in runs if not any(untimed(c) for c in r["cases"].values() if isinstance(c, dict))]
-    shown = Speed(where)
-    latest = full[-1] if full else None
-    since = runs[runs.index(latest) + 1:] if latest else runs
-    for run in since[::-1]:
-        whys = [f"{name.replace('-', ' ')}: {why}" for name, case in run["cases"].items()
-                if isinstance(case, dict) and (why := untimed(case))]
-        if whys:
-            shown.failed.append(Failed(str(run.get("run") or ""), day(run.get("made_at")), "; ".join(whys)))
-    if not latest:
-        return shown
-    base = baselines[-1]["cases"] if baselines else {}
-    before = full[-2]["cases"] if len(full) > 1 else {}
-    shown.run, shown.at = str(latest.get("run") or ""), day(latest.get("made_at"))
-    shown.version = str(latest.get("colony_version") or "")
-    from colony import improve
-
-    records = improve.read() if improve.enabled(config) else []
-    for name, case in latest["cases"].items():
-        steps = case.get("steps") if isinstance(case.get("steps"), dict) else {}
-        timed = [(STEP_WORDS.get(step, step.replace("_", " ")), m) for step, part in steps.items()
-                 if (m := median(part))]
-        sources = (case.get("total") or {}).get("sources") or []
-        cards = [found[1] for s in sources if str(s).startswith("card ") and (found := CARD.search(str(s)))]
-        shown.cases.append(Case(name, median(case.get("total")), median((base.get(name) or {}).get("total")),
-                                median((before.get(name) or {}).get("total")), timed, cards,
-                                quality=quality_text(cards, records)))
-    return shown
-
-
-def card_cost(config: dict, number: str) -> Cost:
-    """A card's tokens as `colony stats` counts them (cycle.card_window, card_tokens): the tokens its
-    helper's Claude Code transcripts in this computer's account folders spent between its start and done lines, else
-    the tokens its prediction line names. One `gh issue view`; it raises cli.ColonyError when gh fails."""
-    from colony import cycle
-
-    card = json.loads(wait.gh("issue", "view", number, "--repo", config["project"]["repo"], "--json",
-                              "title,body,comments"))
-    window = cycle.card_window(card)
-    return Cost(*cycle.card_tokens(config, window.builder, window.start, window.end,
-                                   window.prediction.tokens if window.prediction else None))
-
-
-def cost_words(cards: list[str], costs: dict[str, Cost]) -> str:
-    """A case's cost in words from its cards' Costs, inventing no figure: measured tokens, predicted tokens, or why
-    there are none."""
-    from colony import cycle
-
-    if not cards:
-        return "no card, no tokens recorded"
-    if any(n not in costs for n in cards):
-        return "tokens not read yet"
-    found = [costs[n] for n in cards]
-    if any(c.tokens is None for c in found):
-        return "no tokens recorded on this computer"
-    total = cycle.tokens_text(sum(c.tokens for c in found))
-    return f"{total} tokens measured" if all(c.how == "measured" for c in found) else f"{total} tokens predicted"
 
 
 def watch_text(words: str) -> str:
@@ -1478,24 +1314,6 @@ class Reader:
         self.page, self.page_at = "", float("-inf")
         self.branch = branch()
         self.token = secrets.token_urlsafe(32)
-        self.costs: dict[str, Cost] = {}  # each bench card's cost, read once: a finished card's tokens don't change
-        self.cost_at = float("-inf")
-
-    def bench_costs(self, shown: Speed | None, now: float) -> None:
-        """Fill each Speed case's cost from its cards, reading at most one card not read yet per GITHUB_EVERY, and
-        keeping what it read for the life of the server. A card gh failed to read is tried again a minute later."""
-        if shown is None:
-            return
-        wanted = [n for case in shown.cases for n in case.cards if n not in self.costs]
-        if wanted and now - self.cost_at >= GITHUB_EVERY:
-            self.cost_at = now
-            try:
-                self.costs[wanted[0]] = card_cost(self.config, wanted[0])
-            except (cli.ColonyError, OSError, ValueError, KeyError):
-                pass  # no cost yet: the case says "tokens not read yet", and the next minute tries again
-        for case in shown.cases:
-            case.cost = cost_words(case.cards, self.costs)
-
     def github(self, now: float) -> None:
         """At most one GitHub reading per GITHUB_EVERY, of the stalest source; a page load between reads none."""
         if now - self.github_at < GITHUB_EVERY:
@@ -1557,8 +1375,7 @@ class Reader:
         machines, pills, gone, others = floor(self.config, team, cards, held_plans, s, now, self.statuses, owners)
         done, progress, todo, old_progress, old_todo = work(self.config, cards, team, self.statuses, s, now)
         found_ideas, ideas_link = ideas(self.config)
-        shown_speed = speed(self.config)
-        self.bench_costs(shown_speed, now)
+        shown_improve = improve_report(self.config, now)
         return View(self.config["project"]["name"], repo, now, self.branch, __version__, rings(self.config, now),
                     needs(self.config, team, held_plans, cards, s, now, owners), machines, pills, gone,
                     lanes(team, cards, held_plans, self.merged, s, now, people), plan_groups(held_plans, cards),
@@ -1568,7 +1385,7 @@ class Reader:
                     decided(self.config, now, owners), notes, self.token, accounts_of(self.config, self.statuses, now),
                     done, commits(self.config), progress, todo, found_ideas, ideas_link, self.good_at, others,
                     asked(self.config, held_plans, cards, team, self.statuses, words_of(team, s, now), now, owners),
-                    old_progress, old_todo, shown_speed,
+                    old_progress, old_todo, shown_improve,
                     [*decisions.merge_yes_lines(self.config, now), *decisions.approved_lines(self.config, now)])
 
     def html(self) -> str:
@@ -1968,8 +1785,14 @@ details.case .stack{margin-top:8px}
 .s0{background:var(--work)}.s1{background:var(--success)}.s2{background:var(--waiting)}.s3{background:var(--info)}
 .s4{background:var(--grey)}
 .row.failed b{color:var(--danger)}
-#speed .cost,#speed .quality{flex:none;margin-left:10px;font-size:12px;color:var(--ink-muted);white-space:nowrap;
-font-variant-numeric:tabular-nums}
+#improve .cost,#improve .quality,#improve .bug{flex:none;margin-left:10px;font-size:12px;color:var(--ink-muted);
+white-space:nowrap;font-variant-numeric:tabular-nums}
+#improve .bug{color:var(--warning)}
+#improve .row.over .x,#improve details.case.over>summary .x{color:var(--warning)}
+#improve table.trend{width:100%;border-collapse:collapse;font-size:12px;font-variant-numeric:tabular-nums}
+#improve table.trend th,#improve table.trend td{text-align:left;padding:4px 8px 4px 0;
+border-bottom:1px solid var(--line-subtle)}
+#improve table.trend th{color:var(--ink-faint);font-weight:600}
 footer{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;margin-top:28px;font-size:12px;
 color:var(--ink-faint)}
 footer .mark{display:inline-flex;align-items:center;gap:6px;color:var(--ink-muted);font-weight:600}
@@ -2445,57 +2268,67 @@ def decided_html(items: list[Decided], now: float) -> str:
             f'{rows or "<div class=empty>Nothing in the last day.</div>"}</section>')
 
 
-def minutes(value: float) -> str:
-    """Minutes in words: whole from 10 up, one decimal below."""
-    return f"{round(value):d}" if value >= 10 else f"{round(value, 1):g}"
+def improve_html(shown, repo: str, now: float) -> str:
+    """Improve: what `colony improve` prints (improve.report). The cards running or waiting past their prediction
+    now; each finished card's time against its expected, any Colony bug its overrun logged, its quality and its
+    tokens, a click opening its steps as one bar; Colony's overhead; each round's top causes; and the trend by cause,
+    the one table `colony improve` prints (improve.Trend)."""
+    from colony import cycle, improve
 
+    took = cycle.duration_text
 
-def case_words(case: Case) -> str:
-    """A case's line, such as "One line fix: 14 min, was 49 at the start and 3.2 the run before"."""
-    said = f"{case.name.replace('-', ' ').capitalize()}: "
-    said += f"{minutes(case.minutes)} min" if case.minutes is not None else "no time"
-    was = ([f"was {minutes(case.baseline)} at the start"] if case.baseline is not None else []) + \
-        ([f"{minutes(case.before)} the run before"] if case.before is not None else [])
-    return said + (", " + " and ".join(was) if was else "")
-
-
-def speed_html(shown: Speed) -> str:
-    """Speed: each case of the latest full bench run beside the baseline and the full run before, with its quality and
-    cost, a click opening its steps as one bar; then each newer run that failed, marked "failed run, not timed" with
-    why."""
-    def case_html(case: Case) -> str:
-        words = e(case_words(case))
-        cost = f'<span class="cost">{e(case.cost)}</span>' if case.cost else ""
-        cost = (f'<span class="quality">{e(case.quality)}</span>' if case.quality else "") + cost
-        total = sum(m for _, m in case.steps)
+    def task_html(task) -> str:
+        named = f"#{task.card} " if task.card is not None else ""  # a task logged with no card links nowhere
+        words = (f"{named}{task.tier}: {took(task.minutes)}, expected {took(task.expected)}"
+                 f", ideal {took(task.ideal)}")
+        title = link(words, issue_url(repo, task.card))
+        extra = "".join(f'<span class="bug">Colony bug: {e(cause)}</span>' for cause in task.bugs)
+        extra += f'<span class="quality">{e(improve.quality_words(task.quality))}</span>'
+        extra += f'<span class="cost">tokens {e(task.tokens)}</span>'
+        over = " over" if task.bugs else ""
+        steps = [(name, task.steps[name]) for name in improve.STEPS if task.steps.get(name)]
+        total = sum(m for _, m in steps)
         if not total:
-            return f'<div class="row"><span class="x" title="{words}">{words}</span>{cost}</div>'
-        bar = "".join(f'<i class="s{i % 5}" style="width:{m / total * 100:.1f}%" title="{e(w)}: {minutes(m)} min">'
-                      "</i>" for i, (w, m) in enumerate(case.steps))
-        key = "".join(f'<span><i class="s{i % 5}"></i>{e(w)} {minutes(m)}</span>'
-                      for i, (w, m) in enumerate(case.steps))
-        return (f'<details class="case"><summary><span class="x" title="{words}">{words}</span>{cost}</summary>'
+            return f'<div class="row{over}"><span class="x">{title}</span>{extra}</div>'
+        bar = "".join(f'<i class="s{i % 5}" style="width:{m / total * 100:.1f}%" title="{e(w)}: {e(took(m))}"></i>'
+                      for i, (w, m) in enumerate(steps))
+        key = "".join(f'<span><i class="s{i % 5}"></i>{e(w)} {e(took(m))}</span>' for i, (w, m) in enumerate(steps))
+        return (f'<details class="case{over}"><summary><span class="x">{title}</span>{extra}</summary>'
                 f'<div class="stack">{bar}</div><div class="legend steps">{key}</div></details>')
-    head = ""
-    if shown.run:
-        head = f'<h3 class="sub">Latest full run · {e(shown.run)}' + (f" · {e(shown.at)}" if shown.at else "") + (
-            f" · Colony {e(shown.version)}" if shown.version else "") + "</h3>"
-    body = "".join(case_html(c) for c in shown.cases)
-    if shown.cases:
-        body += ('<div class="legend">Quality: the review\'s open count, the fix rounds, a failed walk and a reopen '
-                 "after merge of each case's card, from the self-improving agent's history on this computer.</div>")
-        body += ('<div class="legend">Tokens: each case\'s card\'s, measured in its helper\'s Claude Code '
-                 "transcripts on this computer as colony stats counts them, else the tokens its prediction line "
-                 "names. Colony records no dollars per card: it has no real per-token price, so it shows no cost."
-                 "</div>")
-    if not shown.run:
-        body = f'<div class="empty">No full bench run is in {e(shown.where)} yet.</div>'
-    rows = [f'<div class="row failed"><span class="tag">{e(f.at)}</span><span class="x" title="{e(f.why)}"><b>'
-            f'{e(f.run)}</b> failed run, not timed: {e(f.why)}</span></div>' for f in shown.failed]
-    if rows:
-        body += (f'<h3 class="sub">{"Since then" if shown.run else "Failed runs"}</h3>'
-                 f'{folded(rows, "speed-failed", FAILED_SHOWN)}')
-    return f'<section class="box" id="speed"><h2>Speed</h2>{head}{body}</section>'
+
+    def stuck(label: str, bugs: list[dict]) -> str:
+        said = "; ".join(improve.stuck_words(b) for b in bugs)
+        return f'<div class="row failed"><span class="x"><b>{e(label)}</b> {e(said)}</span></div>'
+
+    def round_html(r) -> str:
+        when = "now" if r.open else clock(r.at, now)
+        name = "since the last round" if r.open else (r.label or "a round")
+        count = f"{r.bugs} bug{'s' if r.bugs != 1 else ''}"
+        return (f'<div class="row"><span class="tag">{e(when)}</span><span class="x"><b>{e(name)}</b> · {count}: '
+                f'{e(improve.round_words(r))}</span></div>')
+
+    body = ""
+    if shown.late:
+        body += stuck("Running past it now:", shown.late)
+    if shown.waiting:
+        body += stuck("Waiting past it since done:", shown.waiting)
+    if shown.tasks:
+        body += f'<h3 class="sub">Cards · the last {len(shown.tasks)}</h3>' + "".join(task_html(t) for t in shown.tasks)
+        body += (f'<div class="legend">Past {shown.factor:g} times its expected time a card is a Colony bug, while it '
+                 "runs too. Quality: the review's open count, the fix rounds, a failed walk and a reopen or revert "
+                 "after merge. Tokens: as the card's task recorded them at its done line, measured in its helper's "
+                 "Claude Code transcripts on this computer as colony stats counts them, else its prediction line's. Colony has no real per-token price, so it shows no cost.</div>")
+    if shown.overhead:
+        said = ", ".join(f"{step} {took(m)}" for step, m in shown.overhead.items())
+        body += f'<div class="legend">Colony\'s overhead, expected above ideal a task: {e(said)}.</div>'
+    if shown.rounds:
+        body += ('<h3 class="sub">Rounds · top causes</h3>' + "".join(round_html(r) for r in shown.rounds))
+    if shown.trend is not None:
+        head = "".join(f"<th>{e(cell)}</th>" for cell in shown.trend.head)
+        rows = "".join("<tr>" + "".join(f"<td>{e(cell)}</td>" for cell in row) + "</tr>" for row in shown.trend.rows)
+        body += (f'<h3 class="sub">Trend by cause</h3><div class="legend">{e(shown.trend.intro())}</div>'
+                 f'<table class="trend"><thead><tr>{head}</tr></thead><tbody>{rows}</tbody></table>')
+    return f'<section class="box" id="improve"><h2>Improve</h2>{body}</section>'
 
 
 def ring_words(ring: Ring) -> str:
@@ -2554,8 +2387,8 @@ def render(view: View) -> str:
     parts.append(work_html(view))
     parts.append(timeline_html(view))
     parts.append(f'<div class="cols">{plan_html(view.groups)}{decided_html(view.decided, now)}</div>')
-    if view.speed:
-        parts.append(speed_html(view.speed))
+    if view.improve:
+        parts.append(improve_html(view.improve, repo, now))
     mark = f'<svg viewBox="-1 -1 228 180" aria-hidden="true"><path fill-rule="evenodd" d="{MONO_LOGO}"/></svg>'
     parts.append(f'<footer><a class="mark" href="https://puffincalendar.com" rel="noreferrer" target="_blank">{mark}'
                  f'Puffin Colony</a><a href="https://puffincalendar.com" rel="noreferrer" target="_blank">'
