@@ -409,7 +409,7 @@ class View:
     older_progress: list[Item] = field(default_factory=list)  # cards in progress with no live helper on them
     older_todo: list[Item] = field(default_factory=list)  # To do cards of leads no longer live
     improve: improve_module.Report | None = None  # the Improve panel's report (improve.report), or None
-    merge_yes: list[str] = field(default_factory=list)  # each person's time-limited merge yes, and its approvals (decisions)
+    merge_yes: list[str] = field(default_factory=list)  # merge modes, merge yeses and their approvals (decisions)
 
 
 def issue_url(repo: str, number) -> str:
@@ -1386,7 +1386,8 @@ class Reader:
                     done, commits(self.config), progress, todo, found_ideas, ideas_link, self.good_at, others,
                     asked(self.config, held_plans, cards, team, self.statuses, words_of(team, s, now), now, owners),
                     old_progress, old_todo, shown_improve,
-                    [*decisions.merge_yes_lines(self.config, now), *decisions.approved_lines(self.config, now)])
+                    [*decisions.merge_mode_lines(self.config), *decisions.merge_yes_lines(self.config, now),
+                     *decisions.approved_lines(self.config, now)])
 
     def html(self) -> str:
         now = self.clock()
@@ -2360,7 +2361,8 @@ def render(view: View) -> str:
     if view.notes:
         parts.append(f'<div class="notes">{e(". ".join(view.notes))}.</div>')
     if view.merge_yes:
-        parts.append(f'<div class="notes yes" title="Given with colony approve merge; colony approve --revoke ends it">'
+        parts.append(f'<div class="notes yes" title="Set with colony merges, or given with colony approve merge, which '
+                     f'colony approve --revoke ends">'
                      f'{e(". ".join(view.merge_yes))}.</div>')
     if view.needs:
         stuck = len([n for n in view.needs if n.stuck])

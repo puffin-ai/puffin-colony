@@ -32,6 +32,7 @@ import fnmatch
 import json
 import os
 import re
+import subprocess
 import sys
 import time
 from datetime import date, datetime, timezone
@@ -931,8 +932,178 @@ def approve_merge(config: dict, args, person: str, items: list[dict], hours: flo
     return 0
 
 
+# The person's lasting merge switch for each lead, `colony merges`
+
+
+MERGE_MODES = {
+    "auto": "merges a pull request once every required check on it passed, or with none required, every check, and "
+            "then tells you on it",
+    "ask": "merges a pull request only after your yes to its newest commit: `{name} merges yes <pr>` here, at your "
+           "own terminal{comment}",
+    "off": "never merges a pull request",
+    "none": "has no mode, so [safety] merge_into and `colony approve merge` decide again whether it merges",
+}
+MERGE_YES_PHRASE = "colony merge yes"  # a comment's yes in ask mode, then the head's sha, on a line of its own (gives_yes)
+MERGE_YES_DAYS = 30  # how long a `colony merges yes` is kept; a new commit on the pull request ends it sooner
+
+
+def merges_path(config: dict) -> Path:
+    """~/.colony/<project>/merges.json: each lead's merge mode per branch, which only `colony merges` at the person's
+    own terminal writes and the merge guard reads (wait_guard.merge_mode)."""
+    return wait.state_path(config["project"]["name"], "merges")
+
+
+def merge_yeses_path(config: dict) -> Path:
+    """~/.colony/<project>/merge-yeses.json: the person's yes to each pull request in ask mode, for its head commit,
+    which only `colony merges yes <pr>` at their own terminal writes and the merge guard reads
+    (wait_guard.local_yeses)."""
+    return wait.state_path(config["project"]["name"], "merge-yeses")
+
+
+def read_merges(config: dict) -> list[dict]:
+    held = wait.read_json(merges_path(config), [])
+    return [item for item in held if isinstance(item, dict) and item.get("mode") in ("auto", "ask", "off")] \
+        if isinstance(held, list) else []
+
+
+def merge_mode_lines(config: dict) -> list[str]:
+    """Each lead's merge mode as one line, for `colony merges`, the status page and the dashboard, such as
+    `Serdar lets serdar-colony-lead merge into main: ask, after their yes on the pull request`."""
+    how = {"auto": "auto, once its checks passed", "ask": "ask, after their yes on the pull request",
+           "off": "off, never"}
+    return [f"{cli_title(str(item.get('person') or ''))} sets {item['lead']}'s merges into {item['branch']}: "
+            f"{how[item['mode']]}" for item in read_merges(config)]
+
+
+def signed_in_logins() -> set[str] | None:
+    """Every GitHub login gh on this computer is signed in as, on any host, lowercased: each agent session here can
+    post as them, so none gives the person's yes. None when `gh auth status` can't say."""
+    try:
+        run = subprocess.run(["gh", "auth", "status", "--json", "hosts"], capture_output=True, text=True,
+                             encoding="utf-8", errors="replace", timeout=20)
+        hosts = json.loads(run.stdout).get("hosts") if run.returncode == 0 else None
+    except (OSError, subprocess.SubprocessError, ValueError, AttributeError):
+        return None
+    if not isinstance(hosts, dict):
+        return None
+    return {str(account.get("login") or "").lower() for accounts in hosts.values() if isinstance(accounts, list)
+            for account in accounts if isinstance(account, dict) and account.get("login")}
+
+
+def pull_request(pr: str) -> dict | None:
+    """`gh pr view <pr>`'s number, head commit, URL, title and base, or None when gh can't read it."""
+    try:
+        run = subprocess.run(["gh", "pr", "view", pr, "--json", "number,headRefOid,url,title,baseRefName"],
+                             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=20)
+        found = json.loads(run.stdout) if run.returncode == 0 else None
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+    return found if isinstance(found, dict) and found.get("number") and found.get("headRefOid") else None
+
+
+def merge_yes_cmd(config: dict, args) -> int:
+    """`colony merges yes <pr>`: at the person's own terminal only, their yes in ask mode to the pull request's newest
+    commit, for every lead of theirs in ask mode on its base. A commit pushed after it needs a new yes."""
+    if not at_own_terminal():
+        raise cli.ColonyError(f"a merge yes is given by the person, at their own terminal: run `{cli.NAME} merges yes "
+                              "<pr>` there yourself. An agent's session can't give one")
+    person = person_of(config, args)
+    if not person:
+        raise cli.ColonyError("say whose yes this is: --person <you>")
+    if not args.mode:
+        raise cli.ColonyError(f"name the pull request: `{cli.NAME} merges yes <number or URL>`")
+    pr = pull_request(args.mode)
+    if pr is None:
+        raise cli.ColonyError(f"gh could not read pull request {args.mode}, so there is no commit to say yes to")
+    repo = pr_repo(str(pr.get("url") or ""))
+    if not repo:
+        raise cli.ColonyError(f"pull request {args.mode} has no URL that names its repo")
+    head = str(pr["headRefOid"]).lower()
+    print(f"Your yes to merge {repo}#{pr['number']}, {pr.get('title') or ''}, into {pr.get('baseRefName') or 'its base'} "
+          f"at {head[:7]}: a lead of yours in ask mode there may merge it once its checks pass. A commit pushed after "
+          "it needs a new yes.")
+    if input("Type yes to give it: ").strip().lower() != "yes":
+        print("Not given: nothing changed.")
+        return 1
+    now, path = time.time(), merge_yeses_path(config)
+    held = wait.read_json(path, [])
+    items = [item for item in held if isinstance(item, dict) and now - float(item.get("at") or 0) < MERGE_YES_DAYS * 86400
+             and (str(item.get("repo")).lower(), str(item.get("number"))) != (repo.lower(), str(pr["number"]))] \
+        if isinstance(held, list) else []
+    items.append({"repo": repo, "number": pr["number"], "head": head, "person": person, "at": now})
+    path.parent.mkdir(parents=True, exist_ok=True)
+    wait.write_json(path, items)
+    print(f"Given: your yes to {repo}#{pr['number']} at {head[:7]}.")
+    return 0
+
+
+def pr_repo(url: str) -> str:
+    """The owner/repo a pull request's URL names, such as acme/demo for https://github.com/acme/demo/pull/5, or ""."""
+    parts = [part for part in urlparse(url).path.split("/") if part]
+    return f"{parts[0]}/{parts[1]}" if len(parts) >= 4 and parts[2] == "pull" else ""
+
+
+def merges_cmd(config: dict, args) -> int:
+    """`colony merges [<branch> auto|ask|off|none --lead <lead>]`: with no words, each lead's mode; else, at the
+    person's own terminal only, the lasting mode of one lead on one branch, kept until the person changes it. A mode
+    wins over [safety] merge_into and `colony approve merge` for that lead and branch (wait_guard.pr_allowed). `ask`
+    takes the person's yes from `colony merges yes <pr>` (merge_yes_cmd), or from a comment by one of their GitHub
+    logins that gh here is not signed in as: it refuses to save a login an agent can post as."""
+    from colony import checks
+
+    if not args.branch:
+        print("\n".join(merge_mode_lines(config)) or "No lead has a merge mode: [safety] merge_into and "
+              f"`{cli.NAME} approve merge` decide.")
+        return 0
+    if args.branch.lower() == "yes":
+        return merge_yes_cmd(config, args)
+    if not at_own_terminal():
+        raise cli.ColonyError(f"a merge mode is set by the person, at their own terminal: run `{cli.NAME} merges` "
+                              "there yourself. An agent's session can't set one")
+    person = person_of(config, args)
+    if not person:
+        raise cli.ColonyError("say whose mode this is: --person <you>")
+    branch, mode, lead = args.branch, (args.mode or "").lower(), (args.lead or "").lower()
+    if not checks.CI_BRANCH.fullmatch(branch) or any(mark in branch for mark in "*?["):
+        raise cli.ColonyError(f"{branch!r} is not a plain branch name")
+    if mode not in MERGE_MODES:
+        raise cli.ColonyError(f"a merge mode is one of {', '.join(MERGE_MODES)}, such as "
+                              f"`{cli.NAME} merges {branch} ask --lead {person}-main-lead`")
+    if not lead or not cli.lead_named(lead):
+        raise cli.ColonyError(f"--lead names one lead or orchestrator, such as {person}-main-lead: a helper never "
+                              "merges")
+    logins = []
+    if mode == "ask":
+        agents = signed_in_logins()
+        for login in sorted(wait.person_logins(config, person)):
+            if agents is None:
+                print(f"Not saved: {login}, since `gh auth status` could not say which logins gh here is signed in "
+                      "as, and an agent can post as any of them.")
+            elif login.lower() in agents:
+                print(f"Not saved: {login}, which gh here is signed in as, so an agent can post as it and its comment "
+                      "can't be your yes.")
+            else:
+                logins.append(login)
+    comment = (f", or a comment by {' or '.join(logins)} on GitHub with `{MERGE_YES_PHRASE} <sha>` on a line of its "
+               "own, where <sha> is that commit's sha or its first 7 characters") if logins else ""
+    print(f"From now on, into {branch}, {lead} {MERGE_MODES[mode].format(name=cli.NAME, comment=comment)}, until you "
+          "change it.")
+    if input("Type yes to set it: ").strip().lower() != "yes":
+        print("Not set: nothing changed.")
+        return 1
+    items = [item for item in read_merges(config) if (item.get("branch"), item.get("lead")) != (branch, lead)]
+    if mode != "none":
+        items.append({"branch": branch, "lead": lead, "mode": mode, "person": person, "logins": logins,
+                      "at": time.time()})
+    path = merges_path(config)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    wait.write_json(path, items)
+    print(f"Set: {lead} on {branch} is {mode}." if mode != "none" else f"{lead} on {branch} has no mode now.")
+    return 0
+
+
 def register(sub) -> None:
-    """cli.py's route to this module: ask, decisions, answer, never-raise, spend and allow."""
+    """cli.py's route to this module: ask, decisions, answer, never-raise, spend, approve and merges."""
     p = sub.add_parser("ask", help="the lead asks the person a real decision, with its full explanation; routine "
                                    "ones are decided and logged")
     p.add_argument("question", help="the question, in quotes")
@@ -981,3 +1152,11 @@ def register(sub) -> None:
     p.add_argument("--revoke", metavar="ID", help="end one at once, such as A2")
     p.add_argument("--person", help="whose approval, when $COLONY_PERSON is not set")
     p.set_defaults(run=approve_cmd)
+    p = sub.add_parser("merges", help="the person, at their own terminal: how one lead merges into a branch, auto, "
+                                      "ask or off, kept until they change it; with no words, each lead's mode")
+    p.add_argument("branch", nargs="?", help="the branch merged into, such as main, or `yes` to give your yes to a "
+                                             "pull request in ask mode")
+    p.add_argument("mode", nargs="?", help="auto, ask, off, or none to drop the mode; after `yes`, the pull request")
+    p.add_argument("--lead", help="the lead or orchestrator it is for, such as ana-main-lead")
+    p.add_argument("--person", help="whose mode, when $COLONY_PERSON is not set")
+    p.set_defaults(run=merges_cmd)

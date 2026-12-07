@@ -220,6 +220,28 @@ def test_a_start_line_runs_takes_folder_check_as_a_warning(monkeypatch):
     assert [call[:3] for call in warned] == [(14, "Folders: src/\npredicted: S, 20 min", "builder-2")]
 
 
+def test_a_start_line_sent_on_a_card_opens_its_task_again_for_its_helper(monkeypatch):
+    """Card 4028: a lead's start line on a done card, such as a review's fixes, opens its self-improve task again
+    (improve.task_again), so the card no longer counts as waiting on a batch."""
+    from colony import improve, messages
+
+    sized_board(monkeypatch, "S")
+    monkeypatch.setattr(wait, "gh", lambda *args: json.dumps({"body": "Folders: src/\npredicted: S, 20 min"}))
+    monkeypatch.setattr(wait, "warn_take", lambda *args: None)
+    monkeypatch.setattr(transport, "send", lambda *args, **kwargs: 14)
+    monkeypatch.setattr(messages, "after_post", lambda *args, **kwargs: None)
+    again = []
+    monkeypatch.setattr(improve, "task_again", lambda config, card, helper: again.append((card, helper)))
+    monkeypatch.setenv(cli.SESSION_ENV, cli.LEAD)
+    monkeypatch.setenv(wait.LEAD_ENV, "ana-lead")
+    args = Namespace(card=14, to="builder-2", sentence="start: fix the review's minors", urgent=False, person=None,
+                     attach=None, nudge=False, allow_unknown=False, public=False, private=False)
+    wait.post(CONFIG, args)
+    args.sentence = "answer: yes."  # no start: nothing opens
+    wait.post(CONFIG, args)
+    assert again == [(14, "builder-2")]
+
+
 @pytest.mark.parametrize("listed, paths, prose", [
     ("apps/web/, tools/", ["apps/web/", "tools/"], []),
     ("docs tests", ["docs", "tests"], []),  # bare words alone are folders

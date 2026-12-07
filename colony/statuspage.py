@@ -49,7 +49,8 @@ def render(config: dict, team: dict, s, now: float, cards: list | None = None, n
 
     if batch.later_entries(config):
         lines += [*batch.later_lines(config), ""]
-    if yeses := [*decisions.merge_yes_lines(config, now), *decisions.approved_lines(config, now)]:
+    if yeses := [*decisions.merge_mode_lines(config), *decisions.merge_yes_lines(config, now),
+                 *decisions.approved_lines(config, now)]:
         lines += [*(f"{line}." for line in yeses), ""]
     if urgent:
         lines += ["## Urgent", "", *(f"- {cell(line)}" for line in urgent), ""]
