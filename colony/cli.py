@@ -1696,13 +1696,18 @@ def warm_prompt(name: str, config: dict, orders: str = "") -> str:
 
 def open_builder(config: dict, args) -> int:
     """Open a builder on this computer in a new cmux workspace (the lead runs this). A named lead's wait then expects
-    its status comment (wait.expect_status)."""
+    its status comment (wait.expect_status). A started task group's lead name opens that group's lead instead
+    (boot.open_plan_lead)."""
     from colony import wait
 
     from colony import capacity
 
     from colony import cards
 
+    from colony import boot
+
+    if (group := boot.plan_group_of(config, args.name)) is not None:  # a task group's lead, never a helper
+        return boot.open_plan_lead(config, args, group)
     lead = os.environ.get(wait.LEAD_ENV, "").lower()
     reserved = cards.reserved_now(config, lead)
     cards.refuse_reserved(args.name, reserved, f"{args.name} did not open")
@@ -1720,8 +1725,6 @@ def open_builder(config: dict, args) -> int:
                                                              "command": f"{NAME} open {args.name}"})
     if lead and not args.dry_run:
         wait.expect_status(config["project"]["name"], lead, args.name)
-    from colony import boot
-
     return launch(config, args, args.name, "builder", builder_prompt(args.name, config, boot.helper_brief(config),
                                                                      card=getattr(args, "card", None)))
 
@@ -2632,7 +2635,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--dry-run", action="store_true", help="print the command and the env names, and run nothing")
     p.set_defaults(run=join)
     p = sub.add_parser("open", help="open a helper for the lead that runs it: in cmux, else in the background")
-    p.add_argument("name", type=builder_name, help="the builder's name, such as builder-2")
+    p.add_argument("name", type=builder_name, help="the builder's name, such as builder-2, or a started task "
+                                                   "group's lead name, which opens that group's lead")
     p.add_argument("--person", help="whose accounts to use")
     p.add_argument("--account", metavar="NAME", help=ACCOUNT_HELP)
     p.add_argument("--on", metavar="COMPUTER", help="open it on this live host, or on this computer by its name")

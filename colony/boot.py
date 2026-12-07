@@ -925,9 +925,10 @@ def plan_start(config: dict, args, lead: str) -> int:
                          status="answered", answer=args.approved, lead=lead)
     waiting = [g for g in held["groups"] if not g.get("started") and not g.get("done_at")]
     if held["shape"] == "orchestrator":
+        reopened = reopen_groups(config, args, held, lead)  # a started group whose lead never claimed, or died
         for group in waiting:  # every group joins the plan's queue now, in plan order (open_groups opens it)
             group.setdefault("queued", time.time())
-        opened = open_groups(config, args, held, lead)
+        opened = open_groups(config, args, held, lead) + reopened
         later = len(queued_groups(held))
         print(f"Opened {opened} lead{'s' if opened != 1 else ''}, one per task group, each reporting to {lead}."
               + (f" {later} more {'are' if later != 1 else 'is'} queued for room (team.max_leads), each starting "
@@ -970,12 +971,99 @@ def open_groups(config: dict, args, held: dict, lead: str) -> int:
         title = f"{config['project']['name']}-{group['name']}-lead"
         ns = argparse.Namespace(person=args.person, account=args.account, here=False, dry_run=args.dry_run,
                                 hosts=True)
-        cli.launch(config, ns, cli.LEAD, "lead", lead_brief(config, held, group), title=title)
-        if not args.dry_run:
-            group["started"] = time.time()
-            group["lead"] = f"{(held.get('person') or lead.split('-', 1)[0]).lower()}-{group['name']}-lead"
+        open_group_lead(config, args, held, group, lead)
         opened += 1
     return opened
+
+
+LEAD_CLAIM_SECONDS = 10 * 60  # a group lead opened this recently may still be starting: plan start leaves it be
+
+
+def group_lead_name(held: dict, group: dict, lead: str) -> str:
+    """The name a task group's lead claims: `<person>-<group>-lead`."""
+    return f"{(held.get('person') or lead.split('-', 1)[0]).lower()}-{group['name']}-lead"
+
+
+def open_group_lead(config: dict, args, held: dict, group: dict, lead: str) -> int:
+    """Open a task group's lead, in a session named `<project>-<group>-lead`, with its folders and brief
+    (lead_brief), and mark the group started under that lead's name. The caller writes the plan."""
+    title = f"{config['project']['name']}-{group['name']}-lead"
+    ns = argparse.Namespace(person=getattr(args, "person", None), account=getattr(args, "account", None),
+                            here=False, dry_run=args.dry_run, hosts=True)
+    code = cli.launch(config, ns, cli.LEAD, "lead", lead_brief(config, held, group), title=title)
+    if not args.dry_run:
+        group["started"] = time.time()
+        group["lead"] = group_lead_name(held, group, lead)
+    return code
+
+
+def live_leads(config: dict) -> set[str] | None:
+    """The names of the live leads (presence.everyone), or None when they can't be read."""
+    from colony import presence
+
+    try:
+        alive = presence.everyone(config)[0]
+    except (cli.ColonyError, OSError, ValueError, KeyError):
+        return None
+    return {status.name.lower() for status in alive if status.kind == "lead"}
+
+
+def reopen_groups(config: dict, args, held: dict, lead: str) -> int:
+    """Open again the lead of each started group, not done, whose lead isn't live: it never claimed, such as when
+    its open failed, or it has gone. A live lead is left alone, and so is one opened under LEAD_CLAIM_SECONDS ago,
+    which may still be starting: `colony open <its name>` opens it at once. Returns how many opened."""
+    started = [g for g in held["groups"] if g.get("started") and not g.get("done_at")]
+    if not started:
+        return 0
+    alive = live_leads(config)
+    if alive is None:
+        print("Reopened no group lead: the live leads can't be read now, so none is taken for gone.")
+        return 0
+    opened = 0
+    for group in started:
+        name = group.get("lead") or group_lead_name(held, group, lead)
+        if name.lower() in alive:
+            continue
+        if time.time() - float(group["started"]) < LEAD_CLAIM_SECONDS:
+            print(f"{name} opened under {LEAD_CLAIM_SECONDS // 60} minutes ago and may still be starting: "
+                  f"`{cli.NAME} open {name}` opens it again now.")
+            continue
+        open_group_lead(config, args, held, group, lead)
+        print(f"Reopened {name}, the lead of task group {group['name']}: it never claimed or is gone.")
+        opened += 1
+    return opened
+
+
+def plan_group_of(config: dict, name: str) -> tuple[str, dict, dict] | None:
+    """The orchestrator, plan and started group, not done, of the plans on this computer whose lead is `name`,
+    or None when `name` leads no such group."""
+    folder = wait.state_path(config["project"]["name"], "plan-x").parent
+    for path in sorted(folder.glob("plan-*.json")) if folder.is_dir() else []:
+        owner = path.stem.removeprefix("plan-")
+        held = read_plan(config, owner)
+        for group in held["groups"] if held else []:
+            if isinstance(group, dict) and group.get("started") and not group.get("done_at") and \
+                    (group.get("lead") or group_lead_name(held, group, owner)).lower() == name.lower():
+                return owner, held, group
+    return None
+
+
+def open_plan_lead(config: dict, args, found: tuple[str, dict, dict]) -> int:
+    """`colony open <name>` on a started task group's lead name: open that group's lead, with its folders and
+    brief, never a helper of the caller. It refuses while that lead is live, so a group has one lead."""
+    owner, held, group = found
+    alive = live_leads(config)
+    if alive is None:
+        raise cli.ColonyError(f"{args.name} did not open: the live leads can't be read now, so it can't tell "
+                              "whether that lead is still live: try again in a minute")
+    if args.name.lower() in alive:
+        raise cli.ColonyError(f"{args.name} did not open: it is live, leading task group {group['name']} of "
+                              f"{owner}'s plan, and a group has one lead")
+    code = open_group_lead(config, args, held, group, owner)
+    if not args.dry_run:
+        write_plan(config, owner, held)
+    print(f"Opened {args.name}, the lead of task group {group['name']} of {owner}'s plan.")
+    return code
 
 
 def post_plan(config: dict, held: dict) -> None:
