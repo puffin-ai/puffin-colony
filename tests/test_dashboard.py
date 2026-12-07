@@ -817,13 +817,14 @@ def test_improve_shows_each_cards_time_quality_and_steps_from_the_history(home, 
     t0 = noon() - 3600
     log(history,
         {"kind": "task", "card": 7, "tier": "S", "minutes": 3, "expected": {"edit": 2}, "ideal": {"edit": 1},
-         "steps": {"edit": 2, "tests": 1}, "slowest": "edit", "at": t0},
+         "steps": {"edit": 2, "tests": 1}, "slowest": "edit", "tokens": 1_500_000, "tokens_how": "measured",
+         "at": t0},
         {"kind": "quality", "card": 7, "review_open": 2, "fix_rounds": 1, "walk_failed": True, "at": t0 + 10},
         {"kind": "task", "card": 8, "tier": "M", "minutes": 12, "expected": {"edit": 10}, "ideal": {"edit": 5},
          "steps": {"edit": 12}, "slowest": "edit", "at": t0 + 100})
     shown = dashboard.improve_report(CONFIG, noon())
     assert [(t.card, t.minutes, t.expected, t.bugs) for t in shown.tasks] == [(8, 12.0, 10.0, []), (7, 3.0, 2.0, [])]
-    page = dashboard.render(dashboard.View("demo", "acme/demo", noon(), improve=shown, costs={"7": "1.5M tokens measured"}))
+    page = dashboard.render(dashboard.View("demo", "acme/demo", noon(), improve=shown))
     panel = html.unescape(part(page, "improve"))
     assert "<h2>Improve</h2>" in panel and "Cards · the last 2" in panel
     assert panel.index("#8 M: 12 min") < panel.index("#7 S: 3 min")  # newest first
@@ -831,7 +832,7 @@ def test_improve_shows_each_cards_time_quality_and_steps_from_the_history(home, 
     assert "#7 S: 3 min, expected 2 min, ideal 1 min" in row
     assert 'href="https://github.com/acme/demo/issues/7"' in row
     assert '<span class="quality">2 open in review, 1 fix round, walk failed</span>' in row
-    assert '<span class="cost">1.5M tokens measured</span>' in row
+    assert '<span class="cost">tokens 1.5M measured</span>' in row
     assert re.findall(r'title="([a-z ]+): ', row) == ["edit", "tests"]  # its steps as one bar, in STEPS order
     assert "Colony bug" not in row and "not batched yet" in panel  # card 8 has no quality yet
 
@@ -926,52 +927,29 @@ def test_the_bench_speed_panel_is_gone(home, history, monkeypatch):
     assert 'id="improve"' not in page  # nothing logged: no panel
 
 
-def test_improves_tokens_are_each_cards_measured_or_predicted_and_never_invented(home, monkeypatch):
-    from colony import cycle, improve
-
-    root, account = home / "repo", home / "acct"
-    root.mkdir()
-    monkeypatch.setattr(cycle, "main_root", lambda: root)
-    config = {**CONFIG, "accounts": {"main": {"config_dir": str(account)}}}
-
-    def card(builder: str, body: str) -> dict:
-        return {"title": f"{builder}: a card", "body": body, "comments": [
-            {"createdAt": "2026-12-02T10:00:00Z", "body": f"for {builder}: start this card (from lead)"},
-            {"createdAt": "2026-12-02T10:30:00Z", "body": f"for lead: done, {builder}/1 pushed (from {builder})"}]}
-    cards = {"11": card("builder-1", "predicted: S, 3 min, 9M tokens"), "12": card("builder-2", "predicted: S, 3 min, "
-             "2M tokens"), "13": card("builder-3", "predicted: S, 10 min")}
-    asked: list[str] = []
-
-    def gh(*args):
-        asked.append(args[2])
-        return json.dumps(cards[args[2]])
-    monkeypatch.setattr(dashboard.wait, "gh", gh)
-    folder = account / "projects" / cycle.project_folder(root)
-    folder.mkdir(parents=True)
-    lines = [{"type": "user", "timestamp": "2026-12-02T09:59:00Z", "message": {"content": "You are builder-1."}},
-             {"type": "assistant", "timestamp": "2026-12-02T10:05:00Z", "requestId": "r1",
-              "message": {"id": "a", "usage": {"input_tokens": 1_200_000, "output_tokens": 300_000}}},
-             {"type": "assistant", "timestamp": "2026-12-02T11:05:00Z", "requestId": "r2",  # after its done line
-              "message": {"id": "b", "usage": {"input_tokens": 5_000_000}}}]
-    (folder / "s1.jsonl").write_text("\n".join(json.dumps(line) for line in lines) + "\n", encoding="utf-8")
-
-    reader = dashboard.Reader(config, clock=noon)
-    shown = improve.Report(1.5, [improve.TaskRow(n, "S", 3.0, 3.0, 1.0, "edit", {}, {}, []) for n in (11, 12, 13)],
-                           [], [], {}, [])
-    start = noon()
-    assert reader.card_costs(shown, start) == {"11": "1.5M tokens measured", "12": "tokens not read yet",
-                                               "13": "tokens not read yet"}
-    reader.card_costs(shown, start + 30)  # within the minute: no second read
-    assert asked == ["11"]
-    for later in (60, 120, 180):  # then every card read: nothing more
-        costs = reader.card_costs(shown, start + later)
-    assert asked == ["11", "12", "13"]
-    assert costs == {"11": "1.5M tokens measured", "12": "2.0M tokens predicted",
-                     "13": "no tokens recorded on this computer"}
-    assert reader.card_costs(None, start) == {}
-    panel = html.unescape(dashboard.improve_html(shown, costs, "o/r", start))
-    assert '<span class="cost">1.5M tokens measured</span>' in panel
+def test_improves_tokens_are_each_tasks_recorded_tokens_and_read_no_card_on_github(home, history, monkeypatch):
+    """Each card shows the tokens its task's record holds (improve.tokens_words), measured, predicted or none, as
+    `colony improve` does, and the panel reads no card on GitHub for them."""
+    asked: list = []
+    monkeypatch.setattr(dashboard.wait, "gh", lambda *args: asked.append(args) or "{}")
+    t0 = noon() - 3600
+    log(history,
+        {"kind": "task", "card": 11, "tier": "S", "minutes": 3, "tokens": 1_500_000, "tokens_how": "measured",
+         "at": t0},
+        {"kind": "task", "card": 12, "tier": "S", "minutes": 3, "tokens": 2_000_000, "tokens_how": "predicted",
+         "at": t0 + 10},
+        {"kind": "task", "card": 13, "tier": "S", "minutes": 3, "tokens": None, "tokens_how": "none", "at": t0 + 20})
+    shown = dashboard.improve_report(CONFIG, noon())
+    assert [(t.card, t.tokens) for t in shown.tasks] == [(13, "none recorded"), (12, "2.0M predicted"),
+                                                         (11, "1.5M measured")]
+    panel = html.unescape(dashboard.improve_html(shown, "o/r", noon()))
+    for words in ("tokens 1.5M measured", "tokens 2.0M predicted", "tokens none recorded"):
+        assert f'<span class="cost">{words}</span>' in panel
     assert "Colony has no real per-token price, so it shows no cost" in panel and "Cost:" not in panel
+    reader = dashboard.Reader(CONFIG, clock=noon)
+    monkeypatch.setattr(reader, "github", lambda now: None)  # the page's own minute of GitHub reads, apart
+    assert "tokens 1.5M measured" in html.unescape(reader.html())
+    assert asked == [] and not hasattr(dashboard, "card_cost") and not hasattr(reader, "card_costs")
 
 
 def test_commits_come_from_the_local_branch_work_merges_into_and_link_to_github(home, monkeypatch):

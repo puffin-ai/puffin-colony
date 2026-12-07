@@ -41,9 +41,9 @@ The page shows rather than tells, top to bottom, on Puffin's glass look:
 9. Improve, while self-improve is on and has logged something: the report `colony improve` prints
    (improve.report, improve_report), never a copy of it. The cards running or waiting past their prediction now; each
    of the last finished cards with its time against its expected and ideal, each Colony bug its overrun logged with
-   its cause, its quality, and its tokens, measured or predicted (card_cost), a click opening its steps as one bar;
-   Colony's overhead; and each round's top causes with their trend against the round before. Each card is read on
-   GitHub once for its tokens, at most one per GITHUB_EVERY (card_costs).
+   its cause, its quality, and its tokens, measured or predicted, as its task's record holds them (improve.TaskRow),
+   a click opening its steps as one bar; Colony's overhead; and each round's top causes with their trend against
+   the round before. It reads nothing on GitHub for them.
 
 Every card, pull request, issue, decision, branch and commit links to GitHub and opens in a new tab. Each session's
 Open button, and a click on a lead or a helper whose session saved its cmux ids (watch.cmux_of), brings its terminal
@@ -405,8 +405,7 @@ class View:
     older_progress: list[Item] = field(default_factory=list)  # cards in progress with no live helper on them
     older_todo: list[Item] = field(default_factory=list)  # To do cards of leads no longer live
     improve: object = None  # the Improve panel's report (improve.report), or None
-    costs: dict[str, str] = field(default_factory=dict)  # each Improve card's tokens in words, by its number
-    merge_yes: list[str] = field(default_factory=list)  # each person's time-limited yes to merge (decisions)
+    merge_yes: list[str] = field(default_factory=list)  # each person's time-limited merge yes, and its approvals (decisions)
 
 
 def issue_url(repo: str, number) -> str:
@@ -1155,15 +1154,6 @@ def ideas(config: dict) -> tuple[list[Idea], str]:
     return shown[::-1][:IDEAS_SHOWN], link
 
 
-@dataclass(frozen=True)
-class Cost:
-    """A card's tokens and where they come from: "measured" in its helper's transcripts on this computer,
-    "predicted" by its prediction line, or "none" when neither holds them."""
-
-    tokens: float | None
-    how: str
-
-
 def improve_report(config: dict, now: float):
     """The Improve panel's report, the one `colony improve` prints (improve.report), or None with self-improve off,
     nothing logged, or a history that can't be read, which says so on stderr."""
@@ -1174,35 +1164,6 @@ def improve_report(config: dict, now: float):
     except (cli.ColonyError, OSError, ValueError, KeyError, TypeError) as e:
         print(f"{cli.NAME}: the dashboard shows no Improve panel: {e}", file=sys.stderr)
         return None
-
-
-def card_cost(config: dict, number: str) -> Cost:
-    """A card's tokens as `colony stats` counts them (cycle.card_window, card_tokens): the tokens its
-    helper's Claude Code transcripts in this computer's account folders spent between its start and done lines, else
-    the tokens its prediction line names. One `gh issue view`; it raises cli.ColonyError when gh fails."""
-    from colony import cycle
-
-    card = json.loads(wait.gh("issue", "view", number, "--repo", config["project"]["repo"], "--json",
-                              "title,body,comments"))
-    window = cycle.card_window(card)
-    return Cost(*cycle.card_tokens(config, window.builder, window.start, window.end,
-                                   window.prediction.tokens if window.prediction else None))
-
-
-def cost_words(cards: list[str], costs: dict[str, Cost]) -> str:
-    """A case's cost in words from its cards' Costs, inventing no figure: measured tokens, predicted tokens, or why
-    there are none."""
-    from colony import cycle
-
-    if not cards:
-        return "no card, no tokens recorded"
-    if any(n not in costs for n in cards):
-        return "tokens not read yet"
-    found = [costs[n] for n in cards]
-    if any(c.tokens is None for c in found):
-        return "no tokens recorded on this computer"
-    total = cycle.tokens_text(sum(c.tokens for c in found))
-    return f"{total} tokens measured" if all(c.how == "measured" for c in found) else f"{total} tokens predicted"
 
 
 def watch_text(words: str) -> str:
@@ -1349,24 +1310,6 @@ class Reader:
         self.page, self.page_at = "", float("-inf")
         self.branch = branch()
         self.token = secrets.token_urlsafe(32)
-        self.costs: dict[str, Cost] = {}  # each Improve card's cost, read once: a finished card's tokens don't change
-        self.cost_at = float("-inf")
-
-    def card_costs(self, shown, now: float) -> dict[str, str]:
-        """Each Improve card's tokens in words (cost_words), reading at most one card not read yet per GITHUB_EVERY,
-        and keeping what it read for the life of the server. A card gh failed to read is tried again a minute later."""
-        if shown is None:
-            return {}
-        cards = [str(task.card) for task in shown.tasks if task.card is not None]
-        wanted = [n for n in cards if n not in self.costs]
-        if wanted and now - self.cost_at >= GITHUB_EVERY:
-            self.cost_at = now
-            try:
-                self.costs[wanted[0]] = card_cost(self.config, wanted[0])
-            except (cli.ColonyError, OSError, ValueError, KeyError):
-                pass  # no cost yet: the row says "tokens not read yet", and the next minute tries again
-        return {n: cost_words([n], self.costs) for n in cards}
-
     def github(self, now: float) -> None:
         """At most one GitHub reading per GITHUB_EVERY, of the stalest source; a page load between reads none."""
         if now - self.github_at < GITHUB_EVERY:
@@ -1429,7 +1372,6 @@ class Reader:
         done, progress, todo, old_progress, old_todo = work(self.config, cards, team, self.statuses, s, now)
         found_ideas, ideas_link = ideas(self.config)
         shown_improve = improve_report(self.config, now)
-        costs = self.card_costs(shown_improve, now)
         return View(self.config["project"]["name"], repo, now, self.branch, __version__, rings(self.config, now),
                     needs(self.config, team, held_plans, cards, s, now, owners), machines, pills, gone,
                     lanes(team, cards, held_plans, self.merged, s, now, people), plan_groups(held_plans, cards),
@@ -1439,8 +1381,8 @@ class Reader:
                     decided(self.config, now, owners), notes, self.token, accounts_of(self.config, self.statuses, now),
                     done, commits(self.config), progress, todo, found_ideas, ideas_link, self.good_at, others,
                     asked(self.config, held_plans, cards, team, self.statuses, words_of(team, s, now), now, owners),
-                    old_progress, old_todo, shown_improve, costs,
-                    decisions.merge_yes_lines(self.config, now))
+                    old_progress, old_todo, shown_improve,
+                    [*decisions.merge_yes_lines(self.config, now), *decisions.approved_lines(self.config, now)])
 
     def html(self) -> str:
         now = self.clock()
@@ -2317,7 +2259,7 @@ def decided_html(items: list[Decided], now: float) -> str:
             f'{rows or "<div class=empty>Nothing in the last day.</div>"}</section>')
 
 
-def improve_html(shown, costs: dict[str, str], repo: str, now: float) -> str:
+def improve_html(shown, repo: str, now: float) -> str:
     """Improve: what `colony improve` prints (improve.report). The cards running or waiting past their prediction
     now; each finished card's time against its expected, any Colony bug its overrun logged, its quality and its
     tokens, a click opening its steps as one bar; Colony's overhead; and each round's top causes with their trend."""
@@ -2332,8 +2274,7 @@ def improve_html(shown, costs: dict[str, str], repo: str, now: float) -> str:
         title = link(words, issue_url(repo, task.card))
         extra = "".join(f'<span class="bug">Colony bug: {e(cause)}</span>' for cause in task.bugs)
         extra += f'<span class="quality">{e(improve.quality_words(task.quality))}</span>'
-        if cost := costs.get(str(task.card), ""):
-            extra += f'<span class="cost">{e(cost)}</span>'
+        extra += f'<span class="cost">tokens {e(task.tokens)}</span>'
         over = " over" if task.bugs else ""
         steps = [(name, task.steps[name]) for name in improve.STEPS if task.steps.get(name)]
         total = sum(m for _, m in steps)
@@ -2365,8 +2306,8 @@ def improve_html(shown, costs: dict[str, str], repo: str, now: float) -> str:
         body += f'<h3 class="sub">Cards · the last {len(shown.tasks)}</h3>' + "".join(task_html(t) for t in shown.tasks)
         body += (f'<div class="legend">Past {shown.factor:g} times its expected time a card is a Colony bug, while it '
                  "runs too. Quality: the review's open count, the fix rounds, a failed walk and a reopen or revert "
-                 "after merge. Tokens: measured in the card's helper's Claude Code transcripts on this computer as "
-                 "colony stats counts them, else its prediction line's. Colony has no real per-token price, so it shows no cost.</div>")
+                 "after merge. Tokens: as the card's task recorded them at its done line, measured in its helper's "
+                 "Claude Code transcripts on this computer as colony stats counts them, else its prediction line's. Colony has no real per-token price, so it shows no cost.</div>")
     if shown.overhead:
         said = ", ".join(f"{step} {took(m)}" for step, m in shown.overhead.items())
         body += f'<div class="legend">Colony\'s overhead, expected above ideal a task: {e(said)}.</div>'
@@ -2433,7 +2374,7 @@ def render(view: View) -> str:
     parts.append(timeline_html(view))
     parts.append(f'<div class="cols">{plan_html(view.groups)}{decided_html(view.decided, now)}</div>')
     if view.improve:
-        parts.append(improve_html(view.improve, view.costs, repo, now))
+        parts.append(improve_html(view.improve, repo, now))
     mark = f'<svg viewBox="-1 -1 228 180" aria-hidden="true"><path fill-rule="evenodd" d="{MONO_LOGO}"/></svg>'
     parts.append(f'<footer><a class="mark" href="https://puffincalendar.com" rel="noreferrer" target="_blank">{mark}'
                  f'Puffin Colony</a><a href="https://puffincalendar.com" rel="noreferrer" target="_blank">'
