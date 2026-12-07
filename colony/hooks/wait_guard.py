@@ -70,9 +70,14 @@ other person's session, stays refused. Even then a merge passes only once every 
 passed, or when its base requires none, every check on it, at least one, a pending or skipped one never counting
 (yes_refusal), and a freeze or red hold still makes it wait. It never carries `gh pr merge --admin`, which merges
 past the branch's protection. The guard then posts on the pull request who is merging it under whose yes, until when
-(tell_yes). The file guard keeps a session's file tools off both files the yes is read from, but they are on this
-computer, so this yes holds back an agent's honest mistake, as the rest of the guard does; the code host's branch
-protection is the lock.
+(tell_yes), and logs the merge in ~/.colony/<project>/yes-log.json (log_yes). Under the same yes, that lead may
+approve its own merge's release run's waiting deployment, `gh api -X POST .../actions/runs/<run>/pending_deployments`
+with state=approved, only for an environment [safety] approve_environments names, once each job approve_after names
+passed in that run, and only for the push run of a pull request it merged under that yes, by the log and the code
+host's record of the merge commit (deployment_refusal); a rejection and a read pass. It posts that on the pull request
+too (tell_approval). The file guard keeps a session's file tools off the files the yes is read from and its log, but
+they are on this computer, so this yes holds back an agent's honest mistake, as the rest of the guard does; the code
+host's branch protection and environment reviewers are the lock.
 
 What the person allows comes from the code host, never from a file or a ref on this computer, which an agent can
 edit: a merge_into pattern counts only when the working copy names it and so does the colony.toml on the default
@@ -95,8 +100,9 @@ since the pull request checked may not be the one merged.
 The file guard refuses Claude Code's Write, Edit, MultiEdit and NotebookEdit on the files that decide which code runs
 for the repo (file_refusal): any colony.local.toml, anything under a .git folder or a worktree's .git file, the
 pinned releases under ~/.cache/puffin-colony, and the files of the checkout [colony] source names, outside its
-worktrees. It refuses them too on the two files the merge guard reads the person's merge yes from: a project's
-~/.colony/<project>/approvals.json and a session's saved identity under ~/.colony/sessions/. A Bash line that writes
+worktrees. It refuses them too on the files the merge guard reads the person's merge yes from: a project's
+~/.colony/<project>/approvals.json and yes-log.json, and a session's saved identity under ~/.colony/sessions/. A Bash
+line that writes
 one is not refused: no
 reading of a line can find every way a program writes a file.
 
@@ -118,7 +124,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path, PurePath
 from typing import NamedTuple
-from urllib.parse import quote
+from urllib.parse import quote, unquote, urlsplit
 
 MAX_SLEEP_SECONDS = 10  # a short pause, such as the seconds a server takes to start, stays allowed
 LOOPS = {"while", "until", "for", "select"}
@@ -167,7 +173,8 @@ RAW_GIT = re.compile(r"git")  # in a line shlex can't read, any git with a push 
 # otherwise hide one from that reading.
 RAW_PUSH = re.compile(r"(?<![\w.-])git\b[^\n;&|]*?\spush(?=\s|$|[;&|)'\"])")
 RAW_MERGE = re.compile(r"(?<![\w.-])gh\b[^\n;&|]*?\s(?:pr\s+merge(?=\s|$|[;&|)'\"])|api\s[^\n;&|]*?"
-                       r"(?:/merges?\b|mergePullRequest|enablePullRequestAutoMerge|mergeBranch))")
+                       r"(?:/merges?\b|/pending_deployments\b|mergePullRequest|enablePullRequestAutoMerge"
+                       r"|mergeBranch|approveDeployments))")
 NOT_PLAIN = ("\n", "$(", "`", "<<", "<(", ">(")  # raw text a plain command never holds
 # Raw characters a plain command never holds either: each separates commands, or starts quoting ($'...', $"...", a
 # backslash) that the guard's reader may read otherwise than the shell, and so hide a separator.
@@ -334,6 +341,9 @@ def limit_line(refusals: list[str]) -> list[str]:
         return refusals
     return [*refusals, f"guard: rate-limited, retry after {round(LIMITED['seconds'])} s: GitHub refused one of the "
                        "guard's lookups for its rate limit, so a reason above may come from that, not from this call."]
+YES_LOG = "yes-log.json"  # what the person's merge yes did, in a project's state folder (log_yes)
+YES_LOG_KEPT = 200  # the entries it keeps, the newest
+DEPLOYMENTS = re.compile(r"^repos/([^/]+/[^/]+)/actions/runs/(\d+)/pending_deployments$")
 HOLDS_REF = "refs/colony/holds"  # origin's merge freeze and red holds, which `colony freeze` and `colony health` keep
 ADMIN = "--admin"  # gh pr merge's flag that merges past the branch's protection
 APPROVALS = "approvals.json"  # the person's approvals in a project's state folder, as decisions keeps them
@@ -343,6 +353,7 @@ GH_API_VALUE_OPTIONS = {"-X", "--method", "-H", "--header", "-f", "--raw-field",
                         "--jq", "-t", "--template", "--hostname", "-p", "--preview", "--cache"}
 GH_API_FIELDS = {"-f", "--raw-field", "-F", "--field", "--input"}
 GRAPHQL_MERGE = re.compile(r"\b(?:mergePullRequest|enablePullRequestAutoMerge|mergeBranch)\b")
+GRAPHQL_APPROVE = re.compile(r"\bapproveDeployments\b")  # the guard checks an approval on the REST call alone
 MCP_PR_MERGES = {"merge_pull_request", "merge_merge_request", "merge_pr"}  # a GitHub tool's name after its server's
 MCP_COMMITS = {"push_files", "create_or_update_file", "delete_file"}  # tools that commit straight onto a branch
 TOML_ITEM = re.compile(r"\s+|#[^\n]*|,|\"((?:[^\"\\\n]|\\.)*)\"|'([^'\n]*)'|\]")
@@ -353,7 +364,7 @@ TABLE_HEADER = re.compile(r"^[ \t]*\[\[?[ \t]*[A-Za-z0-9_.\"' -]+\]\]?[ \t]*(?:#
 # origin's URL as git config holds it: its host and owner/name, from https://, ssh:// or git@host: forms.
 ORIGIN = re.compile(r"^(?:[a-z][a-z0-9+.-]*://)?(?:[^@/\s]+@)?([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)(?::\d+)?[:/]"
                     r"([^/\s]+/[^/\s]+?)(?:\.git)?/?$")
-PR_URL = re.compile(r"^(https?://[^/\s]+/[^/\s]+/[^/\s]+)/pull/\d+")
+PR_URL = re.compile(r"^(https?://[^/\s]+/[^/\s]+/[^/\s]+)/pull/(\d+)")
 # The settings that say where origin is, what a fetch writes into refs/remotes/, and where a push goes, which the
 # guard reads, with the includes that can set them.
 REMOTE_KEYS = re.compile(r"^(?:remote\.[^\s]+\.(?:url|pushurl|fetch|push|mirror)|url\.[^\s]+\.(?:insteadof"
@@ -1535,6 +1546,9 @@ def file_refusal(path: str, cwd: str) -> str:
     if parts and parts[-1] == APPROVALS and same_place(target.parent.parent, colony):
         return (f"{target.as_posix()} holds the person's approvals, which the merge guard and the permission hook "
                 "read, so only `colony approve` at the person's own terminal writes it")
+    if parts and parts[-1] == YES_LOG and same_place(target.parent.parent, colony):
+        return (f"{target.as_posix()} logs what the person's yes did, which the merge guard reads before it lets a "
+                "lead approve a release's production environment, so only the guard writes it")
     cache = Path(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache")) / "puffin-colony"
     try:
         cache = cache.resolve()
@@ -1720,20 +1734,20 @@ def pushes(command: str, cwd: str, depth: int = 0, changed: str = "", moved: str
 # The merge guard
 
 
-def pr_target(target: str, repo: str, cwd: str) -> tuple[str, str, str]:
-    """The branch a pull request merges into, the URL of the repo it is in, and its own branch, from `gh pr view`, or
-    ("", "", "") when gh can't say. `target` is its number, URL or branch, "" for the branch checked out, and `repo`
-    the --repo given, if any."""
+def pr_target(target: str, repo: str, cwd: str) -> tuple[str, str, str, str]:
+    """The branch a pull request merges into, the URL of the repo it is in, its own branch and its number, from `gh pr
+    view`, or ("", "", "", "") when gh can't say. `target` is its number, URL or branch, "" for the branch checked
+    out, and `repo` the --repo given, if any."""
     argv = ["gh", "pr", "view", *([target] if target else []), *(["--repo", repo] if repo else []),
             "--json", "baseRefName,url,headRefName", "--jq", '.baseRefName + " " + .url + " " + .headRefName']
     try:
         run = gh_read(argv, cwd)
     except (OSError, subprocess.SubprocessError):
-        return "", "", ""
+        return "", "", "", ""
     words = run.stdout.split() if run.returncode == 0 else []
     base, url, head = (words + ["", "", ""])[:3]
     found = PR_URL.match(url.strip())
-    return (base, found[1], head) if base and found else ("", "", "")
+    return (base, found[1], head, found[2]) if base and found else ("", "", "", "")
 
 
 def host_json(host: str, path: str) -> tuple[object, bool]:
@@ -1969,15 +1983,178 @@ def tell_yes(home: str, number: str, yes: dict, base: str, kind: str) -> None:
         pass
 
 
+def yes_log(cwd: str) -> list[dict]:
+    """What the person's merge yes did in this repo on this computer, oldest first (log_yes); [] when none."""
+    folder = state_folder(cwd)
+    try:
+        held = json.loads((folder / YES_LOG).read_text(encoding="utf-8")) if folder else []
+    except (OSError, ValueError):
+        held = []
+    return [entry for entry in held if isinstance(entry, dict)] if isinstance(held, list) else []
+
+
+def log_yes(cwd: str, entry: dict, yes: dict) -> None:
+    """Log one thing the guard let through under the person's yes, a merge or a deployment approval, with the
+    session, person and yes it was, in ~/.colony/<project>/yes-log.json, which the file guard keeps every session's
+    file tools out of. A deployment approval reads it back (deployment_refusal) and the status page shows the
+    approvals (decisions.approved_lines). It keeps the last YES_LOG_KEPT entries; a write that fails is let go."""
+    folder = state_folder(cwd)
+    if folder is None:
+        return
+    held = [*yes_log(cwd), {**entry, "session": yes["session"], "person": str(yes.get("person") or "").lower(),
+                            "id": yes.get("id"), "at": time.time()}][-YES_LOG_KEPT:]
+    part = folder / f".{YES_LOG}.{os.getpid()}"
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        part.write_text(json.dumps(held), encoding="utf-8", newline="\n")
+        os.replace(part, folder / YES_LOG)
+    except OSError:
+        pass
+
+
+def deployment_fields(values: list[tuple[str, str]], cwd: str, which: str) -> tuple[str, list[str], str]:
+    """The state and environment ids a `gh api` call to a run's pending_deployments sends, from its fields or the
+    JSON body its --input file holds, and why the guard can't read them, or "". A body from standard input, or a
+    -F field read from a file, is refused, since the guard can't see what it approves."""
+    state, ids, body = "", [], None
+    for given, value in values:
+        if given == "--input":
+            if value in ("", "-"):
+                return "", [], (f"{which} reads its body from standard input, which the guard can't read: write the "
+                                "fields on the line")
+            data = file_bytes(value, cwd)
+            try:
+                body = json.loads(data.decode("utf-8", errors="replace")) if data is not None else None
+            except (ValueError, RecursionError):
+                body = None
+            if not isinstance(body, dict):
+                return "", [], f"{which} sends {value} as its body, which the guard can't read as a JSON object"
+            continue
+        key, _, field = value.partition("=")
+        if given in ("-F", "--field") and field.startswith("@"):
+            return "", [], (f"{which} reads {key} from {field[1:] or 'standard input'}, which the guard doesn't "
+                            "read: write it on the line")
+        if key == "state":
+            state = field
+        elif key in ("environment_ids[]", "environment_ids"):
+            ids.append(field)
+    if body is not None:  # with --input, gh sends the file as the body and the fields in the query string
+        found = body.get("environment_ids")
+        state, ids = str(body.get("state") or ""), [str(item) for item in
+                                                    (found if isinstance(found, list) else [found] if found else [])]
+    return state, ids, ""
+
+
+def deployment_refusal(repo: str, run: str, values: list[tuple[str, str]], cwd: str, host: str,
+                       context: str = "") -> str:
+    """Why approving run `run`'s waiting deployments in `repo`, owner/name, isn't allowed, or "". A rejection always
+    passes. An approval takes the person's own merge yes for this session (merge_yes), and passes only when the run
+    is the push of a pull request this session merged into that branch under that very yes (yes_log), every job
+    [safety] approve_after names passed in it, and each environment it approves waits on the run and is one [safety]
+    approve_environments names. Both keys count only where the working copy and the colony.toml on origin's
+    default branch on the code host both name them, as merge_into counts (Allowance). The guard then says on the
+    pull request who approves which environment under whose yes (tell_approval), and logs it (log_yes)."""
+    which = f"`gh api` approving run {run}'s waiting deployments"
+    state, ids, unread = deployment_fields(values, cwd, which)
+    if unread:
+        return unread
+    if state == "rejected":
+        return ""
+    if context:
+        return (f"{which} shares its line with {context}, so the repo the guard checks may not be the one it "
+                "approves in: run it on a line of its own")
+    there, mine = ((host or "github.com").lower(), repo), origin_repo(cwd)
+    if not same_repo(there, mine):
+        return limited_reason(which) or (f"{which} is in {repo}, not this repo's origin, "
+                                         f"{mine[1] or 'which the guard cannot name'}")
+    if not ids:
+        return f"{which} names no environment_ids[] the guard can check"
+    text, default = colony_toml(cwd), host_toml(*mine)
+    if default is None:
+        return limited_reason(which) or (f"the colony.toml on origin's default branch could not be read, so the "
+                                         f"guard can't tell which environments the person lets a lead approve")
+    named = {key: [item for item in strings(table(text, SAFETY), key) or []
+                   if item in (strings(table(default, SAFETY), key) or [])]
+             for key in ("approve_environments", "approve_after")}
+    if not named["approve_environments"] or not named["approve_after"]:
+        return (f"{which} approves a deployment, and [safety] approve_environments and approve_after, on this copy "
+                "and on origin's default branch, don't both name what a lead may approve and what must pass first")
+    yes = merge_yes(cwd)
+    if not yes:
+        return (f"{which} approves a deployment, which only the person's own merge yes lets their lead do, for the "
+                "release of a pull request that lead merged under it")
+    who, lead = f"{person_title(str(yes.get('person')))}'s yes ({yes.get('id')})", yes["session"]
+    found, _ = host_json(mine[0], f"repos/{repo}/actions/runs/{run}")
+    if not isinstance(found, dict):
+        return limited_reason(which) or f"run {run} of {repo} could not be read, so the guard can't check it"
+    if found.get("event") != "push":
+        return f"run {run} started from {found.get('event') or 'an unknown event'}, not from a merge's push"
+    branch, sha = str(found.get("head_branch") or ""), str(found.get("head_sha") or "")
+    yes = merge_yes(cwd, branch) if branch else None
+    if not yes:
+        return f"run {run} releases {branch or 'no branch'}, which {who} doesn't let {lead} merge into"
+    merged = {entry.get("number") for entry in yes_log(cwd) if entry.get("kind") == "merge"
+              and entry.get("session") == yes["session"] and entry.get("id") == yes.get("id")
+              and str(entry.get("repo") or "").lower() == repo.lower() and entry.get("base") == branch}
+    pulls, _ = host_json(mine[0], f"repos/{repo}/commits/{sha}/pulls") if re.fullmatch(r"[0-9a-f]{40}", sha) else \
+        ([], False)
+    number = next((pull["number"] for pull in (pulls if isinstance(pulls, list) else []) if isinstance(pull, dict)
+                   and pull.get("merge_commit_sha") == sha and pull.get("merged_at") and pull.get("number") in merged
+                   and isinstance(pull.get("base"), dict) and pull["base"].get("ref") == branch), None)
+    if number is None:
+        return limited_reason(which) or f"run {run} releases no pull request {yes['session']} merged under {who}"
+    jobs, _ = host_json(mine[0], f"repos/{repo}/actions/runs/{run}/jobs?per_page=100")
+    jobs = [job for job in (jobs.get("jobs") if isinstance(jobs, dict) else None) or [] if isinstance(job, dict)]
+    for name in named["approve_after"]:
+        mine_jobs = [job for job in jobs if job.get("name") == name]
+        if not any(job.get("status") == "completed" and job.get("conclusion") == "success" for job in mine_jobs):
+            how = next((str(job.get("conclusion") or job.get("status") or "unknown") for job in mine_jobs), "not run")
+            return limited_reason(which) or f"run {run}'s {name} has not passed ({how})"
+    pending, _ = host_json(mine[0], f"repos/{repo}/actions/runs/{run}/pending_deployments")
+    waiting = {str(item["environment"].get("id")): str(item["environment"].get("name") or "")
+               for item in (pending if isinstance(pending, list) else [])
+               if isinstance(item, dict) and isinstance(item.get("environment"), dict)}
+    names = []
+    for given in ids:
+        if given not in waiting:
+            return limited_reason(which) or f"environment {given} is not waiting on run {run}"
+        if not permitted(waiting[given], named["approve_environments"]):
+            return (f"run {run}'s environment {waiting[given]} is not one [safety] approve_environments names on "
+                    "this copy and on origin's default branch")
+        names.append(waiting[given])
+    tell_approval(f"https://{mine[0]}/{repo}", str(number), yes, names, run, named["approve_after"])
+    log_yes(cwd, {"kind": "approve", "repo": repo, "number": number, "run": int(run), "environments": names}, yes)
+    return ""
+
+
+def tell_approval(home: str, number: str, yes: dict, names: list[str], run: str, after: list[str]) -> None:
+    """Post on the pull request whose release run this is who approves which environment under whose yes, until
+    when, and which jobs passed first. A comment that fails is let go, as tell_yes's is."""
+    host, repo = repo_of(home)
+    who = person_title(str(yes.get("person")))
+    which = " and ".join(f"`{name}`" for name in names)
+    body = (f"{yes['session']} is approving the {which} deployment{'s' if len(names) > 1 else ''} of release run {run} "
+            f"for this pull request under {who}'s yes ({yes.get('id')}), which lets "
+            f"{yes.get('lead') or 'their leads and orchestrators'} merge into {yes['merge']} until "
+            f"{until_text(yes['until'])}, after {' and '.join(after)} passed.")
+    try:
+        subprocess.run(["gh", "pr", "comment", number, "--repo", repo if host in ("", "github.com") else
+                        f"{host}/{repo}", "--body", body], capture_output=True, text=True,
+                       timeout=time_left(GH_TIMEOUT))
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
 def pr_allowed(base: str, home: str, cwd: str, which: str = "this pull request", head: str = "", target: str = "",
-               repo: str = "", admin: bool = False) -> str:
+               repo: str = "", admin: bool = False, number: str = "") -> str:
     """Why merging a pull request, from the branch `head`, into `base`, in the repo at the URL `home`, isn't allowed,
     or "". The yes comes from that repo's own default branch, and only when it is origin's repo; then a live freeze
     or red hold on the base still makes it wait (holds_refusal). In origin's repo, a base merge_into doesn't name may
     still take the person's own merge yes for this session (merge_yes), once the pull request's checks passed
     (yes_refusal), and never with `admin`, gh's --admin, which merges past the branch's protection; the guard then
-    says so on the pull request (tell_yes). `target` and `repo` name the pull request as the merge did, its number,
-    URL or branch and its --repo."""
+    says so on the pull request (tell_yes) and logs the merge, so the yes can approve its release run's production
+    environment (log_yes, deployment_refusal). `target` and `repo` name the pull request as the merge did, its number,
+    URL or branch and its --repo, and `number` is its number as `gh pr view` gave it."""
     if not base:
         return limited_reason(which) or f"`gh pr view` could not say which branch and repo {which} merges into"
     there, mine = repo_of(home), origin_repo(cwd)
@@ -2003,6 +2180,8 @@ def pr_allowed(base: str, home: str, cwd: str, which: str = "this pull request",
         if not refusal:
             note_bundle(base, head, cwd, home)
             tell_yes(home, target or head, yes, base, kind)
+            if number.isdigit():
+                log_yes(cwd, {"kind": "merge", "repo": repo_of(home)[1], "number": int(number), "base": base}, yes)
         return refusal
     return limited_reason(which) or \
         f"{which} merges into {base}, which [safety] merge_into on the repo's default branch doesn't name"
@@ -2083,8 +2262,8 @@ def pr_merge(arguments: list[str], repo: str, cwd: str) -> str:
             target = word
     if not Allowance(cwd).named and not others_named(cwd) and not merge_yes(cwd):
         return "`gh pr merge` merges a pull request, and [safety] merge_into allows no branch"
-    base, home, head = pr_target(target, repo, cwd)
-    return pr_allowed(base, home, cwd, head=head, target=target, repo=repo, admin=admin)
+    base, home, head, number = pr_target(target, repo, cwd)
+    return pr_allowed(base, home, cwd, head=head, target=target, repo=repo, admin=admin, number=number)
 
 
 def file_bytes(name: str, cwd: str) -> bytes | None:
@@ -2128,20 +2307,42 @@ def graphql_source(option: str, value: str) -> str | None:
     return None
 
 
-def api_merge(arguments: list[str], cwd: str = "") -> str:
+def api_endpoint(path: str, host: str) -> tuple[str, str]:
+    """A `gh api` endpoint as the API path and host it reaches. gh takes a full URL too, which reaches the URL's own
+    host whatever --hostname says: https://api.github.com/<path> is github.com's <path>, and a GitHub Enterprise
+    https://<host>/api/v3/<path> or /api/graphql is <host>'s. The path comes without slashes at its ends, its query
+    and percent escapes, as GitHub reads it."""
+    if "://" in path:
+        url = urlsplit(path)
+        host, path = (url.hostname or "").lower(), url.path
+        path = path.strip("/")
+        if host == "api.github.com":
+            host = "github.com"
+        elif path.startswith("api/v3/"):
+            path = path[len("api/v3/"):]
+        elif path == "api/graphql":
+            path = "graphql"
+    return unquote(path.partition("?")[0]).strip("/"), host
+
+
+def api_merge(arguments: list[str], cwd: str = "", context: str = "") -> str:
     """Why a `gh api` call with these arguments, the words after `api`, merges through the API, or "". A GraphQL
     query read from a file is read from the call's folder; one from standard input, or from a file the guard can't
-    read, is refused, since the guard can't see what it does."""
-    method, path, values, option = "", "", [], ""
+    read, is refused, since the guard can't see what it does. An approval of a run's waiting deployments passes only
+    under the person's yes (deployment_refusal); `context` is what else on the line moves it, such as a cd."""
+    method, path, values, option, host = "", "", [], "", ""
     for word in arguments:
         if option:
             method = word.upper() if option in ("-X", "--method") else method
+            host = word if option == "--hostname" else host
             values += [(option, word)] if option in GH_API_FIELDS else []
             option = ""
         elif word in GH_API_VALUE_OPTIONS:
             option = word
         elif word.startswith("--method="):
             method = word.partition("=")[2].upper()
+        elif word.startswith("--hostname="):
+            host = word.partition("=")[2]
         elif word.startswith("-X"):
             method = word[2:].upper()
         elif word.startswith(("--field=", "--raw-field=", "--input=")):
@@ -2151,13 +2352,21 @@ def api_merge(arguments: list[str], cwd: str = "") -> str:
             values.append((word[:2], word[2:]))
         elif not word.startswith("-") and not path:
             path = word.strip("/")
-    path = path.partition("?")[0]
+    path, host = api_endpoint(path, host)
+    writes = method == "POST" or (not method and values)
     if re.search(r"(?:^|/)pulls/[^/]+/merge$", path) and method == "PUT":
         return "`gh api` merges a pull request, which only `gh pr merge` may do, so the guard can check its base"
-    if re.search(r"(?:^|/)merges$", path) and (method == "POST" or (not method and values)):
+    if re.search(r"(?:^|/)merges$", path) and writes:
         return "`gh api` merges a branch, which only `gh pr merge` may do, so the guard can check its base"
-    if path != "graphql":
+    if (deployments := DEPLOYMENTS.match(path)) and writes:
+        return deployment_refusal(deployments[1], deployments[2], values, cwd, host, context)
+    if "pending_deployments" in path.lower() and writes:
+        return (f"`gh api` writes to {path}, where the guard can't tell which run's waiting deployments it approves: "
+                "name it as repos/<owner>/<repo>/actions/runs/<run>/pending_deployments")
+    if path.lower() != "graphql":
         return ""
+    approves = ("`gh api graphql` approves a run's waiting deployments, which the guard checks only on the REST call: "
+                "run `gh api -X POST repos/<owner>/<repo>/actions/runs/<run>/pending_deployments` on a line of its own")
     merges = ("`gh api graphql` merges a pull request, which only `gh pr merge` may do, so the guard can check its "
               "base")
     for given, value in values:
@@ -2165,6 +2374,8 @@ def api_merge(arguments: list[str], cwd: str = "") -> str:
         if source is None:
             if GRAPHQL_MERGE.search(value):
                 return merges
+            if GRAPHQL_APPROVE.search(value):
+                return approves
             continue
         if source in ("", "-"):
             return ("`gh api graphql` reads its query from standard input, which the guard can't read: write the "
@@ -2182,6 +2393,8 @@ def api_merge(arguments: list[str], cwd: str = "") -> str:
                         "can't check that the query merges nothing")
         if GRAPHQL_MERGE.search(text):
             return f"{merges}: {source} holds a merge mutation"
+        if GRAPHQL_APPROVE.search(text):
+            return f"{approves}: {source} holds approveDeployments"
     return ""
 
 
@@ -3225,7 +3438,7 @@ def gh_merges(command: str, cwd: str, depth: int = 0) -> list[str]:
                          "be the one it merges: run it on a line of its own, with --repo for another repo" if context
                          else pr_merge(rest[2:], repo, cwd))
         elif rest[:1] == ["api"]:
-            found.append(api_merge(rest[1:], cwd))
+            found.append(api_merge(rest[1:], cwd, context))
     return [reason for reason in found if reason]
 
 
@@ -3244,8 +3457,9 @@ def tool_merges(tool: str, tool_input: dict, cwd: str) -> list[str]:
         owner, name = tool_input.get("owner"), tool_input.get("repo")
         if not (number and owner and name):
             return [f"`{action}` names no pull request number, owner and repo for the guard to check"]
-        base, home, head = pr_target(number, f"{owner}/{name}", cwd)
-        reason = pr_allowed(base, home, cwd, f"pull request {number}", head, target=number, repo=f"{owner}/{name}")
+        base, home, head, found = pr_target(number, f"{owner}/{name}", cwd)
+        reason = pr_allowed(base, home, cwd, f"pull request {number}", head, target=number, repo=f"{owner}/{name}",
+                            number=found)
         return [reason] if reason else []
     if action in MCP_COMMITS:
         owner, name, branch = tool_input.get("owner"), tool_input.get("repo"), str(tool_input.get("branch") or "")
