@@ -37,7 +37,7 @@ def render(config: dict, team: dict, s, now: float, cards: list | None = None, n
            urgent: list[str] | None = None) -> str:
     """The page's Markdown, from the team the watch sees (watch.team_now), the cards (progress.cards_or_note), and the
     watchdog's urgent lines (urgent_lines), which open the page while there are any."""
-    from colony import presence, profile, progress, watch
+    from colony import decisions, presence, profile, progress, watch
 
     cards = cards or []
     stamp = datetime.fromtimestamp(now, timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
@@ -45,6 +45,8 @@ def render(config: dict, team: dict, s, now: float, cards: list | None = None, n
              f"{STAMP_LINE}{stamp} from {presence.computer()}. While a watchdog runs, this page changes at most every "
              f"{s.page_minutes:g} minutes, and is stamped at least every {REFRESH // 60} minutes.", "",
              *profile.switch_lines(config), ""]
+    if yeses := decisions.merge_yes_lines(config, now):
+        lines += [*(f"{line}." for line in yeses), ""]
     if urgent:
         lines += ["## Urgent", "", *(f"- {cell(line)}" for line in urgent), ""]
     lines += ["## Worth a look", ""]

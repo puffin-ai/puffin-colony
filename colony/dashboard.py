@@ -401,6 +401,7 @@ class View:
     older_progress: list[Item] = field(default_factory=list)  # cards in progress with no live helper on them
     older_todo: list[Item] = field(default_factory=list)  # To do cards of leads no longer live
     speed: Speed | None = None  # the bench results, when [bench] results names a folder
+    merge_yes: list[str] = field(default_factory=list)  # each person's time-limited yes to merge (decisions)
 
 
 def issue_url(repo: str, number) -> str:
@@ -1528,7 +1529,7 @@ class Reader:
             self.failed[source] = now  # why stays off the page: an error's text can hold a command's output
 
     def view(self, now: float) -> View:
-        from colony import watch
+        from colony import decisions, watch
 
         self.github(now)
         s = watch.settings(self.config)
@@ -1557,7 +1558,7 @@ class Reader:
                     decided(self.config, now, owners), notes, self.token, accounts_of(self.config, self.statuses, now),
                     done, commits(self.config), progress, todo, found_ideas, ideas_link, self.good_at, others,
                     asked(self.config, held_plans, cards, team, self.statuses, words_of(team, s, now), now, owners),
-                    old_progress, old_todo, shown_speed)
+                    old_progress, old_todo, shown_speed, decisions.merge_yes_lines(self.config, now))
 
     def html(self) -> str:
         now = self.clock()
@@ -1753,6 +1754,7 @@ background:conic-gradient(var(--c) calc(var(--p)*1%),var(--line) 0)}
 .ring::after{content:"";width:14px;height:14px;border-radius:50%;background:var(--surface)}
 .ring.warn{--c:var(--waiting)}.ring.full{--c:var(--danger)}.ring.stale,.ring.none{--c:var(--grey)}
 .notes{color:var(--ink-faint);font-size:12px;margin:-8px 0 14px}
+.notes.yes{color:var(--ink-muted)}
 .banner{display:flex;align-items:center;gap:8px;margin:0 0 16px;padding:10px 14px;border-radius:var(--radius-lg);
 background:var(--waiting-wash);box-shadow:inset 0 0 0 1px color-mix(in oklch,var(--waiting) 40%,transparent);
 font-weight:600}
@@ -2512,6 +2514,9 @@ def render(view: View) -> str:
              + '<button class="mini" id="again" type="button" title="Read GitHub now">Refresh</button></header>']
     if view.notes:
         parts.append(f'<div class="notes">{e(". ".join(view.notes))}.</div>')
+    if view.merge_yes:
+        parts.append(f'<div class="notes yes" title="Given with colony approve merge; colony approve --revoke ends it">'
+                     f'{e(". ".join(view.merge_yes))}.</div>')
     if view.needs:
         stuck = len([n for n in view.needs if n.stuck])
         count = len(view.needs)
