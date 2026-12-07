@@ -56,6 +56,8 @@ STOPWORDS = frozenset("""a an and are as at be but by can do does for from has h
 make may me my not of on or our should so than that the their them then there these this those to use was we what
 when where which while who why will with would you your yes no""".split())
 APPROVAL_HOURS, APPROVAL_MOST = 8.0, 24.0  # how long an approval lasts by default, and at most
+APPROVAL_ID = re.compile(r"A\d+")
+MERGE = "merge"  # `colony approve merge <branch>`: the person's own yes for their leads to merge into the branch
 RULE = re.compile(r"^([A-Za-z0-9_.-]+)(?:\((.*)\))?$", re.S)
 FILE_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit", "Read")  # tools an approval names with a path pattern
 BARE_TOOLS = ("Read", "Glob", "Grep", "WebSearch")  # the only tools an approval may name alone: they change nothing
@@ -636,14 +638,37 @@ def live_approvals(config: dict, person: str, lead: str = "") -> list[dict]:
 
 
 def approval_lines(items: list[dict]) -> list[str]:
-    """Each approval as one line: its rules, for whom, and until when."""
+    """Each approval as one line: its rules, or the branch a merge yes lets its leads merge into, for whom, and until
+    when."""
     lines = []
     for item in items:
         who = [f"{item['lead']}'s sessions"] if item.get("lead") else []
         who += [f"only {', '.join(item['only'])}"] if item.get("only") else []
-        lines.append(f"{item['id']}: {', '.join(item['rules'])}" + (f" ({'; '.join(who)})" if who else "")
+        what = f"merge into {item['merge']}" if item.get("merge") else ", ".join(item["rules"])
+        lines.append(f"{item['id']}: {what}" + (f" ({'; '.join(who)})" if who else "")
                      + f", until {now_text(item['until'])}")
     return lines
+
+
+def until_text(until: float, now: float | None = None) -> str:
+    """When a yes ends, as the status page says it: `09:00 UTC` on the same UTC day, else with its date. The merge
+    guard writes the same on the pull request (wait_guard.until_text), since it imports nothing of Colony's."""
+    end = datetime.fromtimestamp(until, timezone.utc)
+    today = datetime.fromtimestamp(time.time() if now is None else now, timezone.utc).date()
+    return end.strftime("%H:%M UTC" if end.date() == today else "%Y-%m-%d %H:%M UTC")
+
+
+def merge_whom(item: dict) -> str:
+    """Whom a merge yes lets merge: the lead it names, or its person's leads and orchestrators."""
+    return item.get("lead") or "their leads and orchestrators"
+
+
+def merge_yes_lines(config: dict, now: float) -> list[str]:
+    """Each person's merge yes in force on this computer as one line, for the status page and the dashboard, such as
+    `Serdar lets serdar-orchestrator merge into main until 09:00 UTC`."""
+    return [f"{cli_title(str(item.get('person') or ''))} lets {merge_whom(item)} merge into {item['merge']} until "
+            f"{until_text(float(item['until']), now)}"
+            for item in read_approvals(config) if item.get("merge") and is_live(item, now)]
 
 
 def check_rule(rule: str) -> str:
@@ -789,7 +814,8 @@ def at_own_terminal() -> bool:
 def approve_cmd(config: dict, args) -> int:
     """`colony approve "<rule>" … [--for <hours>] [--only <session> …] [--lead <lead>]`, `colony approve --list`,
     `colony approve --revoke <id>`: the person, at their own terminal, lets the permission checks of their leads and
-    helpers on this computer through a call each rule covers, until it expires. An agent can list approvals, and
+    helpers on this computer through a call each rule covers, until it expires; `colony approve merge <branch>` is
+    their yes for their leads to merge into the branch instead (approve_merge). An agent can list approvals, and
     never make or revoke one."""
     person = person_of(config, args)
     if args.list:
@@ -812,8 +838,10 @@ def approve_cmd(config: dict, args) -> int:
         write_approvals(config, items)
         print(f"{ref} revoked: it lets nothing through from now on.")
         return 0
-    rules = [check_rule(rule) for rule in args.rules]
     hours = args.hours if args.hours is not None else APPROVAL_HOURS
+    if args.rules and args.rules[0] == MERGE:
+        return approve_merge(config, args, person, items, hours)
+    rules = [check_rule(rule) for rule in args.rules]
     if not 0 < hours <= APPROVAL_MOST:
         raise cli.ColonyError(f"an approval lasts more than 0 and at most {APPROVAL_MOST:g} hours")
     only = list(dict.fromkeys(name.lower() for name in args.only or []))
@@ -827,9 +855,50 @@ def approve_cmd(config: dict, args) -> int:
     if input("Type yes to approve: ").strip().lower() != "yes":
         print("Not approved: nothing changed.")
         return 1
-    number = 1 + max([int(i["id"][1:]) for i in items if re.fullmatch(r"A\d+", str(i.get("id")))] + [0])
-    item = {"id": f"A{number}", "rules": rules, "person": person, "lead": lead, "only": only, "at": time.time(),
+    item = {"id": next_id(items), "rules": rules, "person": person, "lead": lead, "only": only, "at": time.time(),
             "until": time.time() + hours * 3600}
+    write_approvals(config, [*items, item])
+    print(f"Approved {approval_lines([item])[0]}. `{cli.NAME} approve --revoke {item['id']}` ends it.")
+    return 0
+
+
+def next_id(items: list[dict]) -> str:
+    """The id the next approval takes: A1, then one past the highest."""
+    numbers = [int(i["id"][1:]) for i in items if APPROVAL_ID.fullmatch(str(i.get("id")))]
+    return f"A{1 + max(numbers + [0])}"
+
+
+def approve_merge(config: dict, args, person: str, items: list[dict], hours: float) -> int:
+    """`colony approve merge <branch> [--for HOURS] [--lead <lead>]`, at the person's own terminal: their own yes,
+    which runs out, for their leads and orchestrators, or the one lead named, to merge pull requests into <branch>.
+    The merge guard honours it only for those sessions of this person's, and only once every required check on the
+    pull request passed, or with none required, every check on it (wait_guard.yes_refusal). It lets no tool call
+    through the permission hook: its item holds no rule (applies)."""
+    from colony import checks
+
+    if len(args.rules) != 2:
+        raise cli.ColonyError(f"`{cli.NAME} approve merge` names the branch to merge into, such as "
+                              f"`{cli.NAME} approve merge main`")
+    branch = args.rules[1]
+    if not checks.CI_BRANCH.fullmatch(branch) or any(mark in branch for mark in "*?["):
+        raise cli.ColonyError(f"{branch!r} is not a plain branch name")
+    if args.only:
+        raise cli.ColonyError("a merge yes is for leads and orchestrators, and a helper never merges: name one lead "
+                              "with --lead, or none for all of yours")
+    if not 0 < hours <= APPROVAL_MOST:
+        raise cli.ColonyError(f"an approval lasts more than 0 and at most {APPROVAL_MOST:g} hours")
+    lead = (args.lead or "").lower()
+    if lead and not cli.lead_named(lead):
+        raise cli.ColonyError(f"--lead names a lead or an orchestrator, such as {person}-main-lead")
+    whom = lead or f"{person}'s leads and orchestrators"
+    print(f"This lets {whom} merge pull requests into {branch} for {hours:g} hours, each once every required check "
+          "on it passed (every check on it, when the branch requires none). The merge guard posts on each pull "
+          "request who merged it under your yes.")
+    if input("Type yes to approve: ").strip().lower() != "yes":
+        print("Not approved: nothing changed.")
+        return 1
+    item = {"id": next_id(items), "merge": branch, "rules": [], "person": person, "lead": lead, "only": [],
+            "at": time.time(), "until": time.time() + hours * 3600}
     write_approvals(config, [*items, item])
     print(f"Approved {approval_lines([item])[0]}. `{cli.NAME} approve --revoke {item['id']}` ends it.")
     return 0
@@ -873,9 +942,10 @@ def register(sub) -> None:
     p.add_argument("--approved", metavar="ID", help="the decision in which the person said yes to it")
     p.set_defaults(run=spend_cmd)
     p = sub.add_parser("approve", help="the person, at their own terminal: let their sessions here run what a "
-                                       "permission rule covers, until it expires")
+                                       "permission rule covers, or with `merge <branch>`, let their leads merge "
+                                       "into it, until it expires")
     p.add_argument("rules", nargs="*", metavar="rule", help="a Claude Code permission rule, such as "
-                                                            "Bash(npm run migrate:*)")
+                                                            "Bash(npm run migrate:*), or `merge main`")
     p.add_argument("--for", dest="hours", type=float, metavar="HOURS",
                    help=f"how long it lasts, {APPROVAL_HOURS:g} hours by default, at most {APPROVAL_MOST:g}")
     p.add_argument("--only", action="append", metavar="SESSION", help="only this session, such as builder-2; repeat")

@@ -354,6 +354,70 @@ def test_an_approval_lasts_at_most_a_day(terminal, capsys):
         run(capsys, "approve", "Bash(make seed)", "--for", "48")
 
 
+def test_the_person_gives_their_own_leads_a_yes_to_merge_into_main_that_runs_out(terminal, capsys, monkeypatch):
+    """Card #3825: `colony approve merge main`, at the person's own terminal, is a yes of their own that runs out, in
+    place of [safety] merge_into, which lets every person's agents merge. The merge guard reads it (wait_guard)."""
+    terminal.append("yes")
+    code, out = run(capsys, "approve", "merge", "main", "--for", "2")
+    assert code == 0 and "This lets ana's leads and orchestrators merge pull requests into main for 2 hours, each " \
+                         "once every required check on it passed" in out
+    item = decisions.read_approvals(CONFIG)[0]
+    assert (item["merge"], item["person"], item["lead"], item["rules"]) == ("main", "ana", "", [])
+    assert item["until"] <= time.time() + 2 * 3600
+    assert "Approved A1: merge into main, until " in out and "`colony approve --revoke A1` ends it." in out
+    assert "A1: merge into main, until " in run(capsys, "approve", "--list")[1]
+    assert decisions.merge_yes_lines(CONFIG, time.time()) == [
+        f"Ana lets their leads and orchestrators merge into main until {decisions.until_text(item['until'])}"]
+    as_session(monkeypatch, "lead")  # a merge yes allows no tool call through the permission hook
+    for given in (call("gh pr merge 5"), {"tool_name": "mcp__github__merge_pull_request", "tool_input": {}}):
+        assert decisions.tool_decision(CONFIG, "lead", given) is None
+    for name in decisions.AGENT_ENV:
+        monkeypatch.delenv(name, raising=False)
+    assert "A1 revoked" in run(capsys, "approve", "--revoke", "A1")[1]
+    assert decisions.merge_yes_lines(CONFIG, time.time()) == []
+
+
+def test_a_merge_yes_for_one_lead_names_it_and_ends_on_time(terminal, capsys, monkeypatch):
+    terminal.append("yes")
+    code, out = run(capsys, "approve", "merge", "main", "--lead", "Ana-Web-Orchestrator")
+    assert code == 0 and "This lets ana-web-orchestrator merge pull requests into main for 8 hours" in out
+    until = decisions.read_approvals(CONFIG)[0]["until"]
+    line = f"Ana lets ana-web-orchestrator merge into main until {decisions.until_text(until)}"
+    assert decisions.merge_yes_lines(CONFIG, time.time()) == [line]
+    assert decisions.merge_yes_lines(CONFIG, until + 1) == []
+    from colony import dashboard, statuspage, watch  # the status page and the dashboard show it while it lasts
+    assert f"\n{line}.\n" in statuspage.render(CONFIG, {}, watch.settings(CONFIG), time.time())
+    assert line not in statuspage.render(CONFIG, {}, watch.settings(CONFIG), until + 1)
+    page = dashboard.render(dashboard.View("demo", "acme/demo", time.time(),
+                                           merge_yes=decisions.merge_yes_lines(CONFIG, time.time())))
+    assert f'<div class="notes yes" title="Given with colony approve merge; colony approve --revoke ends it">{line}.' \
+           f'</div>' in page
+    assert 'class="notes yes"' not in dashboard.render(dashboard.View("demo", "acme/demo", time.time()))
+
+
+@pytest.mark.parametrize("argv, why", [
+    (["merge"], "names the branch to merge into"),
+    (["merge", "main", "dev"], "names the branch to merge into"),
+    (["merge", "main;rm"], "is not a plain branch name"),
+    (["merge", "main", "--only", "builder-2"], "a helper never merges"),
+    (["merge", "main", "--for", "25"], "at most 24 hours"),
+])
+def test_a_merge_yes_names_one_plain_branch_for_leads_and_lasts_at_most_a_day(terminal, capsys, argv, why):
+    terminal.append("yes")
+    with pytest.raises(cli.ColonyError, match=why):
+        run(capsys, "approve", *argv)
+    assert decisions.read_approvals(CONFIG) == []
+
+
+@pytest.mark.parametrize("env", ["CLAUDECODE", cli.SESSION_ENV, cli.CLAUDE_SESSION_ENV])
+def test_an_agents_session_can_never_give_itself_a_merge_yes(terminal, capsys, monkeypatch, env):
+    monkeypatch.setenv(env, "1" if env == "CLAUDECODE" else "lead")
+    terminal.append("yes")
+    with pytest.raises(cli.ColonyError, match="an approval is given by the person, at their own terminal"):
+        run(capsys, "approve", "merge", "main")
+    assert decisions.read_approvals(CONFIG) == [] and terminal == ["yes"]
+
+
 def test_an_invalid_or_stale_rule_in_the_file_is_ignored(lead, monkeypatch):
     """A rule written into the file by hand, past check_rule, or an approval past its time, lets nothing through."""
     decisions.write_approvals(CONFIG, [
