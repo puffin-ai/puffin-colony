@@ -540,20 +540,40 @@ def test_a_done_card_no_batch_picks_up_is_a_bug_once_named_no_batch_started(done
     assert len(kinds("bug")) == 1
 
 
-def test_a_done_card_whose_branch_changed_nothing_here_waits_on_no_batch(running, monkeypatch, tmp_path):
+def test_a_done_card_with_no_branch_here_waits_on_no_batch_wherever_its_line_was_posted(running, repo, monkeypatch,
+                                                                                         tmp_path):
     """Card 4002: puffin-colony#383 counted `no batch started` for cards whose work lives in Colony's own repo, such as
-    a Colony fix or a review: their done line measured no change here, so no batch here ever merges them, and their
-    wait on another repo's merge is not this repo's bug. A card whose branch changed files here still counts."""
+    a Colony fix or a review, which no batch here ever merges. #389's review: their done lines were posted from the
+    main checkout, level with origin, so an empty diff there proves nothing, as for #3920, whose branch changed 2
+    files and merged as #3922. The card's own branch decides: #7's is pushed and changed a file, so its wait still
+    counts, posted from main; #8 has no branch on this repo's origin, so it waits on no batch."""
+    for key, value in {"GIT_CONFIG_GLOBAL": str(tmp_path / "gitconfig"), "GIT_CONFIG_NOSYSTEM": "1",
+                       "GIT_AUTHOR_NAME": "Test", "GIT_AUTHOR_EMAIL": "test@example.test",
+                       "GIT_COMMITTER_NAME": "Test", "GIT_COMMITTER_EMAIL": "test@example.test"}.items():
+        monkeypatch.setenv(key, value)
+    (tmp_path / "gitconfig").write_text("")
+    origin = tmp_path / "origin.git"
+    git(tmp_path, "init", "-q", "--bare", "-b", "main", str(origin))
+    git(repo, "remote", "add", "origin", str(origin))
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "base")
+    git(repo, "push", "-q", "-u", "origin", "main")
+    git(repo, "checkout", "-qb", "builder-1/7")
+    (repo / "a.py").write_text("x = 1\n")
+    git(repo, "add", "a.py")
+    git(repo, "commit", "-qm", "the change")
+    git(repo, "push", "-q", "origin", "builder-1/7")
+    git(repo, "checkout", "-q", "main")  # both done lines are posted from the main checkout, level with origin/main
     running["project"]["worktrees"] = str(tmp_path / "worktrees")
-    monkeypatch.setattr(improve, "in_review", lambda config, now: {7})
-    monkeypatch.setattr(predict, "changed", lambda base, cwd=None: ([], 0))  # the done line's branch: no change here
+    monkeypatch.setattr(improve, "in_review", lambda config, now: {7, 8})
     improve.task_done(running, 7, now=T0 + 60)
-    assert improve.running_check(running, T0 + 3600, everyone("lead-a")) == []
-    assert kinds("bug") == []
-    improve.task_open(running, 7, card_text(), now=T0 + 3700)  # opened again, and this time it changes a file here
-    monkeypatch.setattr(predict, "changed", lambda base, cwd=None: (["colony/improve.py"], 4))
-    improve.task_done(running, 7, now=T0 + 3760)
-    assert improve.running_check(running, T0 + 2 * 3600, everyone("lead-a"))[0].endswith("stuck on no batch started")
+    improve.task_open(running, 8, card_text(), now=T0 + 120)
+    improve.task_done(running, 8, now=T0 + 180)
+    lines = improve.running_check(running, T0 + 3600, everyone("lead-a"))
+    assert [line.split(" ")[0] for line in lines] == ["#7"] and lines[0].endswith("stuck on no batch started")
+    assert [(t["card"], t.get("branch"), t["features"]["files"]) for t in kinds("task")] == [
+        (7, "origin/builder-1/7", 1), (8, "", 1)]  # #8 keeps its planned features: there is no diff of it here
+    assert improve.nothing_to_merge({"features": {"files": 0, "lines": 0}}) is False  # no branch recorded: counts
 
 
 @pytest.mark.parametrize("state, step", [
