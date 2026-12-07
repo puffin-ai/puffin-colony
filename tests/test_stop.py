@@ -221,11 +221,27 @@ SESSION = "import time\ntime.sleep(120)\n"
 OLD_WAIT = ("import sys, time\nwhile True:\n    open(sys.argv[2], 'w').write(repr(time.time()))\n    time.sleep(0.1)\n")
 
 
-def heartbeat_moves(path: Path, seconds: float = 1.0) -> bool:
-    """Whether a wait's heartbeat file, which it rewrites every 0.1 seconds while it runs, changes in `seconds`."""
-    before = path.read_text() if path.exists() else ""
+def heartbeat(path: Path) -> str:
+    return path.read_text() if path.exists() else ""
+
+
+def heartbeat_moves(path: Path, within: float = 30.0) -> bool:
+    """Whether a wait's heartbeat file, which it rewrites every 0.1 seconds while it runs, changes, read until it does
+    or `within` seconds pass: a fixed second flaked on a slow CI runner still starting the process (#4011)."""
+    before, deadline = heartbeat(path), time.monotonic() + within
+    while time.monotonic() < deadline:
+        if heartbeat(path) != before:
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def heartbeat_stays(path: Path, seconds: float = 1.0) -> bool:
+    """Whether the heartbeat file is unchanged over `seconds`, ten of its beats: called only once its wait's process
+    has ended, so no late write can land after the window and no slow runner can make it fail."""
+    before = heartbeat(path)
     time.sleep(seconds)
-    return (path.read_text() if path.exists() else "") != before
+    return heartbeat(path) == before
 
 
 def finish(*processes: subprocess.Popen) -> None:
@@ -258,7 +274,7 @@ def test_stop_ends_a_helpers_wait_that_never_checks_its_session_and_its_heartbea
         assert stop.close(CONFIG, ["builder-4"]) == (["demo-builder-4"], [])
         assert session.wait(10) is not None
         assert old.wait(10) is not None  # no wait process remains
-        assert not heartbeat_moves(beat)  # and no new heartbeat
+        assert heartbeat_stays(beat)  # and no new heartbeat
         assert other.poll() is None  # another helper's wait runs on
         assert f"stopped demo-builder-4, and its wait, process {old.pid}" in capsys.readouterr().out
     finally:
@@ -297,7 +313,7 @@ def test_a_real_wait_ends_by_itself_once_its_session_process_ends_without_a_stop
         out, _ = orphan.communicate(timeout=30)
         assert orphan.returncode == 0
         assert f"its Claude Code session, process {session.pid}, no longer runs" in out
-        assert not heartbeat_moves(state)
+        assert heartbeat_stays(state)
     finally:
         finish(session, orphan)
 
