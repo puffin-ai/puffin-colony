@@ -14,8 +14,9 @@ repo for the top causes, so a slow or refused path gets fixed instead of repeate
   step and its prediction's, `quality` for what happened to a card after its `done` line, `bug`, and `round`.
 - **Quality.** A finished task's quality joins its time: the review's open count, its fix rounds and a failed walk,
   which `colony batch` adds once its pull request opens (batch.record_quality), and each reopen after its pull
-  request merged, which `colony tidy` adds when it finds one (tidy.finished_steps). Each comes later than the task, as
-  a `quality` record for the same card, and quality_of joins them to the task they follow. `colony improve`, the
+  request merged, and each merged revert of its pull request, which `colony tidy` adds when it finds one
+  (tidy.finished_steps, tidy.revert_steps). Each comes later than the task, as a `quality` record for the same card,
+  and quality_of joins them to the task they follow; a reopen or a revert is recorded at its own time. `colony improve`, the
   status page and the dashboard's Speed panel show it beside the task's time (quality_words).
 - **The steps.** open, startup reading, edit, tests, lock waits, review, merge, release and upgrade. `colony lock`
   times its wait as `lock waits`, and a command under a lock named for tests as `tests`; `colony improve step` logs any
@@ -52,7 +53,8 @@ DEFAULTS = {"similar": 10, "bug_factor": 1.5, "every_minutes": 60, "top": 3, "re
 HISTORY = Path(cli.DIR) / "improve" / "history.jsonl"
 TITLE = "improve: "  # each issue's title: `improve: <cause>`
 TINY = re.compile(r"\bTINY\b")
-QUALITY = ("review_open", "fix_rounds", "walk_failed", "reopened_at")  # the fields a `quality` record may carry
+QUALITY = ("review_open", "fix_rounds", "walk_failed", "reopened_at", "reverted_at")  # the fields a `quality` record may carry
+AFTER_MERGE = {"reopened_at": "reopened", "reverted_at": "reverted"}  # what happened after merge, by its count
 
 
 def settings(config: dict) -> dict:
@@ -282,35 +284,42 @@ def bug(config: dict, cause: str, what: str = "", card: int | None = None, slowe
 @quietly
 def quality(config: dict, card: int, now: float | None = None, **fields) -> dict | None:
     """Add to a card's quality as it happens, in one `quality` record: `review_open`, the review's open count,
-    `fix_rounds`, `walk_failed`, or `reopened_at`, the time of a reopen after its pull request merged. A reopen already
-    recorded at that time is not recorded again, so every tidy can look for it."""
+    `fix_rounds`, `walk_failed`, `reopened_at`, the time of a reopen after its pull request merged, or `reverted_at`,
+    the time a revert of that pull request merged. A reopen or a revert is recorded at its own time, not at the time
+    tidy found it, so it joins the task done before it (quality_of), and one already recorded at that time is not
+    recorded again, so every tidy can look for it."""
+    from colony import cycle
+
     unknown = sorted(set(fields) - set(QUALITY))
     if unknown:
         raise cli.ColonyError(f"{', '.join(unknown)} is no quality field: they are {', '.join(QUALITY)}")
-    at = fields.get("reopened_at")
-    if at and any(r["kind"] == "quality" and r.get("card") == int(card) and r.get("reopened_at") == at
-                  for r in read()):
+    key = next((name for name in AFTER_MERGE if fields.get(name)), "")
+    if key and any(r["kind"] == "quality" and r.get("card") == int(card) and r.get(key) == fields[key]
+                   for r in read()):
         return None
-    return append({"kind": "quality", "card": int(card), **fields, "at": time.time() if now is None else now})
+    if now is None:
+        now = cycle.moment(fields[key]).timestamp() if key else time.time()
+    return append({"kind": "quality", "card": int(card), **fields, "at": now})
 
 
 def quality_of(records: list[dict], task: dict) -> dict:
     """A finished task's quality: the `quality` records for its card from its `done` line up to the card's next
-    task, the newest review_open, fix_rounds and walk_failed, and `reopened`, how many distinct reopens."""
+    task, the newest review_open, fix_rounds and walk_failed, `reopened`, how many distinct reopens, and `reverted`,
+    how many distinct reverts."""
     card, start = task.get("card"), float(task.get("at", 0))
     later = [float(r.get("at", 0)) for r in records if r["kind"] == "task" and r.get("card") == card
              and float(r.get("at", 0)) > start]
     end = min(later, default=float("inf"))
     found: dict = {}
-    reopens = set()
+    after: dict[str, set] = {name: set() for name in AFTER_MERGE}
     for record in records:
         if record["kind"] != "quality" or record.get("card") != card or not start <= float(record.get("at", 0)) < end:
             continue
         found.update({key: record[key] for key in ("review_open", "fix_rounds", "walk_failed") if key in record})
-        if record.get("reopened_at"):
-            reopens.add(record["reopened_at"])
-    if reopens:
-        found["reopened"] = len(reopens)
+        for name, seen in after.items():
+            if record.get(name):
+                seen.add(record[name])
+    found.update({AFTER_MERGE[name]: len(seen) for name, seen in after.items() if seen})
     return found
 
 
@@ -321,8 +330,8 @@ def card_quality(records: list[dict], card: int) -> dict | None:
 
 
 def quality_words(found: dict | None) -> str:
-    """A task's quality in words, such as "2 open in review, 1 fix round, walk failed, reopened", or "not batched
-    yet" when nothing is recorded for it."""
+    """A task's quality in words, such as "2 open in review, 1 fix round, walk failed, reopened, reverted", or "not
+    batched yet" when nothing is recorded for it."""
     if not found:
         return "not batched yet"
     words = []
@@ -333,8 +342,9 @@ def quality_words(found: dict | None) -> str:
         words.append("no fix round" if not n else f"{n} fix round{'s' if n != 1 else ''}")
     if found.get("walk_failed"):
         words.append("walk failed")
-    if n := int(found.get("reopened") or 0):
-        words.append("reopened" if n == 1 else f"reopened {n} times")
+    for word in AFTER_MERGE.values():
+        if n := int(found.get(word) or 0):
+            words.append(word if n == 1 else f"{word} {n} times")
     return ", ".join(words) or "not batched yet"
 
 

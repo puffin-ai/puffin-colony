@@ -17,7 +17,8 @@
   pinned in its place.
 - `colony tidy [--dry-run]` closes each finished card GitHub left open, one a merged pull request finished on
   whatever branch it merged into, or whose Status is Done (finished_steps), and adds each reopen after a card's pull
-  request merged to the card's quality in the self-improving agent's history, once (reopen_step);
+  request merged to the card's quality in the self-improving agent's history, once (reopen_step), and each merged
+  revert of a card's merged pull request, once (revert_steps), each at its own time;
   closes a card with no update in `[limits] stale_days`, or moves it to future-work when its work never started; rotates the long issues; archives Done items after `[limits] archive_days`; reads the repo's
   `delete_branch_on_merge` for its report and never changes a repo setting; and removes each finished worktree that is clean (`finished`), keeping and naming a dirty
   one, and keeping an ended batch's until its retro has run (`retro_owed`), with the space it freed; and deletes each branch whose work is on origin's integration branch or base, on
@@ -652,8 +653,8 @@ def finished_steps(config: dict, items: list[dict], pulls: Callable[[], list[dic
 
 
 def reopen_step(config: dict, history: list[dict], number: int, at: str, pull: dict) -> Step | None:
-    """The step that adds a reopen after the card's pull request merged to its quality (improve.quality), or None
-    when the history holds that reopen already."""
+    """The step that adds a reopen after the card's pull request merged to its quality (improve.quality), at the
+    reopen's time, so it joins the task done before it, or None when the history holds that reopen already."""
     from colony import improve
 
     if any(r["kind"] == "quality" and r.get("card") == number and r.get("reopened_at") == at for r in history):
@@ -664,6 +665,40 @@ def reopen_step(config: dict, history: list[dict], number: int, at: str, pull: d
 
     return Step(f"#{number}: reopened at {at} after #{pull['number']} merged: added to its quality", add,
                 lambda t: None)
+
+
+REVERTS = re.compile(r"\breverts\s+(?:[\w.-]+/[\w.-]+)?#(\d+)\b", re.I)  # GitHub's revert body: Reverts owner/repo#<n>
+REVERT_BRANCH = re.compile(r"revert-(\d+)-")  # and its branch: revert-<n>-<the reverted branch>
+
+
+def revert_steps(config: dict, pulls: list[dict]) -> list[Step]:
+    """The steps that add each merged revert of a card's merged pull request to the card's quality, at the revert's
+    merge time (improve.quality): a pull request whose body says `Reverts <repo>#<n>`, or whose branch is GitHub's
+    `revert-<n>-…`, reverts pull request <n>, and the cards <n> finishes are the ones its body closes and its own card
+    branch, `<helper>/<card>`. Only a card the history holds a finished task for gets one, and each revert once."""
+    from colony import cards, improve
+
+    by_number = {pull["number"]: pull for pull in pulls if pull.get("number") is not None}
+    history, steps = None, []
+    for pull in pulls:
+        at = str(pull.get("mergedAt") or "")
+        found = REVERTS.search(pull.get("body") or "") or REVERT_BRANCH.match(str(pull.get("headRefName", "")))
+        reverted = by_number.get(int(found[1])) if found and at else None
+        if not reverted or not reverted.get("mergedAt"):
+            continue
+        numbers = {int(n) for n in cards.CLOSING.findall(reverted.get("body") or "")}
+        if branch := cards.CARD_BRANCH.fullmatch(str(reverted.get("headRefName", ""))):
+            numbers.add(int(branch[2]))
+        history = improve.read() if history is None else history
+        for number in sorted(numbers):
+            if not any(r["kind"] == "task" and r.get("card") == number for r in history) or any(
+                    r["kind"] == "quality" and r.get("card") == number and r.get("reverted_at") == at for r in history):
+                continue
+            steps.append(Step(f"#{number}: #{reverted['number']} was reverted by #{pull['number']}, merged at {at}: "
+                              "added to its quality",
+                              lambda number=number, at=at: improve.quality(config, number, reverted_at=at),
+                              lambda t: None))
+    return steps
 
 
 REOPEN_READ = 50  # cards per GraphQL query in reopened
@@ -1168,7 +1203,10 @@ def plan(config: dict, root: Path, now: datetime) -> tuple[Tally, list[Step]]:
                         "on_board": False} for issue in issues
                        if issue["number"] not in listed and cards.title_helper(issue.get("title", ""))
                        and not is_tracking(issue.get("title", ""))]
-    with_bodies = any(item.get("state") in ("", "OPEN") for item in candidates)
+    from colony import improve
+
+    reverts = not wait.hack(config) and improve.enabled(config)  # a revert is read from the merged pull requests
+    with_bodies = reverts or any(item.get("state") in ("", "OPEN") for item in candidates)
 
     def pulls() -> list[dict]:  # one `gh pr list` for the whole tidy, with bodies when a card is open
         if "pulls" not in cache:
@@ -1176,7 +1214,7 @@ def plan(config: dict, root: Path, now: datetime) -> tuple[Tally, list[Step]]:
         return cache["pulls"]
 
     done, closing = finished_steps(config, candidates, pulls) if not wait.hack(config) else ([], set())
-    steps += done
+    steps += done + (revert_steps(config, pulls()) if reverts else [])
     if found:
         stale, closed = card_steps(config, root, items, now, before, skip=closing)
         closing |= closed

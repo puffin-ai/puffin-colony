@@ -257,8 +257,11 @@ Colony watches its own speed and files issues against itself. It runs while the 
 - `fix_rounds`: how many rounds a fixer worked on the card.
 - `walk_failed`: whether a walk failed on the card. For a batch of one card, any failed walk counts. For several, only a failed walk whose findings were routed to it.
 - `reopened_at`: when the card was reopened after its pull request merged. `colony tidy` adds it when it finds a reopen, and adds each reopen once.
+- `reverted_at`: when a revert of the card's merged pull request merged. `colony tidy` reads it from the merged pull requests: one whose body says `Reverts <repo>#<n>`, or whose branch is GitHub's `revert-<n>-…`, reverts pull request <n>, and so each card <n> closes or whose branch <n> is. It adds each revert once, for a card the history holds a finished task for.
 
-`colony batch` adds the first three once its pull request opens. A record's quality is the newest of each field from its `done` line up to the card's next task, and `reopened` counts its reopens. `colony improve`, the status page and the dashboard's Speed panel show it in words beside the task's time, such as "2 open in review, 1 fix round, walk failed, reopened". A task with none of it yet reads "not batched yet".
+A reopen and a revert are recorded at their own time, not at the time tidy found them, so each joins the task done before it, even when the card's next part was done before tidy ran.
+
+`colony batch` adds the first three once its pull request opens. A record's quality is the newest of each field from its `done` line up to the card's next task, `reopened` counts its reopens, and `reverted` its reverts. `colony improve`, the status page and the dashboard's Speed panel show it in words beside the task's time, such as "2 open in review, 1 fix round, walk failed, reopened, reverted". A task with none of it yet reads "not batched yet".
 
 **Predictions.** Each task's time is predicted per step, with no model call and no network:
 

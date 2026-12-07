@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from colony import batch, cards, checks, cli, configs, portable, transport, wait
+from colony import batch, cards, checks, cli, configs, improve, portable, transport, wait
 from colony.batch import Finding
 
 RUBRIC = ["bugs", "security and privacy", "data loading", "contract and write path",
@@ -2639,6 +2639,25 @@ def test_a_round_merges_the_base_first_when_the_base_holds_newer_check_scripts(r
     b = batch.Batch(config, "b1", {"11": "card/a", "12": "card/b"}, "main", repo, ("one", ""))
     prompt = batch.reviewer_prompt(b, 2, merged["after"], state["rounds"][0], "", merged["before"])
     assert f"{state['rounds'][0]['head']}..{merged['before']}" in prompt
+
+
+def test_a_batch_with_a_fix_round_and_a_failed_walk_records_each_cards_quality(repo, config, stubs, monkeypatch):
+    """Regression (builder-6's review of #3761): nothing checked that a real batch writes each round's `fixed` and
+    `by_card` and calls record_quality, so dropping any of them failed no test."""
+    monkeypatch.setattr(batch, "walk_skip", lambda settings, rounds, changed, screens=None: "" if not rounds else
+                        "round 1 walked")
+
+    def walk_round(b, r, head, changed):  # round 1's walker fails on #12's file
+        (b.reports / f"walk-{r}.md").write_text("walk: fail\nform: fail\nform — the line is wrong — shots/form.png — "
+                                                "b.txt:1\n")
+
+    monkeypatch.setattr(batch, "walk_round", walk_round)
+    assert batch.run_batch(config, batch_args(repo, "11=card/a", "12=card/b")) == 0
+    quality = {r["card"]: {key: r[key] for key in improve.QUALITY if key in r}
+               for r in improve.read() if r["kind"] == "quality"}
+    # the review's 3 findings and the walk's are on b.txt, #12's file: one fix round for #12 alone
+    assert quality == {11: {"review_open": 0, "fix_rounds": 0, "walk_failed": False},
+                       12: {"review_open": 3, "fix_rounds": 1, "walk_failed": True}}
 
 
 def test_the_check_scripts_default_to_the_repo_files_the_check_commands_name(repo, config, stubs):

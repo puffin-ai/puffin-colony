@@ -5,12 +5,13 @@ one issue per top cause and sends the orchestrator one line."""
 import json
 import subprocess
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from colony import batch, cli, folders, improve, predict, profile, statuspage, tidy, watch
+from colony import batch, cli, cycle, folders, improve, predict, profile, statuspage, tidy, watch
 
 T0 = 1_800_000_000.0
 CONFIG = """[project]
@@ -234,9 +235,17 @@ def test_a_reopen_after_merge_is_added_later_to_the_same_cards_record_once(repo)
     assert improve.quality_of(improve.read(), improve.tasks_of(improve.read())[0])["reopened"] == 2
 
 
+def at(stamp: str) -> float:
+    return cycle.moment(stamp).timestamp()
+
+
+def iso(moment: float) -> str:
+    return datetime.fromtimestamp(moment, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 def test_tidy_adds_a_reopen_after_merge_to_the_cards_quality_once(repo, monkeypatch):
     config = config_with(repo)
-    finish(config, 30, 3, start=time.time() - 600)  # done before tidy runs, which records at the real time
+    finish(config, 30, 3, start=at("2026-12-06T13:00:00Z"))  # done before its pull request merged and the reopen
     monkeypatch.setattr(tidy, "reopened", lambda repo_name, numbers: {30: REOPEN})
     items = [{"number": 30, "title": "builder-1: card 30", "state": "OPEN", "fields": {}, "on_board": False}]
     pull = {"number": 95, "headRefName": "builder-1/30", "baseRefName": "dev", "state": "MERGED", "body": "",
@@ -247,6 +256,52 @@ def test_tidy_adds_a_reopen_after_merge_to_the_cards_quality_once(repo, monkeypa
     steps[0].do()
     assert improve.card_quality(improve.read(), 30) == {"reopened": 1}
     assert tidy.finished_steps(config, items, lambda: [pull])[0] == []  # recorded already: no step again
+
+
+def test_a_reopen_joins_the_task_done_before_it_not_the_next_part_done_before_tidy_ran(repo, monkeypatch):
+    """Regression (builder-6's review of #3761): tidy recorded a reopen at the time it ran, so a card reopened for its
+    next part, whose part 2 was done before that tidy, had the reopen counted on part 2 and none on part 1."""
+    config = config_with(repo)
+    now, hour = time.time(), 3600
+    finish(config, 31, 3, start=now - 5 * hour)  # part 1, done 5 h ago
+    finish(config, 31, 3, start=now - hour - 600)  # part 2, done before tidy runs
+    monkeypatch.setattr(tidy, "reopened", lambda repo_name, numbers: {31: iso(now - 2 * hour)})
+    items = [{"number": 31, "title": "builder-1: card 31", "state": "OPEN", "fields": {}, "on_board": False}]
+    pull = {"number": 96, "headRefName": "builder-1/31", "baseRefName": "dev", "state": "MERGED", "body": "",
+            "mergedAt": iso(now - 4 * hour)}  # part 1's pull request; part 2's hasn't merged, so the reopen holds
+    steps, closing = tidy.finished_steps(config, items, lambda: [pull])
+    assert closing == set() and len(steps) == 1
+    steps[0].do()
+    records = improve.read()
+    part1, part2 = [t for t in improve.tasks_of(records) if t["card"] == 31]
+    assert (improve.quality_of(records, part1).get("reopened"), improve.quality_of(records, part2).get("reopened")) \
+        == (1, None)
+
+
+def test_tidy_adds_a_merged_revert_of_a_cards_pull_request_to_its_quality_once(repo):
+    config = config_with(repo)
+    finish(config, 32, 3, start=at("2026-12-06T12:00:00Z"))
+    merged = {"number": 96, "headRefName": "builder-1/32", "state": "MERGED", "body": "",
+              "mergedAt": "2026-12-06T12:30:00Z"}
+    revert = {"number": 97, "headRefName": "revert-96-builder-1/32", "state": "MERGED", "body": "Reverts ana/demo#96",
+              "mergedAt": "2026-12-06T14:00:00Z"}
+    open_revert = {"number": 98, "headRefName": "x", "state": "OPEN", "body": "Reverts ana/demo#96", "mergedAt": None}
+    untracked = {"number": 99, "headRefName": "builder-1/40", "state": "MERGED", "body": "Closes #41",
+                 "mergedAt": "2026-12-06T12:40:00Z"}
+    reverts_untracked = {"number": 100, "headRefName": "revert-99-builder-1/40", "state": "MERGED", "body": "",
+                         "mergedAt": "2026-12-06T14:10:00Z"}  # GitHub's branch names it, but no task for #40 or #41
+    pulls = [merged, revert, open_revert, untracked, reverts_untracked]
+    steps = tidy.revert_steps(config, pulls)
+    assert [s.says for s in steps] == [
+        "#32: #96 was reverted by #97, merged at 2026-12-06T14:00:00Z: added to its quality"]
+    steps[0].do()
+    assert improve.card_quality(improve.read(), 32) == {"reverted": 1}
+    assert improve.quality_words(improve.card_quality(improve.read(), 32)) == "reverted"
+    assert [r["at"] for r in kinds("quality")] == [at("2026-12-06T14:00:00Z")]  # at the revert's own time
+    assert tidy.revert_steps(config, pulls) == []  # recorded already: no step again
+    again = dict(revert, number=101, body="", mergedAt="2026-12-06T15:00:00Z")  # GitHub's branch alone names it too
+    assert [s.says for s in tidy.revert_steps(config, [merged, again])] == [
+        "#32: #96 was reverted by #101, merged at 2026-12-06T15:00:00Z: added to its quality"]
 
 
 def round_record(r: int, open_count, walk: str = "skipped", by_card=None, fixed=None) -> dict:
