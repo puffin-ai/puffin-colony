@@ -48,6 +48,10 @@ larger diff, falls back to the ordinary batch, and says why (tiny_or_batch).
 In hack mode, `colony batch --review --name <n>` with no `--card` reviews the demo build: one fresh reviewer reads
 origin/<base> as it stands, beside the fast check, with no fixers, and one line on the board gives the open count and
 the report's link (review_demo). Every batch that runs ends with `colony tidy` (tidy_at_end).
+
+Once a batch's pull request opens, each card's quality goes into the self-improving agent's history beside its time
+(record_quality): the review's open count in round 1, the rounds a fixer worked on it, and whether a walk failed on
+it. With several cards, a card's share is the findings routed to it (route).
 """
 
 from __future__ import annotations
@@ -2559,6 +2563,52 @@ def keep_edits(b: Batch, path: Path, card: str, r: int) -> bool:
     return True
 
 
+def route(b: Batch, findings: list[Finding]) -> dict[str, list[Finding]]:
+    """Each finding by the card whose branch last changed its file (owner_of), its path resolved. The round's record
+    keeps how many each card got from each source, review, walk or checks, for its quality (card_quality)."""
+    groups: dict[str, list[Finding]] = {}
+    for f in findings:
+        f = f._replace(path=_resolve(b, f.path))
+        groups.setdefault(owner_of(f.path, b.cards, b.wt, b.start), []).append(f)
+    with b.lock:
+        b.state["rounds"][-1]["by_card"] = {card: {source: sum((f.source or "review") == source for f in items)
+                                                   for source in {f.source or "review" for f in items}}
+                                            for card, items in groups.items()}
+        b.save()
+    return groups
+
+
+def card_quality(state: dict, cards: list[str]) -> dict[str, dict]:
+    """Each card's quality from the batch's rounds: `review_open`, the review's open count in round 1, the whole
+    count for a batch of one card and the review findings routed to it otherwise, left out when no reviewer ran;
+    `fix_rounds`, the rounds a fixer worked on it; and `walk_failed`, a failed walk whose findings were routed to it,
+    or any failed walk for a batch of one card."""
+    rounds = state.get("rounds") or []
+    if not rounds:
+        return {}
+    first, one = rounds[0], len(cards) == 1
+    found = {}
+    for card in cards:
+        def mine(x: dict, source: str) -> int:
+            return int(((x.get("by_card") or {}).get(card) or {}).get(source, 0))
+        quality = {"fix_rounds": sum(card in (x.get("fixed") or []) for x in rounds),
+                   "walk_failed": any(x.get("walk") == "fail" and (one or mine(x, "walk")) for x in rounds)}
+        if first.get("open") != "skipped":
+            quality["review_open"] = int(first.get("open") or 0) if one else mine(first, "review")
+        found[card] = quality
+    return found
+
+
+def record_quality(b: Batch) -> None:
+    """Add each card's quality (card_quality) to its record in the self-improving agent's history, once the pull
+    request opens. A card that isn't a number, such as one in hack mode, has no record."""
+    from colony import improve
+
+    for card, quality in card_quality(b.state, list(b.cards)).items():
+        if str(card).isdigit():
+            improve.quality(b.config, int(card), **quality)
+
+
 def fix_round(b: Batch, r: int, findings: list[Finding]) -> None:
     """Route the findings to their cards, run one fixer per card in parallel, and merge every fix branch into the batch.
     A fixer stopped as silent (fix_card) has the edits it left uncommitted committed on its branch (keep_edits), and
@@ -2570,10 +2620,10 @@ def fix_round(b: Batch, r: int, findings: list[Finding]) -> None:
     fix for the reports (stopped_lines, held_lines). A fixer that stops the batch, such as one that committed nothing,
     stops it only once every other fix has merged, so a resumed batch keeps them."""
     head = b.git("rev-parse", "HEAD")
-    groups: dict[str, list[Finding]] = {}
-    for f in findings:
-        f = f._replace(path=_resolve(b, f.path))
-        groups.setdefault(owner_of(f.path, b.cards, b.wt, b.start), []).append(f)
+    groups = route(b, findings)
+    with b.lock:
+        b.state["rounds"][-1]["fixed"] = sorted(groups)
+        b.save()
     fixed, stops, merged = [], [], []
     with futures.ThreadPoolExecutor(max_workers=len(groups)) as pool:
         jobs = {card: pool.submit(fix_card, b, r, card, items, head) for card, items in groups.items()}
@@ -3071,6 +3121,7 @@ def run_rounds(b: Batch) -> int:
             findings = gate(b, r, last=r == rounds)
             if not findings:
                 url = open_pr(b)
+                record_quality(b)
                 print(f"colony batch {b.name}: done in round {r}. {url} {land(b, url)}".rstrip())
                 return 0
             if b.checks_only:
@@ -3085,8 +3136,10 @@ def run_rounds(b: Batch) -> int:
                 if failing:
                     raise Stop(f"round {r} of {rounds} still fails its checks ({failing[0].text}), and a failing "
                                "check blocks the pull request")
+                route(b, findings)
                 carry_over(b, r, findings)
                 url = open_pr(b)
+                record_quality(b)
                 left = land(b, url, f"round {r} left {len(findings)} findings open, now cards")
                 print(f"colony batch {b.name}: round {r} of {rounds} left {len(findings)} findings open, now cards "
                       f"the pull request lists. {url} {left}".rstrip())

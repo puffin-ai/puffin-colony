@@ -180,6 +180,20 @@ def test_a_silent_leads_line_shows_once_stays_on_the_page_and_leaves_when_it_mov
     assert len(posted) == 2 and len(statuspage.urgent_lines(CONFIG)) == 1
 
 
+def test_a_restarted_watchdog_mentions_no_one_twice_in_one_stretch(woken, posted, here, monkeypatch):
+    """Regression (#3772): the watchdog kept what it raised in memory alone, so each restart inside one stretch, after
+    a reboot, a login or a quit_hours exit, mentioned the person again. Its marks now outlive it, and old ones still
+    go."""
+    monkeypatch.setattr(statuspage, "keep", lambda config, s, now, soon=False: "")
+    waits_past_due("ana-main-lead", by_minutes=70)
+    wait.write_json(watchdog.path("demo", "watchdog-raised"), {"escalate:old-lead:1": time.time() - 3 * 24 * 3600})
+    assert watchdog.run(CONFIG, Namespace(stay=False, once=True)) == 0
+    assert watchdog.run(CONFIG, Namespace(stay=False, once=True)) == 0  # the same stretch, after a restart
+    assert [to for to, _, _ in posted] == ["ana-main-lead"]
+    [kept] = watchdog.kept_raised("demo")  # the old mark is forgotten, as watch.once forgets it
+    assert kept.startswith("escalate:ana-main-lead:waiting:")
+
+
 def test_a_lead_whose_helper_works_is_not_idle(woken, posted):
     pulse("ana-main-lead", ago=30, kind="lead", lead="", active_ago=3 * 3600)
     pulse("builder-2", ago=30, active_ago=60, intent="working", why="#41")
@@ -393,6 +407,26 @@ def test_a_pass_with_no_session_alive_logs_a_card_running_late_as_a_bug(home, po
     bugs = [r for r in improve.read() if r["kind"] == "bug"]
     assert [(b["cause"], b["card"], b["running"]) for b in bugs] == [("slow task, running: no lead alive", 7, True)]
     assert any(line.startswith("#7 (builder-2) runs past 1.5 times its prediction") for line in lines)
+
+
+def test_a_pass_with_no_session_alive_logs_a_done_card_no_batch_picked_up_as_a_bug(home, posted, monkeypatch):
+    """Card 3773: a card done-posted hours ago, still In review with no batch, is a Colony bug from the watchdog's
+    pass with every session stopped."""
+    from colony import improve
+
+    monkeypatch.setattr(cli, "running_sessions", lambda config: [])
+    monkeypatch.setattr(presence, "everyone", lambda config: ([], [], ""))
+    monkeypatch.setattr(improve, "_review", {"at": None, "cards": None})
+    monkeypatch.setattr(progress, "cards_or_note", lambda config: ([progress.Card(7, "t", "In review")], None))
+    improve.append({"kind": "open", "card": 7, "tier": "S", "expected": {"edit": 2.0}, "session": "ana-main-lead",
+                    "helper": "builder-2", "at": time.time() - 4 * 3600})
+    improve.append({"kind": "task", "card": 7, "tier": "S", "expected": {"edit": 2.0}, "minutes": 2.0,
+                    "at": time.time() - 3 * 3600})
+    lines = watchdog.tick(CONFIG, S, {})
+    bugs = [r for r in improve.read() if r["kind"] == "bug"]
+    assert [(b["cause"], b["card"]) for b in bugs] == [("slow task, after done: no batch started", 7)]
+    assert any(line.startswith("#7 (builder-2) waits past 1.5 times its prediction since its done line")
+               for line in lines)
 
 
 def test_the_watchdog_belongs_to_no_session(monkeypatch):
