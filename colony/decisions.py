@@ -671,6 +671,33 @@ def merge_yes_lines(config: dict, now: float) -> list[str]:
             for item in read_approvals(config) if item.get("merge") and is_live(item, now)]
 
 
+def yes_log_path(config: dict) -> Path:
+    """What the person's merge yes did, ~/.colony/<project>/yes-log.json: each merge and each production approval the
+    merge guard let through under it (wait_guard.log_yes), which only the guard writes."""
+    return wait.state_path(config["project"]["name"], "yes-log")
+
+
+def approved_lines(config: dict, now: float) -> list[str]:
+    """Each deployment a lead approved under a merge yes still in force, as one line for the status page and the
+    dashboard, such as `ana-main-lead approved production for #5 under Ana's yes (A1) at 09:00 UTC`."""
+    live = {(str(item.get("id")), str(item.get("person") or "").lower()) for item in read_approvals(config)
+            if item.get("merge") and is_live(item, now)}
+    held = wait.read_json(yes_log_path(config), [])
+    lines = []
+    for entry in held if isinstance(held, list) else []:
+        if not isinstance(entry, dict) or entry.get("kind") != "approve" or \
+                (str(entry.get("id")), str(entry.get("person") or "").lower()) not in live:
+            continue
+        try:
+            at = float(entry.get("at") or 0)
+        except (TypeError, ValueError):
+            continue
+        lines.append(f"{entry.get('session')} approved {', '.join(map(str, entry.get('environments') or []))} for "
+                     f"#{entry.get('number')} under {cli_title(str(entry.get('person') or ''))}'s yes "
+                     f"({entry.get('id')}) at {until_text(at, now)}")
+    return lines
+
+
 def check_rule(rule: str) -> str:
     """A Claude Code permission rule an approval may hold, checked: `Bash(<command>)` or `Bash(<command>:*)`, which
     names its command; `WebFetch(domain:<domain>)`; a file tool with a relative path pattern, such as

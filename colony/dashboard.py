@@ -404,7 +404,7 @@ class View:
     older_progress: list[Item] = field(default_factory=list)  # cards in progress with no live helper on them
     older_todo: list[Item] = field(default_factory=list)  # To do cards of leads no longer live
     speed: Speed | None = None  # the bench results, when [bench] results names a folder
-    merge_yes: list[str] = field(default_factory=list)  # each person's time-limited yes to merge (decisions)
+    merge_yes: list[str] = field(default_factory=list)  # each person's time-limited merge yes, and its approvals (decisions)
 
 
 def issue_url(repo: str, number) -> str:
@@ -1577,7 +1577,8 @@ class Reader:
                     decided(self.config, now, owners), notes, self.token, accounts_of(self.config, self.statuses, now),
                     done, commits(self.config), progress, todo, found_ideas, ideas_link, self.good_at, others,
                     asked(self.config, held_plans, cards, team, self.statuses, words_of(team, s, now), now, owners),
-                    old_progress, old_todo, shown_speed, decisions.merge_yes_lines(self.config, now))
+                    old_progress, old_todo, shown_speed,
+                    [*decisions.merge_yes_lines(self.config, now), *decisions.approved_lines(self.config, now)])
 
     def html(self) -> str:
         now = self.clock()
