@@ -305,6 +305,25 @@ def test_a_rate_limited_say_waits_in_the_outbox_for_the_coordination_issue(gh, m
     assert [(item["to"], item.get("card")) for item in guards.read_outbox(GITHUB)] == [("sam-lead", None)]
 
 
+def test_a_rate_limited_stop_line_waits_in_the_outbox_and_still_ends_the_starts_it_stops(gh, sized_card, monkeypatch,
+                                                                                         capsys):
+    """builder-70's review of #368: a kept stop ends its helper's starts at once, so the lead's wait doesn't send a
+    start again that the stop, still in the outbox, ends."""
+    from colony import guards, messages
+
+    monkeypatch.setenv("COLONY_SESSION", "lead")
+    starts = [{"comment": n, "card": card, "to": to, "text": f"for {to}: start: card {card} (from lead)", "note": {},
+               "at": 1.0, "first": 1.0, "sends": 1} for n, (card, to) in enumerate([(41, "builder-2"), (42, "builder-2"),
+                                                                                    (43, "builder-3")])]
+    wait.write_json(messages.starts_path("demo", wait.state_name(cli.LEAD)), starts)
+    monkeypatch.setattr(transport, "send", rate_limited)
+    assert wait.post(GITHUB, Namespace(card=41, to="builder-2", sentence="stop: hold the form", urgent=False)) == 0
+    assert capsys.readouterr().out.startswith("kept for builder-2: stop: hold the form")
+    assert [(item["to"], item["card"]) for item in guards.read_outbox(GITHUB)] == [("builder-2", 41)]
+    assert [(item["card"], item["to"]) for item in messages.read_starts("demo", wait.state_name(cli.LEAD))] == \
+        [(43, "builder-3")]  # both of builder-2's starts end, and builder-3's stays
+
+
 def test_a_rate_limited_start_line_is_still_refused_and_kept_nowhere(gh, sized_card, monkeypatch):
     from colony import guards
 
