@@ -3007,6 +3007,129 @@ def test_with_no_taste_rubric_the_walk_runs_as_before_and_with_one_the_walker_ge
     assert re.search(r"\{\w+\}", prompt) is None
 
 
+SECTIONED_RUBRIC = """# Taste rubric
+
+- a note the section setting never scores
+
+### The rubric
+
+Every screen passes these.
+
+1. **Own context.** The screen names the user's school.
+   - for example, "Stanford, fall term"
+2. **No raw data.** No ids or zero counts.
+
+```markdown
+- not an item, an example inside a fence
+```
+
+#### Examples under it
+
+- an example that still sits inside The rubric
+
+### The premium bar
+
+- the puffin mascot
+
+### The ceiling lines
+
+```markdown
+# not a heading inside a fence
+```
+
+8. **One focal point.** A blurred screenshot still shows one element first.
+- **No generated tells.**
+
+## Open questions
+
+- whether eight ceiling lines are enough
+
+### Empty
+
+No list here.
+"""
+
+
+def test_taste_can_name_a_section_and_scores_only_its_list_lines(repo, config, monkeypatch):
+    """Card 4015: puffin-calendar's rubric page holds its items as numbered lines under `### The rubric`, beside
+    `- ` bullets that are no items, and 0.14.0 scored every `- ` line of the whole file. `<file>#<heading>` reads the
+    `- `, `* ` and `N. ` lines under that heading down to the next heading of the same or a higher level."""
+    b = batch.Batch.from_args(config, batch_args(repo, "11=card/a"))
+    b.walk_wt.mkdir(parents=True, exist_ok=True)
+    (b.walk_wt / "taste.md").write_text(SECTIONED_RUBRIC)
+    config["gate"]["taste"] = "taste.md#The rubric"
+    # pr396-review.md: a nested example and a fenced sample are no items, and a numbered item keeps its number
+    assert batch.taste_rubric(b) == ("taste.md#The rubric", [
+        "1. **Own context.** The screen names the user's school.", "2. **No raw data.** No ids or zero counts.",
+        "an example that still sits inside The rubric"])
+    config["gate"]["taste"] = "taste.md#the ceiling lines"  # the heading matches without regard to case
+    assert batch.taste_rubric(b)[1] == ["8. **One focal point.** A blurred screenshot still shows one element first.",
+                                        "**No generated tells.**"]
+    config["gate"]["taste"] = "taste.md"  # a bare file keeps the whole-file `- ` reading
+    assert batch.taste_rubric(b)[1] == [
+        "a note the section setting never scores", 'for example, "Stanford, fall term"',
+        "not an item, an example inside a fence", "an example that still sits inside The rubric",
+        "the puffin mascot", "**No generated tells.**", "whether eight ceiling lines are enough"]
+    config["gate"]["taste"] = "taste.md#No such heading"
+    with pytest.raises(batch.Stop, match="has no heading 'No such heading'"):
+        batch.taste_rubric(b)
+    config["gate"]["taste"] = "taste.md#Empty"
+    with pytest.raises(batch.Stop, match=r"names taste.md#Empty, which lists no rubric item: write one list line"):
+        batch.taste_rubric(b)
+    config["gate"]["taste"] = "taste.md#The rubric"
+    prompt = batch.walker_prompt(b, 1, "abc123", ["web/page.tsx"])
+    assert "- 2. **No raw data.** No ids or zero counts." in prompt and "puffin mascot" not in prompt
+    assert "Stanford" not in prompt and "inside a fence" not in prompt
+
+
+def test_a_heading_ending_in_a_hash_matches_whole():
+    """pr396-review.md's nit: a closing `#` sequence needs a space before it, as CommonMark reads it, so `## C#` is C#."""
+    assert batch.rubric_section("## C#\n\n- one\n", "C#") == ["", "- one"]
+    assert batch.rubric_section("## C#\n\n- one\n", "C") is None
+    assert batch.rubric_section("## Closed ##\n- one\n", "Closed") == ["- one"]
+
+
+def test_a_taste_line_matches_a_numbered_item_with_or_without_its_number():
+    """pr396-review.md: a numbered item keeps its number in the walker's list, and the walker's `taste:` line may copy
+    the number or leave it out; both score the item."""
+    items = ["14. **Designed states.** The empty state passes lines 1 to 13."]
+    for item in ("14. Designed states. The empty state passes lines 1 to 13.",
+                 "**Designed states.** The empty state passes lines 1 to 13."):
+        report = "walk: pass\n" + "".join(f"taste: list {width} — {item} — pass — reads well — list-{width}.png\n"
+                                           for width in ("desktop", "phone"))
+        assert batch.taste_result("pass", report, items) == ("pass", [])
+
+
+def test_taste_redesign_adds_its_items_only_to_a_batch_with_a_redesign_card(repo, config, monkeypatch):
+    """Card 4015: `[gate] taste_redesign` names a second section, the ceiling lines a redesign also passes. Its items
+    join the walker's only when a card of the batch has a `Redesign:` line, and its card is read once per batch."""
+    from colony import wait
+
+    bodies, reads = {"11": "Fix the list.\n", "12": "Redesign: the Sources step\n"}, []
+
+    def gh(*args):
+        reads.append(args[2])
+        return json.dumps({"body": bodies[args[2]]}) if args[:2] == ("issue", "view") else ""
+
+    monkeypatch.setattr(wait, "gh", gh)
+    config["gate"]["taste"] = "taste.md#The rubric"
+    config["gate"]["taste_redesign"] = "taste.md#The ceiling lines"
+    plain = batch.Batch.from_args(config, batch_args(repo, "11=card/a"))
+    plain.walk_wt.mkdir(parents=True, exist_ok=True)
+    (plain.walk_wt / "taste.md").write_text(SECTIONED_RUBRIC)
+    assert len(batch.taste_rubric(plain)[1]) == 3 and reads == ["11"]
+    redesign = batch.Batch.from_args(config, batch_args(repo, "11=card/a", "12=card/b"))
+    setting, items = batch.taste_rubric(redesign)
+    assert setting == "taste.md#The rubric and taste.md#The ceiling lines"
+    assert items[3:] == ["8. **One focal point.** A blurred screenshot still shows one element first.",
+                         "**No generated tells.**"]
+    batch.taste_rubric(redesign)
+    assert reads == ["11", "11", "12"]  # each batch reads its cards once
+    config["gate"]["taste_redesign"] = "taste.md#Empty"  # a wrong setting stops a batch with no redesign card too
+    with pytest.raises(batch.Stop, match="taste_redesign names taste.md#Empty, which lists no rubric item"):
+        batch.taste_rubric(batch.Batch.from_args(config, batch_args(repo, "11=card/a")))
+
+
 def test_a_batch_that_carries_findings_over_records_each_cards_quality(repo, config, stubs, monkeypatch):
     """Regression (builder-8's review of #299): only the clean path's record_quality was tested, so a batch whose last
     round left findings open, now cards, could record no quality and fail no test."""

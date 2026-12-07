@@ -242,8 +242,9 @@ def taste_scores(text: str) -> list[str]:
 
 
 def taste_key(item: str) -> str:
-    """A rubric item as a `taste:` line is matched to it: its words, in lower case, without punctuation."""
-    return " ".join(re.findall(r"\w+", item.lower()))
+    """A rubric item as a `taste:` line is matched to it: its words, in lower case, without punctuation, and without a
+    numbered item's number, which a `taste:` line may copy or leave out."""
+    return " ".join(re.findall(r"\w+", re.sub(r"^\W*\d+[.)]\s+", "", item).lower()))
 
 
 def taste_lines(text: str) -> list[tuple[str, str, list[str], int]]:
@@ -305,23 +306,105 @@ def taste_result(walk: str, text: str, items: list[str] | None) -> tuple[str, li
     return ("fail", missing) if missing else ("pass", [])
 
 
-def taste_rubric(b: Batch) -> tuple[str, list[str]] | None:
-    """`[gate] taste`, the project's taste rubric, as its path and its items, the `- ` or `* ` lines of the file,
-    read in the walk checkout at the round's head; None when unset. A rubric that is missing or has no item stops the
-    batch, since a walk scored against nothing would pass every screen."""
-    path = str(b.config["gate"].get("taste") or "").strip()
-    if not path:
+HEADING = re.compile(r"^(#{1,6})\s+(.*?)(?:\s+#+)?\s*$")  # a Markdown heading, its level and its words
+FENCE = re.compile(r"^\s*(```|~~~)")  # a code fence's opening or closing line, inside which no line is a heading
+LIST_LINE = re.compile(r"^( *)(?:[-*]\s+(\S.*)|(\d+[.)]\s+\S.*))$")  # its indent, and a bullet's words or a numbered line
+
+
+def rubric_section(text: str, heading: str) -> list[str] | None:
+    """The lines of `text` under the heading whose words are `heading`, matched without regard to case, down to the next
+    heading of the same or a higher level; None when no heading matches. A `#` line inside a code fence is no heading."""
+    want, level, found, fenced = heading.strip().lower(), 0, None, False
+    for line in text.splitlines():
+        if FENCE.match(line):
+            fenced = not fenced
+        head = None if fenced else HEADING.match(line)
+        if found is not None and head and len(head[1]) <= level:
+            break
+        if found is not None:
+            found.append(line)
+        elif head and head[2].strip().lower() == want:
+            level, found = len(head[1]), []
+    return found
+
+
+def section_items(lines: list[str]) -> list[str]:
+    """The rubric items of a section's lines: its list lines, `- `, `* ` or `N. `, outside code fences and at the
+    section's shallowest list indent, so a nested example or a fenced sample is no item. A numbered item keeps its
+    number, since items refer to each other by number, as in "lines 1 to 13"."""
+    found, fenced = [], False
+    for line in lines:
+        if FENCE.match(line):
+            fenced = not fenced
+        elif not fenced and (m := LIST_LINE.match(line.expandtabs(4))):
+            found.append((len(m[1]), (m[2] or m[3]).strip()))
+    top = min((indent for indent, _ in found), default=0)
+    return [item for indent, item in found if indent == top]
+
+
+def rubric_items(b: Batch, key: str) -> tuple[str, list[str]] | None:
+    """`[gate] <key>`, a taste rubric, as its setting and its items, read in the walk checkout at the round's head;
+    None when unset. A setting of `<file>#<heading>` reads the top-level list lines under that heading (rubric_section,
+    section_items); a bare `<file>` reads each `- ` or `* ` line of the whole file. A file, a heading or a list that
+    is missing stops the batch, since a walk scored against nothing would pass every screen."""
+    setting = str(b.config["gate"].get(key) or "").strip()
+    if not setting:
         return None
-    file = Path(path).expanduser()
+    path, sep, heading = setting.partition("#")
+    file = Path(path.strip()).expanduser()
     file = file if file.is_absolute() else (b.walk_wt if b.walk_wt.exists() else b.root) / file  # a dry run has none
     try:
         text = file.read_text(encoding="utf-8")
     except OSError as e:
-        raise Stop(f"[gate] taste names {path}, which can't be read in the walk checkout: {e}") from e
-    items = [m[1].strip() for m in re.finditer(r"^\s*[-*]\s+(\S.*)$", text, re.M)]
+        raise Stop(f"[gate] {key} names {path.strip()}, which can't be read in the walk checkout: {e}") from e
+    if sep:
+        lines = rubric_section(text, heading)
+        if lines is None:
+            raise Stop(f"[gate] {key} names {setting}, but {path.strip()} has no heading {heading.strip()!r}")
+        items = section_items(lines)
+    else:
+        items = [m[1].strip() for m in re.finditer(r"^\s*[-*]\s+(\S.*)$", text, re.M)]
     if not items:
-        raise Stop(f"[gate] taste names {path}, which lists no rubric item: write one `- <item>` line for each")
-    return path, items
+        line = "list line, `- <item>` or `1. <item>`," if sep else "`- <item>` line"
+        raise Stop(f"[gate] {key} names {setting}, which lists no rubric item: write one {line} for each")
+    return setting, items
+
+
+def has_redesign(b: Batch) -> bool:
+    """Whether a card of the batch has a `Redesign:` line (cards.REDESIGN), read from GitHub once per batch. A card
+    that can't be read counts as no redesign, with a note, so the batch still scores the `[gate] taste` items."""
+    if b.redesign is None:
+        from colony import wait
+
+        b.redesign = False
+        for card in b.cards:
+            try:
+                found = card_lines.cardless_card(b.config, card) if card_lines.is_cardless(card) else json.loads(
+                    wait.gh("issue", "view", card, "--repo", b.project["repo"], "--json", "body") or "{}")
+            except (cli.ColonyError, ValueError, OSError) as e:
+                print(f"colony batch {b.name}: card {card_lines.label(card)} could not be read, so it counts as no "
+                      f"redesign and [gate] taste_redesign doesn't apply to it: {e}", flush=True)
+                continue
+            if card_lines.REDESIGN.search(found.get("body") or ""):
+                b.redesign = True
+                break
+    return b.redesign
+
+
+def taste_rubric(b: Batch) -> tuple[str, list[str]] | None:
+    """`[gate] taste`, the project's taste rubric, as its setting and its items (rubric_items), with the items of
+    `[gate] taste_redesign` after them when a card of the batch is a redesign (has_redesign); None when taste is
+    unset. Both settings are read in every batch, so a wrong taste_redesign stops the first batch, not the first
+    redesign."""
+    found = rubric_items(b, "taste")
+    if found is None:
+        return None
+    setting, items = found
+    redesign = rubric_items(b, "taste_redesign")
+    if redesign and has_redesign(b):
+        more, extra = redesign
+        return f"{setting} and {more}", items + [item for item in extra if item not in items]
+    return setting, items
 
 
 def taste_text(b: Batch) -> str:
@@ -927,6 +1010,7 @@ class Batch:
     starting: bool = False  # the main thread is inside spawn, between its Popen and counting the process as running
     deferred: int = 0  # the signal that came while the main thread was inside spawn, which spawn raises again
     installed: set = field(default_factory=set)  # the worktrees installed for a regen (install_for_regen)
+    redesign: bool | None = None  # whether a card has a `Redesign:` line, read once (has_redesign); None: not yet read
     state: dict = field(default_factory=lambda: {"round": 0, "running": {}, "rounds": [], "paid_spent": 0.0,
                                                        "switches": []})
 
