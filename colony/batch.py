@@ -3271,9 +3271,16 @@ def _find_reports(config: dict, name: str | None, args=None) -> Path | None:
     if name:
         candidates = [worktrees / f"{tag}-batch-{name}" / REPORTS / name, root / REPORTS / name]
     else:
-        candidates = sorted([*worktrees.glob(f"{tag}-batch-*/{REPORTS}/*"), *(root / REPORTS).glob("*")],
+        candidates = sorted([*worktree_reports(config), *(root / REPORTS).glob("*")],
                             key=lambda p: p.stat().st_mtime, reverse=True)
     return next((p for p in candidates if p.is_dir()), None)
+
+
+def worktree_reports(config: dict) -> list[Path]:
+    """The reports folders in this computer's batch worktrees, `<tag>-batch-*/<REPORTS>/<name>`, sorted; none when
+    [project] worktrees is unset."""
+    tag, worktrees = config["project"]["name"], config["project"].get("worktrees")
+    return [] if not worktrees else sorted(Path(worktrees).expanduser().glob(f"{tag}-batch-*/{REPORTS}/*"))
 
 
 def clear_stale_running(config: dict) -> list[str]:
@@ -3282,9 +3289,8 @@ def clear_stale_running(config: dict) -> list[str]:
     never count its steps as running, and `colony batch --resume` goes on with it. Returns the batches it cleared."""
     from colony import recover
 
-    tag, worktrees = config["project"]["name"], config["project"].get("worktrees")
     cleared = []
-    for path in [] if not worktrees else sorted(Path(worktrees).expanduser().glob(f"{tag}-batch-*/{REPORTS}/*/state.json")):
+    for path in [folder / "state.json" for folder in worktree_reports(config)]:
         try:
             state = json.loads(path.read_text())
         except (OSError, ValueError):
