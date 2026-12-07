@@ -37,8 +37,11 @@ repo for the top causes, so a slow or refused path gets fixed instead of repeate
   counts, sizes and minutes only: never a card title, a path, a command's output or the project's name. The
   orchestrator gets one line, such as "3 Colony bugs this hour: top cause slow task: lock waits (2), fix #251 for a
   lead's helper; overhead lock waits 4 min a task", the step whose expected time is furthest above its ideal over the
-  last tasks; with no orchestrator alive, the lead that ran the round gets it. A lead's helper builds each fix,
-  opened through `colony helpers`, never the orchestrator.
+  last tasks; with no orchestrator alive, the lead that ran the round gets it. The top cause also becomes a size S
+  card, `Colony fix: <cause>`, for the live lead whose folders hold `.colony/bin/` (else the round's lead), made
+  through `tidy.new_card`, `card new`'s own path, so the open-card limit and duplicate check hold; an open card with
+  that title gets a comment instead. `colony improve` shows each cause's trend against the round before and the
+  release before. A lead's helper builds each fix, opened through `colony helpers`, never the orchestrator.
 """
 from __future__ import annotations
 
@@ -57,6 +60,8 @@ STEPS = ("open", "startup reading", "edit", "tests", "lock waits", "review", "me
 DEFAULTS = {"similar": 10, "bug_factor": 1.5, "every_minutes": 60, "top": 3, "repo": "puffin-ai/puffin-colony"}
 HISTORY = Path(cli.DIR) / "improve" / "history.jsonl"
 TITLE = "improve: "  # each issue's title: `improve: <cause>`
+CARD_TITLE = "Colony fix: "  # each round's card for its top cause, in the project's repo: `Colony fix: <cause>`
+COLONY_FOLDER = f"{cli.DIR}/bin/"  # Colony's own folder in a host repo, the round card's Folders: line
 TINY = re.compile(r"\bTINY\b")
 QUALITY = ("review_open", "fix_rounds", "walk_failed", "reopened_at", "reverted_at")  # the fields a `quality` record may carry
 AFTER_MERGE = {"reopened_at": "reopened", "reverted_at": "reverted"}  # what happened after merge, by its count
@@ -738,16 +743,97 @@ def file_issue(config: dict, cause: str, bugs: list[dict], label: str, tasks: di
     return int(url.strip().rstrip("/").rsplit("/", 1)[-1])
 
 
+def cause_stats(bugs: list[dict], tasks: dict) -> dict[str, dict]:
+    """Each cause's bugs this round, with the minutes and tokens a task of the finished tasks its bugs came from, from
+    `tasks`, each card's newest finished task: {cause: {"count", "minutes", "tokens"}}, None where no task says."""
+    found: dict[str, dict] = {}
+    for cause, n in Counter(b.get("cause") or "unknown" for b in bugs).most_common():
+        cards = dict.fromkeys(b.get("card") for b in bugs if (b.get("cause") or "unknown") == cause)
+        mine = [tasks[card] for card in cards if card in tasks]
+        minutes = [float(t["minutes"]) for t in mine if isinstance(t.get("minutes"), (int, float))]
+        tokens = [float(t["tokens"]) for t in mine if isinstance(t.get("tokens"), (int, float))]
+        found[cause] = {"count": n, "minutes": round(sum(minutes) / len(minutes), 3) if minutes else None,
+                        "tokens": round(sum(tokens) / len(tokens)) if tokens else None}
+    return found
+
+
+def colony_lead(config: dict) -> str:
+    """The lead a round's card is for: the live lead whose folders hold Colony's own (COLONY_FOLDER), else the lead
+    running the round, else none."""
+    from colony import presence
+
+    try:
+        alive, _, _ = presence.everyone(config)
+    except (cli.ColonyError, OSError, ValueError):
+        alive = []
+    names = sorted(s.name for s in alive if s.kind == "lead" and not cli.orchestrator_named(s.name)
+                   and presence.inside(COLONY_FOLDER, s.folders or []))
+    me = session().lower()
+    return names[0] if names else (me if me and not cli.orchestrator_named(me) else "")
+
+
+def card_body(config: dict, cause: str, stats: dict, issue: int, label: str) -> str:
+    """A round's card: its Folders: line, the cause, its counts and the issue's link. Like the issue, it names no card
+    title, path or output."""
+    from colony import cycle
+
+    repo = settings(config)["repo"]
+    per = [f"{cycle.duration_text(stats['minutes'])}" if stats.get("minutes") is not None else "",
+           f"{cycle.tokens_text(stats['tokens'])} tokens" if stats.get("tokens") is not None else ""]
+    per = [p for p in per if p]
+    return "\n".join([
+        f"Folders: {COLONY_FOLDER}", "",
+        f"Colony's self-improve round {label} found `{cause}` {stats['count']} time{'s' if stats['count'] != 1 else ''}, "
+        "its top cause" + (f", at {' and '.join(per)} a task" if per else "") + ".", "",
+        f"Issue: https://github.com/{repo}/issues/{issue}", "",
+        f"Fix the cause where it lives, in Colony's own repo, {repo}, and close the issue there.", "",
+        "Done when:",
+        "1. The cause is fixed where it lives, and the issue closes.",
+        "2. A regression test covers it, and fails without the fix."])
+
+
+def file_card(config: dict, cause: str, stats: dict, issue: int, label: str) -> str:
+    """Make the card for a round's top cause for the Colony lead, by `colony card new`'s path (tidy.new_card), or add
+    the round to the open card for the same cause: `CARD_TITLE<cause>`. Returns what happened in words, such as
+    "card #12" or "added to card #12", or why there is no card, such as the lead's open-card limit."""
+    from colony import tidy
+
+    repo, title = config["project"]["repo"], f"{CARD_TITLE}{cause}"
+    body = card_body(config, cause, stats, issue, label)
+    try:
+        issues = tidy.open_issues(repo, bodies=True)
+        same = sorted(i["number"] for i in issues if i.get("title") == title)
+        if same:
+            wait.gh("issue", "comment", str(same[-1]), "--repo", repo, "--body", body)
+            return f"added to card #{same[-1]}"
+        lead = colony_lead(config)
+        if not lead:
+            return "no card: no lead to make it for"
+        others = [i for i in issues if not str(i.get("title", "")).startswith(CARD_TITLE)]  # another cause's card
+        try:
+            number, _ = tidy.new_card(config, title, body, "S", lead, f"Fix Colony's top cause this round: {cause}",
+                                      issues=others)
+        except tidy.Duplicate as e:  # an open card names this already: add to it, as make_card says
+            wait.gh("issue", "comment", str(e.number), "--repo", repo, "--body", body)
+            return f"added to card #{e.number}"
+        return f"card #{number} for {lead}"
+    except (cli.ColonyError, OSError, ValueError, KeyError) as e:
+        from colony import watch
+
+        return f"no card: {watch.short_text(str(e), 90)}"  # such as the lead's open-card limit
+
+
 def round_line(bugs: list[dict], top: list[tuple[str, int]], issues: dict[str, int], label: str,
-               overhead: dict[str, float] | None = None) -> str:
-    """The one line for the orchestrator, ending on the step with the most overhead, expected above ideal."""
+               overhead: dict[str, float] | None = None, card: str = "") -> str:
+    """The one line for the orchestrator, naming the top cause's card, ending on the step with the most overhead,
+    expected above ideal."""
     from colony import cycle
 
     first, count = top[0]
     more = "; ".join(f"{cause} ({n}), #{issues[cause]}" for cause, n in top[1:] if cause in issues)
     worst = next(iter(overhead or {}), "")
     return (f"{len(bugs)} Colony bug{'s' if len(bugs) != 1 else ''} {label}: top cause {first} ({count}), fix "
-            f"#{issues[first]} for a lead's helper" + (f"; then {more}" if more else "")
+            f"#{issues[first]} for a lead's helper" + (f", {card}" if card else "") + (f"; then {more}" if more else "")
             + (f"; overhead {worst} {cycle.duration_text(overhead[worst])} a task" if worst else ""))
 
 
@@ -787,12 +873,16 @@ def run_round(config: dict, label: str, now: float | None = None, dry_run: bool 
     top = Counter(b.get("cause") or "unknown" for b in bugs).most_common(int(s["top"]))
     if dry_run:
         return [f"This would file {len(top)} issue{'s' if len(top) != 1 else ''} in {s['repo']}, for "
-                + ", ".join(f"{cause} ({n})" for cause, n in top) + ". Nothing ran."]
-    append({"kind": "round", "label": label, "bugs": len(bugs), "at": now})  # first, so a second lead finds it done
+                + ", ".join(f"{cause} ({n})" for cause, n in top) + f", and a card for {top[0][0]}. Nothing ran."]
+    from colony import __version__
     tasks = {t.get("card"): t for t in tasks_of(records)}  # each card's newest finished task
+    stats = cause_stats(bugs, tasks)
+    append({"kind": "round", "label": label, "bugs": len(bugs), "causes": stats, "version": __version__,
+            "at": now})  # first, so a second lead finds it done
     issues = {cause: file_issue(config, cause, [b for b in bugs if (b.get("cause") or "unknown") == cause], label,
                                 tasks) for cause, _ in top}
-    line = round_line(bugs, top, issues, label, overhead(config, records))
+    card = file_card(config, top[0][0], stats[top[0][0]], issues[top[0][0]], label)
+    line = round_line(bugs, top, issues, label, overhead(config, records), card)
     if to := orchestrator(config):
         folders.tell(config, to, line, session() or cli.LEAD)
         return []
@@ -847,6 +937,81 @@ def after_batch(config: dict, name: str) -> list[str]:
         return []
 
 
+# The trend: each cause across rounds and releases
+
+
+def release_stats(rounds: list[dict]) -> dict[str, dict]:
+    """Each cause's mean a round over `rounds`, one release's: bugs (0 in a round without it), and minutes and tokens
+    a task where a round says them."""
+    found: dict[str, dict] = {}
+    for cause in dict.fromkeys(c for r in rounds for c in r["causes"]):
+        held = [r["causes"].get(cause) or {} for r in rounds]
+        minutes = [h["minutes"] for h in held if h.get("minutes") is not None]
+        tokens = [h["tokens"] for h in held if h.get("tokens") is not None]
+        found[cause] = {"count": sum(h.get("count", 0) for h in held) / len(rounds),
+                        "minutes": sum(minutes) / len(minutes) if minutes else None,
+                        "tokens": sum(tokens) / len(tokens) if tokens else None}
+    return found
+
+
+def verdict(now: dict | None, then: dict | None) -> str:
+    """Whether a cause got better or worse: fewer bugs, minutes and tokens a task is better. "new" when `then` had
+    none of it, "same" when nothing moved, "mixed" when some measures got better and some worse."""
+    if then is None:
+        return "new"
+    now = now or {"count": 0}
+    moves = set()
+    for key in ("count", "minutes", "tokens"):
+        a, b = now.get(key), then.get(key)
+        if a is not None and b is not None and round(a, 2) != round(b, 2):
+            moves.add("better" if a < b else "worse")
+    return "same" if not moves else moves.pop() if len(moves) == 1 else "mixed"
+
+
+def stats_words(stats: dict | None) -> str:
+    """A cause's numbers in a round, such as "3 bugs, 12 min and 1.5M tokens a task"."""
+    from colony import cycle
+
+    if not stats:
+        return "none"
+    n = stats.get("count", 0)
+    per = ([cycle.duration_text(stats["minutes"])] if stats.get("minutes") is not None else []) + \
+        ([f"{cycle.tokens_text(stats['tokens'])} tokens"] if stats.get("tokens") is not None else [])
+    return f"{n:g} bug{'s' if n != 1 else ''}" + (f", {' and '.join(per)} a task" if per else "")
+
+
+def trend_lines(records: list[dict]) -> list[str]:
+    """Each cause of the last round and the one before, against the round before and against the last release, the
+    mean a round of the rounds an earlier Colony version ran, so each release is measured against the one before."""
+    rounds = [r for r in records if r["kind"] == "round" and isinstance(r.get("causes"), dict)]
+    if not rounds:
+        return []
+    last, before = rounds[-1], (rounds[-2] if len(rounds) > 1 else None)
+    version = last.get("version")
+    earlier = [r for r in rounds if r.get("version") and r.get("version") != version]
+    previous = earlier[-1].get("version") if earlier else None
+    release = release_stats([r for r in earlier if r.get("version") == previous]) if previous else None
+    causes = list(dict.fromkeys([*last["causes"], *(before or {}).get("causes", {})]))
+    head = ["Cause", "Last round", "Round before"] + ([f"Colony {previous}, a round"] if release is not None else [])
+    lines = ["", "Trend by cause: the last round against the round before" + (
+        f" and against Colony {previous}, the release before {version}" if release is not None else "") + "; fewer "
+        "bugs, minutes and tokens a task is better.", "", "| " + " | ".join(head) + " |",
+        "| " + " | ".join("---" for _ in head) + " |"]
+    for cause in causes:
+        now = last["causes"].get(cause)
+        cells = [cause, stats_words(now)]
+        if before is not None:
+            then = before["causes"].get(cause)
+            cells.append(f"{verdict(now, then)}: {stats_words(then)}" if then else "new")
+        else:
+            cells.append("no round before")
+        if release is not None:
+            then = release.get(cause)
+            cells.append(f"{verdict(now, then)}: {stats_words(then)}" if then else "new" if now else "none")
+        lines.append("| " + " | ".join(cells) + " |")
+    return lines
+
+
 # The status page's section
 
 
@@ -865,7 +1030,8 @@ def page_lines(config: dict, now: float, shown: int = 10) -> list[str]:
     if waiting:  # shown while the board has it In review, and not on a guess when the board can't be read
         review = in_review(config, now) or set()
         waiting = [b for b in waiting if b.get("card") in review]
-    if not tasks and not bugs and not late and not waiting:
+    trend = trend_lines(records)
+    if not tasks and not bugs and not late and not waiting and not trend:
         return []
     from colony import cycle
 
@@ -898,7 +1064,7 @@ def page_lines(config: dict, now: float, shown: int = 10) -> list[str]:
     if bugs:
         lines += ["", "Colony bugs since the last round: " + ", ".join(
             f"{cause} ({n})" for cause, n in Counter(b.get("cause") or "unknown" for b in bugs).most_common()) + "."]
-    return lines
+    return lines + trend
 
 
 def status_lines(config: dict, now: float) -> list[str]:

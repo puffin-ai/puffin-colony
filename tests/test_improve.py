@@ -716,7 +716,11 @@ def test_each_stale_line_is_a_stuck_wait(repo, monkeypatch):
 
 @pytest.fixture
 def github(monkeypatch):
-    """gh stubbed: `slow task: tests` has open issue #40, other causes have none, and a new issue is #41, #42…"""
+    """gh stubbed: `slow task: tests` has open issue #40, other causes have none, and a new issue is #41, #42…; and no
+    lead is live, so a round makes no card (improve.colony_lead)."""
+    from colony import presence
+
+    monkeypatch.setattr(presence, "everyone", lambda config: ([], [], ""))
     calls, made = [], iter(range(41, 60))
 
     def gh(*args):
@@ -748,7 +752,8 @@ def test_a_round_files_one_issue_per_top_cause_and_sends_the_orchestrator_one_li
     assert [c[c.index("--title") + 1] for c in created] == ["improve: refused: colony take"]
     assert all(c[c.index("--repo") + 1] == "puffin-ai/puffin-colony" for c in commented + created)
     assert told == [("serdar-orchestrator", "6 Colony bugs this hour: top cause slow task: tests (3), fix #40 for a "
-                                            "lead's helper; then refused: colony take (2), #41")]
+                                            "lead's helper, no card: no lead to make it for; then refused: colony "
+                                            "take (2), #41")]
     body = created[0][created[0].index("--body") + 1]
     assert "2 bugs with the cause `refused: colony take` this hour" in body and "demo" not in body
     assert "Refused because: not-your-card (2)." in body
@@ -782,7 +787,7 @@ def test_with_no_orchestrator_alive_the_round_line_comes_back(repo, github, monk
     monkeypatch.setattr(improve, "orchestrator", lambda config: "")
     improve.bug(config, "check rerun", "a fast check ran again", 6)
     assert improve.run_round(config, "in batch b1") == ["1 Colony bug in batch b1: top cause check rerun (1), fix "
-                                                        "#41 for a lead's helper"]
+                                                        "#41 for a lead's helper, no card: no lead to make it for"]
 
 
 def test_the_hourly_round_waits_an_hour_from_the_first_bug(repo, github, monkeypatch):
@@ -795,10 +800,118 @@ def test_the_hourly_round_waits_an_hour_from_the_first_bug(repo, github, monkeyp
     improve.bug(config, "stuck wait", "", 8, now=T0 + 62 * 60)
     assert improve.hourly(config, T0 + 100 * 60) == []  # an hour from the last round
     assert improve.run_round(config, "now", dry_run=True) == [
-        "This would file 1 issue in puffin-ai/puffin-colony, for stuck wait (1). Nothing ran."]
+        "This would file 1 issue in puffin-ai/puffin-colony, for stuck wait (1), and a card for stuck wait. Nothing "
+        "ran."]
 
 
 def test_the_history_stays_out_of_commits(repo, own_improve_history):
     path = own_improve_history()  # the real history_path, in this test's repo
     assert path == repo / ".colony" / "improve" / "history.jsonl"
     assert "/.colony/improve/" in (repo / ".git" / "info" / "exclude").read_text()
+
+
+# Each round's top cause becomes a card, and each cause's trend across rounds and releases (card 3763)
+
+
+def project_gh(monkeypatch, issues=()):
+    """gh stubbed for a round with a card: Colony's repo has no open issue, so each cause's is new, #41, #42…; the
+    project's repo, ana/demo, has `issues` open, and a new card there is #80, #81…"""
+    calls, made, cards = [], iter(range(41, 60)), iter(range(80, 99))
+
+    def gh(*args):
+        calls.append(args)
+        repo = args[args.index("--repo") + 1] if "--repo" in args else ""
+        if args[:2] == ("issue", "list"):
+            return json.dumps(list(issues) if repo == "ana/demo" else [])
+        if args[:2] == ("issue", "create"):
+            return f"https://github.com/{repo}/issues/{next(cards) if repo == 'ana/demo' else next(made)}\n"
+        return ""
+    monkeypatch.setattr(improve.wait, "gh", gh)
+    return calls
+
+
+def card_round(repo, monkeypatch, issues=(), limit: int = 10):
+    """A round of 3 `stuck wait` bugs and 1 `check rerun`, with no card board, ana-colony-lead holding Colony's folder
+    and ana-web-lead apps/, and no orchestrator: its line comes back."""
+    (repo / ".colony" / "colony.toml").write_text(CONFIG + f"[features]\nboard = false\n[limits]\n"
+                                                           f"open_cards_per_lead = {limit}\n")
+    config = config_with(repo)
+    from colony import presence
+
+    leads = [presence.Status("ana-web-lead", "lead", folders=["apps/"]),
+             presence.Status("ana-colony-lead", "lead", folders=[".colony/bin/"])]
+    monkeypatch.setattr(presence, "everyone", lambda config: (leads, [], ""))
+    monkeypatch.setattr(improve, "orchestrator", lambda config: "")
+    calls = project_gh(monkeypatch, issues)
+    for card in (1, 2, 3):
+        improve.bug(config, "stuck wait", "a card in progress showed no update", card)
+    improve.bug(config, "check rerun", "a fast check ran again", 4)
+    return improve.run_round(config, "this hour"), calls
+
+
+def made_in(calls, repo: str) -> list[tuple]:
+    return [c for c in calls if c[:2] == ("issue", "create") and c[c.index("--repo") + 1] == repo]
+
+
+def test_a_round_makes_a_card_for_its_top_cause_for_the_colony_lead_by_card_news_path(repo, monkeypatch):
+    another = {"number": 70, "title": "Colony fix: check rerun", "body": "Folders: .colony/bin/"}  # another cause's
+    [line], calls = card_round(repo, monkeypatch, [another])
+    [card] = made_in(calls, "ana/demo")
+    assert card[card.index("--title") + 1] == "Colony fix: stuck wait"
+    body = card[card.index("--body") + 1]
+    assert body.startswith("Summary: Fix Colony's top cause this round: stuck wait\n\nFolders: .colony/bin/\n")
+    assert "found `stuck wait` 3 times, its top cause" in body
+    assert "Issue: https://github.com/puffin-ai/puffin-colony/issues/41" in body
+    assert "\npredicted: S, " in body  # card new's prediction from its size
+    assert line == ("4 Colony bugs this hour: top cause stuck wait (3), fix #41 for a lead's helper, card #80 for "
+                    "ana-colony-lead; then check rerun (1), #42")
+    [record] = kinds("round")
+    from colony import __version__
+    assert record["version"] == __version__
+    assert record["causes"] == {"stuck wait": {"count": 3, "minutes": None, "tokens": None},
+                                "check rerun": {"count": 1, "minutes": None, "tokens": None}}
+
+
+def test_a_round_adds_to_the_open_card_for_its_cause_and_never_makes_a_second(repo, monkeypatch):
+    open_card = {"number": 72, "title": "Colony fix: stuck wait", "body": "Folders: .colony/bin/"}
+    [line], calls = card_round(repo, monkeypatch, [open_card])
+    assert made_in(calls, "ana/demo") == []
+    [added] = [c for c in calls if c[:2] == ("issue", "comment") and c[c.index("--repo") + 1] == "ana/demo"]
+    assert added[2] == "72" and "found `stuck wait` 3 times" in added[added.index("--body") + 1]
+    assert "fix #41 for a lead's helper, added to card #72;" in line
+
+
+def test_a_round_makes_no_card_past_the_leads_open_card_limit_and_says_so(repo, monkeypatch):
+    full = [{"number": n, "title": f"builder-1: card {n}", "body": "Folders: src/"} for n in (60, 61)]
+    [line], calls = card_round(repo, monkeypatch, full, limit=2)
+    assert made_in(calls, "ana/demo") == []
+    assert "fix #41 for a lead's helper, no card: ana-colony-lead has 2 open cards, and [limits] open_cards_per_lead" \
+        in line
+    assert made_in(calls, "puffin-ai/puffin-colony")  # the issues are still filed
+
+
+def rounds(*found: tuple[str, dict]) -> None:
+    """Round records with their version and each cause's count, minutes and tokens a task."""
+    for n, (version, causes) in enumerate(found):
+        improve.append({"kind": "round", "label": "this hour", "bugs": 1, "version": version, "at": T0 + n * 3600,
+                        "causes": {cause: {"count": c, "minutes": m, "tokens": t} for cause, (c, m, t) in
+                                   causes.items()}})
+
+
+def test_colony_improve_shows_each_causes_trend_against_the_round_before_and_the_release_before(repo, capsys):
+    config_with(repo)
+    rounds(("0.9.0", {"stuck wait": (4, 30.0, 2_000_000), "lock waits": (1, None, None)}),
+           ("0.9.0", {"stuck wait": (2, 10.0, 1_000_000)}),
+           ("0.10.0", {"stuck wait": (5, 40.0, 3_000_000), "lock waits": (2, None, None)}),
+           ("0.10.0", {"stuck wait": (1, 5.0, 500_000), "check rerun": (2, None, None)}))
+    out = run(capsys, "improve")[1]
+    assert "the last round against the round before and against Colony 0.9.0, the release before 0.10.0" in out
+    assert "| Cause | Last round | Round before | Colony 0.9.0, a round |" in out
+    # 0.9.0's mean a round: stuck wait 3 bugs at 20 min and 1.5M tokens a task, lock waits 0.5 bugs.
+    assert ("| stuck wait | 1 bug, 5 min and 500K tokens a task | better: 5 bugs, 40 min and 3.0M tokens a task | "
+            "better: 3 bugs, 20 min and 1.5M tokens a task |") in out
+    assert "| check rerun | 2 bugs | new | new |" in out
+    assert "| lock waits | none | better: 2 bugs | better: 0.5 bugs |" in out
+    assert improve.verdict({"count": 1, "minutes": 50.0}, {"count": 3, "minutes": 20.0}) == "mixed"
+    assert improve.verdict({"count": 3}, {"count": 3}) == "same"
+    assert improve.verdict({"count": 4}, {"count": 3}) == "worse"
