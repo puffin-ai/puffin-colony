@@ -708,6 +708,12 @@ def test_a_refusal_line_is_cut_to_200_characters_with_its_secrets_taken_out(repo
     ("card #12 has no size, so nobody can judge its time: give it one", "unsized"),
     ("card #12 waits for #11, which has not landed: your lead starts it once it lands", "waiting"),
     ("a helper's line to its lead starts with `done:`, and this one starts 'progress:'", "wrong-kind"),
+    # puffin-ai/puffin-colony#323: these were 15 and 6 of colony post's 22 `other` refusals
+    ("gh issue comment: rate-limited, retry after 110 s", "rate-limited"),
+    ("this computer's GitHub budget, [github] calls_per_minute = 30, is spent: retry after 40 s", "rate-limited"),
+    ("acme/demo is public, so anyone could read notes.md: add --public to share it", "attach"),
+    ("<text> is not a file", "attach"),
+    ("<text> is not text, so it can't be attached: share it with a link", "attach"),
     ("something else went wrong", "other"),
 ])
 def test_each_refusal_gets_its_reason_kind(message, kind):
