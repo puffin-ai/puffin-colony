@@ -55,10 +55,10 @@ def features(tier: str, paths: list[str], lines: int | None = None, text: str = 
             "screen": any(SCREEN.search(p) for p in paths) or bool(re.search(r"\bscreen\b", text, re.IGNORECASE))}
 
 
-def changed(base: str, cwd=None) -> tuple[list[str], int] | None:
-    """The branch's changed files and lines against `base`, from `git diff --numstat`, or None when git can't tell."""
+def changed(base: str, cwd=None, head: str = "HEAD") -> tuple[list[str], int] | None:
+    """`head`'s changed files and lines against `base`, from `git diff --numstat`, or None when git can't tell."""
     try:
-        done = subprocess.run(["git", "diff", "--numstat", f"{base}...HEAD"], cwd=cwd, capture_output=True,
+        done = subprocess.run(["git", "diff", "--numstat", f"{base}...{head}"], cwd=cwd, capture_output=True,
                               text=True, timeout=20)
     except (OSError, subprocess.SubprocessError):
         return None

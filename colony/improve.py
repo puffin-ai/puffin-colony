@@ -10,8 +10,9 @@ repo for the top causes, so a slow or refused path gets fixed instead of repeate
   seconds, such as 45 s (cycle.duration_text).
 - **The history.** One file per clone, `.colony/improve/history.jsonl` in the main checkout, which the clone's exclude
   file keeps out of commits. Each line is one JSON record: `open` when a helper takes a card, with its prediction,
-  `step` for a step Colony timed or an agent logged, `task` when the card is done, with its features, its minutes by
-  step and its prediction's, `quality` for what happened to a card after its `done` line, `bug`, and `round`.
+  `step` for a step Colony timed or an agent logged, `task` when the card is done, with its features, read from the
+  card's own branch (card_branch), that branch, its minutes by step and its prediction's, `quality` for what
+  happened to a card after its `done` line, `bug`, and `round`.
 - **Tokens.** A finished task's record carries its tokens and where they come from, `tokens` and `tokens_how`: the
   one count `colony stats` uses (cycle.card_tokens), the tokens this helper's transcripts on this computer spent from
   `colony take` to its `done` line, "measured", else the card's prediction line's, "predicted", else none. Colony has
@@ -289,10 +290,34 @@ def tokens_words(task: dict) -> str:
         else "none recorded"
 
 
+def card_branch(opened: dict) -> str | None:
+    """The branch a done task's diff is read from, so a done line posted from another folder, such as the main
+    checkout, still measures the card's own work. The card's branch is its helper's `<helper>/<card>`, or one with a
+    suffix, such as `<helper>/<card>-revert`. It is HEAD when the folder has one checked out, else the newest of them
+    on this repo's origin, else "" when this repo has none, as for a review or a fix whose work lives in another repo.
+    None when there is no helper or git can't tell, so the folder's HEAD is read as before."""
+    from colony import cards
+
+    helper = str(opened.get("helper") or os.environ.get(cli.SESSION_ENV, "")).lower()
+    if not helper or opened.get("card") is None:
+        return None
+    own = f"{helper}/{opened['card']}"
+    try:
+        here = cards._git(Path.cwd(), "rev-parse", "--abbrev-ref", "HEAD").strip()
+        if here == own or here.startswith(f"{own}-"):
+            return "HEAD"
+        pushed = cards._git(Path.cwd(), "for-each-ref", "--sort=-committerdate", "--format=%(refname:short)",
+                            f"refs/remotes/origin/{own}", f"refs/remotes/origin/{own}-*").split()
+    except (cli.ColonyError, OSError):
+        return None
+    return pushed[0] if pushed else ""
+
+
 @quietly
 def task_done(config: dict, card: int | None, now: float | None = None) -> dict | None:
     """A helper's `done` line's part: the task ends now. Its minutes by step land in the history, what no step
-    accounts for as `edit`, with its features as its branch's diff gives them, so the next prediction counts it; and a
+    accounts for as `edit`, with its features as its own branch's diff gives them (card_branch), wherever the line is
+    posted from, and that branch, so the next prediction counts it and waiting_check knows a card with none here; and a
     task past bug_factor times its expected time is a bug, with its slowest step."""
     from colony import cycle, predict
 
@@ -306,7 +331,9 @@ def task_done(config: dict, card: int | None, now: float | None = None) -> dict 
     steps["edit"] = steps.get("edit", 0.0) + max(0.0, minutes - sum(steps.values()))
     steps = {name: round(value, 3) for name, value in steps.items() if value > 0 or name == "edit"}
     tier, features = opened.get("tier", "S"), dict(opened.get("features") or {})
-    if diff := predict.changed(f"origin/{config['project'].get('base', 'main')}"):  # what the branch really changed
+    branch = card_branch(opened)
+    base = f"origin/{config['project'].get('base', 'main')}"
+    if branch != "" and (diff := predict.changed(base, head=branch or "HEAD")):  # what the branch really changed
         planned_screen = bool(features.get("screen"))
         features = predict.features(tier, *diff)
         features["screen"] = features["screen"] or planned_screen  # a card that said screen keeps it
@@ -314,6 +341,7 @@ def task_done(config: dict, card: int | None, now: float | None = None) -> dict 
     total = sum(expected.values())
     tokens, how = task_tokens(config, opened, now)
     task = append({"kind": "task", "card": opened["card"], "tier": tier, "features": features, "expected": expected,
+                   **({} if branch is None else {"branch": branch}),
                    "ideal": opened.get("ideal") or {}, "minutes": round(minutes, 3), "steps": steps,
                    "slowest": slowest(steps), "tokens": tokens, "tokens_how": how, "at": now})
     if minutes > settings(config)["bug_factor"] * total and not late_while_running(records, opened):
@@ -657,16 +685,24 @@ def running_check(config: dict, now: float | None = None, alive: list | None = N
         return []
 
 
+def nothing_to_merge(task: dict) -> bool:
+    """Whether a done task has no branch in this repo, as its done line found it (card_branch): a review, or a fix
+    whose work lives in another repo, such as Colony's own. No batch here merges it, so its wait is no step of this
+    repo's. An empty diff in the folder the line was posted from is no proof, so a task with no `branch`, recorded
+    before this or when git couldn't tell, still counts."""
+    return task.get("branch") == ""
+
+
 def waiting_check(config: dict, records: list[dict], now: float, factor: float) -> list[str]:
     """running_check's part for a card done-posted and not yet merged, still In review on the board, past `factor`
     times its prediction since its done line: logged as a Colony bug once per done line, named for where its batch
-    stands (batch_step), so a card no batch ever picks up is a bug too. Its lines. The board is read only when such a
-    card is due."""
+    stands (batch_step), so a card no batch ever picks up is a bug too. A card with nothing to merge here
+    (nothing_to_merge) waits on no batch, and is skipped. Its lines. The board is read only when such a card is due."""
     from colony import cycle
 
     logged = {(r.get("card"), r.get("done")) for r in records if r["kind"] == "bug" and r.get("done") is not None}
     due = [(task, opened, sum((task.get("expected") or {}).values())) for task, opened in done_tasks(records, now)
-           if (task.get("card"), task.get("at")) not in logged]
+           if (task.get("card"), task.get("at")) not in logged and not nothing_to_merge(task)]
     due = [(task, opened, total) for task, opened, total in due if (now - float(task["at"])) / 60 > factor * total]
     if not due or not (review := in_review(config, now)):
         return []
