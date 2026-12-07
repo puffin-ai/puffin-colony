@@ -24,13 +24,18 @@ Checks that failed only on type errors in files the batch does not change, on a 
 run once more, and the second run's result counts (rerun_stray_type_errors).
 The walk runs only when the change touches `[gate] walk_paths`, and a round that skips it says why (walk_skip). It
 walks only the screens the changed files feed (`[walk] screens`), with the browser `[walk] browser` names. minutes.md records the minutes each skip saved.
-The person's screen-check switch, `colony checks here|once|loop` (profile.screen_checks), read each round, shapes the
-walk: `here`, the default, has the person walk first: a guide agent opens the changed screen in a visible browser on
-this computer, signed in with a test account and never a real one (guide_round), then the round asks the lead and
-waits `[gate] walk_after_minutes` for `colony walked`, whose answer stands in for the walker's (person_walk);
-`colony walked <name> walker` ends the wait at once and sends the walker. With no answer in time the round falls back
-to `once`. `once` walks one time, and no later round walks again, even after a
-failed walk; `loop` walks again after a failed walk until one passes (walk_skip).
+The person's screen checks, `colony checks <here|later|away> [once|loop]` (profile.screen_checks), read at each
+round's start (screen_mode), shape the walk: who looks, and how hard the walker looks when it walks. `here`, the
+default, has the person walk first: a guide agent opens the changed screen in a visible browser on this computer,
+signed in with a test account and never a real one (guide_round), then the round asks the lead and waits
+`[gate] walk_after_minutes` for `colony walked`, whose answer stands in for the walker's (person_walk);
+`colony walked <name> walker` ends the wait at once and sends the walker. With no answer in time the walker walks
+from then on. A round that changes no screen asks no one. While the person is away, by their quiet hours or by no
+prompt typed in a lead or orchestrator session on this computer for walk_after_minutes (person_away), `here` becomes
+their away mode, `colony checks away-mode`, and asks no one. `away` has the walker walk and asks no one; `later`
+walks nothing and puts each changed screen on the later list the person walks when back (later_add), and
+`colony walked` takes a batch's screens off it. The walker's `once` walks one time, and no later round walks again,
+even after a failed walk; `loop` walks again after a failed walk until one passes (walk_skip).
 A batch runs at most MAX_ROUNDS rounds: after the last, each finding still open becomes a card the pull request lists, while failing checks still stop it (carry_over). An agent that hits its account's rate limit, a 429 that lasts
 RATE_LIMIT_GRACE seconds or a message that gives up on it, is stopped and its step runs again on the person's next
 account with room (run_agent). Ctrl-C or SIGTERM, or Ctrl-Break on Windows, stops every agent, check and rerun the
@@ -706,6 +711,7 @@ def walk_skip(settings: dict, rounds: list[dict], changed: list[str], screens: s
     """Why this round skips the walk, or "" when it walks: when the last walk failed, or the change touches
     `[gate] walk_paths`, every path when that is empty. With the person's screen checks `once` (profile.screen_checks),
     a round after one that walked never walks, whatever that walk said; `here` and `loop` walk again after a failure.
+    With `later`, a round that would walk walks nothing, and says its screens wait in the later list (LATER_SKIP).
 
     Once a walk has passed, a later round walks only when its change touches a screen file under walk_paths, one
     ending in a screen_suffixes entry (".tsx" and ".css" by default), so a fix that only moves code does not wait
@@ -713,6 +719,16 @@ def walk_skip(settings: dict, rounds: list[dict], changed: list[str], screens: s
     """
     if not settings.get("walk"):
         return "[gate] walk is off"
+    reason = _walk_skip(settings, rounds, changed, screens)
+    return LATER_SKIP if not reason and screens == "later" else reason
+
+
+LATER_SKIP = (f"screen checks are later (`{cli.NAME} checks`): the changed screens wait in the later list for the "
+              "person")
+
+
+def _walk_skip(settings: dict, rounds: list[dict], changed: list[str], screens: str) -> str:
+    """walk_skip's reason, before screen checks `later` hold back a walk that would run."""
     if screens == "once" and any(x["walk"] in ("pass", "fail") for x in rounds):
         return f"screen checks are once (`{cli.NAME} checks`), and an earlier round walked"
     if rounds and rounds[-1]["walk"] == "fail":
@@ -898,7 +914,8 @@ class Batch:
     resume: bool = False  # `colony batch --resume`: go on with the stopped batch of this name in its worktree (resume)
     sender: str = ""  # the demo review's signature on its board line, the lead's `<login>-main-lead`
     person: str = ""  # whose accounts a rate-limited step moves to (switch_account)
-    screens: str = "here"  # the person's screen checks, here, once or loop, read at each round's start (gate)
+    screens: str = "here"  # who looks at the changed screens, here, later or away, set at each round's start (gate)
+    walks: str = "once"  # how hard the walker looks, once or loop, set with screens (screen_mode)
     lead: str = ""  # the lead that runs the batch, which a host checks is live before it runs a round's checks
     on: str = ""  # `colony batch --on <computer>`: the host its rounds' checks run on (remote_checks.place)
     here: bool = False  # `colony batch --here`: its checks run here unless no test slot is free
@@ -1359,13 +1376,14 @@ def fixer_check(b: Batch, items: list[Finding]) -> str:
 
 def fixer_prompt(b: Batch, r: int, items: list[Finding], checkout: Path, branch: str) -> str:
     """Fill the fixer template with one card's findings and its check (fixer_check). With the walk on, the fixer
-    leaves the screens to the next round's walk, since a fixer's worktree runs no stack, unless the person's screen
-    checks are `once` and a round has walked already, so no later round walks (walk_skip)."""
+    leaves the screens to the next round's walk, since a fixer's worktree runs no stack, unless no later round walks:
+    the screen checks are `later`, or the walker walks `once` and a round has walked already (walk_skip)."""
     lines = []
     for f in items:
         place = f"{f.path}:{f.line} — " if f.path and f.line else f"{f.path} — " if f.path else ""
         lines.append(f"- {place}{f.text}")
-    walked = b.screens == "once" and any(x.get("walk") in ("pass", "fail") for x in b.state.get("rounds", []))
+    walked = round_screens(b) == "later" or round_screens(b) == "once" and any(
+        x.get("walk") in ("pass", "fail") for x in b.state.get("rounds", []))
     browser = ("Leave the screens to the next round's browser walk: start no stack or browser, and say in one line "
                "that the walk covers it." if b.config["gate"].get("walk") and not walked else
                "Then check the flow yourself in a browser at phone width 390×844, with touch input.")
@@ -1695,12 +1713,19 @@ def walked(config: dict, args) -> int:
     """Run `colony walked <name> pass|fail [what]`: leave the person's walk for the batch round waiting on it, as a walk
     report (parse_walk) that stands in for the walker's. `colony walked <name> walker` ends the round's wait for the
     person at once and hands the walk to the walker, whose report is the round's: no pass or fail is made up, and the
-    batch's screen checks stay as they were (person_walk)."""
+    batch's screen checks stay as they were (person_walk). A pass or a fail also takes the batch's screens off the
+    later list (later_clear), even once the batch has ended; a fail then needs a card of what failed."""
+    what = " ".join(args.what).strip()
+    cleared = later_clear(config, args.name) if args.result == "pass" or (args.result == "fail" and what) else 0
+    if cleared:
+        print(f"colony walked: batch {args.name}'s {cleared} screens are off the later list"
+              + (f'; make a card of what failed: "{what}"' if args.result == "fail" else ""))
     folder = _find_reports(config, args.name, args)
     if folder is None:
+        if cleared:
+            return 0
         print(f"colony walked: no batch named {args.name} on this computer")
         return 1
-    what = " ".join(args.what).strip()
     if args.result == "walker":
         if what:
             print("colony walked: `walker` hands the walk to the walker and takes no words; a person's finding goes in "
@@ -1723,6 +1748,115 @@ def person_waits(b: Batch) -> bool:
     """Whether a round can wait for the person's walk: `[gate] walk_after_minutes` above 0, no dry run, and a lead to
     ask."""
     return walk_after(b.config) > 0 and not b.dry and bool(b.lead)
+
+
+def person_away(b: Batch, now: float | None = None) -> str:
+    """Why the person counts as away from this computer, or "" when they count as here: the time is inside their
+    quiet hours (profile.quiet_hours), or the last prompt they typed in a lead or an orchestrator session on this
+    computer (recover.last_typed) is older than `[gate] walk_after_minutes`. With no such prompt yet, they count as
+    here. Only this computer's sessions count, so a comment from their phone does not."""
+    from datetime import datetime
+
+    from colony import profile, recover
+
+    now = time.time() if now is None else now
+    hours = profile.quiet_hours(b.config, b.person or None, b.root)
+    clock = datetime.fromtimestamp(now)
+    if profile.in_quiet_hours(hours, clock.hour * 60 + clock.minute):
+        return f"it is {clock:%H:%M} here, inside their quiet hours, {hours[0]}"
+    minutes, typed = walk_after(b.config), recover.last_typed(b.config, b.person)
+    if minutes > 0 and typed and now - typed > minutes * 60:
+        return (f"they last typed in a lead or orchestrator session on this computer {(now - typed) / 60:.0f} min "
+                f"ago, more than [gate] walk_after_minutes ({minutes:g})")
+    return ""
+
+
+# The later list: the changed screens a batch with screen checks `later` leaves for the person to walk when back.
+# One list for the project on this computer, ~/.colony/<project>/later.json, which `colony walked` empties batch by
+# batch, even after the batch ended.
+LATER = "later"
+
+
+def later_path(config: dict) -> Path:
+    from colony import wait
+
+    return wait.state_path(config["project"]["name"], LATER)
+
+
+def change_later(config: dict, change) -> list[dict]:
+    """Change the later list under its lock, and return it as written."""
+    from colony import wait
+
+    path = later_path(config)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path.with_suffix(".lock"), "a") as handle, portable.lock(handle):
+        found = wait.read_json(path, [])
+        found = [entry for entry in found if isinstance(entry, dict)] if isinstance(found, list) else []
+        found = change(found)
+        wait.write_json(path, found)
+    return found
+
+
+def later_entries(config: dict) -> list[dict]:
+    """The screens waiting in the later list, oldest first."""
+    from colony import wait
+
+    found = wait.read_json(later_path(config), [])
+    return [entry for entry in found if isinstance(entry, dict)] if isinstance(found, list) else []
+
+
+def later_add(b: Batch, r: int, changed: list[str]) -> list[str]:
+    """Put the screens round r's changed files feed (walk_screens) on the later list, each once per batch, with the
+    batch, its branch and its pull request once it opens (later_opened); return the screens."""
+    fed, loose = walk_screens(b.config, changed)
+    screens = fed or loose
+
+    def add(found: list[dict]) -> list[dict]:
+        listed = {entry.get("screen") for entry in found if entry.get("batch") == b.name}
+        return found + [{"batch": b.name, "screen": screen, "round": r, "branch": b.branch, "pr": "",
+                         "at": time.time()} for screen in screens if screen not in listed]
+
+    if screens:
+        change_later(b.config, add)
+    return screens
+
+
+def later_opened(b: Batch, url: str) -> str:
+    """Name the batch's pull request on its screens in the later list, once it opens. Returns why the batch doesn't
+    land on its own while any of them waits, for land, or ""."""
+    waiting = []
+
+    def name_pr(found: list[dict]) -> list[dict]:
+        for entry in found:
+            if entry.get("batch") == b.name:
+                entry["pr"] = url
+                waiting.append(entry.get("screen"))
+        return found
+
+    change_later(b.config, name_pr)
+    return f"its {len(waiting)} changed screens wait in the later list for the person's walk" if waiting else ""
+
+
+def later_clear(config: dict, name: str) -> int:
+    """Take batch `name`'s screens off the later list; how many there were."""
+    gone = []
+    change_later(config, lambda found: [entry for entry in found if entry.get("batch") != name or gone.append(entry)])
+    return len(gone)
+
+
+def later_lines(config: dict) -> list[str]:
+    """The later list as lines for `colony checks` and the status page: each screen with its batch, its pull request
+    or branch, and how to walk it. It names no path on a computer, so the status page can show it."""
+    found = later_entries(config)
+    if not found:
+        return ["Screens waiting for you: none"]
+    lines = [f"Screens waiting for you: {len(found)}"]
+    for entry in found:
+        name = entry.get("batch", "")
+        where = entry.get("pr") or f"branch {entry.get('branch', '')}, its pull request not open yet"
+        lines.append(f"- {entry.get('screen', '')}, batch {name}, {where}: walk it there, then `{cli.NAME} walked "
+                     f"{name} pass` or `fail \"<what>\"`")
+    return lines
 
 
 def walk_checkout(b: Batch, head: str) -> None:
@@ -1814,7 +1948,7 @@ def person_walk(b: Batch, r: int, changed: list[str], where: str = "") -> str:
     """Give the person `[gate] walk_after_minutes` to walk round r's changed screens first: post one line for the
     lead, who asks them, naming `where` the guide left the browser when it did, and wait for the answer `colony walked`
     leaves. Returns the answer, a walk report starting `walk: pass` or `walk: fail`, kept as walked-<r>.md; or "" when
-    none came in time, which marks the batch's screen checks as fallen back to `once` from round r (`once_from` in
+    none came in time, which marks the batch's screen checks as fallen back to the walker's walk from round r (`once_from` in
     state.json); when `colony walked <name> walker` handed the walk to the walker, at the next WALK_POLL, with the
     screen checks left as they were; or when there is no wait: 0 minutes, a dry run, or a batch with no lead to ask.
     The walk line names all three answers. To fit MAX_LINE it cuts the screens to their least, then words the ask
@@ -1846,7 +1980,8 @@ def person_walk(b: Batch, r: int, changed: list[str], where: str = "") -> str:
                 return ""
             return answer
         if time.time() >= end:
-            print(f"colony batch {b.name}: no walk from the person in {minutes:g} min, so the walker walks once",
+            then = "once" if b.walks == "once" else "and walks again after a failed walk until one passes"
+            print(f"colony batch {b.name}: no walk from the person in {minutes:g} min, so the walker walks {then}",
                   flush=True)
             with b.lock:
                 b.state["once_from"] = r
@@ -1856,17 +1991,36 @@ def person_walk(b: Batch, r: int, changed: list[str], where: str = "") -> str:
 
 
 def round_screens(b: Batch) -> str:
-    """The screen checks a round follows: the person's, or `once` after a `here` wait ended with no answer
-    (person_walk)."""
-    return "once" if b.screens == "here" and b.state.get("once_from") else b.screens
+    """How a round walks, as walk_skip reads it: `here` while the person is asked, `later` when no one walks, else
+    the walker's walk, once or loop, which a `here` wait that ended with no answer falls back to (person_walk)."""
+    if b.screens == "here" and not b.state.get("once_from"):
+        return "here"
+    return "later" if b.screens == "later" else b.walks
+
+
+def screen_mode(b: Batch, now: float | None = None) -> tuple[str, str, str]:
+    """The screen checks a round follows, read at its start: who looks, how hard the walker looks, and why. The
+    person's own (profile.screen_checks), except that `here` becomes their away mode (profile.away_mode) while they
+    are away (person_away), so no one is asked then."""
+    from colony import profile
+
+    who, walks = profile.screen_checks(b.config, b.person or None, b.root)
+    if who != "here":
+        return who, walks, f"the person's screen checks are {profile.shown_checks(who, walks)}"
+    away = person_away(b, now)
+    if not away:
+        return who, walks, "the person's screen checks are here, and they count as at this computer"
+    who, walks = profile.away_mode(b.config, b.person or None, b.root)
+    return who, walks, f"the person counts as away, since {away}, so here becomes their away mode"
 
 
 def walk_round(b: Batch, r: int, head: str, changed: list[str]) -> dict | None:
-    """With the person's screen checks `here`, and no fallback yet, the guide opens the changed screen for them
-    (guide_round) and they get their time to walk first (person_walk): their answer becomes the round's walk report,
-    and no walker runs. Otherwise, and with `once` or `loop`, move the walk worktree to the round's head and run the
-    walker there on the screens the round's `changed` files feed; return its run's result (run_agent)."""
-    if b.screens == "here" and not b.state.get("once_from"):
+    """With the person's screen checks `here`, no fallback yet, and a changed screen, the guide opens the changed
+    screen for them (guide_round) and they get their time to walk first (person_walk): their answer becomes the
+    round's walk report, and no walker runs. Otherwise, such as a round that walks again after a failed walk with no
+    screen changed, which asks no one, move the walk worktree to the round's head and run the walker there on the
+    screens the round's `changed` files feed; return its run's result (run_agent)."""
+    if b.screens == "here" and not b.state.get("once_from") and any(walk_screens(b.config, changed)):
         where = guide_round(b, r, head, changed) if person_waits(b) else ""
         answer = person_walk(b, r, changed, where)
         if where:
@@ -2336,9 +2490,15 @@ def gate(b: Batch, r: int, last: bool = False) -> list[Finding]:
     cmd = planned.cmd or ""
     from colony import profile
 
-    b.screens = b.state["screens"] = profile.screen_checks(b.config, b.person or None, b.root)
+    b.screens, b.walks, why = screen_mode(b)
+    b.state["screens"], b.state["walks"] = b.screens, b.walks
+    if settings.get("walk"):
+        print(f"colony batch {b.name}: round {r}'s screen checks are {profile.shown_checks(b.screens, b.walks)}: "
+              f"{why}", flush=True)
     skip = walk_skip(settings, b.state["rounds"], changed, round_screens(b))
     walk = not skip
+    if skip == LATER_SKIP:
+        later_add(b, r, changed)
     if skip and settings.get("walk"):
         print(f"colony batch {b.name}: round {r} skips the walk: {skip}", flush=True)
     b.state["round"] = r
@@ -3312,7 +3472,7 @@ def run_rounds(b: Batch) -> int:
             if not findings:
                 url = open_pr(b)
                 record_quality(b)
-                print(f"colony batch {b.name}: done in round {r}. {url} {land(b, url)}".rstrip())
+                print(f"colony batch {b.name}: done in round {r}. {url} {land(b, url, later_opened(b, url))}".rstrip())
                 return 0
             if b.checks_only:
                 raise Stop(f"the fast check failed, and --fast runs no fixers: {findings[0].text}")
@@ -3330,7 +3490,9 @@ def run_rounds(b: Batch) -> int:
                 carry_over(b, r, findings)
                 url = open_pr(b)
                 record_quality(b)
-                left = land(b, url, f"round {r} left {len(findings)} findings open, now cards")
+                waiting = later_opened(b, url)
+                left = land(b, url, f"round {r} left {len(findings)} findings open, now cards"
+                            + (f", and {waiting}" if waiting else ""))
                 print(f"colony batch {b.name}: round {r} of {rounds} left {len(findings)} findings open, now cards "
                       f"the pull request lists. {url} {left}".rstrip())
                 return 0

@@ -2789,7 +2789,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(run=batch)
 
     p = sub.add_parser("walked", help="give a batch round waiting on it the person's walk of its changed screens, which "
-                                      "stands in for the walker's ([gate] walk_after_minutes)")
+                                      "stands in for the walker's ([gate] walk_after_minutes); a pass or a fail also "
+                                      "takes the batch's screens off the later list, even after the batch ended")
     p.add_argument("name", help="the batch name")
     p.add_argument("result", choices=("pass", "fail", "walker"),
                    help="whether the screens worked, or `walker` to stop waiting for the person and send the walker now")

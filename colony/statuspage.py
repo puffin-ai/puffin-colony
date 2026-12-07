@@ -45,6 +45,10 @@ def render(config: dict, team: dict, s, now: float, cards: list | None = None, n
              f"{STAMP_LINE}{stamp} from {presence.computer()}. While a watchdog runs, this page changes at most every "
              f"{s.page_minutes:g} minutes, and is stamped at least every {REFRESH // 60} minutes.", "",
              *profile.switch_lines(config), ""]
+    from colony import batch  # the screens waiting for the person under screen checks `later` (batch.later_lines)
+
+    if batch.later_entries(config):
+        lines += [*batch.later_lines(config), ""]
     if yeses := [*decisions.merge_yes_lines(config, now), *decisions.approved_lines(config, now)]:
         lines += [*(f"{line}." for line in yeses), ""]
     if urgent:

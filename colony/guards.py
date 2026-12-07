@@ -850,11 +850,13 @@ def unread(config: dict, args) -> int:
     which its last poll (`polled_at`, under WAIT_FRESH seconds old) shows, the hook makes no network call. Otherwise it
     reads GitHub itself through wait.poll, with the wait's read time and ETag, at most once per UNREAD_EVERY seconds,
     so the lines it shows never print again in a later wait. It never stops the prompt: a problem goes to stderr. It
-    also stamps the session ledger (recover.note_session), from the event's ids alone."""
+    also stamps the session ledger (recover.note_session), from the event's ids, and for a prompt the person typed in
+    a lead or an orchestrator session, the time they typed it."""
     from colony import messages, recover, wait
 
     # The prompt stays in the window and is never kept: only the standing orders' correction reminder reads it
-    # (profile.py), and redelivery and the session ledger read only the event's name, source and ids.
+    # (profile.py), and the session ledger checks whether it opens like a prompt Colony types itself
+    # (recover.typed_by_person). Redelivery and the rest of the ledger read only the event's name, source and ids.
     event = hook_event()
     me = os.environ.get(cli.SESSION_ENV, "").lower()
     if not me:
