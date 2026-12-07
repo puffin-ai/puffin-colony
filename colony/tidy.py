@@ -239,11 +239,13 @@ class Duplicate(cli.ColonyError):
 
 
 def make_card(config: dict, title: str, body: str, size: str, lead: str, capped: bool = True,
-              issues: list[dict] | None = None) -> int:
+              issues: list[dict] | None = None, kin: str = "") -> int:
     """Make a card, an issue on the board as To do with its Lead and Size, and return its number. It refuses in hack
     mode, at the lead's `[limits] open_cards_per_lead` when `capped`, and on a duplicate of an open issue (Duplicate).
     `colony batch` makes the findings its last round leaves open uncapped, since they come from finished work.
-    `issues` are the repo's open issues when the caller read them already."""
+    `issues` are the repo's open issues when the caller read them already. An open issue whose title starts with
+    `kin`, a family of cards with one title pattern such as a self-improve round's `Colony fix: <cause>`, counts
+    against the limit but is never taken for a duplicate, since its title differs from this one only by its cause."""
     if wait.hack(config):
         raise cli.ColonyError("hack mode has no cards: hand a task out with a `start:` line on the board")
     repo, lead = config["project"]["repo"], lead.lower()
@@ -259,7 +261,7 @@ def make_card(config: dict, title: str, body: str, size: str, lead: str, capped:
     if capped and count >= limit:
         raise cli.ColonyError(f"{lead} has {count} open cards, and [limits] open_cards_per_lead is {limit}: close or "
                               "finish one first")
-    same = duplicate(title, issues)
+    same = duplicate(title, [i for i in issues if not (kin and str(i.get("title", "")).startswith(kin))])
     if same is not None:
         raise Duplicate(same["number"], same.get("title", ""))
     from colony import cards, presence
@@ -287,35 +289,45 @@ def card_new(config: dict, args) -> int:
     names each open card that plans to touch the same folders or files, and with --waits-for writes the card's `Waits
     for:` line, so the card starts once those land. --summary writes a `Summary:` line first, the plain words the
     dashboard shows for the card (progress.summary_of)."""
-    from colony import cards
+    lead = (args.lead or wait.lead_name(config, args)).lower()
+    _, lines = new_card(config, args.title, args.body, args.size, lead, getattr(args, "summary", None) or "",
+                        getattr(args, "waits_for", None) or [])
+    print("\n".join(lines))
+    return 0
 
-    if not wait.hack(config) and not cli.card_folders(args.body or ""):  # hack mode refuses every card, in make_card
+
+def new_card(config: dict, title: str, body: str, size: str, lead: str, summary: str = "",
+             waits: list[int] = (), issues: list[dict] | None = None, kin: str = "") -> tuple[int, list[str]]:
+    """`colony card new`'s path, for it and for a self-improve round's card (improve.file_card): check the body's
+    `Folders:` line, write its `Waits for:`, `Summary:` and derived `predicted:` lines, make the card (make_card, with
+    its open-card limit and duplicate check against `issues`, the repo's open issues, read when None, and `kin`), and
+    return its number with the lines `card new` prints."""
+    from colony import cards, cycle
+
+    if not wait.hack(config) and not cli.card_folders(body or ""):  # hack mode refuses every card, in make_card
         raise cli.ColonyError("a card's --body names the folders it touches on a `Folders:` line, such as "
                               "`Folders: apps/web/, tests/`: `colony take` refuses a card without one")
-    title, lead = " ".join(args.title.split()), (args.lead or wait.lead_name(config, args)).lower()
-    waits = getattr(args, "waits_for", None) or []
-    body = cards.with_waits(args.body, waits) if waits else args.body
-    if summary := " ".join((getattr(args, "summary", None) or "").split()):  # the plain line the dashboard shows
+    title, lead, given = " ".join(title.split()), lead.lower(), body
+    body = cards.with_waits(body, list(waits)) if waits else body
+    if summary := " ".join((summary or "").split()):  # the plain line the dashboard shows
         body = f"Summary: {summary}\n\n{body}"
-    from colony import cycle
-
-    derived = None if wait.hack(config) or cycle.prediction_of(body or "") else \
-        cycle.derived_prediction(config, args.size)
+    derived = None if wait.hack(config) or cycle.prediction_of(body or "") else cycle.derived_prediction(config, size)
     if derived:  # a card's predicted minutes and tokens come from its size when its body predicts none
         body = f"{body.rstrip()}\n\n{derived}"
-    issues = None if wait.hack(config) else open_issues(config["project"]["repo"], bodies=True)
-    number = make_card(config, title, body, args.size, lead, issues=issues)
-    print(f"#{number} {title} (Status=To do, Lead={lead}, Size={args.size})")
+    if issues is None and not wait.hack(config):
+        issues = open_issues(config["project"]["repo"], bodies=True)
+    number = make_card(config, title, body, size, lead, issues=issues, kin=kin)
+    lines = [f"#{number} {title} (Status=To do, Lead={lead}, Size={size})"]
     if waits:
         open_numbers = {issue.get("number") for issue in issues or []}
-        print(f"#{number} waits for {cards.refs(waits)}, and starts once {'it lands' if len(waits) == 1 else 'they land'}"
-              + "".join(f"; #{n} is not open, so it may have landed already" for n in waits if n not in open_numbers))
-    for line in cards.prose_lines(body) + cards.overlap_lines(number, cards.overlaps(body, issues or [], skip=number)):
-        print(line)
-    calibrated = derived or cycle.calibration_line(config, args.size, cycle.prediction_of(args.body))
-    if calibrated:
-        print(calibrated)
-    return 0
+        lines.append(f"#{number} waits for {cards.refs(list(waits))}, and starts once "
+                     f"{'it lands' if len(waits) == 1 else 'they land'}"
+                     + "".join(f"; #{n} is not open, so it may have landed already" for n in waits
+                               if n not in open_numbers))
+    lines += cards.prose_lines(body) + cards.overlap_lines(number, cards.overlaps(body, issues or [], skip=number))
+    if calibrated := derived or cycle.calibration_line(config, size, cycle.prediction_of(given)):
+        lines.append(calibrated)
+    return number, lines
 
 
 # Long issues
