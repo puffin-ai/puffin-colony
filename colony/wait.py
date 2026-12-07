@@ -1986,6 +1986,7 @@ def post(config: dict, args) -> int:
 
         found = gh("issue", "view", str(card), "--repo", config["project"]["repo"], "--json", "body")
         cards.refuse_unsized(config, int(card), json.loads(found or "{}").get("body") or "")
+        warn_take(config, int(card), json.loads(found or "{}").get("body") or "", to, lead_name(config, args))
     from colony import hosting  # a card [placement] keeps off the helper's system goes to another helper
 
     if starts and card is not None and not on_board and hosting.placement(config):
@@ -2084,6 +2085,21 @@ def dry_post(lines: list[str], where: str) -> int:
     for line in lines:
         print(f"dry run, nothing posted: {where} {line}")
     return 0
+
+
+def warn_take(config: dict, card: int, body: str, helper: str, lead: str) -> None:
+    """Before a lead's `start:` line goes out, warn the lead on stderr when its helper's `colony take` would refuse
+    the card by its folders (folders.take_refusal), with the command that clears it, so the lead runs that first
+    instead of waiting on the helper's question. It never stops the line: the live leads may be out of reach."""
+    from colony import folders, presence
+
+    try:
+        alive, _, _ = presence.everyone(config)
+        why = folders.take_refusal(config, alive, lead, card, body, helper)
+    except (cli.ColonyError, OSError, ValueError, KeyError, TypeError):
+        return
+    if why:
+        print(f"warning: {helper}'s `{cli.NAME} take {card}` will refuse it: {why}", file=sys.stderr)
 
 
 def in_review(config: dict, card: int) -> None:

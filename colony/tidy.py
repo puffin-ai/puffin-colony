@@ -287,7 +287,7 @@ def card_new(config: dict, args) -> int:
         open_numbers = {issue.get("number") for issue in issues or []}
         print(f"#{number} waits for {cards.refs(waits)}, and starts once {'it lands' if len(waits) == 1 else 'they land'}"
               + "".join(f"; #{n} is not open, so it may have landed already" for n in waits if n not in open_numbers))
-    for line in cards.overlap_lines(number, cards.overlaps(body, issues or [], skip=number)):
+    for line in cards.prose_lines(body) + cards.overlap_lines(number, cards.overlaps(body, issues or [], skip=number)):
         print(line)
     calibrated = derived or cycle.calibration_line(config, args.size, cycle.prediction_of(args.body))
     if calibrated:
