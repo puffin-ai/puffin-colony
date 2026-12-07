@@ -538,7 +538,7 @@ Optional. How `colony try` starts the project's latest work on the person's own 
 
 | Key | Default | What it does |
 | --- | --- | --- |
-| `start` | none | The command that starts the project, such as `"npm run dev"` or `"docker compose up"`. It runs through your shell in the try worktree, `<worktrees>/<project>-try`, in a process group of its own that outlives `colony try`, and `colony try` records its pid. The next `colony try` stops that pid, with everything it started, before it starts the new code. |
+| `start` | none | The command that starts the project, such as `"npm run dev"` or `"docker compose up"`. It runs through your shell in the try worktree, `<worktrees>/<project>-try`, in a process group of its own that outlives `colony try`, and `colony try` records its pid with the time it started. The next `colony try` stops that process, with everything it started, before it starts the new code, and leaves the pid alone when another program has it now. On macOS and Linux a command that hands its server off and ends, such as a script that starts it in the background, is stopped through its process group. On Windows the command must keep running while the project runs, so no `docker compose up -d`: once it has ended, `colony try` can't reach what it started, and says so. |
 | `address` | none | Where to open the project once it runs, such as `"http://localhost:3000"`. `colony try` prints it after the start. |
 
 ```toml

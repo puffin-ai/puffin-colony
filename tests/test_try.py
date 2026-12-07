@@ -16,11 +16,19 @@ def git(cwd: Path, *arguments: str) -> str:
                           text=True).stdout.strip()
 
 
-def commit_version(clone: Path, version: str, marker: Path) -> str:
-    """Commit a run.py that writes `version` and its pid to `marker`, then keeps running, and push it to dev."""
-    (clone / "run.py").write_text("import os, pathlib, time\n"
-                                  f"pathlib.Path({marker.as_posix()!r}).write_text({version!r} + ' ' + str(os.getpid()))\n"
-                                  "time.sleep(120)\n")
+def server(version: str, marker: Path) -> str:
+    """A program that writes `version` and its pid to `marker`, then keeps running."""
+    return ("import os, pathlib, time\n"
+            f"pathlib.Path({marker.as_posix()!r}).write_text({version!r} + ' ' + str(os.getpid()))\n"
+            "time.sleep(120)\n")
+
+
+def commit_version(clone: Path, version: str, marker: Path, hand_off: bool = False) -> str:
+    """Commit a run.py that runs server(), or with `hand_off` starts it and ends at once, and push it to dev."""
+    body = server(version, marker)
+    if hand_off:
+        body = f"import subprocess, sys\nsubprocess.Popen([sys.executable, '-c', {body!r}])\n"
+    (clone / "run.py").write_text(body)
     git(clone, "add", "run.py")
     git(clone, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", version)
     git(clone, "push", "-q", "origin", "HEAD:dev")
@@ -57,7 +65,7 @@ def project(tmp_path, monkeypatch):
 
 
 def recorded(state: Path) -> list[int]:
-    return wait.read_json(state / trying.RECORD, {}).get("pids", [])
+    return [entry["pid"] for entry in wait.read_json(state / trying.RECORD, {}).get("pids", [])]
 
 
 def test_try_starts_the_integration_branch_in_its_own_worktree_and_records_its_pid(project, capsys):
@@ -96,17 +104,39 @@ def test_try_again_stops_only_its_own_pids_and_starts_the_new_code(project):
         bystander.wait()
 
 
-def test_try_leaves_a_pid_another_program_took_since(project, monkeypatch):
+def test_try_leaves_a_pid_another_program_took_since(project):
     stranger = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
     try:
-        wait.write_json(project.state / trying.RECORD, {"pids": [stranger.pid]})
-        monkeypatch.setattr(trying, "own_group", lambda pid: False)  # its pid was reused by a program try never started
+        assert trying.started_at(stranger.pid)
+        # try recorded this pid for a process that started at another time, before a restart or a crash
+        wait.write_json(project.state / trying.RECORD, {"pids": [{"pid": stranger.pid, "started": "1"}]})
 
-        assert trying.stop_recorded(project.state / trying.RECORD) == []
+        assert trying.stop_recorded(project.state / trying.RECORD) == ([], [])
+        time.sleep(0.5)
         assert stranger.poll() is None
     finally:
         stranger.terminate()
         stranger.wait()
+
+
+def test_try_again_stops_a_server_its_start_command_handed_off(project, capsys):
+    commit_version(project.clone, "v1", project.marker, hand_off=True)
+    trying.run(project.config, SimpleNamespace(what=None))
+    assert wait_for(marker_says(project.marker, "v1"))
+    launcher, served = recorded(project.state)[0], int(project.marker.read_text().split()[1])
+    try:
+        assert wait_for(lambda: not checks.alive(launcher) or sys.platform != "win32")
+        commit_version(project.clone, "v2", project.marker)
+
+        trying.run(project.config, SimpleNamespace(what=None))
+
+        if sys.platform == "win32":  # Windows can't reach it once its launcher ended, and says so
+            assert f"pid {launcher} from the last try had ended" in capsys.readouterr().out
+        else:  # its group outlives its first process, and try stops the group
+            assert wait_for(lambda: not checks.alive(served))
+        assert wait_for(marker_says(project.marker, "v2"))
+    finally:
+        checks.stop_pid_group(served)
 
 
 def test_try_with_no_section_says_what_to_fill(project):

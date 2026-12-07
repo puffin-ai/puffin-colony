@@ -2,9 +2,10 @@
 
 It checks out the code asked for, the integration branch by default, a pull request's head or a branch, in a
 worktree of its own, `<worktrees>/<project>-try`, and runs `[try] start` there in a process group of its own. The pid
-it started goes in the repo's state folder, `try.json`. Run again, it stops only the pids that file names, with their
-groups, then starts the new code: it never stops a process by its name or a pattern, so it can't end a Claude Code
-session, a terminal or another project's server.
+it started goes in the repo's state folder, `try.json`, with the time that process started. Run again, it stops only
+the processes that file names, with their groups, then starts the new code: it never stops a process by its name or a
+pattern, so it can't end a Claude Code session, a terminal or another project's server. A pid whose process started
+at another time than the one recorded belongs to another program now, after a restart or a crash, and is left alone.
 """
 from __future__ import annotations
 
@@ -18,6 +19,7 @@ from colony.cli import NAME, CONFIG_NAME, DIR, ColonyError, repo_root
 
 RECORD = "try.json"
 LOG = "try.log"
+LOCK = "try.lock"
 WORKTREE = "try"
 MISSING = (f"`{NAME} try` needs a [try] section in {DIR}/{CONFIG_NAME}, such as\n"
            "  [try]\n"
@@ -65,30 +67,76 @@ def fetch(root: Path, ref: str) -> str:
     return git(root, "rev-parse", "FETCH_HEAD^{commit}")
 
 
-def own_group(pid: int) -> bool:
-    """Whether `pid` still runs as the leader of the group try started it in. A pid reused by another program since
-    is left alone; Windows has no groups, so there it only has to run."""
+def started_at(pid: int) -> str | None:
+    """When the process `pid` started, as this system counts it, or None when none runs: Windows' creation time
+    (GetProcessTimes), Linux's start time in clock ticks (/proc/<pid>/stat, field 22), else `ps -o lstart=`. Only a
+    match matters: the same pid with another start time is another process."""
     if not checks.alive(pid):
-        return False
+        return None
     if portable.WINDOWS:
-        return True
+        import ctypes
+        from ctypes import wintypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        handle = kernel32.OpenProcess(0x1000, False, int(pid))  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            return None
+        try:
+            times = [wintypes.FILETIME() for _ in range(4)]  # creation, exit, kernel and user time
+            if not kernel32.GetProcessTimes(wintypes.HANDLE(handle), *(ctypes.byref(t) for t in times)):
+                return None
+            return str((times[0].dwHighDateTime << 32) | times[0].dwLowDateTime)
+        finally:
+            kernel32.CloseHandle(wintypes.HANDLE(handle))
     try:
-        return os.getpgid(pid) == pid
+        return Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()[19]
+    except (OSError, IndexError):
+        pass
+    run = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True)
+    return run.stdout.strip() or None
+
+
+def group_runs(pid: int) -> bool:
+    """On macOS and Linux, whether a process group with the id `pid` still has a process of this user's in it."""
+    if portable.WINDOWS:
+        return False
+    try:
+        os.killpg(pid, 0)
     except OSError:
         return False
+    return True
 
 
-def stop_recorded(record: Path) -> list[int]:
-    """Stop each pid the last run recorded, with its group, and only those. Returns the pids it stopped."""
+def ours(entry: dict) -> bool:
+    """Whether a recorded process, or what it started, is still try's to stop. Its pid must run with the start time
+    recorded for it. On macOS and Linux, a group whose first process ended, as a start command that hands its server
+    off does, is try's too while it has a process left: no new process takes a pid while a group of that id lives.
+    Only a program that took the pid after try's whole group ended, and whose own first process ended too while its
+    group runs on, would look the same."""
+    pid, started = entry.get("pid"), entry.get("started")
+    if not isinstance(pid, int) or not started:
+        return False
+    now = started_at(pid)
+    if now is not None:
+        return now == started
+    return group_runs(pid)
+
+
+def stop_recorded(record: Path) -> tuple[list[int], list[int]]:
+    """Stop each process the last run recorded, with its group, and only those. Returns the pids it stopped, and the
+    ones that had ended, whose group it can't reach on Windows."""
     from colony import wait
 
     entry = wait.read_json(record, {}) or {}
-    pids = [pid for pid in entry.get("pids", []) if isinstance(pid, int)]
-    stopped = [pid for pid in pids if own_group(pid)]
+    entries = [e for e in entry.get("pids", []) if isinstance(e, dict)]
+    stopped = [e["pid"] for e in entries if ours(e)]
     for pid in stopped:
         checks.stop_pid_group(pid)
+    ended = [e["pid"] for e in entries if isinstance(e.get("pid"), int) and e["pid"] not in stopped
+             and started_at(e["pid"]) is None]
     record.unlink(missing_ok=True)
-    return stopped
+    return stopped, ended
 
 
 def checkout(config: dict, root: Path, sha: str) -> Path:
@@ -122,13 +170,19 @@ def run(config: dict, args) -> int:
     ref, label = source(config, getattr(args, "what", None))
     sha = fetch(root, ref)
     folder = wait.state_folder(config["project"]["name"])
-    record = folder / RECORD
-    stopped = stop_recorded(record)
-    if stopped:
-        print(f"{NAME}: stopped what the last try started, pid {', '.join(map(str, stopped))}")
-    worktree = checkout(config, root, sha)
-    pid = start(command, worktree, folder / LOG)
-    wait.write_json(record, {"pids": [pid], "ref": ref, "sha": sha, "worktree": str(worktree), "at": time.time()})
+    folder.mkdir(parents=True, exist_ok=True)
+    with open(folder / LOCK, "a") as handle, portable.lock(handle):  # a second try waits for this one
+        record = folder / RECORD
+        stopped, ended = stop_recorded(record)
+        if stopped:
+            print(f"{NAME}: stopped what the last try started, pid {', '.join(map(str, stopped))}")
+        if ended and portable.WINDOWS:
+            print(f"{NAME}: pid {', '.join(map(str, ended))} from the last try had ended, so a server it left running "
+                  "still runs: [try] start must keep running while the project runs")
+        worktree = checkout(config, root, sha)
+        pid = start(command, worktree, folder / LOG)
+        wait.write_json(record, {"pids": [{"pid": pid, "started": started_at(pid)}], "ref": ref, "sha": sha,
+                                 "worktree": str(worktree), "at": time.time()})
     print(f"{NAME}: {label} at {sha[:9]} runs in {worktree}, pid {pid}; its output goes to {folder / LOG}")
     if address:
         print(f"{NAME}: open {address}")
