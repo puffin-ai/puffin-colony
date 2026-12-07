@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.14.0, 2026-12-07
+
+`colony freeze` and `colony release` now write the merge freeze through GitHub's API on a GitHub origin, and stop with origin's reason when it refuses. A release sends the person each changed screen's screenshots, kept on a shots branch. A rate-limited `colony post` or `say` waits in the outbox instead of being refused. A refused `--resume` leaves the batch as it was, and a batch never offers a host a round it can't run. Changes that can stop someone's work:
+
+- **The freeze on GitHub:** gh's login needs write access to the repo's contents, since Colony writes `refs/colony/holds` with a new commit and GraphQL's `updateRefs`. Elsewhere it is a git push with a lease, so no ruleset or push rule may cover `refs/colony/*`. When origin refuses, `colony freeze on` holds nothing and `colony release` stops before its pull request, naming the fix.
+- **A rate-limited `colony post` or `colony say`** now exits 0 with its line `kept`, and the next wait poll or hook run posts it. A lead's `start:` line is still refused.
+- **A refused `colony batch --resume`** prints `colony batch <n>: --resume refused: <why>`, never `stopped:`, so don't make a card of it.
+
+The minor number rises because of these changes in what commands do by default, by the rule in `docs/install.md`.
+
+- On a github.com origin, a hold change makes a commit of the holds on the one it read, then moves the ref with `updateRefs` only from that commit. A lost race reads again, and anything else raises `freeze.Refused` with GitHub's answer. On other origins a refused push quotes the `[remote rejected]` line and the host's `remote:` lines, never git's `failed to push some refs`. `docs/commands.md` and `docs/releases.md` say where the holds live and what the repo needs (#377, card #3982).
+- `colony release` sends the person one message with the release pull request's link and the desktop and phone screenshots of every screen its batches changed. A batch keeps the screenshots a walk scored on its own `shots/<tag>/batch-<name>` branch, which never merges, so they stay out of the integration and release branches. `colony image` and the shots share one commit-and-push, `cli.save_files`. A lock holder whose note can't be deleted keeps its lock file, which fixes a WinError 32 stop on Windows (#373, card #3862).
+- A rate-limited post or say waits in `~/.colony/<project>/outbox.json` with its card, and the flush posts it there. The self-improve reasons gain `rate-limited` and `attach` (#368, card #3943).
+- `resume()`'s three refusals, a batch that already ended, one that still runs and one with no state, leave its `state.json` and reports as they were. Before, they overwrote both with an empty state (#374, card #3971).
+- A host that replied it can't run a round's checks isn't offered that round again, and a resume asks it again, since a resume follows a fix. A refused round of every area keeps the host off only rounds of every area (#369, card #3929).
+
 ## 0.13.0, 2026-12-07
 
 Each self-improve round's top cause now becomes a card, keeps one open issue per cause, and shows its trend. The dashboard's Improve panel replaces the Speed panel. A batch's walker can score each changed screen against a taste rubric. `colony open` on a plan group's lead name opens that lead. A long line goes out as its sentences, and a one-line field is kept cut instead of refused. New: `[gate] taste` and `colony improve dedupe [--dry-run]`. Gone: `[bench]` and the dashboard's Speed panel. Changes that can stop someone's work:
