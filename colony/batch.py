@@ -238,14 +238,16 @@ def taste_key(item: str) -> str:
 
 def taste_scored(text: str) -> set[tuple[str, str, str]]:
     """The (screen, width, item) each `taste:` line of a walk report scores, pass or miss, with the item as taste_key
-    reads it."""
+    reads it: the line's text from its screen and width up to its pass or miss part, so an item that holds a spaced
+    dash of its own, such as `No raw data — show words`, is read whole."""
     scored = set()
     for raw in text.splitlines():
         if not TASTE.match(raw):
             continue
         parts = [part.strip(" `*") for part in re.split(r"\s+[—–]\s+", raw.strip())]
+        verdict = next(at for at in range(2, len(parts)) if re.match(r"\W*(pass|miss)\b", parts[at], re.I))
         screen, _, width = re.sub(r"^\W*taste:\s*", "", parts[0], flags=re.I).rpartition(" ")
-        scored.add((screen.strip(), width.lower(), taste_key(parts[1])))
+        scored.add((screen.strip(), width.lower(), taste_key(" ".join(parts[1:verdict]))))
     return scored
 
 
