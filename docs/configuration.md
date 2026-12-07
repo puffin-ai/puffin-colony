@@ -470,18 +470,18 @@ slots = 1
 
 ## `[colony]`
 
-Which Colony code runs for the repo on this computer. Colony reads it only from `.colony/colony.local.toml`, since a folder belongs to one computer: a tracked `.colony/colony.toml` never sets it, and other computers keep the release the launcher pins.
+Which Colony code runs for the repo on this computer. Colony reads it only from the main checkout's `.colony/colony.local.toml`, since a folder belongs to one computer: a tracked `.colony/colony.toml` never sets it, other computers keep the release the launcher pins, and a worktree's own local file never sets it either, since agents work in worktrees and could name their own code there.
 
 | Key | Default | What it does |
 | --- | --- | --- |
-| `source` | none | A Puffin Colony checkout on this computer, such as `"~/Coding/Puffin/puffin-colony"`, whose `main` runs in place of the pinned release, so a change that lands there works on the next command. The repo's launcher, `.colony/bin/colony`, runs that checkout's code with the pinned install's Python, and your own `colony` hands the command to it the same way (see [install.md](install.md#the-repo-carries-colony)). The checkout must exist and be on `main`. When it isn't, the command says why in one line, such as `colony: [colony] source ~/Coding/Puffin/puffin-colony is on feature, not main, so this runs the pinned v0.8.0`, and runs the pin. `colony config` and the lead's briefing name the code in force. |
+| `source` | none | A Puffin Colony checkout on this computer, such as `"~/Coding/Puffin/puffin-colony"`, whose `main` runs in place of the pinned release, so a change that lands there works on the next command. The repo's launcher, `.colony/bin/colony`, runs that checkout's code with the pinned install's Python, and your own `colony` hands the command to it the same way (see [install.md](install.md#the-repo-carries-colony)). The checkout must exist, be a clone whose origin is `https://github.com/puffin-ai/puffin-colony` (over HTTPS or SSH), be on `main` at the commit `refs/remotes/origin/main` names, and hold the commit the pinned release was installed from. When it isn't, the command says why in one line, such as `colony: [colony] source ~/Coding/Puffin/puffin-colony is on feature, not main, so this runs the pinned v0.8.0`, and runs the pin. `colony config` and the lead's briefing name the code in force. |
 
 ## `[improve]`
 
 Optional. The self-improving agent's settings, used while the person's profile has `improve.enabled` on ([profiles.md](profiles.md), [cycle.md](cycle.md#self-improve)). There are no fixed time budgets: each task's time is predicted per step from similar past tasks in the clone's history.
 
 - `similar`, 10 by default: how many of the nearest past tasks a prediction counts.
-- `bug_factor`, 1.5 by default: a task that takes longer than this many times its expected time is a Colony bug. It must be above 1.
+- `bug_factor`, 1.5 by default: a task that takes longer than this many times its expected time is a Colony bug, while it runs too. It must be above 1.
 - `every_minutes`, 60 by default: how often the lead's wait runs a round while bugs come in. A batch runs one when it ends, too.
 - `top`, 3 by default: how many of the most frequent causes a round files an issue for.
 - `repo`, `puffin-ai/puffin-colony` by default: the repo, as owner/name, that the issues go to.
@@ -530,7 +530,7 @@ Optional. How the team watch, the reporting rhythm, the watchdog and the status 
 | `page` | `true` | Whether the watchdog keeps the status page, the pinned `Colony: status` issue. |
 | `page_minutes` | `5` | How often the status page may change. |
 | `watchdog` | `true` | Whether the lead's wait starts the watchdog when none runs on its computer. |
-| `escalate_minutes` | `60` | A lead idle with no helper busy and no reason given, this long past `idle_minutes`, has its person mentioned on GitHub. |
+| `escalate_minutes` | `60` | A lead or an orchestrator whose wait or hold is this long past due, or that has sat idle with no helper busy and no reason given this long past `idle_minutes`, has its person mentioned on GitHub and an urgent line on the status page. See [watch.md](watch.md#who-hears-a-silent-lead). |
 | `quit_hours` | `24` | A watchdog started without `--stay` ends after this long with no session alive on its computer. |
 
 ```toml

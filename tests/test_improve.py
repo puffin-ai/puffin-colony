@@ -353,6 +353,93 @@ def test_a_task_past_one_and_a_half_times_its_expected_time_is_a_bug_with_its_sl
     assert found[0]["what"] == "a S task took 4.5 min against its expected 2.9 min, 3 min of it on tests"
 
 
+@pytest.fixture
+def running(repo, monkeypatch):
+    """Card 3760: #7 opened at T0 by lead-a's builder-1, expected 2 min, with no lock queue, no intent, no
+    orchestrator and every session alive unless a test says otherwise."""
+    config = config_with(repo)
+    monkeypatch.setenv(improve.wait.LEAD_ENV, "lead-a")
+    monkeypatch.setenv(cli.SESSION_ENV, "builder-1")
+    monkeypatch.setattr(improve, "orchestrator", lambda config: "")
+    monkeypatch.setattr(improve, "lock_waiting", lambda helper: False)
+    monkeypatch.setattr(watch, "read_intent", lambda project, name: {})
+    improve.task_open(config, 7, card_text(), now=T0)
+    return config
+
+
+def everyone(*names: str) -> list:
+    from types import SimpleNamespace
+
+    return [SimpleNamespace(name=name) for name in names]
+
+
+def test_a_card_running_past_one_and_a_half_times_its_prediction_is_a_bug_once_while_it_runs(running):
+    alive = everyone("lead-a", "builder-1")
+    assert improve.running_check(running, T0 + 2.9 * 60, alive) == []  # under 1.5 times 2 min
+    assert kinds("bug") == []
+    lines = improve.running_check(running, T0 + 4 * 60, alive)
+    assert lines == ["#7 (builder-1) runs past 1.5 times its prediction, 4 min against 2 min: stuck on edit past "
+                     "its prediction"]
+    found = kinds("bug")
+    assert [(b["cause"], b["card"], b["running"], b["opened"]) for b in found] == [
+        ("slow task, running: edit past its prediction", 7, True, T0)]
+    assert improve.running_check(running, T0 + 9 * 60, alive) == []  # once per card
+    assert len(kinds("bug")) == 1
+
+
+def test_the_running_line_goes_to_the_orchestrator_when_one_is_alive(running, monkeypatch):
+    told = []
+    monkeypatch.setattr(improve, "orchestrator", lambda config: "ana-orchestrator")
+    monkeypatch.setattr(folders, "tell", lambda config, to, sentence, sender: told.append((to, sentence)))
+    assert improve.running_check(running, T0 + 4 * 60, everyone("lead-a", "builder-1")) == []
+    assert [to for to, _ in told] == ["ana-orchestrator"] and "#7 (builder-1) runs past" in told[0][1]
+
+
+def test_a_running_bug_names_the_step_the_card_is_stuck_in(running, monkeypatch):
+    now = T0 + 4 * 60
+
+    def stuck(alive=everyone("lead-a", "builder-1")):
+        return improve.stuck_step(running, improve.read(), improve.open_tasks(improve.read(), now)[0], now, alive)
+
+    assert stuck(everyone("builder-1")) == "no lead alive"
+    assert stuck(everyone("lead-a")) == "no helper alive"
+    assert stuck() == "edit past its prediction"
+    improve.step(running, "tests", 3, 7, now=T0 + 1)
+    assert stuck() == "tests past its prediction"
+    monkeypatch.setattr(improve.time, "time", lambda: T0 + 2)  # the refusal comes after the card opened
+    improve.refused(running, "post", "a line is at most 300 characters")
+    assert stuck() == "refused command: colony post: too-long"
+    monkeypatch.setattr(watch, "read_intent", lambda project, name: {"intent": "waiting", "why": "batch b4 to land"})
+    assert stuck() == "waiting for a batch"
+    monkeypatch.setattr(watch, "read_intent", lambda project, name: {"intent": "holding", "why": "the person"})
+    assert stuck() == "holding on purpose"
+    monkeypatch.setattr(improve, "lock_waiting", lambda helper: helper == "builder-1")
+    assert stuck() == "lock wait"
+    assert stuck(None) == "lock wait"  # live sessions unread: no step is guessed from them
+
+
+def test_a_card_logged_late_while_running_is_not_counted_again_when_it_is_done(running):
+    improve.running_check(running, T0 + 4 * 60, everyone("lead-a", "builder-1"))
+    improve.task_done(running, 7, now=T0 + 10 * 60)
+    assert [b["cause"] for b in kinds("bug")] == ["slow task, running: edit past its prediction"]
+    assert improve.running_check(running, T0 + 11 * 60, everyone("lead-a", "builder-1")) == []  # done is not running
+
+
+def test_a_card_running_late_shows_on_the_status_page_until_it_is_done(running):
+    improve.running_check(running, T0 + 4 * 60, everyone("lead-a"))
+    page = statuspage.render(running, {}, watch.settings(running), T0 + 5 * 60)
+    assert "while it runs too." in page and "Running past it now: #7 stuck on no helper alive." in page
+    improve.task_done(running, 7, now=T0 + 6 * 60)
+    page = statuspage.render(running, {}, watch.settings(running), T0 + 7 * 60)
+    assert "Running past it now" not in page
+
+
+def test_an_old_open_task_is_history_not_a_card_running_now(running):
+    later = T0 + (improve.RUNNING_HOURS + 1) * 3600
+    assert improve.running_check(running, later, everyone("lead-a", "builder-1")) == []
+    assert kinds("bug") == []
+
+
 def test_the_factor_comes_from_colony_toml(repo):
     config = config_with(repo, "bug_factor = 2")
     finish(config, 7, 3.9)

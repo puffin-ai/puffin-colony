@@ -217,7 +217,23 @@ def task_open(config: dict, card: int, text: str = "", now: float | None = None)
           f"{cycle.duration_text(found.ideal_total)}.")
     return append({"kind": "open", "card": int(card), "tier": tier, "features": features, "expected": found.expected,
                    "ideal": found.ideal, "similar": found.similar, "session": session(),
-                   "at": time.time() if now is None else now})
+                   "helper": os.environ.get(cli.SESSION_ENV, "").lower(), "at": time.time() if now is None else now})
+
+
+def expected_total(opened: dict) -> float:
+    """A task's expected minutes, from its open record: its prediction by step, else an agent's edit time for its
+    tier."""
+    from colony import predict
+
+    expected = opened.get("expected") or {"edit": predict.agent_edit(opened.get("tier", "S"))}
+    return float(sum(expected.values()))
+
+
+def late_while_running(records: list[dict], opened: dict) -> bool:
+    """Whether the task `opened` was already logged as a bug while it ran (running_check), so its done counts it no
+    second time."""
+    return any(r["kind"] == "bug" and r.get("running") and r.get("card") == opened.get("card")
+               and r.get("opened") == opened.get("at") for r in records)
 
 
 @quietly
@@ -259,7 +275,7 @@ def task_done(config: dict, card: int | None, now: float | None = None) -> dict 
     task = append({"kind": "task", "card": opened["card"], "tier": tier, "features": features, "expected": expected,
                    "ideal": opened.get("ideal") or {}, "minutes": round(minutes, 3), "steps": steps,
                    "slowest": slowest(steps), "at": now})
-    if minutes > settings(config)["bug_factor"] * total:
+    if minutes > settings(config)["bug_factor"] * total and not late_while_running(records, opened):
         top = task["slowest"]
         append({"kind": "bug", "cause": f"slow task: {top}", "card": opened["card"], "slowest": top,
                 "what": f"a {tier} task took {cycle.duration_text(minutes)} against its expected "
@@ -433,6 +449,122 @@ def refused(config: dict, command: str | None, message: str = "", attempted: lis
             reason=kind, line=line)
 
 
+# Tasks running late: a card past bug_factor times its prediction is a bug while it runs, not only once it is done
+
+
+RUNNING_HOURS = 48  # an open task older than this is history, not a card running now, so no old record floods a round
+
+
+def open_tasks(records: list[dict], now: float) -> list[dict]:
+    """Each card's newest `open` record with no `task` record after it, opened in the last RUNNING_HOURS: the tasks
+    that run now, oldest first."""
+    seen: set = set()
+    found = []
+    for record in reversed(records):
+        if record["kind"] in ("task", "open") and record.get("card") not in seen:
+            seen.add(record.get("card"))
+            if record["kind"] == "open" and now - float(record.get("at", 0)) < RUNNING_HOURS * 3600:
+                found.append(record)
+    return found[::-1]
+
+
+def lock_waiting(helper: str) -> bool:
+    """Whether `helper` waits in line for a named lock on this computer (capacity.lock_queue)."""
+    from colony import capacity
+
+    return any(str(ticket.get("session") or "").lower() == helper
+               for name in capacity.lock_names() for ticket in capacity.lock_queue(name))
+
+
+def stuck_step(config: dict, records: list[dict], opened: dict, now: float, alive: list | None = None) -> str:
+    """The step a running task is stuck in, from what Colony knows, first match first: no lead alive, no helper alive
+    (from `alive`, the live sessions, when they could be read), a lock wait, a wait its helper declared (for a batch,
+    or another), a refused command since it opened, else the step furthest past its own prediction, where `edit` is the
+    time no step accounts for. Words alone, never a name, a path or a message, since the cause goes in an issue."""
+    from colony import watch
+
+    lead, helper = str(opened.get("session") or "").lower(), str(opened.get("helper") or "").lower()
+    if alive is not None:
+        names = {str(s.name).lower() for s in alive}
+        if lead and lead not in names:
+            return "no lead alive"
+        if helper and helper not in names:
+            return "no helper alive"
+    if helper and lock_waiting(helper):
+        return "lock wait"
+    intent = watch.read_intent(config["project"]["name"], helper) if helper else {}
+    if intent.get("intent") in watch.WAITS:
+        return "waiting for a batch" if re.search(r"\bbatch\b", str(intent.get("why") or ""), re.I) else \
+            f"{intent['intent']} on purpose"
+    since = float(opened.get("at", 0))
+    refusals = [r for r in records if r["kind"] == "bug" and r.get("reason") and r.get("card") == opened.get("card")
+                and float(r.get("at", 0)) >= since]
+    if refusals:
+        return f"refused command: {refusals[-1].get('command') or cli.NAME}: {refusals[-1]['reason']}"
+    steps = steps_of(records, opened)
+    steps["edit"] = steps.get("edit", 0.0) + max(0.0, (now - since) / 60 - sum(steps.values()))
+    expected = opened.get("expected") or {}
+    over = {name: taken - float(expected.get(name, 0)) for name, taken in steps.items()}
+    worst = max(over, key=lambda name: over[name])
+    return f"{worst} past its prediction"
+
+
+def running_check(config: dict, now: float | None = None, alive: list | None = None) -> list[str]:
+    """The watchdog's part, so it runs with every session stopped, and the lead's wait's (lead_check): each task that
+    runs past `[improve] bug_factor` times its prediction is logged as a Colony bug now, once per task, named for the
+    step it is stuck in (stuck_step), so a card that never finishes is still a bug; task_done counts it no second time.
+    Each bug's line goes to the live orchestrator, else back to the caller. The live sessions are read only when a
+    task is late. It never raises, and does nothing with improve off."""
+    from colony import cycle
+
+    now = time.time() if now is None else now
+    try:
+        if not enabled(config):
+            return []
+        records = read()
+        factor = float(settings(config)["bug_factor"])
+        late = [(opened, expected_total(opened)) for opened in open_tasks(records, now)
+                if not late_while_running(records, opened)]
+        late = [(opened, total) for opened, total in late if (now - float(opened.get("at", now))) / 60 > factor * total]
+        if not late:
+            return []
+        if alive is None:
+            alive = live_sessions(config)
+        lines = []
+        for opened, total in late:
+            minutes = (now - float(opened["at"])) / 60
+            stuck = stuck_step(config, records, opened, now, alive)
+            append({"kind": "bug", "cause": f"slow task, running: {stuck}", "card": opened.get("card"),
+                    "slowest": stuck, "running": True, "opened": opened.get("at"),
+                    "what": f"a {opened.get('tier', 'S')} task still running at {cycle.duration_text(minutes)} "
+                            f"against its expected {cycle.duration_text(total)}, stuck on {stuck}", "at": now})
+            who = f" ({opened['helper']})" if opened.get("helper") else ""
+            lines.append(f"#{opened.get('card')}{who} runs past {factor:g} times its prediction, "
+                         f"{cycle.duration_text(minutes)} against {cycle.duration_text(total)}: stuck on {stuck}")
+        if lines and (to := orchestrator(config)):
+            from colony import folders
+
+            for line in lines:
+                folders.tell(config, to, line, session() or cli.NAME)
+            return []
+        return lines
+    except Exception as e:  # a logging step never stops the watchdog or the wait that called it
+        print(f"{cli.NAME}: self-improve's running check did not run: {e}", file=sys.stderr)
+        return []
+
+
+def live_sessions(config: dict) -> list | None:
+    """The live leads and helpers on every computer, or None when they can't be read, so no step is guessed from
+    them."""
+    from colony import presence
+
+    try:
+        alive, _, _ = presence.everyone(config)
+        return list(alive)
+    except (cli.ColonyError, OSError, ValueError, KeyError):
+        return None
+
+
 # Rounds: group the bugs, file an issue per top cause, and send one line
 
 
@@ -573,7 +705,7 @@ def lead_check(config: dict, stale: list[str], now: float | None = None) -> list
                     int(found[1]), now=now)
     except (cli.ColonyError, OSError, ValueError, KeyError, TypeError) as e:
         print(f"{cli.NAME}: self-improve logged nothing: {e}", file=sys.stderr)
-    return hourly(config, now)
+    return running_check(config, now) + hourly(config, now)
 
 
 def after_batch(config: dict, name: str) -> list[str]:
@@ -596,14 +728,19 @@ def page_lines(config: dict, now: float, shown: int = 10) -> list[str]:
     records = read()
     tasks = [r for r in records if r["kind"] == "task"][-shown:]
     bugs = since_round(records)
-    if not tasks and not bugs:
+    running = {(o.get("card"), o.get("at")) for o in open_tasks(records, now)}
+    late = [b for b in records if b["kind"] == "bug" and b.get("running") and (b.get("card"), b.get("opened")) in running]
+    if not tasks and not bugs and not late:
         return []
     from colony import cycle
 
     lines = ["## Colony's own speed", "", "Self-improve is on: each finished task's time and quality against the time "
              "expected from similar past tasks and the ideal at frontier speed; past "
-             f"{settings(config)['bug_factor']:g} times the expected it is a Colony bug. Quality is the review's open "
-             "count, the fix rounds, a failed walk and a reopen after merge.", ""]
+             f"{settings(config)['bug_factor']:g} times the expected it is a Colony bug, while it runs too. Quality is "
+             "the review's open count, the fix rounds, a failed walk and a reopen or revert after merge.", ""]
+    if late:
+        lines += ["Running past it now: " + "; ".join(f"#{b.get('card')} stuck on {b.get('slowest')}" for b in late)
+                  + ".", ""]
     if tasks:
         lines += ["| Card | Tier | Time | Quality | Expected | Ideal | Slowest step | Steps |",
                   "| --- | --- | --- | --- | --- | --- | --- | --- |"]
