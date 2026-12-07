@@ -53,6 +53,12 @@ Only a pull request from a branch on the repo itself counts as the release, neve
 
 Before it opens the pull request, `colony release` posts one `@all` line that names each other lead whose work the release carries, so any of them can say at once that a piece must wait.
 
+### The screens it ships
+
+Once the pull request is open, `colony release` sends you one message, so you see what ships before you walk it in production. It holds the pull request's link and the desktop and phone screenshots of every screen the released batches changed, one heading per screen. These are the screenshots each batch's walker scored against the taste rubric, `[gate] taste` ([configuration.md](configuration.md#writing-a-taste-rubric)). The batch pushes them to a branch of their own, `shots/<tag>/batch-<name>`, which never merges, so no image reaches the integration or release branch. Each one is shown from that branch's commit, at the same path as the walk report that names it. A batch with no shots branch, such as one from before this, shows none. When two batches changed the same screen, the later one's screenshots show.
+
+The message is an `@<your login>` line, so it goes where your other lines go: on the coordination issue, or on the board in hack mode. Your login is the GitHub login `[people]` gives your name, the first in alphabetical order when you have several. With none, it says so on stderr and sends nothing. Its screenshots sit in a block under the line, so no wait reads them as lines. A release whose batches changed no screen, or scored none against the rubric, sends no message, and so does a partial release whose chosen work changed none. When the message can't be read or sent, `colony release` says so on stderr, and the pull request stays open.
+
 ## The merge freeze
 
 While a release's checks run, a merge into the integration branch would force them to run again. So `colony release` freezes the integration branch first, for every person's leads.

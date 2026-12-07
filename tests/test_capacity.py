@@ -1342,6 +1342,29 @@ def test_a_held_lock_makes_the_next_run_wait_then_names_its_holder(host, monkeyp
                                                             argv=["--", "true"])) == 0
 
 
+def test_a_holder_lets_go_of_its_slot_while_a_waiter_reads_its_note(host, monkeypatch, tmp_path):
+    """Card 3862: on Windows a delete of a file another thread has open fails with WinError 32, so a holder that let
+    go while a waiter read its note (holders) raised, and its batch stopped: a taste test failed now and then under
+    the release, transport and batch tests together. A refused delete now tries again on Windows; elsewhere, where
+    it is a real refusal, it raises nothing and leaves the note, which the next look clears as stale. The lock
+    itself is the platform's own (portable.lock), so the test runs as its platform is."""
+    windows, folder, unlink, refused = portable.WINDOWS, tmp_path / "locks", Path.unlink, []
+
+    def refused_twice(self, *args, **kwargs):  # as while a waiter's read_json has the note open
+        if self.name == "batch-checks.0.json" and len(refused) < 2:
+            refused.append(self)
+            raise PermissionError(13, "The process cannot access the file because it is being used")
+        return unlink(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", refused_twice)
+    with capacity.hold("batch-checks", 1, None, {"session": "lead", "command": "round 1's checks"}, folder) as slot:
+        assert slot == 0 and (folder / "batch-checks.0.json").is_file()
+    assert len(refused) == (2 if windows else 1)
+    assert (folder / "batch-checks.0.json").exists() is not windows
+    monkeypatch.setattr(Path, "unlink", unlink)
+    assert capacity.holders("batch-checks", folder) == [] and not (folder / "batch-checks.0.json").exists()
+
+
 def test_a_lock_that_times_out_exits_non_zero_with_one_line_and_never_runs_its_command(host, monkeypatch, capfd):
     load()
     monkeypatch.setattr(capacity, "SLEEP", lambda seconds: None)

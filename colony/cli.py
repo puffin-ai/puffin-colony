@@ -2374,6 +2374,40 @@ def card_branch(card: int) -> str:
     return f"card/{card}"
 
 
+def save_files(config: dict, root: Path, branch: str, files: dict[str, bytes], message: str, slug: str) -> str:
+    """Commit `files` (a repo path -> its bytes) on `branch` and push it, on top of origin/<branch>, or the base
+    branch while there is none, and return the branch's commit. It works in a throwaway worktree, `slug` naming it,
+    so the checkout at `root` is untouched; when the files are already there, it commits and pushes nothing. Images
+    go on such a side branch, never into the base's history: a pasted image (image), a batch's taste screenshots
+    (batch.save_shots)."""
+    from colony import folders
+
+    def git(*parts: str, cwd: Path = root) -> subprocess.CompletedProcess:
+        return subprocess.run(["git", *parts], cwd=cwd, capture_output=True, text=True)
+
+    git("fetch", "origin")
+    start = f"origin/{branch}" if git("rev-parse", "--verify", "--quiet", f"origin/{branch}").returncode == 0 \
+        else f"origin/{config['project']['base']}"
+    folders.ready(config, root)
+    folder = folders.worktree_path(config, slug)
+    made = git("worktree", "add", "--detach", str(folder), start)
+    if made.returncode:
+        raise ColonyError(f"git worktree add failed: {made.stderr.strip()[:300]}")
+    try:
+        for target, data in files.items():
+            (folder / target).parent.mkdir(parents=True, exist_ok=True)
+            (folder / target).write_bytes(data)
+        for step in (("add", "--", *files), ("commit", "-m", message), ("push", "origin", f"HEAD:refs/heads/{branch}")):
+            if step[0] == "commit" and git("diff", "--cached", "--quiet", cwd=folder).returncode == 0:
+                break  # the branch already holds them
+            done = git(*step, cwd=folder)
+            if done.returncode:
+                raise ColonyError(f"git {step[0]} failed: {(done.stderr or done.stdout).strip()[:300]}")
+        return git("rev-parse", "HEAD", cwd=folder).stdout.strip()
+    finally:
+        git("worktree", "remove", "--force", str(folder))
+
+
 def image(config: dict, args) -> int:
     """`colony image <n> <file>`: the lead saves an image the person pasted for card n under .colony/images/<n>/ on
     the card's branch, card/<n>, and pushes it, so a helper on any computer sees it. It works in a throwaway worktree,
@@ -2385,33 +2419,11 @@ def image(config: dict, args) -> int:
         raise ColonyError(f"{args.file} is not an image file ({', '.join(IMAGE_TYPES)})")
     if source.stat().st_size > IMAGE_LIMIT:
         raise ColonyError(f"{args.file} is over {IMAGE_LIMIT // 1_000_000} MB: save a smaller copy")
-    root, branch = repo_root(), card_branch(args.card)
-
-    def git(*parts: str, cwd: Path = root) -> subprocess.CompletedProcess:
-        return subprocess.run(["git", *parts], cwd=cwd, capture_output=True, text=True)
-
-    git("fetch", "origin")
-    start = f"origin/{branch}" if git("rev-parse", "--verify", "--quiet", f"origin/{branch}").returncode == 0 \
-        else f"origin/{config['project']['base']}"
-    from colony import folders
-
-    folders.ready(config, root)
-    folder = folders.worktree_path(config, f"image-{args.card}")
-    made = git("worktree", "add", "--detach", str(folder), start)
-    if made.returncode:
-        raise ColonyError(f"git worktree add failed: {made.stderr.strip()[:300]}")
-    try:
-        name = re.sub(r"[^\w.-]", "-", source.name)
-        target = Path(DIR) / "images" / str(args.card) / name
-        (folder / target).parent.mkdir(parents=True, exist_ok=True)
-        (folder / target).write_bytes(source.read_bytes())
-        for step in (("add", str(target)), ("commit", "-m", f"card #{args.card}: add {name}"),
-                     ("push", "origin", f"HEAD:refs/heads/{branch}")):
-            done = git(*step, cwd=folder)
-            if done.returncode:
-                raise ColonyError(f"git {step[0]} failed: {(done.stderr or done.stdout).strip()[:300]}")
-    finally:
-        git("worktree", "remove", "--force", str(folder))
+    branch = card_branch(args.card)
+    name = re.sub(r"[^\w.-]", "-", source.name)
+    target = (Path(DIR) / "images" / str(args.card) / name).as_posix()
+    save_files(config, repo_root(), branch, {target: source.read_bytes()}, f"card #{args.card}: add {name}",
+               f"image-{args.card}")
     wait.gh("issue", "comment", str(args.card), "--repo", config["project"]["repo"], "--body",
             f"Image for this card: `{target}` on the branch `{branch}`. Start the card's branch from origin/{branch}.")
     print(f"Saved {target} on {branch}, and said so on #{args.card}.")

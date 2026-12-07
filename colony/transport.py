@@ -119,9 +119,22 @@ def attachment(name: str, text: str) -> str:
     text = text.replace("<!--", "&lt;!--").replace("-->", "--&gt;")
     runs = re.findall(r"~{4,}", text)
     fence = "~" * max([4, *(len(run) + 1 for run in runs)])
-    label = re.sub(r"[<>&]", "_", " ".join(name.split())[:80]) or "a file"
-    return (f"<!-- {wait.ATTACHED} -->\n<details><summary>attached: {label}</summary>\n\n{fence}text\n{text}\n"
+    return (f"<!-- {wait.ATTACHED} -->\n<details><summary>attached: {label_of(name)}</summary>\n\n{fence}text\n{text}\n"
             f"{fence}\n\n</details>\n<!-- /{wait.ATTACHED} -->")
+
+
+def shown(name: str, markdown: str) -> str:
+    """Markdown, such as screenshots, as a comment's open block after the same marker as an attachment's, so no line
+    of it reaches a wait as a line, but rendered, where an attachment's text stays fenced. Its `<!--` and `-->` are
+    escaped as an attachment's are."""
+    markdown = markdown.replace("<!--", "&lt;!--").replace("-->", "--&gt;")
+    return (f"<!-- {wait.ATTACHED} -->\n<details open><summary>{label_of(name)}</summary>\n\n{markdown}\n\n</details>\n"
+            f"<!-- /{wait.ATTACHED} -->")
+
+
+def label_of(name: str) -> str:
+    """A folded block's summary: the name on one line, at most 80 characters, with no `<`, `>` or `&`."""
+    return re.sub(r"[<>&]", "_", " ".join(name.split())[:80]) or "a file"
 
 
 def sender_note(data: dict) -> str:
