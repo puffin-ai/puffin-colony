@@ -1,5 +1,41 @@
 # Changelog
 
+## 0.11.0, 2026-12-07
+
+The person can give their own leads a yes to merge into a branch, such as `main` for a release, that runs out after a few hours. A done card left unmerged past its prediction now counts as a Colony bug, and each card's quality is recorded beside its time. `colony walked <batch> walker` sends a waiting round to the walker at once. `colony take`, `colony open`, `colony post` and `colony say` refuse less often, and each refusal names the command to run next. A closed card no longer shows as In review on the dashboard. New: `colony approve merge <branch> [--for HOURS] [--lead <lead>]` and the `walker` answer to `colony walked`. Changes that can stop someone's work:
+
+- **`colony open`** now waits up to 4 minutes for a pending `colony stop` of the same name before it opens.
+- **The file guard** also refuses a Write or Edit to `~/.colony/<project>/approvals.json` and `~/.colony/sessions/`.
+- **The merge guard, under the person's yes,** refuses `gh pr merge --admin`.
+
+The minor number rises because of the new command, the new answer and the new refusals, by the rule in `docs/install.md`.
+
+- `colony approve merge <branch> [--for HOURS] [--lead <lead>]`, run by the person at their own terminal, lets their own leads and orchestrators, or the one named, merge pull requests into that branch until it expires: 8 hours by default, at most 24.
+  - A merge passes only once every required check on the pull request passed. When the base requires none, every check on it must pass, and there must be at least one; a pending or skipped check never counts.
+  - A freeze or red hold still makes the merge wait, and `--admin` is refused.
+  - The guard posts on the pull request who is merging it under whose yes. The status page and the dashboard show the yes while it lasts, and `colony approve --revoke A<n>` ends it.
+  - Helpers and every other person's sessions stay refused.
+  - Before, the only way to let an agent merge was `[safety] merge_into`, which lets every person's agents merge (#321).
+- `colony take` reads only the paths on a card's `Folders:` or `Files:` line, never the prose beside them.
+  - A word with a `/` or a `.` is always a path. A bare word is a path only when it names something at the repo's top, or when the line holds nothing but bare words. `colony card new` warns about a word it can't read as a path.
+  - Each folder refusal names the exact command that clears it: `colony borrow <paths> --card <n>` or `colony claim --add <paths>`. A lead's `start:` line warns the lead with the same text before the helper is refused.
+  - A card that waits on one not landed tells the helper to run `colony intent waiting` meanwhile.
+  - Before, prose words such as `the` and `and` were read as folders, which caused 22 of 105 refusals (#315, closes #276).
+- `colony open` waits up to 4 minutes for a pending `colony stop` of the same name, and opens once the host says the name is gone.
+  - A live-name refusal names a free name's `colony open` with the same options, or `colony stop <name>` followed by the same open.
+  - A no-room refusal names the `--queue` form.
+  - Before, an open right after a stop on another host was refused, which caused 7 of 9 live-name refusals (#307, closes #268).
+- `colony post` and `colony say` split a sentence over `[messages] max_line` at its sentence ends, into lines of one comment, instead of refusing it.
+  - A bare kind word gets its punctuation, as in `done builder-2/41 pushed`.
+  - A comment over 8,000 characters goes to `gh` on stdin, which avoids Windows' command-line limit.
+  - The playbook says to run a push as a command of its own (#306, closes #266 and #267).
+- `colony walked <batch> walker` ends a round's wait for the person at once and hands the walk to the walker.
+  - It makes up no pass or fail, and later rounds still ask the person first.
+  - The walk line names all three answers (#317).
+- Self-improve logs a card still In review past `[improve] bug_factor` times its prediction since its done line as `slow task, after done: <step>`. The step is one of `no batch started`, `batch running`, `batch failed`, `batch reviewed only` or `waiting for the person's merge`. The board is read at most every 10 minutes, and only while a card is due (#308, #311).
+- Each finished task's record carries its quality beside its time: the review's open count, fix rounds, a failed walk, and a reopen or revert after merge. `colony improve`, the status page and the dashboard's Speed panel show it in a Quality column (#309).
+- The dashboard counts a card closed on GitHub as Done, and leaves out one closed as not planned. A lead not seen for a day reads "stale · lead last seen N days ago". Before, closed cards under leads gone for days showed as "In review, no one on it" (#312).
+
 ## 0.10.0, 2026-12-06
 
 Colony's GitHub calls share one budget per computer, so 15 or more sessions on one login stay under GitHub's limits. Helpers open on the computer with the most room, with a preferred host first, and no computer passes its helper cap. A batch runs its install and checks on another host when this computer's platform can't install. The dashboard is the viewer's own, says in plain words what each task does, and gains a Speed panel. Self-improve groups refused commands by their reason, and counts a card running past its prediction while it runs. A lead or an orchestrator silent past due reaches its person and the status page. The guards trust no local ref for a yes, and refuse a file-tool write to what picks Colony's code. New keys: `[github] calls_per_minute`, `read_ttl` and `max_wait`, `[pool] prefer_hosts` and `[bench] results`, and new flags: `colony dashboard --person` and `colony card new --summary`. What can stop someone's work: **`[colony] source`** now counts only in the main checkout's `.colony/colony.local.toml`, with an origin on `github.com/puffin-ai/puffin-colony`, at `origin/main`, holding the pinned release's commit; otherwise the pin runs, with one line on stderr saying why. **The file guard** refuses a Write, Edit, MultiEdit or NotebookEdit to any `colony.local.toml`, anything under `.git`, the pinned releases' cache and a `[colony] source` checkout, so the person edits `colony.local.toml` by hand. **A wave of `colony helpers --open`** stops when no computer has room, instead of opening here past the cap. The minor number rises because of the new keys, flags and refusals, by the rule in `docs/install.md`.
