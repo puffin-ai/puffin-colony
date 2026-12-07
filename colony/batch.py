@@ -237,8 +237,9 @@ def taste_scores(text: str) -> list[str]:
 
 
 def taste_key(item: str) -> str:
-    """A rubric item as a `taste:` line is matched to it: its words, in lower case, without punctuation."""
-    return " ".join(re.findall(r"\w+", item.lower()))
+    """A rubric item as a `taste:` line is matched to it: its words, in lower case, without punctuation, and without a
+    numbered item's number, which a `taste:` line may copy or leave out."""
+    return " ".join(re.findall(r"\w+", re.sub(r"^\W*\d+[.)]\s+", "", item).lower()))
 
 
 def taste_lines(text: str) -> list[tuple[str, str, list[str], int]]:
@@ -300,8 +301,9 @@ def taste_result(walk: str, text: str, items: list[str] | None) -> tuple[str, li
     return ("fail", missing) if missing else ("pass", [])
 
 
-HEADING = re.compile(r"^(#{1,6})\s+(.*?)\s*#*\s*$")  # a Markdown heading, its level and its words
+HEADING = re.compile(r"^(#{1,6})\s+(.*?)(?:\s+#+)?\s*$")  # a Markdown heading, its level and its words
 FENCE = re.compile(r"^\s*(```|~~~)")  # a code fence's opening or closing line, inside which no line is a heading
+LIST_LINE = re.compile(r"^( *)(?:[-*]\s+(\S.*)|(\d+[.)]\s+\S.*))$")  # its indent, and a bullet's words or a numbered line
 
 
 def rubric_section(text: str, heading: str) -> list[str] | None:
@@ -321,11 +323,25 @@ def rubric_section(text: str, heading: str) -> list[str] | None:
     return found
 
 
+def section_items(lines: list[str]) -> list[str]:
+    """The rubric items of a section's lines: its list lines, `- `, `* ` or `N. `, outside code fences and at the
+    section's shallowest list indent, so a nested example or a fenced sample is no item. A numbered item keeps its
+    number, since items refer to each other by number, as in "lines 1 to 13"."""
+    found, fenced = [], False
+    for line in lines:
+        if FENCE.match(line):
+            fenced = not fenced
+        elif not fenced and (m := LIST_LINE.match(line.expandtabs(4))):
+            found.append((len(m[1]), (m[2] or m[3]).strip()))
+    top = min((indent for indent, _ in found), default=0)
+    return [item for indent, item in found if indent == top]
+
+
 def rubric_items(b: Batch, key: str) -> tuple[str, list[str]] | None:
     """`[gate] <key>`, a taste rubric, as its setting and its items, read in the walk checkout at the round's head;
-    None when unset. A setting of `<file>#<heading>` reads the list lines, `- `, `* ` or `N. `, under that heading
-    (rubric_section); a bare `<file>` reads each `- ` or `* ` line of the whole file. A file, a heading or a list
-    that is missing stops the batch, since a walk scored against nothing would pass every screen."""
+    None when unset. A setting of `<file>#<heading>` reads the top-level list lines under that heading (rubric_section,
+    section_items); a bare `<file>` reads each `- ` or `* ` line of the whole file. A file, a heading or a list that
+    is missing stops the batch, since a walk scored against nothing would pass every screen."""
     setting = str(b.config["gate"].get(key) or "").strip()
     if not setting:
         return None
@@ -340,11 +356,12 @@ def rubric_items(b: Batch, key: str) -> tuple[str, list[str]] | None:
         lines = rubric_section(text, heading)
         if lines is None:
             raise Stop(f"[gate] {key} names {setting}, but {path.strip()} has no heading {heading.strip()!r}")
-        items = [m[1].strip() for line in lines if (m := re.match(r"^\s*(?:[-*]|\d+[.)])\s+(\S.*)$", line))]
+        items = section_items(lines)
     else:
         items = [m[1].strip() for m in re.finditer(r"^\s*[-*]\s+(\S.*)$", text, re.M)]
     if not items:
-        raise Stop(f"[gate] {key} names {setting}, which lists no rubric item: write one `- <item>` line for each")
+        line = "list line, `- <item>` or `1. <item>`," if sep else "`- <item>` line"
+        raise Stop(f"[gate] {key} names {setting}, which lists no rubric item: write one {line} for each")
     return setting, items
 
 
@@ -372,13 +389,15 @@ def has_redesign(b: Batch) -> bool:
 def taste_rubric(b: Batch) -> tuple[str, list[str]] | None:
     """`[gate] taste`, the project's taste rubric, as its setting and its items (rubric_items), with the items of
     `[gate] taste_redesign` after them when a card of the batch is a redesign (has_redesign); None when taste is
-    unset."""
+    unset. Both settings are read in every batch, so a wrong taste_redesign stops the first batch, not the first
+    redesign."""
     found = rubric_items(b, "taste")
     if found is None:
         return None
     setting, items = found
-    if str(b.config["gate"].get("taste_redesign") or "").strip() and has_redesign(b):
-        more, extra = rubric_items(b, "taste_redesign") or ("", [])
+    redesign = rubric_items(b, "taste_redesign")
+    if redesign and has_redesign(b):
+        more, extra = redesign
         return f"{setting} and {more}", items + [item for item in extra if item not in items]
     return setting, items
 
