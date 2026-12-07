@@ -161,7 +161,7 @@ def stubs(tmp_path, monkeypatch):
     monkeypatch.setenv("COLONY_STUB_LOG", str(logs["claude"]))
     monkeypatch.setenv("COLONY_GH_LOG", str(logs["gh"]))
     monkeypatch.setattr(batch, "tidy_at_end", lambda b: logs["tidy"].open("a").write(f"{b.name}\n"))
-    monkeypatch.setattr(batch.remote_checks, "placed", lambda b: ([], [], ""))
+    monkeypatch.setattr(batch.remote_checks, "placed", lambda b, areas=None, r=None: ([], [], ""))
     return logs
 
 
@@ -791,6 +791,9 @@ def test_a_stopped_batch_goes_on_with_resume_in_its_worktree_keeping_its_rounds(
     assert "`colony batch --resume --name b1` with the same cards" in out
     wt = Path(config["project"]["worktrees"]) / "demo-batch-b1"
     stopped_head = git(wt, "rev-parse", "HEAD")
+    state_file = wt / ".colony" / "reports" / "b1" / "state.json"
+    stopped = json.loads(state_file.read_text())  # a host replied "can't run here" before the stop (#3929)
+    state_file.write_text(json.dumps({**stopped, "cant_run": {"box": {"backend": "it has no check_env_file"}}}))
     git(repo, "checkout", "-q", "card/b")  # the card's builder fixes the cause on its branch
     commit(repo, {"b.txt": "b2\n"}, "fix the card")
     git(repo, "checkout", "-q", "main")
@@ -800,8 +803,9 @@ def test_a_stopped_batch_goes_on_with_resume_in_its_worktree_keeping_its_rounds(
     assert "goes on after its 1 recorded rounds, with the cards' new commits" in out and "done in round 2" in out
     assert git(wt, "merge-base", "--is-ancestor", stopped_head, "HEAD") == ""  # the same branch, built on
     assert (wt / "b.txt").read_text() == "b2\n"
-    state = json.loads((wt / ".colony" / "reports" / "b1" / "state.json").read_text())
+    state = json.loads(state_file.read_text())
     assert [x["round"] for x in state["rounds"]] == [1, 2] and state["result"] == "done" and state["running"] == {}
+    assert "cant_run" not in state  # the resume follows a fix, so the host is asked again, as `--on box` needs
     assert stubs["claude"].read_text().count("You are the fresh batch reviewer") == 2  # round 1 never ran again
 
 
@@ -2563,7 +2567,7 @@ def test_a_hosts_wait_for_its_check_slot_is_written_apart_from_its_check_minutes
     from colony import remote_checks
 
     assert remote_checks.reply_fields(0, "9 passed", 60.0, 90.0)["queued"] == 90.0
-    monkeypatch.setattr(remote_checks, "placed", lambda b: ([], ["win"], "no free test slot here"))
+    monkeypatch.setattr(remote_checks, "placed", lambda b, areas=None, r=None: ([], ["win"], "no free test slot here"))
     monkeypatch.setattr(remote_checks, "run_round", lambda b, r, cmd, areas, head, **placing: {
         "computer": "win", "passed": True, "code": 0, "seconds": 60, "queued": 90, "last": "9 passed"})
     assert batch.run_batch(config, batch_args(repo, "11=card/a")) == 0
@@ -2578,7 +2582,7 @@ def test_a_round_with_no_free_test_slot_here_takes_a_hosts_checks_as_its_result(
     config["project"]["checks"] = f"touch {(tmp_path / 'ran-here').as_posix()}"
     config["gate"]["review"] = False  # no fixer, whose own check colony runs on this computer
     asked = []
-    monkeypatch.setattr(remote_checks, "placed", lambda b: ([], ["win"], "no free test slot here"))
+    monkeypatch.setattr(remote_checks, "placed", lambda b, areas=None, r=None: ([], ["win"], "no free test slot here"))
     monkeypatch.setattr(remote_checks, "run_round", lambda b, r, cmd, areas, head, **placing: asked.append(r) or {
         "computer": "win", "passed": True, "code": 0, "seconds": 60, "last": "9 passed"})
     assert batch.run_batch(config, batch_args(repo, "11=card/a")) == 0
@@ -2604,7 +2608,7 @@ def test_a_batch_on_a_host_runs_its_install_and_every_check_there_never_here(rep
     config["gate"].update(review=False, walk=False)
     monkeypatch.setattr(batch, "live_host", lambda config, computer, alive=None: None)
     asked = []
-    monkeypatch.setattr(remote_checks, "placed", lambda b: ([], ["box"], f"--on names {b.on}"))
+    monkeypatch.setattr(remote_checks, "placed", lambda b, areas=None, r=None: ([], ["box"], f"--on names {b.on}"))
     monkeypatch.setattr(remote_checks, "run_round", lambda b, r, cmd, areas, head, **placing: asked.append(
         (head, placing.get("ref", "HEAD"))) or {"computer": "box", "passed": False, "code": 1, "seconds": 60,
                                                "last": "1 failed", "lines": ["FAILED tests/test_db.py::test_connects"]})
@@ -2640,7 +2644,7 @@ def test_an_install_the_lockfile_refuses_here_moves_the_batch_to_the_one_host_th
     config["project"]["install"] = LOCK_REFUSAL
     config["gate"].update(review=False, walk=False)
     monkeypatch.setattr(remote_checks, "fitting_hosts", lambda config, alive: ["box"])
-    monkeypatch.setattr(remote_checks, "placed", lambda b: ([], [b.on] if b.on else [], f"--on names {b.on}"))
+    monkeypatch.setattr(remote_checks, "placed", lambda b, areas=None, r=None: ([], [b.on] if b.on else [], f"--on names {b.on}"))
     asked = []
     monkeypatch.setattr(remote_checks, "run_round", lambda b, r, cmd, areas, head, **placing: asked.append(b.on) or {
         "computer": "box", "passed": True, "code": 0, "seconds": 60, "last": "9 passed"})

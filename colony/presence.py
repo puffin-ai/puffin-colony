@@ -166,6 +166,7 @@ def clean_host(given) -> dict:
         value = given.get(key)
         found[key] = None if value is None else clean_number(value)
     found["busy"] = given.get("busy") is True
+    found["env_file"] = given.get("env_file") if isinstance(given.get("env_file"), bool) else None
     found["why"] = [text for item in (given.get("why") if isinstance(given.get("why"), list) else [])[:LIST_MAX]
                     if (text := clean_text(item))]
     found["helpers"] = [name for item in (given.get("helpers") if isinstance(given.get("helpers"), list) else [])
