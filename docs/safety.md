@@ -118,6 +118,8 @@ The protected branches are the base, the repo's default branch (origin's `HEAD`)
 - **Production after staging.** The lead that merged a pull request under the yes may also approve the production environment of that merge's release run, once staging passed in it (below).
 - **It ends** at its time, 8 hours by default, at most 24, or at once with `colony approve --revoke A<n>` at your terminal. `colony approve --list` shows it, and the status page and the dashboard show it as a line, such as "Serdar lets serdar-orchestrator merge into main until 09:00 UTC".
 
+**A lasting mode for one lead.** `colony merges <branch> auto|ask|off --lead <lead>`, at your own terminal, sets how one of your leads or orchestrators merges into a branch until you change it: `auto` once every check passed, as under a yes; `ask` only after your own comment on the pull request holding `colony merge yes`, which you write on GitHub yourself and the guard keeps out of every agent's commands, file writes and GitHub tool calls; `off` never. A mode wins over `merge_into` and your merge yes for that lead and branch, and `colony merges <branch> none --lead <lead>` drops it ([commands.md](commands.md)).
+
 **Production after staging.** A release workflow can hold its production job for a person's approval, with a GitHub environment that has required reviewers, after a staging job that needs no approval. Under your merge yes, the lead that merged the release may approve that environment for you, once staging passed. You name both under `[safety]`, and each counts only when both the working copy and the copy on GitHub's default branch name it, as `merge_into` counts:
 
 ```toml

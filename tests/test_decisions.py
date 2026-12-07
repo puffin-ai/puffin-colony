@@ -411,9 +411,70 @@ def test_a_merge_yes_for_one_lead_names_it_and_ends_on_time(terminal, capsys, mo
     assert line not in statuspage.render(CONFIG, {}, watch.settings(CONFIG), until + 1)
     page = dashboard.render(dashboard.View("demo", "acme/demo", time.time(),
                                            merge_yes=decisions.merge_yes_lines(CONFIG, time.time())))
-    assert f'<div class="notes yes" title="Given with colony approve merge; colony approve --revoke ends it">{line}.' \
+    assert f'<div class="notes yes" title="Set with colony merges, or given with colony approve merge, which ' \
+           f'colony approve --revoke ends">{line}.' \
            f'</div>' in page
     assert 'class="notes yes"' not in dashboard.render(dashboard.View("demo", "acme/demo", time.time()))
+
+
+def test_the_person_sets_a_lasting_merge_mode_for_one_lead_and_changes_it(terminal, capsys, monkeypatch):
+    """Card #4013: `colony merges <branch> auto|ask|off --lead <lead>`, at the person's own terminal, is kept until they
+    change it, with their GitHub logins for ask; the merge guard reads it (wait_guard.merge_mode). An agent shows it."""
+    config = {**CONFIG, "people": {"names": {"ana-gh": "ana"}}}
+
+    def merges(*argv: str) -> tuple[int, str]:
+        args = cli.build_parser().parse_args(["merges", *argv])
+        return args.run(config, args), capsys.readouterr().out
+
+    assert "No lead has a merge mode" in merges()[1]
+    terminal.append("yes")
+    code, out = merges("main", "ask", "--lead", "Ana-Main-Lead")
+    assert code == 0 and "From now on, into main, ana-main-lead merges a pull request only after your yes on it, a " \
+                         "comment by you on GitHub holding `colony merge yes`, until you change it." in out
+    item = decisions.read_merges(config)[0]
+    assert (item["branch"], item["lead"], item["mode"], item["person"], item["logins"]) == \
+        ("main", "ana-main-lead", "ask", "ana", ["ana-gh"])
+    terminal.append("yes")
+    assert merges("main", "off", "--lead", "ana-main-lead")[0] == 0  # the same lead and branch: replaced
+    terminal.append("yes")
+    assert merges("dev", "auto", "--lead", "ana-web-lead")[0] == 0
+    lines = ["Ana sets ana-main-lead's merges into main: off, never",
+             "Ana sets ana-web-lead's merges into dev: auto, once its checks passed"]
+    assert decisions.merge_mode_lines(config) == lines
+    from colony import dashboard, statuspage, watch  # the status page and the dashboard show them
+    page = statuspage.render(config, {}, watch.settings(config), time.time())
+    assert all(f"\n{line}." in page for line in lines)
+    from html import escape
+    assert escape(lines[0]) in dashboard.render(dashboard.View("demo", "acme/demo", time.time(),
+                                                               merge_yes=decisions.merge_mode_lines(config)))
+    as_session(monkeypatch, "lead")  # an agent shows them, and never sets one
+    assert merges()[1].splitlines() == lines
+    terminal.append("yes")
+    with pytest.raises(cli.ColonyError, match="a merge mode is set by the person, at their own terminal"):
+        merges("main", "auto", "--lead", "ana-main-lead")
+    assert terminal == ["yes"] and decisions.read_merges(config)[0]["mode"] == "off"
+    terminal.clear()
+    for name in decisions.AGENT_ENV:
+        monkeypatch.delenv(name, raising=False)
+    terminal.append("no")
+    assert merges("main", "auto", "--lead", "ana-main-lead")[0] == 1  # not confirmed: nothing changed
+    terminal.append("yes")
+    assert "ana-main-lead on main has no mode now." in merges("main", "none", "--lead", "ana-main-lead")[1]
+    assert decisions.merge_mode_lines(config) == lines[1:]
+
+
+@pytest.mark.parametrize("argv, why", [
+    (["main;rm", "auto", "--lead", "ana-main-lead"], "is not a plain branch name"),
+    (["main", "sometimes", "--lead", "ana-main-lead"], "a merge mode is one of auto, ask, off, none"),
+    (["main", "auto"], "--lead names one lead or orchestrator"),
+    (["main", "auto", "--lead", "builder-2"], "a helper never merges"),
+    (["main", "ask", "--lead", "ana-main-lead"], "no GitHub login of ana's is known"),
+])
+def test_a_merge_mode_names_a_plain_branch_a_known_mode_and_one_lead(terminal, capsys, argv, why):
+    terminal.append("yes")
+    with pytest.raises(cli.ColonyError, match=why):
+        run(capsys, "merges", *argv)
+    assert decisions.read_merges(CONFIG) == []
 
 
 @pytest.mark.parametrize("argv, why", [

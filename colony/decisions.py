@@ -931,8 +931,88 @@ def approve_merge(config: dict, args, person: str, items: list[dict], hours: flo
     return 0
 
 
+# The person's lasting merge switch for each lead, `colony merges`
+
+
+MERGE_MODES = {
+    "auto": "merges a pull request once every required check on it passed, or with none required, every check, and "
+            "then tells you on it",
+    "ask": "merges a pull request only after your yes on it, a comment by you on GitHub holding `{phrase}`",
+    "off": "never merges a pull request",
+    "none": "has no mode, so [safety] merge_into and `colony approve merge` decide again whether it merges",
+}
+MERGE_YES_PHRASE = "colony merge yes"  # the person's comment holds it in ask mode; the merge guard keeps it from agents
+
+
+def merges_path(config: dict) -> Path:
+    """~/.colony/<project>/merges.json: each lead's merge mode per branch, which only `colony merges` at the person's
+    own terminal writes and the merge guard reads (wait_guard.merge_mode)."""
+    return wait.state_path(config["project"]["name"], "merges")
+
+
+def read_merges(config: dict) -> list[dict]:
+    held = wait.read_json(merges_path(config), [])
+    return [item for item in held if isinstance(item, dict) and item.get("mode") in ("auto", "ask", "off")] \
+        if isinstance(held, list) else []
+
+
+def merge_mode_lines(config: dict) -> list[str]:
+    """Each lead's merge mode as one line, for `colony merges`, the status page and the dashboard, such as
+    `Serdar lets serdar-colony-lead merge into main: ask, after their yes on the pull request`."""
+    how = {"auto": "auto, once its checks passed", "ask": "ask, after their yes on the pull request",
+           "off": "off, never"}
+    return [f"{cli_title(str(item.get('person') or ''))} sets {item['lead']}'s merges into {item['branch']}: "
+            f"{how[item['mode']]}" for item in read_merges(config)]
+
+
+def merges_cmd(config: dict, args) -> int:
+    """`colony merges [<branch> auto|ask|off|none --lead <lead>]`: with no words, each lead's mode; else, at the
+    person's own terminal only, the lasting mode of one lead on one branch, kept until the person changes it. A mode
+    wins over [safety] merge_into and `colony approve merge` for that lead and branch (wait_guard.pr_allowed); `ask`
+    keeps the person's GitHub logins, whose comment holding MERGE_YES_PHRASE is their yes on a pull request."""
+    from colony import checks
+
+    if not args.branch:
+        print("\n".join(merge_mode_lines(config)) or "No lead has a merge mode: [safety] merge_into and "
+              f"`{cli.NAME} approve merge` decide.")
+        return 0
+    if not at_own_terminal():
+        raise cli.ColonyError(f"a merge mode is set by the person, at their own terminal: run `{cli.NAME} merges` "
+                              "there yourself. An agent's session can't set one")
+    person = person_of(config, args)
+    if not person:
+        raise cli.ColonyError("say whose mode this is: --person <you>")
+    branch, mode, lead = args.branch, (args.mode or "").lower(), (args.lead or "").lower()
+    if not checks.CI_BRANCH.fullmatch(branch) or any(mark in branch for mark in "*?["):
+        raise cli.ColonyError(f"{branch!r} is not a plain branch name")
+    if mode not in MERGE_MODES:
+        raise cli.ColonyError(f"a merge mode is one of {', '.join(MERGE_MODES)}, such as "
+                              f"`{cli.NAME} merges {branch} ask --lead {person}-main-lead`")
+    if not lead or not cli.lead_named(lead):
+        raise cli.ColonyError(f"--lead names one lead or orchestrator, such as {person}-main-lead: a helper never "
+                              "merges")
+    logins = sorted(wait.person_logins(config, person))
+    if mode == "ask" and not logins:
+        raise cli.ColonyError(f"ask reads your yes from GitHub, and no GitHub login of {person}'s is known: add it "
+                              "to [people] in colony.toml")
+    print(f"From now on, into {branch}, {lead} {MERGE_MODES[mode].format(phrase=MERGE_YES_PHRASE)}, until you change "
+          "it.")
+    if input("Type yes to set it: ").strip().lower() != "yes":
+        print("Not set: nothing changed.")
+        return 1
+    items = [item for item in read_merges(config) if (item.get("branch"), item.get("lead")) != (branch, lead)]
+    if mode != "none":
+        items.append({"branch": branch, "lead": lead, "mode": mode, "person": person, "logins": logins,
+                      "at": time.time()})
+    path = merges_path(config)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    wait.write_json(path, items)
+    print(f"Set: {lead} on {branch} is {mode}." if mode != "none" else f"{lead} on {branch} has no mode now.")
+    return 0
+
+
 def register(sub) -> None:
-    """cli.py's route to this module: ask, decisions, answer, never-raise, spend and allow."""
+    """cli.py's route to this module: ask, decisions, answer, never-raise, spend, approve and merges."""
     p = sub.add_parser("ask", help="the lead asks the person a real decision, with its full explanation; routine "
                                    "ones are decided and logged")
     p.add_argument("question", help="the question, in quotes")
@@ -981,3 +1061,10 @@ def register(sub) -> None:
     p.add_argument("--revoke", metavar="ID", help="end one at once, such as A2")
     p.add_argument("--person", help="whose approval, when $COLONY_PERSON is not set")
     p.set_defaults(run=approve_cmd)
+    p = sub.add_parser("merges", help="the person, at their own terminal: how one lead merges into a branch, auto, "
+                                      "ask or off, kept until they change it; with no words, each lead's mode")
+    p.add_argument("branch", nargs="?", help="the branch merged into, such as main")
+    p.add_argument("mode", nargs="?", help="auto, ask, off, or none to drop the mode")
+    p.add_argument("--lead", help="the lead or orchestrator it is for, such as ana-main-lead")
+    p.add_argument("--person", help="whose mode, when $COLONY_PERSON is not set")
+    p.set_defaults(run=merges_cmd)

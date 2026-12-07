@@ -347,6 +347,9 @@ DEPLOYMENTS = re.compile(r"^repos/([^/]+/[^/]+)/actions/runs/(\d+)/pending_deplo
 HOLDS_REF = "refs/colony/holds"  # origin's merge freeze and red holds, which `colony freeze` and `colony health` keep
 ADMIN = "--admin"  # gh pr merge's flag that merges past the branch's protection
 APPROVALS = "approvals.json"  # the person's approvals in a project's state folder, as decisions keeps them
+MERGES = "merges.json"  # each lead's lasting merge mode per branch, beside it, as decisions.merges_path keeps them
+MERGE_MODES = ("auto", "ask", "off")  # decisions.MERGE_MODES, which the guard can't import
+MERGE_YES_PHRASE = "colony merge yes"  # decisions.MERGE_YES_PHRASE: the person's yes on a pull request in ask mode
 PR_MERGE_VALUE_OPTIONS = {"-t", "--subject", "-b", "--body", "-F", "--body-file", "--match-head-commit", "-A",
                           "--author-email"}
 GH_API_VALUE_OPTIONS = {"-X", "--method", "-H", "--header", "-f", "--raw-field", "-F", "--field", "--input", "-q",
@@ -1546,6 +1549,9 @@ def file_refusal(path: str, cwd: str) -> str:
     if parts and parts[-1] == APPROVALS and same_place(target.parent.parent, colony):
         return (f"{target.as_posix()} holds the person's approvals, which the merge guard and the permission hook "
                 "read, so only `colony approve` at the person's own terminal writes it")
+    if parts and parts[-1] == MERGES and same_place(target.parent.parent, colony):
+        return (f"{target.as_posix()} holds each lead's merge mode, which the merge guard reads, so only "
+                "`colony merges` at the person's own terminal writes it")
     if parts and parts[-1] == YES_LOG and same_place(target.parent.parent, colony):
         return (f"{target.as_posix()} logs what the person's yes did, which the merge guard reads before it lets a "
                 "lead approve a release's production environment, so only the guard writes it")
@@ -1913,6 +1919,111 @@ def merge_yes(cwd: str, base: str = "") -> dict | None:
     return None
 
 
+def merge_mode(cwd: str, base: str = "") -> dict | None:
+    """The person's lasting merge mode for this lead on `base`, any branch when "", or None: a `colony merges <branch>
+    auto|ask|off --lead <lead>` the person set at their own terminal (decisions.merges_cmd), in this repo's merges.json
+    on this computer, of this session's person, naming this lead or orchestrator. It comes back with `session`, the
+    lead's name. A mode wins over [safety] merge_into and the person's merge yes for that lead and branch."""
+    session, lead, person = colony_identity()
+    name, folder = lead_name(session, lead), state_folder(cwd)
+    if not name or not person or folder is None:
+        return None
+    try:
+        held = json.loads((folder / MERGES).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    for item in held if isinstance(held, list) else []:
+        if not isinstance(item, dict) or item.get("mode") not in MERGE_MODES or not isinstance(item.get("branch"), str):
+            continue
+        if str(item.get("person") or "").lower() != person or str(item.get("lead") or "").lower() != name:
+            continue
+        if not base or item["branch"] == base:
+            return {**item, "session": name}
+    return None
+
+
+def mode_refusal(mode: dict, base: str, head: str, cwd: str, which: str, home: str, target: str, repo: str,
+                 admin: bool) -> str:
+    """Why the person's merge mode for this lead on `base` refuses this merge, or "": `off` refuses it; `auto` lets it
+    through once its checks passed (yes_refusal) and says so on the pull request (tell_mode); `ask` once the person's
+    comment on it holds MERGE_YES_PHRASE (person_said_yes). Neither ever with gh's --admin, and a live freeze or red
+    hold on the base still makes it wait (holds_refusal)."""
+    who, kind = person_title(str(mode.get("person"))), mode["mode"]
+    setting = f"{who} set {mode['session']}'s merges into {base} to {kind} with `colony merges`"
+    if kind == "off":
+        return f"{which} merges into {base}, and {setting}, so {mode['session']} never merges into it"
+    if admin:
+        return (f"{which} merges into {base} under {setting}, never with {ADMIN}, which merges past the branch's "
+                "protection")
+    if kind == "auto":
+        refusal, checks = yes_refusal({**mode, "under": f"{who}'s auto mode for {mode['session']}"}, base, target,
+                                      repo, cwd, which)
+    else:
+        checks, said = "", person_said_yes(target or head, repo, cwd, mode.get("logins") or [])
+        refusal = "" if said else limited_reason(which) or (
+            f"{which} merges into {base} only after {who}'s yes on it, since {setting}: a comment by {who} on the pull "
+            f"request holding `{MERGE_YES_PHRASE}`, which no agent may write")
+    refusal = refusal or holds_refusal(base, head, cwd, which, home)
+    if not refusal:
+        note_bundle(base, head, cwd, home)
+        if kind == "auto":
+            tell_mode(home, target or head, mode, base, checks)
+    return refusal
+
+
+def holds_yes_phrase(text: str) -> bool:
+    """Whether text holds MERGE_YES_PHRASE, in any case and with any spaces between its words."""
+    return MERGE_YES_PHRASE in " ".join(str(text).lower().split())
+
+
+def written_text(tool: str, tool_input: dict) -> list[str]:
+    """What a call writes, where the person's yes phrase may never go from an agent (main): a Bash command, the new
+    text of a file tool's write or edit, never the text it replaces, or every string a GitHub tool's call carries."""
+    if tool.startswith("mcp__"):
+        return json_strings(tool_input)
+    if tool in FILE_TOOLS:
+        edits = tool_input.get("edits") if isinstance(tool_input.get("edits"), list) else []
+        return [str(given) for given in (tool_input.get("content"), tool_input.get("new_string"),
+                                         tool_input.get("new_source"),
+                                         *(edit.get("new_string") for edit in edits if isinstance(edit, dict)))
+                if given]
+    command = tool_input.get("command")
+    return [command] if isinstance(command, str) else []
+
+
+def person_said_yes(target: str, repo: str, cwd: str, logins: list) -> bool:
+    """Whether a comment on the pull request by one of the person's GitHub logins holds MERGE_YES_PHRASE: their yes in
+    ask mode. Every agent session's line and file write holding the phrase is refused (phrase_refusal), so a comment
+    holding it is the person's own, even under the login their agents post with."""
+    argv = ["gh", "pr", "view", *([target] if target else []), *(["--repo", repo] if repo else []), "--json",
+            "comments"]
+    try:
+        run = gh_read(argv, cwd)
+        found = json.loads(run.stdout) if run.returncode == 0 and run.stdout.strip() else {}
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return False
+    mine = {str(login).lower() for login in logins}
+    return any(isinstance(comment, dict) and isinstance(comment.get("author"), dict)
+               and str(comment["author"].get("login") or "").lower() in mine
+               and holds_yes_phrase(str(comment.get("body") or ""))
+               for comment in (found.get("comments") if isinstance(found, dict) else None) or [])
+
+
+def tell_mode(home: str, number: str, mode: dict, base: str, kind: str) -> None:
+    """Post on the pull request that the lead is merging it in the person's auto mode, and which checks passed, as
+    tell_yes does for a yes. A comment that fails is let go."""
+    host, repo = repo_of(home)
+    passed = "every required check passed" if kind == "required check" else "every check on this pull request passed"
+    body = (f"{mode['session']} is merging this pull request into `{base}` in auto mode, which "
+            f"{person_title(str(mode.get('person')))} set with `colony merges`, and {passed}.")
+    try:
+        subprocess.run(["gh", "pr", "comment", *([number] if number else []), "--repo",
+                        repo if host in ("", "github.com") else f"{host}/{repo}", "--body", body],
+                       capture_output=True, text=True, timeout=time_left(GH_TIMEOUT))
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
 def pr_checks(target: str, repo: str, cwd: str, required: bool) -> list | None:
     """A pull request's checks from `gh pr checks`, the required ones alone when `required`, each with its name and
     bucket (pass, fail, pending, skipping or cancel); [] when gh says it has none; None when gh can't say."""
@@ -1958,8 +2069,9 @@ def yes_refusal(yes: dict, base: str, target: str, repo: str, cwd: str, which: s
                if not (isinstance(check, dict) and check.get("bucket") == "pass")]
     if waiting:
         names = ", ".join(f"{check.get('name') or 'a check'} ({check.get('bucket') or 'unknown'})" for check in waiting)
-        return (f"{which} merges into {base} under {person_title(str(yes.get('person')))}'s yes ({yes.get('id')}) "
-                f"only once every {kind} passed, and {names} {'has' if len(waiting) == 1 else 'have'} not"), kind
+        under = yes.get("under") or f"{person_title(str(yes.get('person')))}'s yes ({yes.get('id')})"
+        return (f"{which} merges into {base} under {under} only once every {kind} passed, and {names} "
+                f"{'has' if len(waiting) == 1 else 'have'} not"), kind
     return "", kind
 
 
@@ -2149,8 +2261,10 @@ def pr_allowed(base: str, home: str, cwd: str, which: str = "this pull request",
                repo: str = "", admin: bool = False, number: str = "") -> str:
     """Why merging a pull request, from the branch `head`, into `base`, in the repo at the URL `home`, isn't allowed,
     or "". The yes comes from that repo's own default branch, and only when it is origin's repo; then a live freeze
-    or red hold on the base still makes it wait (holds_refusal). In origin's repo, a base merge_into doesn't name may
-    still take the person's own merge yes for this session (merge_yes), once the pull request's checks passed
+    or red hold on the base still makes it wait (holds_refusal). In origin's repo, the person's lasting merge mode for
+    this lead on the base, when they set one, decides alone (merge_mode, mode_refusal). Else a base merge_into
+    doesn't name may still take the person's own merge yes for this session (merge_yes), once the pull request's checks
+    passed
     (yes_refusal), and never with `admin`, gh's --admin, which merges past the branch's protection; the guard then
     says so on the pull request (tell_yes) and logs the merge, so the yes can approve its release run's production
     environment (log_yes, deployment_refusal). `target` and `repo` name the pull request as the merge did, its number,
@@ -2164,6 +2278,9 @@ def pr_allowed(base: str, home: str, cwd: str, which: str = "this pull request",
         return limited_reason(which) or (f"{which} is in {there[1] or home}, not in this repo's origin, "
                 f"{mine[1] or 'which the guard cannot name'}, and [safety] merge_other on the repo's default branch "
                 f"doesn't name its {base or 'base'}")
+    mode = merge_mode(cwd, base)
+    if mode:
+        return mode_refusal(mode, base, head, cwd, which, home, target, repo, admin)
     if Allowance(cwd, home).permits(base):
         refusal = holds_refusal(base, head, cwd, which, home)
         if not refusal:
@@ -2260,7 +2377,7 @@ def pr_merge(arguments: list[str], repo: str, cwd: str) -> str:
             admin = True
         elif not word.startswith("-") and not target:
             target = word
-    if not Allowance(cwd).named and not others_named(cwd) and not merge_yes(cwd):
+    if not Allowance(cwd).named and not others_named(cwd) and not merge_yes(cwd) and not merge_mode(cwd):
         return "`gh pr merge` merges a pull request, and [safety] merge_into allows no branch"
     base, home, head, number = pr_target(target, repo, cwd)
     return pr_allowed(base, home, cwd, head=head, target=target, repo=repo, admin=admin, number=number)
@@ -3450,7 +3567,7 @@ def tool_merges(tool: str, tool_input: dict, cwd: str) -> list[str]:
     runs where origin can't be worked out, is refused."""
     action = tool.rsplit("__", 1)[-1]
     if action in MCP_PR_MERGES:
-        if not Allowance(cwd).named and not others_named(cwd) and not merge_yes(cwd):
+        if not Allowance(cwd).named and not others_named(cwd) and not merge_yes(cwd) and not merge_mode(cwd):
             return [f"`{action}` merges a pull request, and [safety] merge_into allows no branch"]
         number = next((str(tool_input[key]) for key in ("pullNumber", "pull_number", "number", "pr_number")
                        if tool_input.get(key)), "")
@@ -3678,6 +3795,11 @@ def main() -> int:
             raise TypeError("the input is not an object")
         tool = str(call.get("tool_name") or "Bash")
         cwd = str(call.get("cwd") or os.getcwd())
+        if any(holds_yes_phrase(text) for text in written_text(tool, tool_input)):
+            sys.stderr.write(f"merge guard: refused, this call writes `{MERGE_YES_PHRASE}`, the person's own yes to a "
+                             "merge in ask mode (`colony merges`), which only the person writes, on GitHub. Leave the "
+                             "phrase out.\n")
+            return 2
         if tool in FILE_TOOLS:
             path = tool_input.get(FILE_TOOLS[tool])
             if not isinstance(path, str) or not path:
