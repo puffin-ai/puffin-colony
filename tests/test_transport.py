@@ -195,6 +195,14 @@ def test_a_kind_word_with_no_colon_is_given_one_not_refused(gh, monkeypatch, ses
     assert gh()[0] == ["issue", "comment", "41", "--repo", "acme/demo", "--body", line]
 
 
+@pytest.mark.parametrize("to", ["@all", "ana-main-lead"])
+def test_a_leads_free_text_line_that_starts_with_a_kind_word_keeps_its_words(gh, monkeypatch, to):
+    """A lead's line to a person or another lead is free text (tidy.free_text), so no `,` or `:` is filled in."""
+    monkeypatch.setenv("COLONY_SESSION", "lead")
+    assert wait.post(GITHUB, Namespace(card=41, to=to, sentence="answer use one table", urgent=False)) == 0
+    assert gh()[0][-1].endswith(" answer use one table (from lead)")  # a lead kind word, yet no `answer:`
+
+
 @pytest.mark.parametrize("sentence, why", [
     (["done, b/41 pushed", "and the docs too"], "this one starts 'and'"),  # each line is read alone, so names its kind
     (["", "no kind here"], "a line holds one sentence, and this one is empty"),  # the empty one is named first
