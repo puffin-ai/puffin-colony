@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.14.1, 2026-12-07
+
+The person can now set how each of their leads merges into a branch, `auto`, `ask` or `off`, with `colony merges`, and give their yes to one pull request with `colony merges yes <pr>`. A taste rubric can be one section of a page, and a redesign card adds a second rubric. A card for another repo is taken by its folders, a long line is cut at a comma, colon or dash too, and a done line goes out when GitHub can't read its card. Self-improve no longer blames a helper GitHub couldn't see, nor a card whose work lives in another repo. New: `colony merges`, `colony merges yes`, `[gate] taste_redesign`, `[gate] taste = "<file>#<heading>"` and a card's `Repo:` line.
+
+Only the patch rises: this release adds, and nothing that worked before breaks or is newly refused. From this release on, by the rule in `docs/install.md`, an addition such as a new command, flag or key raises the patch, and only a break or a new refusal of work that passed before raises the minor.
+
+- `colony merges <branch> auto|ask|off|none --lead <lead>`, at the person's own terminal, sets one lead's or orchestrator's merges into a branch until they change it, and wins over `[safety] merge_into` and `colony approve merge` there. `auto` merges once every check passed and says so on the pull request. `ask` merges only after the person's yes to the pull request's head commit: `colony merges yes <pr>` at their terminal, or their comment with `colony merge yes <sha>` from a GitHub login no agent here is signed in as. `off` never merges. With no mode set, nothing changes. The modes and yeses live in `merges.json` and `merge-yeses.json` in the project's state folder, which no file tool writes and no Bash line names. The status page and the dashboard show each mode (#397, card #4013).
+- `[gate] taste = "<file>#<heading>"` scores only the list lines under that heading, numbered lines included, and `[gate] taste_redesign` names a second rubric whose items are added when a card of the batch has a `Redesign:` line. A bare file reads as before (#396, card #4015).
+- A card whose `Repo:` line names another repo is taken by its `Folders:` line alone, and every self-improve card carries that line (#380, card #3981).
+- With `[gate] ui_paths` set, a done line with no `--shots` still goes when GitHub doesn't answer for its card, with a note that the UI card check didn't run. The docs say a redesign's done line is checked only with `--shots` while `ui_paths` is unset (#385, card #3998).
+- `colony post` and `colony say` cut a sentence over the limit at a comma, a colon or a dash too, before they refuse it (#390, card #4010).
+- Self-improve no longer logs `no helper alive` for a running card while GitHub can't be read (#388, card #3990). A done card with no branch in this repo, such as a Colony fix or a review, waits on no batch (#389, card #4002). A lead's new `start:` round to a done card's own helper opens its task again, so its wait counts from the next done line (#402, card #4028).
+- `tests/test_stop.py` waits for the heartbeat to change, not a fixed second (#393, card #4011).
+
 ## 0.14.0, 2026-12-07
 
 `colony freeze` and `colony release` now write the merge freeze through GitHub's API on a GitHub origin, and stop with origin's reason when it refuses. A release sends the person each changed screen's screenshots, kept on a shots branch. A rate-limited `colony post` or `say` waits in the outbox instead of being refused. A refused `--resume` leaves the batch as it was, and a batch never offers a host a round it can't run. A UI card carries an Experience brief, and its builder's done line carries its screenshots. New: `[gate] ui_paths`, `[gate] redesign_directions` and `colony post --shots`. Changes that can stop someone's work:
