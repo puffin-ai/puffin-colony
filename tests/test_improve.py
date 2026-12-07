@@ -339,12 +339,24 @@ def test_a_done_card_no_batch_picks_up_is_a_bug_once_named_no_batch_started(done
     ({"pid": os.getpid(), "result": "stopped: by SIGTERM"}, "batch failed"),
     ({"pid": 0}, "batch failed"),  # no result, and its process ended
     ({"pid": os.getpid(), "result": "done"}, "waiting for the person's merge"),
+    ({"pid": os.getpid(), "result": "reviewed: open 2, fast check pass"}, "batch reviewed only"),
 ])
 def test_a_done_card_waiting_past_its_prediction_is_named_for_its_batchs_state(done_card, state, step):
     batch_state(done_card, "b4", **state)
     batch_state(done_card, "b9", cards={"8": "builder-2/8"})  # another card's batch says nothing about #7
     lines = improve.running_check(done_card, T0 + 3600, everyone("lead-a"))
     assert lines[0].endswith(f"stuck on {step}") and kinds("bug")[0]["cause"] == f"slow task, after done: {step}"
+
+
+def test_a_done_card_in_several_batches_is_named_for_the_newest(done_card):
+    """Regression (builder-8's review of #305): a card in a stopped batch and then in a newer running one waits on the
+    running one, so the newest state.json that holds it names the step."""
+    batch_state(done_card, "b4", pid=os.getpid(), result="stopped: by SIGTERM")
+    batch_state(done_card, "b5", pid=os.getpid())
+    reports = Path(done_card["project"]["worktrees"])
+    os.utime(reports / "demo-batch-b4" / ".colony" / "reports" / "b4" / "state.json", (T0, T0))
+    os.utime(reports / "demo-batch-b5" / ".colony" / "reports" / "b5" / "state.json", (T0 + 60, T0 + 60))
+    assert improve.batch_step(done_card, 7) == "batch running"
 
 
 def test_a_merged_card_raises_nothing(done_card, monkeypatch):
