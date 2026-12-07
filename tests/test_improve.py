@@ -563,17 +563,43 @@ def test_a_done_card_with_no_branch_here_waits_on_no_batch_wherever_its_line_was
     git(repo, "add", "a.py")
     git(repo, "commit", "-qm", "the change")
     git(repo, "push", "-q", "origin", "builder-1/7")
-    git(repo, "checkout", "-q", "main")  # both done lines are posted from the main checkout, level with origin/main
+    git(repo, "checkout", "-q", "-b", "builder-1/9-revert", "main")  # #389's recheck, open 2: a suffixed branch
+    (repo / "b.py").write_text("y = 2\n")
+    git(repo, "add", "b.py")
+    git(repo, "commit", "-qm", "the revert")
+    git(repo, "push", "-q", "origin", "builder-1/9-revert")
+    assert improve.card_branch({"helper": "builder-1", "card": 9}) == "HEAD"  # checked out: the folder's own work
+    git(repo, "checkout", "-q", "main")  # the done lines are posted from the main checkout, level with origin/main
     running["project"]["worktrees"] = str(tmp_path / "worktrees")
-    monkeypatch.setattr(improve, "in_review", lambda config, now: {7, 8})
+    monkeypatch.setattr(improve, "in_review", lambda config, now: {7, 8, 9})
     improve.task_done(running, 7, now=T0 + 60)
     improve.task_open(running, 8, card_text(), now=T0 + 120)
     improve.task_done(running, 8, now=T0 + 180)
+    improve.task_open(running, 9, card_text(), now=T0 + 240)
+    improve.task_done(running, 9, now=T0 + 300)
     lines = improve.running_check(running, T0 + 3600, everyone("lead-a"))
-    assert [line.split(" ")[0] for line in lines] == ["#7"] and lines[0].endswith("stuck on no batch started")
+    assert [line.split(" ")[0] for line in lines] == ["#7", "#9"]
+    assert all(line.endswith("stuck on no batch started") for line in lines)
     assert [(t["card"], t.get("branch"), t["features"]["files"]) for t in kinds("task")] == [
-        (7, "origin/builder-1/7", 1), (8, "", 1)]  # #8 keeps its planned features: there is no diff of it here
+        (7, "origin/builder-1/7", 1), (8, "", 1),  # #8 keeps its planned features: there is no diff of it here
+        (9, "origin/builder-1/9-revert", 1)]
     assert improve.nothing_to_merge({"features": {"files": 0, "lines": 0}}) is False  # no branch recorded: counts
+
+
+def test_a_done_line_logs_nothing_with_improve_off_and_never_stops_on_a_failure(running, capsys, monkeypatch):
+    """#389's recheck, open 1: task_done lost @quietly, so a card taken with self-improve on still logged its task
+    after it was turned off, and a failure in it stopped the done line, whose caller (watch.note_done) never raises."""
+    def unreadable(config, opened, now):
+        raise RuntimeError("tokens unreadable")
+
+    tokens = improve.task_tokens
+    monkeypatch.setattr(improve, "task_tokens", unreadable)
+    assert improve.task_done(running, 7, now=T0 + 60) is None
+    assert "self-improve logged nothing: tokens unreadable" in capsys.readouterr().err
+    monkeypatch.setattr(improve, "task_tokens", tokens)
+    monkeypatch.setattr(improve, "enabled", lambda config: False)  # turned off after #7 was taken with it on
+    assert improve.task_done(running, 7, now=T0 + 60) is None
+    assert kinds("task") == []
 
 
 @pytest.mark.parametrize("state, step", [

@@ -290,13 +290,12 @@ def tokens_words(task: dict) -> str:
         else "none recorded"
 
 
-@quietly
 def card_branch(opened: dict) -> str | None:
     """The branch a done task's diff is read from, so a done line posted from another folder, such as the main
-    checkout, still measures the card's own work: HEAD when the folder has its helper's `<helper>/<card>` checked out,
-    else origin/<helper>/<card> when this repo's origin has it (cards.card_head), else "" when this repo has no such
-    branch, as for a review or a fix whose work lives in another repo. None when there is no helper or git can't
-    tell, so the folder's HEAD is read as before."""
+    checkout, still measures the card's own work. The card's branch is its helper's `<helper>/<card>`, or one with a
+    suffix, such as `<helper>/<card>-revert`. It is HEAD when the folder has one checked out, else the newest of them
+    on this repo's origin, else "" when this repo has none, as for a review or a fix whose work lives in another repo.
+    None when there is no helper or git can't tell, so the folder's HEAD is read as before."""
     from colony import cards
 
     helper = str(opened.get("helper") or os.environ.get(cli.SESSION_ENV, "")).lower()
@@ -304,13 +303,17 @@ def card_branch(opened: dict) -> str | None:
         return None
     own = f"{helper}/{opened['card']}"
     try:
-        head = cards.card_head(Path.cwd(), helper, int(opened["card"]))
         here = cards._git(Path.cwd(), "rev-parse", "--abbrev-ref", "HEAD").strip()
-    except (cli.ColonyError, OSError, ValueError):
+        if here == own or here.startswith(f"{own}-"):
+            return "HEAD"
+        pushed = cards._git(Path.cwd(), "for-each-ref", "--sort=-committerdate", "--format=%(refname:short)",
+                            f"refs/remotes/origin/{own}", f"refs/remotes/origin/{own}-*").split()
+    except (cli.ColonyError, OSError):
         return None
-    return head if head != "HEAD" else ("HEAD" if here == own else "")
+    return pushed[0] if pushed else ""
 
 
+@quietly
 def task_done(config: dict, card: int | None, now: float | None = None) -> dict | None:
     """A helper's `done` line's part: the task ends now. Its minutes by step land in the history, what no step
     accounts for as `edit`, with its features as its own branch's diff gives them (card_branch), wherever the line is
