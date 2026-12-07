@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **`colony checks once|loop`** now means `colony checks away once|loop`: the walker walks, one time or until a walk passes, and no one is asked, as the 0.14 command did. Screen checks now say who looks, `here`, `later` or `away`, apart from how hard the walker looks, `once` or `loop`, and `colony checks away-mode <later|away> [once|loop]` sets what `here` becomes while you are away (#401, card #4031).
+
 ## 0.14.0, 2026-12-07
 
 `colony freeze` and `colony release` now write the merge freeze through GitHub's API on a GitHub origin, and stop with origin's reason when it refuses. A release sends the person each changed screen's screenshots, kept on a shots branch. A rate-limited `colony post` or `say` waits in the outbox instead of being refused. A refused `--resume` leaves the batch as it was, and a batch never offers a host a round it can't run. A UI card carries an Experience brief, and its builder's done line carries its screenshots. New: `[gate] ui_paths`, `[gate] redesign_directions` and `colony post --shots`. Changes that can stop someone's work:

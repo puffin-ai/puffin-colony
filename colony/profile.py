@@ -1492,7 +1492,7 @@ def unset_cmd(args) -> int:
 def checks_words(words: list[str]) -> dict[str, str | None]:
     """The profile keys `colony checks <words>` sets, each to its value, or to None to drop it: `<who> [once|loop]`
     sets who looks and how hard the walker looks as one setting, a bare `<who>` dropping the walk so that who's
-    default applies; `once` or `loop` alone sets only the walk; `away-mode <later|away> [once|loop]` sets what `here`
+    default applies; `once` or `loop` alone means `away once` or `away loop`, as in 0.14; `away-mode <later|away> [once|loop]` sets what `here`
     becomes while the person is away. Raises on any other words."""
     usage = (f"`{cli.NAME} checks` takes <{'|'.join(WHO)}> [{'|'.join(WALKS)}], {'|'.join(WALKS)} alone, or away-mode "
              f"<{'|'.join(AWAY_WHO)}> [{'|'.join(WALKS)}]")
@@ -1502,7 +1502,7 @@ def checks_words(words: list[str]) -> dict[str, str | None]:
             raise cli.ColonyError(usage)
         return {"checks.away_mode": rest[0], "checks.away_walks": rest[1] if len(rest) == 2 else None}
     if head in WALKS and not rest:
-        return {"checks.walks": head}
+        return {"checks.screens": "away", "checks.walks": head}
     if head in WHO and (not rest or (len(rest) == 1 and rest[0] in WALKS)):
         return {"checks.screens": head, "checks.walks": rest[0] if rest else None}
     raise cli.ColonyError(usage)
@@ -1520,7 +1520,11 @@ def switch_cmd(args) -> int:
             from colony import batch
 
             print(checks_line(person=person))
-            print("\n".join(batch.later_lines(cli.load_config())))
+            try:  # the later list is a repo's; outside one, the setting alone, as `checks` works in any folder
+                config = cli.load_config()
+            except cli.ColonyError:
+                return 0
+            print("\n".join(batch.later_lines(config)))
             return 0
         values = checks_words(args.mode)
 

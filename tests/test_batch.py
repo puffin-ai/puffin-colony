@@ -1465,6 +1465,22 @@ def test_later_walks_nothing_and_keeps_each_screen_until_colony_walked_even_afte
     assert batch.walked(config, Namespace(name="b1", result="pass", what=[])) == 1  # nothing left to clear
 
 
+def test_later_after_a_failed_walk_keeps_the_screens_that_walk_covered(repo, config):
+    """PR 401's review: a `later` round after a failed walk walks nothing, so its later list holds the screens the
+    failed walk covered, even when the round's own change feeds no screen."""
+    config["gate"].update(walk=True, walk_paths=["web/"])
+    config["walk"] = {"screens": {"/calendar": ["web/calendar/"], "/settings": ["web/settings/"]}}
+    rounds = [{"walk": "fail", "screens": ["/calendar"]}]
+    assert batch.walk_skip(config["gate"], rounds, ["api/x.py"], "later") == batch.LATER_SKIP
+    assert batch.round_walk_screens(config, rounds, ["api/x.py"]) == ["/calendar"]
+    assert batch.round_walk_screens(config, rounds, ["web/settings/page.tsx"]) == ["/calendar", "/settings"]
+    assert batch.round_walk_screens(config, [{"walk": "pass", "screens": ["/calendar"]}], ["api/x.py"]) == []
+    b = batch.Batch(config, "b1", {}, "main", repo, ("one", ""))
+    b.state["rounds"] = rounds
+    assert batch.later_add(b, 2, ["api/x.py"]) == ["/calendar"]
+    assert batch.later_lines(config)[1].startswith("- /calendar, batch b1, ")
+
+
 def test_here_guides_with_a_test_account_stops_at_a_real_sign_in_and_the_persons_answer_stands_in(
         repo, config, monkeypatch):
     config["walk"] = {"browser": "agent-browser"}

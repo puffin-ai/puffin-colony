@@ -1805,11 +1805,18 @@ def later_entries(config: dict) -> list[dict]:
     return [entry for entry in found if isinstance(entry, dict)] if isinstance(found, list) else []
 
 
+def round_walk_screens(config: dict, rounds: list[dict], changed: list[str]) -> list[str]:
+    """The screens a round walks, or waits on under `later`: those its changed files feed (walk_screens), and,
+    when the last walk failed, the screens that walk covered, which its round record keeps as `screens`."""
+    fed, loose = walk_screens(config, changed)
+    again = rounds[-1].get("screens") or [] if rounds and rounds[-1].get("walk") == "fail" else []
+    return list(dict.fromkeys([*again, *(fed or loose)]))
+
+
 def later_add(b: Batch, r: int, changed: list[str]) -> list[str]:
-    """Put the screens round r's changed files feed (walk_screens) on the later list, each once per batch, with the
-    batch, its branch and its pull request once it opens (later_opened); return the screens."""
-    fed, loose = walk_screens(b.config, changed)
-    screens = fed or loose
+    """Put the screens round r walks (round_walk_screens) on the later list, a failed walk's included, each once
+    per batch, with the batch, its branch and its pull request once it opens (later_opened); return the screens."""
+    screens = round_walk_screens(b.config, b.state["rounds"], changed)
 
     def add(found: list[dict]) -> list[dict]:
         listed = {entry.get("screen") for entry in found if entry.get("batch") == b.name}
@@ -2616,7 +2623,9 @@ def gate(b: Batch, r: int, last: bool = False) -> list[Finding]:
     ran = proc is not None or reply is not None or bool(reused)
     checks = "skipped" if not ran else "fail" if not passed else "not run" if line.startswith(ONLY_NOT_RUN) \
         else "pass"
+    screens = round_walk_screens(b.config, b.state["rounds"], changed)
     b.state["rounds"].append({"round": r, "head": head, "open": open_count if b.review else "skipped", "walk": walk_result,
+                              "screens": screens,
                               "checks": checks, "checks_cmd": cmd if ran else "", "checks_line": line,
                               "checks_signature": signature, "areas": areas,
                               "failed_areas": failed_areas(b, areas, check_findings),

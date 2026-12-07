@@ -145,7 +145,10 @@ def test_colony_checks_prints_here_by_default_keeps_a_new_mode_and_the_status_pa
     assert checks("later").startswith("Screen checks: later: wrote ")
     assert "Screen checks: later\n" in statuspage.render(config, {}, watch.settings(config), time.time())
     assert checks("here", "loop").startswith("Screen checks: here loop; away loop while you are away: wrote ")
-    assert checks("once").startswith("Screen checks: here once; ")  # a walk alone keeps who looks
+    # PR 401's review: a walk alone means away with that walk, as `colony checks once|loop` did in 0.14
+    assert checks("once").startswith("Screen checks: away once: wrote ")
+    assert checks("loop").startswith("Screen checks: away loop: wrote ")
+    assert checks("here").startswith("Screen checks: here once; ")
     assert checks("away-mode", "later").startswith("Screen checks: here once; later while you are away: wrote ")
     assert checks("away-mode", "away", "once").startswith("Screen checks: here once; away once while you are away")
     for words in (["twice"], ["once", "loop"], ["away-mode"], ["away-mode", "here"], ["here", "later"]):
@@ -326,6 +329,14 @@ def test_outside_a_git_repo_every_command_says_to_run_inside_a_clone(home, capsy
     monkeypatch.chdir(home)
     assert cli.main(["--dry-run"]) == 2
     assert "run colony inside a clone of your repo" in capsys.readouterr().err
+
+
+def test_plain_colony_checks_outside_a_repo_prints_the_setting_as_before(home, capsys, monkeypatch):
+    """PR 401's review: `checks` works in any folder, so outside a clone it prints the setting, with no later list,
+    and exits 0, as in 0.14."""
+    monkeypatch.chdir(home)
+    assert cli.main(["checks"]) == 0
+    assert capsys.readouterr().out == "Screen checks: here once; away loop while you are away\n"
 
 
 def test_a_command_other_than_setup_names_the_missing_config(host, capsys):
