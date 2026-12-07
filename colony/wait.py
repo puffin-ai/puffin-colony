@@ -2090,13 +2090,21 @@ def dry_post(lines: list[str], where: str) -> int:
 def warn_take(config: dict, card: int, body: str, helper: str, args=None, lead: str = "") -> None:
     """Before a lead's `start:` line goes out, warn the lead on stderr when its helper's `colony take` would refuse
     the card by its folders (folders.take_refusal), with the command that clears it, so the lead runs that first
-    instead of waiting on the helper's question. The lead is `lead`, else this session's (lead_name). It never stops
-    the line: the live leads, or this session's lead, may be out of reach."""
+    instead of waiting on the helper's question. The lead is `lead`, else this session's (lead_name).
+
+    It makes no call to GitHub, since every start line would pay for one: it reads this computer's leads and the
+    clone's registry (presence.local), which hold the lead's own folders and borrows. So it warns only a lead with
+    folders of its own; the rest of the repo's holder needs every lead's statuses, and gets no warning. A path another
+    computer's lead holds reads as free there, so the command it names may be `claim --add` where take's names
+    `borrow`. It never stops the line."""
     from colony import folders, presence
 
     try:
         lead = lead or lead_name(config, args)
-        alive, _, _ = presence.everyone(config)
+        alive = folders.local_view(presence.local(config))
+        me = folders.view_of(alive, lead)
+        if me is None or not me.folders:
+            return
         why = folders.take_refusal(config, alive, lead, card, body, helper)
     except (cli.ColonyError, OSError, ValueError, KeyError, TypeError):
         return

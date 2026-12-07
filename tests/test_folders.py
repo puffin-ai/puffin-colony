@@ -423,14 +423,23 @@ def test_a_card_with_no_folders_line_names_the_edit_its_lead_makes(home, config,
 
 
 def test_a_leads_start_line_warns_it_before_its_helper_is_refused(home, config, github, monkeypatch, capsys):
-    github.add(lead(name="ana-web-lead", folders=["apps/web/"]))
-    github.add(lead(name="sam-api-lead", person="sam", folders=["apps/api/"]))
+    """#276, and builder-9's review of #315: the warning reads this computer's leads and the registry, never GitHub,
+    so a start line costs no extra call."""
+    def here(name, folders):
+        wait.write_json(wait.heartbeat_path(config["project"]["name"], name), {"session": name, "at": time.time()})
+        return {"person": name.split("-")[0], "folders": folders}
+    folders.write_leads({"ana-web-lead": here("ana-web-lead", ["apps/web/"]),
+                         "sam-api-lead": here("sam-api-lead", ["apps/api/"])})
+    github.add(lead(name="bo-docs-lead", person="bo", folders=["docs/"]))  # on GitHub alone: never read
+    calls = len(github.calls)
     wait.warn_take(config, 12, "Folders: apps/web/", "builder-1", lead="ana-web-lead")
     assert capsys.readouterr().err == ""
     wait.warn_take(config, 12, "Folders: apps/api/", "builder-1", lead="ana-web-lead")
     assert capsys.readouterr().err.startswith(
         "warning: builder-1's `colony take 12` will refuse it: card #12 touches apps/api/, outside ana-web-lead's "
         "folders (apps/web/): post `question:` to ana-web-lead, which runs `colony borrow apps/api/ --card 12`")
+    wait.warn_take(config, 12, "Folders: apps/web/", "builder-1", lead="bo-docs-lead")  # not here: no warning
+    assert capsys.readouterr().err == "" and len(github.calls) == calls
 
 
 def test_a_refusal_without_files_names_the_narrower_folders_line_that_would_pass(home, host, config, github, board,
