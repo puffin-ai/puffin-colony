@@ -2073,6 +2073,18 @@ def post(config: dict, args) -> int:
                               known=True)
     about = f" (#{card})" if on_board and card is not None else ""
     lines = [compose(to, sentence + about, sender) for sentence in said]
+    from colony import cards
+
+    shown, shots = "", getattr(args, "shots", None) or []
+    helper_done = me != cli.LEAD and card is not None and not on_board and any(DONE.match(s) for s in said)
+    if helper_done and (shots or cards.ui_paths(config)):
+        # A UI card's done line carries its screenshots, checked before anything is sent. The card is read from
+        # GitHub only here, so a project with no [gate] ui_paths sends a done line with no --shots as before.
+        found = gh("issue", "view", str(card), "--repo", config["project"]["repo"], "--json", "body")
+        shown = cards.ui_done(config, int(card), json.loads(found or "{}").get("body") or "", shots,
+                              save=not getattr(args, "dry_run", False))
+    elif shots:
+        raise cli.ColonyError("--shots goes on a helper's done line on its card")
     if getattr(args, "dry_run", False):
         where = f"#{board_number(config)}" if on_board else "the coordination issue" if cardless else f"#{card}"
         return person_warning(config, to, said, dry_post(lines, where))
@@ -2092,7 +2104,7 @@ def post(config: dict, args) -> int:
         from colony import cards  # a helper's done line carries its branch's changed files, read from its diff
 
         text = cards.done_files(config, card, text)
-    body = messages.body(config, args, text, sender, starts=starts, on=on)
+    body = messages.body(config, args, text, sender, starts=starts, on=on, shown=shown)
     # One comment: every line goes out, or none does. A cardless line goes on the coordination issue (transport.send).
     try:
         number, kept = transport.send(config, to, body, card=None if on_board else card), False
@@ -2300,6 +2312,9 @@ def add_commands(sub, wait_parser) -> None:
     p.add_argument("--on", metavar="COMPUTER",
                    help="the computer of the helper the line is for, when two live helpers share its name: only that "
                         "one's wait takes it")
+    p.add_argument("--shots", nargs="+", metavar="FILE",
+                   help="a UI card's screenshots on its done line, each named by its width and theme, such as "
+                        "list-desktop-light.png: one at desktop and phone, in light and dark, saved on card/<n>")
     line_options(p)
     p.set_defaults(run=post)
 
