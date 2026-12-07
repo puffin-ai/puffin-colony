@@ -268,6 +268,72 @@ def test_a_dry_run_of_post_or_say_prints_the_lines_and_posts_nothing(gh, monkeyp
     assert gh() == []
 
 
+def rate_limited(*args, **kwargs):
+    raise wait.RateLimited("gh issue comment: rate-limited, retry after 110 s", 110)
+
+
+def test_a_rate_limited_post_waits_in_the_outbox_for_its_card_and_the_next_flush_posts_it(gh, monkeypatch, capsys):
+    from colony import board, guards  # puffin-ai/puffin-colony#323: the post was refused, and had to be sent again
+
+    moved = []
+    monkeypatch.setattr(board, "set_fields", lambda config, card, pairs: moved.append(card) or pairs)
+    monkeypatch.setenv("COLONY_SESSION", "builder-2")
+    send = transport.send
+    monkeypatch.setattr(transport, "send", rate_limited)
+    assert wait.post(GITHUB, Namespace(card=41, to="lead", sentence="done, builder-2/41 pushed", urgent=False)) == 0
+    out = capsys.readouterr()
+    assert out.out == "kept for lead: done, builder-2/41 pushed (from builder-2)\n"
+    assert "rate-limited, retry after 110 s, so the comment waits in the outbox" in out.err
+    assert gh() == [] and moved == []  # the board would meet the same rate limit
+    assert [(item["to"], item["card"]) for item in guards.read_outbox(GITHUB)] == [("lead", 41)]
+    monkeypatch.setattr(transport, "send", send)
+    assert guards.flush_outbox(GITHUB) == 1
+    assert gh() == [["issue", "comment", "41", "--repo", "acme/demo", "--body",
+                     "for lead: done, builder-2/41 pushed (from builder-2)"]]
+    assert guards.read_outbox(GITHUB) == []
+
+
+def test_a_rate_limited_say_waits_in_the_outbox_for_the_coordination_issue(gh, monkeypatch, capsys):
+    from colony import guards, tidy
+
+    monkeypatch.setenv("COLONY_SESSION", "lead")
+    monkeypatch.setattr(wait, "coordination_issue", lambda repo, name: 7)  # the issue's rotation is tested in test_tidy
+    monkeypatch.setattr(tidy, "keep_short", lambda config, issue: None)
+    monkeypatch.setattr(transport, "send", rate_limited)
+    assert wait.say(GITHUB, Namespace(person=None, to="sam-lead", sentence="the plan is ready")) == 0
+    assert capsys.readouterr().out == "kept for sam-lead: the plan is ready (from ana-lead)\n"
+    assert [(item["to"], item.get("card")) for item in guards.read_outbox(GITHUB)] == [("sam-lead", None)]
+
+
+def test_a_rate_limited_stop_line_waits_in_the_outbox_and_still_ends_the_starts_it_stops(gh, sized_card, monkeypatch,
+                                                                                         capsys):
+    """builder-70's review of #368: a kept stop ends its helper's starts at once, so the lead's wait doesn't send a
+    start again that the stop, still in the outbox, ends."""
+    from colony import guards, messages
+
+    monkeypatch.setenv("COLONY_SESSION", "lead")
+    starts = [{"comment": n, "card": card, "to": to, "text": f"for {to}: start: card {card} (from lead)", "note": {},
+               "at": 1.0, "first": 1.0, "sends": 1} for n, (card, to) in enumerate([(41, "builder-2"), (42, "builder-2"),
+                                                                                    (43, "builder-3")])]
+    wait.write_json(messages.starts_path("demo", wait.state_name(cli.LEAD)), starts)
+    monkeypatch.setattr(transport, "send", rate_limited)
+    assert wait.post(GITHUB, Namespace(card=41, to="builder-2", sentence="stop: hold the form", urgent=False)) == 0
+    assert capsys.readouterr().out.startswith("kept for builder-2: stop: hold the form")
+    assert [(item["to"], item["card"]) for item in guards.read_outbox(GITHUB)] == [("builder-2", 41)]
+    assert [(item["card"], item["to"]) for item in messages.read_starts("demo", wait.state_name(cli.LEAD))] == \
+        [(43, "builder-3")]  # both of builder-2's starts end, and builder-3's stays
+
+
+def test_a_rate_limited_start_line_is_still_refused_and_kept_nowhere(gh, sized_card, monkeypatch):
+    from colony import guards
+
+    monkeypatch.setenv("COLONY_SESSION", "lead")
+    monkeypatch.setattr(transport, "send", rate_limited)
+    with pytest.raises(wait.RateLimited, match="retry after 110 s"):
+        wait.post(GITHUB, Namespace(card=41, to="builder-2", sentence="start: the form", urgent=False))
+    assert guards.read_outbox(GITHUB) == []
+
+
 def test_several_sentences_over_the_limit_go_out_as_their_sentences_with_no_refusal(gh, sized_card, monkeypatch):
     monkeypatch.setenv("COLONY_SESSION", "builder-2")
     sentence = "question: " + " ".join(f"part {n} says {'y' * 60}." for n in range(6))  # #313: over 300
