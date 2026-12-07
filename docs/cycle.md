@@ -284,7 +284,7 @@ Each finished task joins the history, so the next prediction counts it. Short ti
 **A card running late.** A card still in progress past `bug_factor` times its prediction is logged as a bug while it runs, so a card that never finishes is counted too. The watchdog checks on every pass, so the check runs even when every session has stopped. The lead's wait checks too. Each card is logged once, and its done line does not count it a second time. Its cause is `slow task, running: <step>`, naming the step the card is stuck in, first match first:
 
 1. `no lead alive`;
-2. `no helper alive`;
+2. `no helper alive`. This and `no lead alive` come from the live sessions, and only when GitHub could be read: unread, they are skipped, so no helper looks gone;
 3. `lock wait`, when its helper waits in line for a `colony lock`;
 4. `waiting for a batch`, or `waiting on purpose` or `holding on purpose`, from the helper's `colony intent`;
 5. `refused command: colony <command>: <reason>`, for a refusal since the card opened;

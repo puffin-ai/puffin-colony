@@ -490,6 +490,29 @@ def test_a_running_bug_names_the_step_the_card_is_stuck_in(running, monkeypatch)
     assert stuck(None) == "lock wait"  # live sessions unread: no step is guessed from them
 
 
+def test_a_running_bug_is_never_no_helper_alive_when_github_could_not_be_read(running, monkeypatch):
+    """Card 3990: a helper building its card, with its wait keeping its status, was logged as `no helper alive`.
+    presence.everyone falls back to this computer's leads alone when GitHub can't be read, and says so in its note;
+    live_sessions took that list as everyone, so every helper looked gone. Unread now means unknown: no step is
+    guessed from the live sessions, as stuck_step's `alive=None` says."""
+    from colony import presence
+
+    now = T0 + 4 * 60
+    monkeypatch.setattr(presence, "local", lambda config, now=None: [presence.Status("lead-a", "lead")])
+    monkeypatch.setattr(folders, "local_view", lambda alive: alive)
+
+    def unread(config, comments=None):
+        raise cli.ColonyError("GitHub answered 403: API rate limit exceeded")
+
+    monkeypatch.setattr(presence, "read", unread)
+    assert improve.live_sessions(running) is None
+    assert improve.running_check(running, now) == [
+        "#7 (builder-1) runs past 1.5 times its prediction, 4 min against 2 min: stuck on edit past its prediction"]
+    # read, with builder-1's status gone from it, the helper is no longer alive
+    monkeypatch.setattr(presence, "read", lambda config, comments=None: [])
+    assert [s.name for s in improve.live_sessions(running)] == ["lead-a"]
+
+
 def test_a_card_logged_late_while_running_is_not_counted_again_when_it_is_done(running):
     improve.running_check(running, T0 + 4 * 60, everyone("lead-a", "builder-1"))
     improve.task_done(running, 7, now=T0 + 10 * 60)
