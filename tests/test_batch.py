@@ -820,6 +820,24 @@ def test_resume_refuses_a_batch_that_is_not_there_or_already_ended(repo, config,
     assert "the batch already ended (done)" in capsys.readouterr().out
 
 
+def test_a_refused_resume_leaves_the_batchs_state_and_reports_as_they_were(repo, config, stubs, capsys, monkeypatch):
+    """Regression (puffin-ai/puffin-colony#337): a resume of a batch that had ended wrote this run's empty state over
+    its state.json, so its cards read "no batch started", and the next resume took its "stopped:" result as one to go
+    on with."""
+    from colony import improve
+
+    monkeypatch.setenv("COLONY_STUB_MODE", "clean")
+    assert batch.run_batch(config, batch_args(repo, "11=card/a")) == 0
+    reports = Path(config["project"]["worktrees"]) / "demo-batch-b1" / ".colony" / "reports" / "b1"
+    before = {name: (reports / name).read_text() for name in ("state.json", "result.md")}
+    args = Namespace(**{**vars(batch_args(repo, "11=card/a")), "resume": True})
+    for _ in range(2):  # the second resume is refused for the same reason as the first
+        assert batch.run_batch(config, args) == 1
+        assert "the batch already ended (done)" in capsys.readouterr().out
+    assert {name: (reports / name).read_text() for name in before} == before
+    assert improve.batch_step(config, 11) == "waiting for the person's merge"
+
+
 def test_a_batch_that_stops_or_is_signalled_leaves_no_step_marked_running(repo, config, stubs, monkeypatch):
     """Regression (bench trace, rank 7): a stopped batch's state.json kept its steps as running, so status and the
     trace counted them running for hours."""
