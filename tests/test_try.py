@@ -1,6 +1,7 @@
 """`colony try`: the project's latest work, started from [try] start in a worktree of its own, with no gate; a rerun
 stops only the process the last run recorded, by its pid and start time, and starts the new code (card 4034)."""
 import json
+import os
 import subprocess
 import sys
 import time
@@ -8,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from colony import checks, cli, wait
+from colony import checks, cli, portable, wait
 
 CONFIG = """
 [project]
@@ -104,8 +105,16 @@ def mark(tmp_path: Path, version: str) -> None:
 
 
 def gone(pid: int) -> bool:
+    """Whether pid has exited within 20 seconds. In a test, what `colony try` started is this process's child, so on
+    POSIX an exited one stays a zombie, which os.kill still finds, until it is reaped here; a real `colony try` exits
+    and leaves it to init."""
     deadline = time.monotonic() + 20
     while time.monotonic() < deadline and checks.alive(pid):
+        if not portable.WINDOWS:
+            try:
+                os.waitpid(pid, os.WNOHANG)
+            except ChildProcessError:  # not this process's child, or reaped already
+                pass
         time.sleep(0.2)
     return not checks.alive(pid)
 
