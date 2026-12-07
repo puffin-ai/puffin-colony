@@ -101,8 +101,8 @@ The file guard refuses Claude Code's Write, Edit, MultiEdit and NotebookEdit on 
 for the repo (file_refusal): any colony.local.toml, anything under a .git folder or a worktree's .git file, the
 pinned releases under ~/.cache/puffin-colony, and the files of the checkout [colony] source names, outside its
 worktrees. It refuses them too on the files the merge guard reads the person's merge yes from: a project's
-~/.colony/<project>/approvals.json and yes-log.json, and a session's saved identity under ~/.colony/sessions/. A Bash
-line that writes
+~/.colony/<project>/approvals.json, yes-log.json, merges.json and merge-yeses.json, and a session's saved identity
+under ~/.colony/sessions/. A Bash line that writes
 one is not refused: no
 reading of a line can find every way a program writes a file.
 
@@ -349,7 +349,8 @@ ADMIN = "--admin"  # gh pr merge's flag that merges past the branch's protection
 APPROVALS = "approvals.json"  # the person's approvals in a project's state folder, as decisions keeps them
 MERGES = "merges.json"  # each lead's lasting merge mode per branch, beside it, as decisions.merges_path keeps them
 MERGE_MODES = ("auto", "ask", "off")  # decisions.MERGE_MODES, which the guard can't import
-MERGE_YES_PHRASE = "colony merge yes"  # decisions.MERGE_YES_PHRASE: the person's yes on a pull request in ask mode
+MERGE_YESES = "merge-yeses.json"  # the person's yes to each pull request in ask mode, as decisions.merge_yeses_path keeps
+MERGE_YES_PHRASE = "colony merge yes"  # decisions.MERGE_YES_PHRASE: a comment's yes, from a login no agent signs in as
 PR_MERGE_VALUE_OPTIONS = {"-t", "--subject", "-b", "--body", "-F", "--body-file", "--match-head-commit", "-A",
                           "--author-email"}
 GH_API_VALUE_OPTIONS = {"-X", "--method", "-H", "--header", "-f", "--raw-field", "-F", "--field", "--input", "-q",
@@ -1552,6 +1553,9 @@ def file_refusal(path: str, cwd: str) -> str:
     if parts and parts[-1] == MERGES and same_place(target.parent.parent, colony):
         return (f"{target.as_posix()} holds each lead's merge mode, which the merge guard reads, so only "
                 "`colony merges` at the person's own terminal writes it")
+    if parts and parts[-1] == MERGE_YESES and same_place(target.parent.parent, colony):
+        return (f"{target.as_posix()} holds the person's yes to each pull request in ask mode, which the merge guard "
+                "reads, so only `colony merges yes <pr>` at the person's own terminal writes it")
     if parts and parts[-1] == YES_LOG and same_place(target.parent.parent, colony):
         return (f"{target.as_posix()} logs what the person's yes did, which the merge guard reads before it lets a "
                 "lead approve a release's production environment, so only the guard writes it")
@@ -1945,8 +1949,8 @@ def merge_mode(cwd: str, base: str = "") -> dict | None:
 def mode_refusal(mode: dict, base: str, head: str, cwd: str, which: str, home: str, target: str, repo: str,
                  admin: bool) -> str:
     """Why the person's merge mode for this lead on `base` refuses this merge, or "": `off` refuses it; `auto` lets it
-    through once its checks passed (yes_refusal) and says so on the pull request (tell_mode); `ask` once the person's
-    comment on it holds MERGE_YES_PHRASE (person_said_yes). Neither ever with gh's --admin, and a live freeze or red
+    through once its checks passed (yes_refusal) and says so on the pull request (tell_mode); `ask` once the person
+    gave their yes to its newest commit (person_said_yes). Neither ever with gh's --admin, and a live freeze or red
     hold on the base still makes it wait (holds_refusal)."""
     who, kind = person_title(str(mode.get("person"))), mode["mode"]
     setting = f"{who} set {mode['session']}'s merges into {base} to {kind} with `colony merges`"
@@ -1959,10 +1963,11 @@ def mode_refusal(mode: dict, base: str, head: str, cwd: str, which: str, home: s
         refusal, checks = yes_refusal({**mode, "under": f"{who}'s auto mode for {mode['session']}"}, base, target,
                                       repo, cwd, which)
     else:
-        checks, said = "", person_said_yes(target or head, repo, cwd, mode.get("logins") or [])
+        checks, said = "", person_said_yes(mode, target or head, repo, cwd, home)
         refusal = "" if said else limited_reason(which) or (
-            f"{which} merges into {base} only after {who}'s yes on it, since {setting}: a comment by {who} on the pull "
-            f"request holding `{MERGE_YES_PHRASE}`, which no agent may write")
+            f"{which} merges into {base} only after {who}'s yes to its newest commit, since {setting}: "
+            f"`colony merges yes <pr>` at {who}'s own terminal, or {who}'s comment on it from a GitHub login no agent "
+            "here is signed in as. Tell them it is ready, and wait")
     refusal = refusal or holds_refusal(base, head, cwd, which, home)
     if not refusal:
         note_bundle(base, head, cwd, home)
@@ -1971,42 +1976,88 @@ def mode_refusal(mode: dict, base: str, head: str, cwd: str, which: str, home: s
     return refusal
 
 
-def holds_yes_phrase(text: str) -> bool:
-    """Whether text holds MERGE_YES_PHRASE, in any case and with any spaces between its words."""
-    return MERGE_YES_PHRASE in " ".join(str(text).lower().split())
+def gives_yes(body: str) -> bool:
+    """Whether a comment gives the person's yes: one of its lines, trimmed, is MERGE_YES_PHRASE alone, in any case and
+    with any spaces between its words, and at most a full stop or an exclamation mark after it. A comment that only
+    holds the words, such as "not yet, I'll write them once the copy is fixed" or a quote of an earlier yes, which
+    starts with `>`, gives none."""
+    return any(" ".join(line.lower().split()).rstrip(".!").rstrip() == MERGE_YES_PHRASE
+               for line in str(body).splitlines())
 
 
-def written_text(tool: str, tool_input: dict) -> list[str]:
-    """What a call writes, where the person's yes phrase may never go from an agent (main): a Bash command, the new
-    text of a file tool's write or edit, never the text it replaces, or every string a GitHub tool's call carries."""
-    if tool.startswith("mcp__"):
-        return json_strings(tool_input)
-    if tool in FILE_TOOLS:
-        edits = tool_input.get("edits") if isinstance(tool_input.get("edits"), list) else []
-        return [str(given) for given in (tool_input.get("content"), tool_input.get("new_string"),
-                                         tool_input.get("new_source"),
-                                         *(edit.get("new_string") for edit in edits if isinstance(edit, dict)))
-                if given]
-    command = tool_input.get("command")
-    return [command] if isinstance(command, str) else []
+def signed_in_logins(cwd: str) -> set[str] | None:
+    """Every GitHub login gh on this computer is signed in as, on any host, lowercased, which every agent session here
+    can post as; None when `gh auth status` can't say."""
+    try:
+        run = gh_read(["gh", "auth", "status", "--json", "hosts"], cwd)
+        found = json.loads(run.stdout) if run.returncode == 0 and run.stdout.strip() else None
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+    hosts = found.get("hosts") if isinstance(found, dict) else None
+    if not isinstance(hosts, dict):
+        return None
+    return {str(account.get("login") or "").lower() for accounts in hosts.values() if isinstance(accounts, list)
+            for account in accounts if isinstance(account, dict) and account.get("login")}
 
 
-def person_said_yes(target: str, repo: str, cwd: str, logins: list) -> bool:
-    """Whether a comment on the pull request by one of the person's GitHub logins holds MERGE_YES_PHRASE: their yes in
-    ask mode. Every agent session's line and file write holding the phrase is refused (phrase_refusal), so a comment
-    holding it is the person's own, even under the login their agents post with."""
+def local_yeses(cwd: str) -> list[dict]:
+    """The person's yeses to pull requests in ask mode on this computer, MERGE_YESES, each with the repo, the pull
+    request's number and the head commit it was given to, which only `colony merges yes <pr>` at their own terminal
+    writes (decisions.merge_yes_cmd)."""
+    folder = state_folder(cwd)
+    if folder is None:
+        return []
+    try:
+        held = json.loads((folder / MERGE_YESES).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    return [item for item in held if isinstance(item, dict)] if isinstance(held, list) else []
+
+
+def person_said_yes(mode: dict, target: str, repo: str, cwd: str, home: str) -> bool:
+    """Whether the person gave their yes in ask mode to this pull request's newest commit, so a commit pushed after it
+    needs a new one: a `colony merges yes <pr>` at their own terminal for this repo, number and head commit
+    (local_yeses), or a comment that gives it (gives_yes), made after the newest commit was committed, by one of the
+    logins the mode saved that gh here is not signed in as (signed_in_logins), since every agent posts as those. A pull
+    request whose head, number, commits or comment times can't be read has no yes, nor a comment while gh's logins
+    can't be read."""
     argv = ["gh", "pr", "view", *([target] if target else []), *(["--repo", repo] if repo else []), "--json",
-            "comments"]
+            "comments,commits,headRefOid,number"]
     try:
         run = gh_read(argv, cwd)
         found = json.loads(run.stdout) if run.returncode == 0 and run.stdout.strip() else {}
     except (OSError, subprocess.SubprocessError, ValueError):
         return False
-    mine = {str(login).lower() for login in logins}
-    return any(isinstance(comment, dict) and isinstance(comment.get("author"), dict)
-               and str(comment["author"].get("login") or "").lower() in mine
-               and holds_yes_phrase(str(comment.get("body") or ""))
-               for comment in (found.get("comments") if isinstance(found, dict) else None) or [])
+    found = found if isinstance(found, dict) else {}
+    person, there = str(mode.get("person") or "").lower(), repo_of(home)[1].lower()
+    head, number = str(found.get("headRefOid") or "").lower(), str(found.get("number") or "")
+    if head and number and there and any(
+            str(item.get("person") or "").lower() == person and str(item.get("repo") or "").lower() == there
+            and str(item.get("number") or "") == number and str(item.get("head") or "").lower() == head
+            for item in local_yeses(cwd)):
+        return True
+    commits = [commit for commit in found.get("commits") or [] if isinstance(commit, dict)]
+    newest = max((when for commit in commits for when in [github_time(commit.get("committedDate"))]
+                  if when is not None), default=None)
+    mine = {str(login).lower() for login in mode.get("logins") or []}
+    given = [comment for comment in found.get("comments") or []
+             if isinstance(comment, dict) and isinstance(comment.get("author"), dict)
+             and str(comment["author"].get("login") or "").lower() in mine
+             and (github_time(comment.get("createdAt")) or 0) > (newest or float("inf"))
+             and gives_yes(str(comment.get("body") or ""))]
+    if not given:
+        return False
+    agents = signed_in_logins(cwd)
+    return agents is not None and any(str(comment["author"].get("login")).lower() not in agents for comment in given)
+
+
+def github_time(text: object) -> float | None:
+    """A GitHub timestamp, such as 2026-12-07T18:21:00Z, as seconds since the epoch, or None when it isn't one."""
+    try:
+        when = datetime.fromisoformat(str(text).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return (when if when.tzinfo else when.replace(tzinfo=timezone.utc)).timestamp()
 
 
 def tell_mode(home: str, number: str, mode: dict, base: str, kind: str) -> None:
@@ -3795,11 +3846,6 @@ def main() -> int:
             raise TypeError("the input is not an object")
         tool = str(call.get("tool_name") or "Bash")
         cwd = str(call.get("cwd") or os.getcwd())
-        if any(holds_yes_phrase(text) for text in written_text(tool, tool_input)):
-            sys.stderr.write(f"merge guard: refused, this call writes `{MERGE_YES_PHRASE}`, the person's own yes to a "
-                             "merge in ask mode (`colony merges`), which only the person writes, on GitHub. Leave the "
-                             "phrase out.\n")
-            return 2
         if tool in FILE_TOOLS:
             path = tool_input.get(FILE_TOOLS[tool])
             if not isinstance(path, str) or not path:

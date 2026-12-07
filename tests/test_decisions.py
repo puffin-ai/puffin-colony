@@ -419,8 +419,10 @@ def test_a_merge_yes_for_one_lead_names_it_and_ends_on_time(terminal, capsys, mo
 
 def test_the_person_sets_a_lasting_merge_mode_for_one_lead_and_changes_it(terminal, capsys, monkeypatch):
     """Card #4013: `colony merges <branch> auto|ask|off --lead <lead>`, at the person's own terminal, is kept until they
-    change it, with their GitHub logins for ask; the merge guard reads it (wait_guard.merge_mode). An agent shows it."""
-    config = {**CONFIG, "people": {"names": {"ana-gh": "ana"}}}
+    change it, with their GitHub logins for ask that gh here is not signed in as; the merge guard reads it
+    (wait_guard.merge_mode). An agent shows it."""
+    config = {**CONFIG, "people": {"names": {"ana-gh": "ana", "ana-work": "ana"}}}
+    monkeypatch.setattr(decisions, "signed_in_logins", lambda: {"ana-work"})
 
     def merges(*argv: str) -> tuple[int, str]:
         args = cli.build_parser().parse_args(["merges", *argv])
@@ -429,8 +431,12 @@ def test_the_person_sets_a_lasting_merge_mode_for_one_lead_and_changes_it(termin
     assert "No lead has a merge mode" in merges()[1]
     terminal.append("yes")
     code, out = merges("main", "ask", "--lead", "Ana-Main-Lead")
-    assert code == 0 and "From now on, into main, ana-main-lead merges a pull request only after your yes on it, a " \
-                         "comment by you on GitHub holding `colony merge yes`, until you change it." in out
+    # Serdar's answer on #4013: a login an agent here can post as never gives the yes, so it isn't saved
+    assert code == 0 and "Not saved: ana-work, which gh here is signed in as, so an agent can post as it and its " \
+                         "comment can't be your yes." in out
+    assert "From now on, into main, ana-main-lead merges a pull request only after your yes to its newest commit: " \
+           "`colony merges yes <pr>` here, at your own terminal, or a comment by ana-gh on GitHub, after its newest " \
+           "commit, with `colony merge yes` on a line of its own, until you change it." in out
     item = decisions.read_merges(config)[0]
     assert (item["branch"], item["lead"], item["mode"], item["person"], item["logins"]) == \
         ("main", "ana-main-lead", "ask", "ana", ["ana-gh"])
@@ -468,13 +474,56 @@ def test_the_person_sets_a_lasting_merge_mode_for_one_lead_and_changes_it(termin
     (["main", "sometimes", "--lead", "ana-main-lead"], "a merge mode is one of auto, ask, off, none"),
     (["main", "auto"], "--lead names one lead or orchestrator"),
     (["main", "auto", "--lead", "builder-2"], "a helper never merges"),
-    (["main", "ask", "--lead", "ana-main-lead"], "no GitHub login of ana's is known"),
 ])
 def test_a_merge_mode_names_a_plain_branch_a_known_mode_and_one_lead(terminal, capsys, argv, why):
     terminal.append("yes")
     with pytest.raises(cli.ColonyError, match=why):
         run(capsys, "merges", *argv)
     assert decisions.read_merges(CONFIG) == []
+
+
+@pytest.mark.parametrize("signed_in", [{"ana-gh"}, None])
+def test_ask_saves_no_login_an_agent_can_post_as_and_takes_the_persons_yes_at_their_terminal(terminal, capsys,
+                                                                                             monkeypatch, signed_in):
+    """Serdar's answer on #4013: with every login of the person's one gh here is signed in as, or gh unable to say,
+    ask saves none, and the person's yes comes from `colony merges yes <pr>` at their own terminal, for the pull
+    request's newest commit, which the merge guard reads (wait_guard.local_yeses)."""
+    config = {**CONFIG, "people": {"names": {"ana-gh": "ana"}}}
+    monkeypatch.setattr(decisions, "signed_in_logins", lambda: signed_in)
+    heads = ["b" * 40]
+    monkeypatch.setattr(decisions, "pull_request", lambda pr: {
+        "number": 5, "headRefOid": heads[-1], "url": "https://github.com/acme/demo/pull/5", "title": "Login",
+        "baseRefName": "main"} if pr == "5" else None)
+
+    def merges(*argv: str) -> tuple[int, str]:
+        args = cli.build_parser().parse_args(["merges", *argv])
+        return args.run(config, args), capsys.readouterr().out
+
+    terminal.append("yes")
+    code, out = merges("main", "ask", "--lead", "ana-main-lead")
+    assert code == 0 and "Not saved: ana-gh" in out and "a comment by" not in out
+    assert decisions.read_merges(config)[0]["logins"] == []
+    terminal.append("yes")
+    code, out = merges("yes", "5")
+    assert code == 0 and "Your yes to merge acme/demo#5, Login, into main at bbbbbbb" in out
+    held = json.loads(decisions.merge_yeses_path(config).read_text())
+    assert [(item["repo"], item["number"], item["head"], item["person"]) for item in held] == \
+        [("acme/demo", 5, "b" * 40, "ana")]
+    heads.append("c" * 40)  # a new commit: a new yes replaces the old one
+    terminal.append("yes")
+    assert merges("yes", "5")[0] == 0
+    assert [item["head"] for item in json.loads(decisions.merge_yeses_path(config).read_text())] == ["c" * 40]
+    terminal.append("no")
+    assert merges("yes", "5")[0] == 1  # not confirmed
+    terminal.append("yes")
+    with pytest.raises(cli.ColonyError, match="gh could not read pull request 6"):
+        merges("yes", "6")
+    terminal.clear()
+    as_session(monkeypatch, "lead")  # an agent never gives it
+    terminal.append("yes")
+    with pytest.raises(cli.ColonyError, match="a merge yes is given by the person, at their own terminal"):
+        merges("yes", "5")
+    assert terminal == ["yes"]
 
 
 @pytest.mark.parametrize("argv, why", [
