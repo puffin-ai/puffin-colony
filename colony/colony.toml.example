@@ -91,6 +91,10 @@ screens = {}                       # each screen and the paths that feed it, suc
 minutes = 0                        # a full walk's minutes and dollars, the yardstick for what a skip saved
 cost = 0
 
+# [try]                            # what `colony try` starts on your computer, with no gate (docs/configuration.md#try)
+# start = "npm run dev"            # the command that starts the app from the top of a checkout
+# address = "http://localhost:3000"  # where to open it once it starts
+
 [budget]
 provider_dollars = 0               # model spend inside the app's own evals; above 0 only with the person's yes
 use_api_key = false                # true lets sessions bill ANTHROPIC_API_KEY instead of the account's subscription

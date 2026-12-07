@@ -238,6 +238,15 @@ Optional.
 | `screens` | no | `{ "/calendar" = ["apps/web/src/calendar/"] }` | Each screen and the paths that feed it. A round walks only the screens its changed files feed, and the walker traces any other changed `walk_paths` file to its screens. |
 | `minutes`, `cost` | no | `27`, `6` | A full walk's minutes and dollars, the yardstick for what a skipped or narrowed walk saved in `minutes.md`. |
 
+## `[try]`
+
+Optional. What `colony try` starts on your own computer: the project's latest work, with no gate ([commands.md](commands.md)). With no `start`, `colony try` says what to fill.
+
+| Key | Required | Example | What it does |
+| --- | --- | --- | --- |
+| `start` | no | `"npm run dev"` | The command that starts the app from the top of a checkout, run as a check command runs: through `/bin/sh` on macOS and Linux, Git's bash on Windows. It runs in `colony try`'s own worktree, `<[project] worktrees>/<project>-try`. Its output goes to `~/.colony/<project>/try.log`. |
+| `address` | no | `"http://localhost:3000"` | Where to open the app once it starts. `colony try` prints it. |
+
 ## `[budget]`
 
 | Key | Required | Example | What it does |

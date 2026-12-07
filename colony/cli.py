@@ -2536,6 +2536,145 @@ def walked(config: dict, args) -> int:
     return runner.walked(config, args)
 
 
+# `colony try`: the project's latest work, started on the person's own computer from [try] start, with no gate. One
+# worktree of its own, <worktrees>/<project>-try, and one state file, ~/.colony/<project>/try.json, with the pid and
+# start time of what it started, so the next run stops that process alone and never kills by name or pattern.
+TRY = "try"
+TRY_PR = re.compile(r"#?(\d+)|https://[^/\s]+/[^/\s]+/[^/\s]+/pull/(\d+)/?")
+
+
+def try_settings(config: dict) -> dict:
+    """`[try] start`, the command that starts the project's app from the top of a checkout, and `[try] address`, where
+    to open it, "" when unset. With no start, what to fill."""
+    found = config.get(TRY)
+    found = found if isinstance(found, dict) else {}
+    start, address = found.get("start"), found.get("address", "")
+    if not isinstance(start, str) or not start.strip():
+        raise ColonyError(f"`{NAME} try` starts this project's latest work with [try] start in {DIR}/{CONFIG_NAME}, "
+                          "which it has none of: fill it with the command that starts the app from the top of a "
+                          'checkout, such as start = "npm run dev", and [try] address with where to open it, such as '
+                          'address = "http://localhost:3000"')
+    if not isinstance(address, str):
+        raise ColonyError('[try] address is text, where to open the app, such as "http://localhost:3000"')
+    return {"start": start.strip(), "address": address.strip()}
+
+
+def try_source(config: dict, what: str) -> tuple[str, str]:
+    """What `colony try` fetches from origin, and its name: a pull request's head for a number, `#<number>` or a pull
+    request's URL; else a branch, the integration branch (`[project] integration`, else the base) when none is named."""
+    what = (what or "").strip()
+    found = TRY_PR.fullmatch(what)
+    if found:
+        number = found[1] or found[2]
+        return f"refs/pull/{number}/head", f"pull request #{number}"
+    project = config["project"]
+    branch = what or (project.get("integration") or "").strip() or project["base"]
+    if branch.startswith("-") or not _out(["git", "check-ref-format", "--branch", branch]):
+        raise ColonyError(f"{branch!r} is no branch name: `{NAME} try` takes a branch, a pull request's number or "
+                          "its URL")
+    return f"refs/heads/{branch}", f"branch {branch}"
+
+
+def try_state_path(config: dict) -> Path:
+    from colony import wait
+
+    return wait.state_path(config["project"]["name"], TRY)
+
+
+def started_at(pid: int) -> str:
+    """When a process started, as this computer tells it, so a pid another process took since reads differently: `ps`'s
+    lstart on macOS and Linux, its creation time on Windows. "" when it doesn't run or can't be read. Unlike its
+    command line, it stays put when a shell runs its last command in its own place."""
+    if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
+        return ""
+    if not portable.WINDOWS:
+        return _out(["ps", "-p", str(pid), "-o", "lstart="])
+    import ctypes
+    from ctypes import wintypes
+
+    kernel = ctypes.windll.kernel32
+    handle = kernel.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not handle:
+        return ""
+    try:
+        times = [wintypes.FILETIME() for _ in range(4)]
+        if not kernel.GetProcessTimes(handle, *map(ctypes.byref, times)):
+            return ""
+        return str(times[0].dwHighDateTime << 32 | times[0].dwLowDateTime)
+    finally:
+        kernel.CloseHandle(handle)
+
+
+def try_stop(config: dict) -> list[int]:
+    """Stop what the last `colony try` started, and only that: each recorded pid whose process still runs and started
+    when it was recorded (started_at), with everything it started (checks.stop_pid_group). A pid another process holds
+    now is left alone. Returns the pids stopped, and forgets the record."""
+    from colony import checks, wait
+
+    path = try_state_path(config)
+    state = wait.read_json(path, {})
+    stopped = []
+    for entry in (state.get("processes") if isinstance(state, dict) else None) or []:
+        pid, started = (entry.get("pid"), entry.get("started")) if isinstance(entry, dict) else (None, None)
+        if isinstance(pid, int) and not isinstance(pid, bool) and started and checks.alive(pid) \
+                and started_at(pid) == started:
+            checks.stop_pid_group(pid)
+            stopped.append(pid)
+    path.unlink(missing_ok=True)
+    return stopped
+
+
+def try_cmd(config: dict, args) -> int:
+    """`colony try [dev|<pr>|<branch>]`: check the named code out in colony try's own worktree, stop what the last run
+    started (try_stop), and start `[try] start` there, recording the pid and start time of what it started.
+    `--stop` stops it and starts nothing."""
+    from colony import wait
+
+    if args.stop:
+        stopped = try_stop(config)
+        print(f"{NAME} try: stopped {', '.join(map(str, stopped))}" if stopped else
+              f"{NAME} try: nothing it started runs")
+        return 0
+    settings = try_settings(config)
+    ref, label = try_source(config, args.what)
+    root = repo_root()
+    fetched = subprocess.run(["git", "fetch", "--quiet", "origin", ref], cwd=root, capture_output=True, text=True)
+    if fetched.returncode:
+        raise ColonyError(f"could not fetch {label} from origin: {fetched.stderr.strip() or 'git fetch failed'}")
+    read = subprocess.run(["git", "rev-parse", "--verify", "--quiet", "FETCH_HEAD^{commit}"], cwd=root,
+                          capture_output=True, text=True)
+    commit = read.stdout.strip() if read.returncode == 0 else ""
+    if not commit:
+        raise ColonyError(f"could not read the commit of {label} that git fetched")
+    stopped = try_stop(config)  # first, since a running app may hold the worktree's files
+    tree = Path(config["project"]["worktrees"]) / f"{config['project']['name']}-{TRY}"
+    if not (tree / ".git").exists():
+        tree.parent.mkdir(parents=True, exist_ok=True)
+        moved = subprocess.run(["git", "worktree", "add", "--quiet", "--detach", "--force", str(tree), commit], cwd=root,
+                               capture_output=True, text=True)
+    else:
+        moved = subprocess.run(["git", "checkout", "--quiet", "--detach", "--force", commit], cwd=tree,
+                               capture_output=True, text=True)
+    if moved.returncode:
+        raise ColonyError(f"could not put {tree} on {label}: {moved.stderr.strip()}")
+    path = try_state_path(config)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    log = path.with_suffix(".log")
+    command, shell, env = portable.shell(settings["start"], None)
+    with open(log, "w", encoding="utf-8") as out:
+        proc = portable.start_group(command, shell=shell, env=env, cwd=tree, stdin=subprocess.DEVNULL, stdout=out,
+                                    stderr=subprocess.STDOUT)
+    wait.write_json(path, {"processes": [{"pid": proc.pid, "started": started_at(proc.pid)}], "source": label,
+                           "commit": commit,
+                           "worktree": str(tree), "log": str(log), "at": time.time()})
+    if stopped:
+        print(f"{NAME} try: stopped {', '.join(map(str, stopped))}, what the last run started")
+    print(f"{NAME} try: started {label} at {commit[:7]} in {tree}, pid {proc.pid}; its output goes to {log}")
+    if settings["address"]:
+        print(f"Open {settings['address']}")
+    return 0
+
+
 def status(config: dict, args) -> int:
     """Print this computer's lead (lead_line), its running checks (checks.status_lines), then where a batch stands
     (batch.batch_status)."""
@@ -2795,6 +2934,14 @@ def build_parser() -> argparse.ArgumentParser:
                    help="whether the screens worked, or `walker` to stop waiting for the person and send the walker now")
     p.add_argument("what", nargs="*", help="on a fail, what failed, in the person's words")
     p.set_defaults(run=walked)
+
+    p = sub.add_parser(TRY, help="start the project's latest work on this computer from [try] start, with no gate, "
+                                 "stopping what the last run started")
+    p.add_argument("what", nargs="?", default="",
+                   help="the integration branch when left out, such as dev; a pull request's number or URL; or a "
+                        "branch")
+    p.add_argument("--stop", action="store_true", help="stop what the last run started, and start nothing")
+    p.set_defaults(run=try_cmd)
 
     p = sub.add_parser("status", help="show the lead's name, account and heartbeat, then a batch's round, open "
                                       "problems, walk, running steps and minutes")
