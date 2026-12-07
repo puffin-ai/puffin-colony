@@ -788,6 +788,15 @@ def account_homes(config: dict) -> list[Path]:
             if isinstance(a, dict) and a.get("config_dir")]
 
 
+def card_usage(config: dict, builder: str, start: datetime, end: datetime, homes: Iterable[Path] | None = None,
+               root: Path | None = None) -> Usage:
+    """A builder's calls, tokens and active minutes between start and end, read from its Claude Code transcripts in
+    the account folders (account_homes, unless `homes` names others). `colony stats` and card_tokens both count
+    through this one step."""
+    homes = account_homes(config) if homes is None else homes
+    return measure(transcripts(builder, homes, root or main_root(), start), start, end)
+
+
 def card_tokens(config: dict, builder: str, start: datetime | None, end: datetime | None,
                 predicted: float | None, root: Path | None = None) -> tuple[float | None, str]:
     """A card's tokens as `colony stats` counts them, and where they come from: "measured", the tokens the builder's
@@ -795,7 +804,7 @@ def card_tokens(config: dict, builder: str, start: datetime | None, end: datetim
     else "predicted", the tokens its prediction line names; else (None, "none"). The dashboard's Speed panel and the
     self-improving agent's task record both read this one count."""
     if builder and start is not None and end is not None:
-        used = measure(transcripts(builder, account_homes(config), root or main_root(), start), start, end)
+        used = card_usage(config, builder, start, end, root=root)
         if used.calls:
             return float(used.tokens), "measured"
     if predicted:
@@ -846,8 +855,7 @@ def stats_table(config: dict, cards: dict[str, str | None], base: str | None = N
     now = now or board.utcnow()
     base = base or f"origin/{config['project']['base']}"
     root = root or main_root()
-    homes = list(homes) if homes is not None else [Path(a["config_dir"]).expanduser()
-                                                   for a in config["accounts"].values()]
+    homes = list(homes) if homes is not None else None
     header = ["Card", "Builder", "Size", "Ends by", "Predicted time", "Wall time", "Active time", "Predicted tokens",
               "Tokens", "Lines"]
     rows, total = [], {"predicted": 0.0, "wall": 0.0, "active": 0.0, "predicted_tokens": 0.0, "tokens": 0}
@@ -862,7 +870,7 @@ def stats_table(config: dict, cards: dict[str, str | None], base: str | None = N
                                       "title,body,comments"))
         window, used = card_window(card, first_commit(base, branch, root) if branch else None), None
         if window.start is not None:
-            used = measure(transcripts(window.builder, homes, root, window.start), window.start, window.end or now)
+            used = card_usage(config, window.builder, window.start, window.end or now, homes, root)
         wall = ((window.end or now) - window.start).total_seconds() / 60 if window.start else None
         guess = window.prediction
         total["predicted"] += guess.minutes if guess else 0

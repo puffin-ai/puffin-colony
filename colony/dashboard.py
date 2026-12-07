@@ -1304,9 +1304,9 @@ def cost_words(cards: list[str], costs: dict[str, Cost]) -> str:
     from colony import cycle
 
     if not cards:
-        return "no card, no cost recorded"
+        return "no card, no tokens recorded"
     if any(n not in costs for n in cards):
-        return "cost not read yet"
+        return "tokens not read yet"
     found = [costs[n] for n in cards]
     if any(c.tokens is None for c in found):
         return "no tokens recorded on this computer"
@@ -1472,7 +1472,7 @@ class Reader:
             try:
                 self.costs[wanted[0]] = card_cost(self.config, wanted[0])
             except (cli.ColonyError, OSError, ValueError, KeyError):
-                pass  # no cost yet: the case says "cost not read yet", and the next minute tries again
+                pass  # no cost yet: the case says "tokens not read yet", and the next minute tries again
         for case in shown.cases:
             case.cost = cost_words(case.cards, self.costs)
 
