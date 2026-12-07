@@ -532,6 +532,21 @@ Optional. Each `[locks.<name>]` table sets one named lock's `slots`, how many ru
 slots = 1
 ```
 
+## `[try]`
+
+Optional. How `colony try` starts the project's latest work on the person's own computer, with no gate ([commands.md](commands.md#checks)). With no `start`, `colony try` says what to fill.
+
+| Key | Default | What it does |
+| --- | --- | --- |
+| `start` | none | The command that starts the project, such as `"npm run dev"` or `"docker compose up"`. It runs through your shell in the try worktree, `<worktrees>/<project>-try`, in a process group of its own that outlives `colony try`, and `colony try` records its pid. The next `colony try` stops that pid, with everything it started, before it starts the new code. |
+| `address` | none | Where to open the project once it runs, such as `"http://localhost:3000"`. `colony try` prints it after the start. |
+
+```toml
+[try]
+start = "npm run dev"
+address = "http://localhost:3000"
+```
+
 ## `[colony]`
 
 Which Colony code runs for the repo on this computer. Colony reads it only from the main checkout's `.colony/colony.local.toml`, since a folder belongs to one computer: a tracked `.colony/colony.toml` never sets it, other computers keep the release the launcher pins, and a worktree's own local file never sets it either, since agents work in worktrees and could name their own code there.

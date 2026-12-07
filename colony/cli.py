@@ -2854,6 +2854,8 @@ def build_parser() -> argparse.ArgumentParser:
                                     "with regen, any other stops it")
     p.add_argument("branch", help="the branch to bring up to the base, such as lead/integration")
     p.set_defaults(run=sync)
+    from colony import trying  # `colony try`: the latest work on this computer, from [try] start
+    trying.add_command(sub)
 
     for module in (cycle, board, vault, guards, presence, tidy, release):
         module.add_commands(sub)
