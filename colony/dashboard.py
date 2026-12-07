@@ -42,8 +42,8 @@ The page shows rather than tells, top to bottom, on Puffin's glass look:
    (improve.report, improve_report), never a copy of it. The cards running or waiting past their prediction now; each
    of the last finished cards with its time against its expected and ideal, each Colony bug its overrun logged with
    its cause, its quality, and its tokens, measured or predicted, as its task's record holds them (improve.TaskRow),
-   a click opening its steps as one bar; Colony's overhead; and each round's top causes with their trend against
-   the round before. It reads nothing on GitHub for them.
+   a click opening its steps as one bar; Colony's overhead; each round's top causes; and the trend by cause that
+   `colony improve` prints (improve.Trend). It reads nothing on GitHub for the cards' tokens.
 
 Every card, pull request, issue, decision, branch and commit links to GitHub and opens in a new tab. Each session's
 Open button, and a click on a lead or a helper whose session saved its cmux ids (watch.cmux_of), brings its terminal
@@ -82,8 +82,12 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from typing import TYPE_CHECKING
 
 from colony import __version__, cli, wait
+
+if TYPE_CHECKING:
+    from colony import improve as improve_module
 
 PORT = 7777
 REFRESH = 30  # seconds: the page fetches itself again this often, and is built again at most this often
@@ -404,7 +408,7 @@ class View:
     asked: list[Ask] = field(default_factory=list)  # What you asked for: the viewer's task groups not done
     older_progress: list[Item] = field(default_factory=list)  # cards in progress with no live helper on them
     older_todo: list[Item] = field(default_factory=list)  # To do cards of leads no longer live
-    improve: object = None  # the Improve panel's report (improve.report), or None
+    improve: improve_module.Report | None = None  # the Improve panel's report (improve.report), or None
     merge_yes: list[str] = field(default_factory=list)  # each person's time-limited merge yes, and its approvals (decisions)
 
 
@@ -1784,6 +1788,11 @@ details.case .stack{margin-top:8px}
 #improve .cost,#improve .quality,#improve .bug{flex:none;margin-left:10px;font-size:12px;color:var(--ink-muted);
 white-space:nowrap;font-variant-numeric:tabular-nums}
 #improve .bug{color:var(--warning)}
+#improve .row.over .x,#improve details.case.over>summary .x{color:var(--warning)}
+#improve table.trend{width:100%;border-collapse:collapse;font-size:12px;font-variant-numeric:tabular-nums}
+#improve table.trend th,#improve table.trend td{text-align:left;padding:4px 8px 4px 0;
+border-bottom:1px solid var(--line-subtle)}
+#improve table.trend th{color:var(--ink-faint);font-weight:600}
 footer{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;margin-top:28px;font-size:12px;
 color:var(--ink-faint)}
 footer .mark{display:inline-flex;align-items:center;gap:6px;color:var(--ink-muted);font-weight:600}
@@ -2262,7 +2271,8 @@ def decided_html(items: list[Decided], now: float) -> str:
 def improve_html(shown, repo: str, now: float) -> str:
     """Improve: what `colony improve` prints (improve.report). The cards running or waiting past their prediction
     now; each finished card's time against its expected, any Colony bug its overrun logged, its quality and its
-    tokens, a click opening its steps as one bar; Colony's overhead; and each round's top causes with their trend."""
+    tokens, a click opening its steps as one bar; Colony's overhead; each round's top causes; and the trend by cause,
+    the one table `colony improve` prints (improve.Trend)."""
     from colony import cycle, improve
 
     took = cycle.duration_text
@@ -2287,7 +2297,7 @@ def improve_html(shown, repo: str, now: float) -> str:
                 f'<div class="stack">{bar}</div><div class="legend steps">{key}</div></details>')
 
     def stuck(label: str, bugs: list[dict]) -> str:
-        said = "; ".join(f"#{b.get('card')} stuck on {b.get('slowest')}" for b in bugs)
+        said = "; ".join(improve.stuck_words(b) for b in bugs)
         return f'<div class="row failed"><span class="x"><b>{e(label)}</b> {e(said)}</span></div>'
 
     def round_html(r) -> str:
@@ -2312,8 +2322,12 @@ def improve_html(shown, repo: str, now: float) -> str:
         said = ", ".join(f"{step} {took(m)}" for step, m in shown.overhead.items())
         body += f'<div class="legend">Colony\'s overhead, expected above ideal a task: {e(said)}.</div>'
     if shown.rounds:
-        body += ('<h3 class="sub">Rounds · top causes against the round before</h3>'
-                 + "".join(round_html(r) for r in shown.rounds))
+        body += ('<h3 class="sub">Rounds · top causes</h3>' + "".join(round_html(r) for r in shown.rounds))
+    if shown.trend is not None:
+        head = "".join(f"<th>{e(cell)}</th>" for cell in shown.trend.head)
+        rows = "".join("<tr>" + "".join(f"<td>{e(cell)}</td>" for cell in row) + "</tr>" for row in shown.trend.rows)
+        body += (f'<h3 class="sub">Trend by cause</h3><div class="legend">{e(shown.trend.intro())}</div>'
+                 f'<table class="trend"><thead><tr>{head}</tr></thead><tbody>{rows}</tbody></table>')
     return f'<section class="box" id="improve"><h2>Improve</h2>{body}</section>'
 
 

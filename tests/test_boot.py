@@ -464,6 +464,108 @@ def test_every_group_starts_with_the_plan_and_a_queued_one_opens_by_itself_when_
     assert "api (started, lead ana-api-lead)" in out and "docs (queued for room, place 1 of 1)" in out
 
 
+def started_plan(capsys, monkeypatch, alive: list[str]) -> None:
+    """An orchestrator's plan with groups web and api started, their leads opened 20 minutes ago, and `alive` the
+    live leads."""
+    from colony import presence
+
+    personal('mode = "orchestrator"\n')
+    run(capsys, "plan", "new", "Ship the notes")
+    for name in ("web", "api"):
+        run(capsys, "plan", "group", name, "--folders", f"{name}/", "--done", "it works")
+    run(capsys, "plan", "start")
+    held = boot.read_plan(CONFIG, "ana-main-lead")
+    for group in held["groups"]:
+        group["started"] -= 20 * 60
+    boot.write_plan(CONFIG, "ana-main-lead", held)
+    monkeypatch.setattr(presence, "everyone", lambda config: (
+        [presence.Status(name, "lead", at=time.time()) for name in alive], [], ""))
+
+
+def test_colony_open_on_a_group_leads_name_opens_that_groups_lead_never_a_helper(repo, capsys, monkeypatch, launched):
+    """Regression (card #3912): on 2026-12-07 `colony open serdar-glass-library-lead`, a plan group's lead name,
+    opened a helper of the orchestrator instead of the group's lead, so a lead whose open failed couldn't be opened
+    again."""
+    started_plan(capsys, monkeypatch, alive=["ana-api-lead"])
+    launched.clear()
+    code, out = run(capsys, "open", "ana-web-lead")
+    assert code == 0 and "Opened ana-web-lead, the lead of task group web of ana-main-lead's plan." in out
+    [(session, role, title, prompt)] = launched
+    assert (session, role, title) == ("lead", "lead", "demo-web-lead")  # a lead, never a builder
+    assert "First run `colony claim web web/`" in prompt and "Report to ana-main-lead" in prompt
+    # a group with a live lead gets no second one
+    with pytest.raises(cli.ColonyError, match="ana-api-lead did not open: it is live, leading task group api"):
+        run(capsys, "open", "ana-api-lead")
+    assert len(launched) == 1
+
+
+def test_plan_start_again_reopens_each_started_groups_lead_that_isnt_live_and_leaves_a_live_one(repo, capsys,
+                                                                                               monkeypatch, launched):
+    """Regression (card #3912): `colony plan start` run again opened 0 leads, since every group had started, though
+    one group's lead never claimed. Now it opens that lead again, and a live lead's group opens no second lead."""
+    started_plan(capsys, monkeypatch, alive=["ana-api-lead"])
+    launched.clear()
+    code, out = run(capsys, "plan", "start")
+    assert [t for _, _, t, _ in launched] == ["demo-web-lead"]
+    assert "Reopened ana-web-lead, the lead of task group web: it never claimed or is gone." in out
+    assert "Opened 1 lead" in out
+    # just reopened, it may still be starting: a third run leaves it be, and names the command that opens it now
+    launched.clear()
+    code, out = run(capsys, "plan", "start")
+    assert launched == [] and "`colony open ana-web-lead` opens it again now" in out
+
+
+def test_plan_start_reopens_no_lead_when_the_live_leads_cant_be_read(repo, capsys, monkeypatch, launched):
+    from colony import presence
+
+    started_plan(capsys, monkeypatch, alive=[])
+
+    def unreadable(config):
+        raise cli.ColonyError("GitHub is down")
+
+    monkeypatch.setattr(presence, "everyone", unreadable)
+    launched.clear()
+    code, out = run(capsys, "plan", "start")
+    assert launched == [] and "the live leads can't be read now, so none is taken for gone" in out
+    with pytest.raises(cli.ColonyError, match="ana-web-lead did not open: the live leads can't be read now"):
+        run(capsys, "open", "ana-web-lead")
+    assert launched == []
+
+
+def test_a_failed_reopen_says_so_and_leaves_the_group_for_the_next_try(repo, capsys, monkeypatch, launched):
+    """Review of #340: `cli.launch` returns 1 when a host answers "not opened" or never answers, and a failed reopen
+    printed `Reopened …` and stamped the group started now, so the next `plan start` skipped it for 10 minutes."""
+    started_plan(capsys, monkeypatch, alive=["ana-api-lead"])
+    before = boot.read_plan(CONFIG, "ana-main-lead")["groups"][0]["started"]
+    monkeypatch.setattr(cli, "launch", lambda config, args, session, role, prompt, title="": 1)
+    code, out = run(capsys, "plan", "start")
+    assert "Reopened" not in out and "Opened 0 leads" in out
+    assert "ana-web-lead, the lead of task group web, did not open again (exit 1): `colony open ana-web-lead`" in out
+    assert boot.read_plan(CONFIG, "ana-main-lead")["groups"][0]["started"] == before  # not stamped as just opened
+    code, out = run(capsys, "open", "ana-web-lead")
+    assert code == 1 and "did not open (exit 1)" in out and "Opened ana-web-lead" not in out
+
+
+def test_colony_open_on_a_queued_or_done_groups_lead_name_opens_no_helper_of_that_name(repo, capsys, launched):
+    """Review of #340: a group queued for room isn't started, so `colony open ana-api-lead` fell through to the helper
+    path and opened a builder named like a lead, the card's incident for a group not started yet."""
+    personal('mode = "orchestrator"\n[team]\nmax_leads = 1\n')
+    run(capsys, "plan", "new", "Ship the notes")
+    for name in ("web", "api"):
+        run(capsys, "plan", "group", name, "--folders", f"{name}/", "--done", "it works")
+    run(capsys, "plan", "start")
+    launched.clear()
+    with pytest.raises(cli.ColonyError, match="ana-api-lead did not open: task group api of ana-main-lead's plan "
+                                              "hasn't started yet: `colony plan` shows its place"):
+        run(capsys, "open", "ana-api-lead")
+    run(capsys, "plan", "done", "web")
+    launched.clear()
+    with pytest.raises(cli.ColonyError, match="ana-web-lead did not open: task group web of ana-main-lead's plan is "
+                                              "done"):
+        run(capsys, "open", "ana-web-lead")
+    assert launched == []
+
+
 def test_closing_a_finished_group_cancels_its_waves_and_stops_its_lead_and_every_helper_it_opened(repo, monkeypatch,
                                                                                                 capsys):
     from colony import capacity, presence, stop

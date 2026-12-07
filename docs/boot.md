@@ -80,7 +80,11 @@ You say what you want in one sentence. The lead turns it into a plan, with `colo
 What starting means depends on `team.shape`:
 
 - **A lead** gets one card per group, which it hands to its helpers.
-- **An orchestrator** opens one lead per group, as its own session named `<project>-<group>-lead`. Each claims its group's folders, studies its area before it writes a card, from the code in those folders and the pages that decide it, runs its own helpers, builds nothing itself, and reports to the orchestrator with `colony say`. Every group starts with the plan: at most `team.max_leads` leads run at once, and the rest are queued for room in plan order, shown with their place in `colony plan` and `colony progress`. `colony plan done <group>` opens the next queued group in the lead slot it frees, with no second `colony plan start`.
+- **An orchestrator** opens one lead per group, as its own session named `<project>-<group>-lead`. Each claims its group's folders, studies its area before it writes a card, from the code in those folders and the pages that decide it, runs its own helpers, builds nothing itself, and reports to the orchestrator with `colony say`. Every group starts with the plan: at most `team.max_leads` leads run at once, and the rest are queued for room in plan order, shown with their place in `colony plan` and `colony progress`. `colony plan done <group>` opens the next queued group in the lead slot it frees, with no second `colony plan start`. A group lead whose open failed, so it never claimed, or that has gone, opens again two ways:
+  - `colony open <its name>`, such as `colony open ana-web-lead`, opens it at once. On the lead name of a group queued for room or done, it refuses and opens no helper of that name.
+  - `colony plan start` run again opens each such lead. It leaves alone a live lead, and one opened under 10 minutes ago, which may still be starting.
+
+  Either way, the group's lead opens with its folders and brief, never as a helper, and a group with a live lead gets no second one. An open that fails, such as a host's "not opened", says so and leaves the group as it was, so the next `colony plan start` or `colony open` tries it again.
 
 A group made with `--draft` is drafted first, and built only after your yes on the draft, which `colony plan approve <group> "<your words>"` records. `colony plan show` shows where each group stands, and `--of <lead>` shows another lead's plan on this computer, such as a group lead reading its orchestrator's.
 

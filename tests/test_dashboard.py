@@ -837,13 +837,18 @@ def test_improve_shows_each_cards_time_quality_and_steps_from_the_history(home, 
     assert "Colony bug" not in row and "not batched yet" in panel  # card 8 has no quality yet
 
 
-def test_an_overrun_is_a_colony_bug_with_its_cause_and_each_round_shows_its_trend(home, history):
+def test_an_overrun_is_a_colony_bug_with_its_cause_and_the_panel_shows_the_one_trend_by_cause(home, history):
+    """Each round shows its top causes, and the trend is improve.trend's table, the one `colony improve` prints
+    (card 3763), never a second one worked out again from the bug records."""
+    from colony import improve
+
     t0 = noon() - 3600
     log(history,
         {"kind": "task", "card": 8, "tier": "M", "minutes": 30, "expected": {"edit": 10}, "ideal": {"edit": 5},
          "steps": {"edit": 30}, "slowest": "edit", "at": t0},
         {"kind": "bug", "cause": "slow task: edit", "card": 8, "slowest": "edit", "at": t0},
-        {"kind": "round", "label": "this hour", "bugs": 1, "at": t0 + 200},
+        {"kind": "round", "label": "this hour", "bugs": 1, "at": t0 + 200,
+         "causes": {"slow task: edit": {"count": 1}}},
         {"kind": "bug", "cause": "slow task: lock waits", "card": 9, "running": True, "opened": t0 + 250,
          "at": t0 + 300},
         {"kind": "task", "card": 9, "tier": "S", "minutes": 9, "expected": {"edit": 2}, "ideal": {"edit": 1},
@@ -851,7 +856,8 @@ def test_an_overrun_is_a_colony_bug_with_its_cause_and_each_round_shows_its_tren
         {"kind": "bug", "cause": "slow task: edit", "card": 5, "at": t0 + 320},
         {"kind": "bug", "cause": "slow task: edit", "card": 6, "at": t0 + 330},
         {"kind": "bug", "cause": "refused: colony post: too-long", "at": t0 + 340},
-        {"kind": "round", "label": "in batch b1", "bugs": 4, "at": t0 + 400},
+        {"kind": "round", "label": "in batch b1", "bugs": 4, "at": t0 + 400,
+         "causes": {"slow task: edit": {"count": 2, "minutes": 12}, "slow task: lock waits": {"count": 1}}},
         {"kind": "bug", "cause": "stuck wait", "card": 11, "at": t0 + 500})
     shown = dashboard.improve_report(CONFIG, noon())
     assert {t.card: t.bugs for t in shown.tasks} == {9: ["slow task: lock waits"], 8: ["slow task: edit"]}
@@ -860,10 +866,32 @@ def test_an_overrun_is_a_colony_bug_with_its_cause_and_each_round_shows_its_tren
     assert re.search(r'<details class="case over"><summary>.*?#9 S: 9 min, expected 2 min.*?'
                      r'<span class="bug">Colony bug: slow task: lock waits</span>', panel)
     assert "Past 1.5 times its expected time a card is a Colony bug" in panel
-    assert "this hour</b> · 1 bug: slow task: edit (1)" in panel  # the first round shown has nothing to compare
-    assert "in batch b1</b> · 4 bugs: slow task: edit (2, up from 1), slow task: lock waits (1, new), " \
-           "refused: colony post: too-long (1, new)" in panel
-    assert "since the last round</b> · 1 bug: stuck wait (1, new)" in panel
+    assert "this hour</b> · 1 bug: slow task: edit (1)</span>" in panel
+    assert "in batch b1</b> · 4 bugs: slow task: edit (2), slow task: lock waits (1), " \
+           "refused: colony post: too-long (1)</span>" in panel
+    assert "since the last round</b> · 1 bug: stuck wait (1)</span>" in panel
+    assert "up from" not in panel and "(1, new)" not in panel  # no trend of the panel's own
+    assert "<h3 class=\"sub\">Trend by cause</h3>" in panel
+    assert "<tr><td>slow task: edit</td><td>2 bugs, 12 min a task</td><td>worse: 1 bug</td></tr>" in panel
+    assert "<tr><td>slow task: lock waits</td><td>1 bug</td><td>new</td></tr>" in panel
+    page = "\n".join(improve.page_lines(CONFIG, noon()))  # the same table on the status page and in colony improve
+    assert "| slow task: edit | 2 bugs, 12 min a task | worse: 1 bug |" in page and page.count("Trend by cause") == 1
+
+
+def test_a_bug_logged_after_a_tasks_done_line_shows_on_that_task_not_the_cards_next_one(home, history):
+    """Builder-2's probe on #335: card 8 waited past its prediction after its done line, then its fix round ran fast.
+    The waiting bug names the done line it follows, so it belongs to that task alone."""
+    t0 = noon() - 3600
+    log(history,
+        {"kind": "task", "card": 8, "tier": "S", "minutes": 3, "expected": {"edit": 2}, "ideal": {"edit": 1},
+         "steps": {"edit": 3}, "slowest": "edit", "at": t0},
+        {"kind": "bug", "cause": "slow task, after done: no batch started", "card": 8, "slowest": "no batch started",
+         "done": t0, "at": t0 + 600},
+        {"kind": "task", "card": 8, "tier": "S", "minutes": 1, "expected": {"edit": 2}, "ideal": {"edit": 1},
+         "steps": {"edit": 1}, "slowest": "edit", "at": t0 + 900})
+    shown = dashboard.improve_report(CONFIG, noon())
+    assert [(t.card, t.minutes, t.bugs) for t in shown.tasks] == [
+        (8, 1.0, []), (8, 3.0, ["slow task, after done: no batch started"])]
 
 
 def test_the_bugs_since_the_last_round_keep_every_cause_past_the_top(home, history):
@@ -881,12 +909,11 @@ def test_the_bugs_since_the_last_round_keep_every_cause_past_the_top(home, histo
         {"kind": "bug", "cause": "stuck wait", "at": t0 + 22},
         {"kind": "bug", "cause": "slow task: lock waits", "at": t0 + 23})
     since = "Colony bugs since the last round: " + ", ".join(
-        f"{cause} (1, {trend})" for cause, trend in (("slow task: edit", "same"), ("slow task: tests", "same"),
-                                                     ("stuck wait", "same"), ("slow task: lock waits", "new")))
+        f"{cause} (1)" for cause in ("slow task: edit", "slow task: tests", "stuck wait", "slow task: lock waits"))
     assert since + "." in "\n".join(improve.page_lines(CONFIG, noon()))  # all four, past [improve] top (3)
     panel = html.unescape(part(dashboard.render(dashboard.View(
         "demo", "acme/demo", noon(), improve=dashboard.improve_report(CONFIG, noon()))), "improve"))
-    assert "slow task: lock waits (1, new)" in panel
+    assert "slow task: lock waits (1)" in panel
     assert "r1</b> · 4 bugs: slow task: edit (1), slow task: tests (1), stuck wait (1)</span>" in panel  # its top 3
 
 

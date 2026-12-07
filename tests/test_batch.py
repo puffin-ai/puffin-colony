@@ -2734,6 +2734,114 @@ def test_a_batch_with_a_fix_round_and_a_failed_walk_records_each_cards_quality(r
                        12: {"review_open": 3, "fix_rounds": 1, "walk_failed": True}}
 
 
+TASTE_PASS = ("taste: /form desktop — plain words — pass — reads well — shots/form-desktop.png — b.txt\n"
+              "taste: /form phone — plain words — pass — reads well — shots/form-phone.png — b.txt\n")
+TASTE_MISS = "taste: /form phone — no raw data — miss — shows the row's JSON — shots/form-phone.png — b.txt:1\n"
+
+
+TASTE_RUBRIC = "# Taste\n\n- Plain words.\n- No raw data.\n"
+
+
+def taste_batch(repo, config, monkeypatch, report: str, rubric: str | None = TASTE_RUBRIC) -> tuple[dict, list]:
+    """Run a two-card batch whose round 1 walker writes `report`, with `[gate] taste` naming a file that holds
+    `rubric`, or unset when it is None; return the batch's state and the findings each fix round got."""
+    if rubric is not None:
+        (repo.parent / "taste.md").write_text(rubric)
+        config["gate"]["taste"] = str(repo.parent / "taste.md")
+    monkeypatch.setattr(batch, "walk_skip", lambda settings, rounds, changed, screens=None: "" if not rounds else
+                        "round 1 walked")
+    monkeypatch.setattr(batch, "walk_round", lambda b, r, head, changed: (b.reports / f"walk-{r}.md").write_text(report))
+    fixed, real_fix_round = [], batch.fix_round
+
+    def fix_round(b, r, findings):
+        fixed.append(findings)
+        real_fix_round(b, r, findings)
+
+    monkeypatch.setattr(batch, "fix_round", fix_round)
+    assert batch.run_batch(config, batch_args(repo, "11=card/a", "12=card/b")) == 0
+    reports = Path(config["project"]["worktrees"]) / "demo-batch-b1" / ".colony" / "reports" / "b1"
+    return json.loads((reports / "state.json").read_text()), fixed
+
+
+def test_a_taste_miss_fails_a_walk_that_says_pass_and_reaches_the_cards_fixer_with_its_screenshot(
+        repo, config, stubs, monkeypatch):
+    """Card 3858: raw data dumps and cramped frames passed both the reviewer and the walker. A `[gate] taste` miss
+    fails the walk like a blocker, even when the walker wrote `walk: pass`, and goes to the card's fixer."""
+    state, fixed = taste_batch(repo, config, monkeypatch, "walk: pass\nform: pass\n" + TASTE_PASS + TASTE_MISS)
+    assert state["rounds"][0]["walk"] == "fail"
+    [walked] = [[f for f in round_ if f.source == "walk"] for round_ in fixed[:1]]
+    assert walked == [batch.Finding("b.txt", 1, TASTE_MISS.strip(), "walk")]  # the miss alone, not the passes
+    assert "shots/form-phone.png" in walked[0].text
+    quality = {r["card"]: r["walk_failed"] for r in improve.read() if r["kind"] == "quality"}
+    assert quality == {11: False, 12: True}  # b.txt is #12's file
+
+
+TASTE_RAW_DESKTOP = "taste: /form desktop — No raw data — pass — no JSON — shots/form-desktop.png — b.txt\n"
+TASTE_RAW_PHONE = "taste: /form phone — no raw data. — pass — no JSON — shots/form-phone.png — b.txt\n"
+
+
+@pytest.mark.parametrize("report, unscored", [
+    # every item passes on both screenshots, written in another case and with or without the rubric's full stop
+    ("walk: pass\nform: pass\n" + TASTE_PASS + TASTE_RAW_DESKTOP + TASTE_RAW_PHONE, []),
+    # the walker skipped the scoring
+    ("walk: pass\nform: pass\n", ["the walker scored no screenshot against the [gate] taste rubric"]),
+    # regression (builder-9's review of #331): one item scored on desktop alone passed the whole walk
+    ("walk: pass\nform: pass\n" + TASTE_PASS + TASTE_RAW_DESKTOP,
+     ['the walker didn\'t score "No raw data." on phone for /form']),
+    ("walk: pass\nform: pass\n" + TASTE_PASS,
+     ['the walker didn\'t score "No raw data." on desktop for /form',
+      'the walker didn\'t score "No raw data." on phone for /form']),
+])
+def test_a_walk_with_a_taste_rubric_passes_only_when_every_item_is_scored_on_both_screenshots_and_passes(
+        repo, config, stubs, monkeypatch, report, unscored):
+    state, fixed = taste_batch(repo, config, monkeypatch, report)
+    assert state["rounds"][0]["walk"] == ("fail" if unscored else "pass")
+    walked = [f for round_ in fixed for f in round_ if f.source == "walk"]
+    assert [f.text for f in walked] == unscored
+
+
+def test_taste_result_scores_every_item_at_both_widths_on_each_screen_the_walker_named():
+    items = ["Plain words.", "No raw data."]
+    both = "".join(f"taste: {screen} {width} — {item} — pass — fine — shots/{screen}-{width}.png — web/page.tsx\n"
+                   for screen in ("home", "/settings") for width in ("desktop", "phone") for item in items)
+    assert batch.taste_result("pass", "walk: pass\n" + both, items) == ("pass", [])
+    short = both.replace("taste: /settings phone — No raw data. — pass", "taste: /settings phone — Raw data — pass")
+    assert batch.taste_result("pass", "walk: pass\n" + short, items) == (
+        "fail", [batch.Finding("", 0, 'the walker didn\'t score "No raw data." on phone for /settings')])
+    assert batch.taste_result("fail", "walk: fail\n", items) == ("fail", [])  # a failed walk stays failed
+    assert batch.taste_result("pass", "walk: pass\n", None) == ("pass", [])  # no rubric, no scoring
+
+
+def test_a_rubric_item_that_holds_a_spaced_dash_of_its_own_is_scored_whole():
+    """builder-9's probe on #336: the item is the line's text up to its pass or miss part, so a dash in it is no cut."""
+    items = ["No raw data — show words", "Nothing cramped – at phone width"]
+    lines = "".join(f"taste: home {width} — {item} — {verdict} — fine — shots/home-{width}.png — web/page.tsx\n"
+                    for width in ("desktop", "phone") for item, verdict in zip(items, ("pass", "pass")))
+    assert batch.taste_result("pass", "walk: pass\n" + lines, items) == ("pass", [])
+    missed = lines.replace("phone — Nothing cramped – at phone width — pass", "phone — Nothing cramped – at phone width — miss")
+    assert batch.taste_result("pass", "walk: pass\n" + missed, items) == ("fail", [])
+
+
+def test_with_no_taste_rubric_the_walk_runs_as_before_and_with_one_the_walker_gets_its_items(repo, config, stubs,
+                                                                                               monkeypatch):
+    state, fixed = taste_batch(repo, config, monkeypatch, "walk: pass\nform: pass\n", rubric=None)
+    assert state["rounds"][0]["walk"] == "pass" and [f for round_ in fixed for f in round_ if f.source == "walk"] == []
+    b = batch.Batch.from_args(config, batch_args(repo, "11=card/a"))
+    assert "taste rubric" not in batch.walker_prompt(b, 1, "abc123", ["web/page.tsx"])
+    config["gate"]["taste"] = "taste.md"
+    with pytest.raises(batch.Stop, match=r"\[gate\] taste names taste.md, which can't be read"):
+        batch.walker_prompt(b, 1, "abc123", ["web/page.tsx"])
+    b.walk_wt.mkdir(parents=True, exist_ok=True)
+    (b.walk_wt / "taste.md").write_text("# Taste\n\nNotes the walker skips.\n")
+    with pytest.raises(batch.Stop, match="lists no rubric item"):
+        batch.walker_prompt(b, 1, "abc123", ["web/page.tsx"])
+    (b.walk_wt / "taste.md").write_text("# Taste\n\n- No raw data.\n* Nothing cramped.\n")
+    prompt = batch.walker_prompt(b, 1, "abc123", ["web/page.tsx"])
+    assert "desktop 1280×800 and a phone 390×844 screenshot of each changed screen" in prompt
+    assert "- No raw data.\n- Nothing cramped." in prompt and "pass|miss" in prompt
+    assert re.search(r"\{\w+\}", prompt) is None
+
+
 def test_a_batch_that_carries_findings_over_records_each_cards_quality(repo, config, stubs, monkeypatch):
     """Regression (builder-8's review of #299): only the clean path's record_quality was tested, so a batch whose last
     round left findings open, now cards, could record no quality and fail no test."""

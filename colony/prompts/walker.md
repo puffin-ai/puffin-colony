@@ -6,6 +6,7 @@ The flows come from the cards' done-when lists (`gh issue view <n>`): {cards}
 {screens}
 {previous}
 {browser}
+{taste}
 
 Walk each flow at desktop 1280×800 and at phone 390×844, using touch input on the phone, in light and dark, from a fresh load each time. Time any interaction a card names.
 

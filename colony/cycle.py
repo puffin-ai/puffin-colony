@@ -801,8 +801,8 @@ def card_tokens(config: dict, builder: str, start: datetime | None, end: datetim
                 predicted: float | None, root: Path | None = None) -> tuple[float | None, str]:
     """A card's tokens as `colony stats` counts them, and where they come from: "measured", the tokens the builder's
     Claude Code transcripts in this computer's account folders spent between start and end (transcripts, measure);
-    else "predicted", the tokens its prediction line names; else (None, "none"). The dashboard's Speed panel and the
-    self-improving agent's task record both read this one count."""
+    else "predicted", the tokens its prediction line names; else (None, "none"). The self-improving agent's task
+    record reads this one count, and `colony stats` and the dashboard's Improve panel show it from there."""
     if builder and start is not None and end is not None:
         used = card_usage(config, builder, start, end, root=root)
         if used.calls:
