@@ -619,8 +619,12 @@ def test_a_fixers_own_running_command_counts_as_work_until_it_ends(tmp_path):
     ended = {"type": "system", "subtype": "task_notification", "task_id": "bg1", "status": "completed"}
     script = f"echo '{json.dumps(started)}'; sleep 1.5; echo '{json.dumps(ended)}'; sleep 30"
     proc = batch.portable.start_group(["sh", "-c", script], stdout=subprocess.PIPE, text=True)
-    clock = time.monotonic()
-    stream, how = batch.watch_agent(proc, tmp_path / "fixer.jsonl", 0.3, lambda: False)
+    clock, log = time.monotonic(), tmp_path / "fixer.jsonl"
+
+    def moved() -> bool:  # until its first line, the shell is still starting, which a loaded computer makes slow
+        return not log.exists() or "task_started" not in log.read_text()
+
+    stream, how = batch.watch_agent(proc, log, 0.3, moved)
     assert how == "stalled" and time.monotonic() - clock > 1.5 and '"task_notification"' in stream
     running: set[str] = set()
     call = {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "t2", "name": "Bash"}]}}
