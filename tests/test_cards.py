@@ -643,6 +643,210 @@ def test_a_helpers_done_line_carries_its_changed_files_and_other_lines_carry_non
     assert "changed files" not in sent[1]
 
 
+UI_CARD = ("Folders: src/\n\nExperience:\n- First: the new list\n- Words: \"Your files\"\n- Main action: Add a file\n"
+           "- Hidden: old files\n- Layout: one column")
+
+
+def shots(folder, *names):
+    """Screenshot files in `folder`, as a builder saves them, and their paths."""
+    folder.mkdir(exist_ok=True)
+    for name in names:
+        (folder / name).write_bytes(b"\x89PNG " + name.encode())
+    return [str(folder / name) for name in names]
+
+
+def test_a_ui_cards_done_line_is_refused_without_a_screenshot_at_each_width_and_theme(gh, clone, monkeypatch,  # noqa: F811
+                                                                                      tmp_path):
+    """Card 3860: a builder handed over screens it never looked at. On a card that touches [gate] ui_paths, the done
+    line carries a desktop and a phone screenshot in light and dark, each named by its width and theme, saved on the
+    card's branch as `colony image` saves one, with the card's Experience brief quoted under it."""
+    sent = []
+    monkeypatch.setattr(transport, "send", lambda config, to, body, card=None: sent.append(body) or 41)
+    monkeypatch.setattr(wait, "in_review", lambda config, card: None)
+    monkeypatch.chdir(clone)
+    monkeypatch.setenv(cli.SESSION_ENV, "builder-2")
+    gh.answer("issue view 41", {"body": UI_CARD})
+    config = {**MAIN, "project": {**MAIN["project"], "worktrees": str(tmp_path / "trees")},
+              "gate": {"ui_paths": ["src/"]}}
+    done = "done, builder-2/41 pushed, fast check: passed"
+    with pytest.raises(cli.ColonyError, match=re.escape(
+            "#41 touches [gate] ui_paths, so its done line carries --shots, a screenshot of each changed screen at "
+            "each width and theme, named by them, such as list-desktop-light.png: none for desktop light, desktop "
+            "dark, phone light, phone dark")):
+        wait.post(config, Namespace(card=41, to="lead", sentence=done, urgent=False))
+    partial = shots(tmp_path / "shots", "list-desktop-light.png", "list-phone-light.png")
+    with pytest.raises(cli.ColonyError, match="none for desktop dark, phone dark$"):
+        wait.post(config, Namespace(card=41, to="lead", sentence=done, urgent=False, shots=partial))
+    assert sent == []
+    full = partial + shots(tmp_path / "shots", "list-desktop-dark.png", "list-phone-dark.png")
+    wait.post(config, Namespace(card=41, to="lead", sentence=done, urgent=False, shots=full))
+    body = sent[0]
+    assert wait.strip_extras(body).strip() == f"for lead: {done} (from builder-2)"
+    assert "screenshots on card/41: .colony/images/41/list-desktop-light.png" in body
+    assert "Experience:\n- First: the new list" in body  # the brief, quoted under the line
+    origin = tmp_path / "acme" / "demo"
+    saved = subprocess.run(["git", "show", "card/41:.colony/images/41/list-phone-dark.png"], cwd=origin,
+                           capture_output=True, check=True).stdout
+    assert saved == b"\x89PNG list-phone-dark.png"
+    # a question needs no screenshots, and a card outside ui_paths takes a done line as before
+    wait.post(config, Namespace(card=41, to="lead", sentence="question: keep it? I'm going with yes", urgent=False))
+    gh.answer("issue view 42", {"body": "Folders: docs/"})
+    wait.post(config, Namespace(card=42, to="lead", sentence="done, builder-2/42 pushed, fast check: passed",
+                                urgent=False))
+    assert len(sent) == 3 and "screenshots" not in sent[2]
+
+
+@pytest.fixture
+def ui_post(gh, clone, monkeypatch, tmp_path):  # noqa: F811
+    """A helper, builder-2, posting on card 41, a UI card under `[gate] ui_paths`: the config, and the bodies sent."""
+    sent = []
+    monkeypatch.setattr(transport, "send", lambda config, to, body, card=None: sent.append(body) or 41)
+    monkeypatch.setattr(wait, "in_review", lambda config, card: None)
+    monkeypatch.chdir(clone)
+    monkeypatch.setenv(cli.SESSION_ENV, "builder-2")
+    gh.answer("issue view 41", {"body": UI_CARD})
+    config = {**MAIN, "project": {**MAIN["project"], "worktrees": str(tmp_path / "trees")},
+              "gate": {"ui_paths": ["src/"]}}
+    return config, sent
+
+
+DONE_41 = "done, builder-2/41 pushed, fast check: passed"
+FOUR = ("list-desktop-light.png", "list-desktop-dark.png", "list-phone-light.png", "list-phone-dark.png")
+
+
+def card_commits(tmp_path) -> list[str]:
+    """The commits on origin's card/41 that main lacks, newest first; none while there is no card/41."""
+    log = subprocess.run(["git", "log", "--format=%s", "main..card/41", "--"], cwd=tmp_path / "acme" / "demo",
+                         capture_output=True, text=True)
+    return log.stdout.split("\n")[:-1] if log.returncode == 0 else []
+
+
+def test_a_done_line_with_no_ui_paths_and_no_shots_never_reads_its_card_from_github(gh, clone, monkeypatch):  # noqa: F811
+    """#343's review, finding 1: a done line read its card from GitHub for its UI checks on every project, so a
+    GitHub hiccup refused a done line that sent fine before. It reads the card only when [gate] ui_paths is set or
+    --shots is given."""
+    sent = []
+    monkeypatch.setattr(transport, "send", lambda config, to, body, card=None: sent.append(body) or 41)
+    monkeypatch.setattr(wait, "in_review", lambda config, card: None)
+    monkeypatch.setattr(cards, "done_files", lambda config, card, text, cwd=None: text)  # its own read, which copes
+    monkeypatch.setenv(cli.SESSION_ENV, "builder-2")
+
+    def down(*args, **kwargs):
+        raise wait.GhError("gh issue view failed: GitHub is down")
+
+    monkeypatch.setattr(wait, "gh", down)
+    wait.post(MAIN, Namespace(card=41, to="lead", sentence=DONE_41, urgent=False))
+    assert sent == [f"for lead: {DONE_41} (from builder-2)"]
+
+
+def test_a_done_line_whose_card_github_does_not_return_goes_with_a_note_unless_it_carries_shots(ui_post, monkeypatch,
+                                                                                                 tmp_path, capsys):
+    """#376's review, open 2: with [gate] ui_paths set, a GitHub failure reading the card refused every helper's done
+    line, on a card with no screens too. With no --shots it now goes, saying the UI card check didn't run; screenshots
+    are checked against the card, so a line with --shots still waits for it."""
+    config, sent = ui_post
+    monkeypatch.setattr(cards, "done_files", lambda config, card, text, cwd=None: text)
+
+    def down(*args, **kwargs):
+        raise wait.GhError("gh issue view failed: GitHub is down")
+
+    monkeypatch.setattr(wait, "gh", down)
+    with pytest.raises(wait.GhError, match="GitHub is down"):
+        wait.post(config, Namespace(card=41, to="lead", sentence=DONE_41, urgent=False,
+                                    shots=shots(tmp_path / "shots", *FOUR)))
+    assert sent == [] and card_commits(tmp_path) == []
+    wait.post(config, Namespace(card=41, to="lead", sentence=DONE_41, urgent=False))
+    assert sent == [f"for lead: {DONE_41}{wait.UI_UNCHECKED} (from builder-2)"]
+    assert "could not read #41 from GitHub, so its done line goes without the UI card check: gh issue view failed: " \
+           "GitHub is down" in capsys.readouterr().err
+    # only a done line gets the note
+    wait.post(config, Namespace(card=41, to="lead", sentence="question: keep it? I'm going with yes", urgent=False))
+    assert sent[1] == "for lead: question: keep it? I'm going with yes (from builder-2)"
+
+
+def test_a_done_line_whose_send_fails_keeps_its_screenshots_and_its_retry_pushes_nothing_new(ui_post, monkeypatch,
+                                                                                            tmp_path):
+    """#343's review, finding 2: the screenshots are pushed before the line goes, so the line never names a file its
+    branch lacks. A send that fails leaves them on card/41, and the retry, the same command again, goes through
+    without a second commit."""
+    config, sent = ui_post
+    files = shots(tmp_path / "shots", *FOUR)
+    real = transport.send
+
+    def fails(config, to, body, card=None):
+        raise cli.ColonyError("gh issue comment failed: timeout")
+
+    monkeypatch.setattr(transport, "send", fails)
+    with pytest.raises(cli.ColonyError, match="timeout"):
+        wait.post(config, Namespace(card=41, to="lead", sentence=DONE_41, urgent=False, shots=files))
+    monkeypatch.setattr(transport, "send", real)
+    assert card_commits(tmp_path) == ["card #41: add " + ", ".join(FOUR)]
+    wait.post(config, Namespace(card=41, to="lead", sentence=DONE_41, urgent=False, shots=files))
+    assert len(sent) == 1 and "screenshots on card/41" in sent[0]
+    assert card_commits(tmp_path) == ["card #41: add " + ", ".join(FOUR)]
+
+
+def test_shots_on_a_card_that_is_no_ui_card_are_refused_and_nothing_is_saved(ui_post, gh, tmp_path):  # noqa: F811
+    """#343's review, finding 3: --shots on a card outside ui_paths with no Redesign: line saved the files with no
+    check."""
+    config, sent = ui_post
+    gh.answer("issue view 42", {"body": "Folders: docs/"})
+    with pytest.raises(cli.ColonyError, match=re.escape(
+            "#42 is no UI card: it neither touches [gate] ui_paths nor has a Redesign: line, so its done line "
+            "carries no --shots")):
+        wait.post(config, Namespace(card=42, to="lead", sentence="done, builder-2/42 pushed", urgent=False,
+                                    shots=shots(tmp_path / "shots", *FOUR)))
+    assert sent == []
+    missing = subprocess.run(["git", "rev-parse", "--verify", "--quiet", "card/42"], cwd=tmp_path / "acme" / "demo")
+    assert missing.returncode != 0
+
+
+def test_a_dry_run_done_line_checks_its_screenshot_files_as_the_real_one_does(ui_post, tmp_path):
+    """#343's review, finding 4: a dry run checked the widths and themes but not the files, so it passed a line the
+    real run refuses. It saves nothing either way."""
+    config, sent = ui_post
+    files = shots(tmp_path / "shots", *FOUR[:3]) + [str(tmp_path / "shots" / "list-phone-dark.txt")]
+    (tmp_path / "shots" / "list-phone-dark.txt").write_text("not an image")
+    with pytest.raises(cli.ColonyError, match=r"list-phone-dark\.txt is not an image file"):
+        wait.post(config, Namespace(card=41, to="lead", sentence=DONE_41, urgent=False, shots=files, dry_run=True))
+    good = shots(tmp_path / "shots", *FOUR)
+    wait.post(config, Namespace(card=41, to="lead", sentence=DONE_41, urgent=False, shots=good, dry_run=True))
+    assert sent == [] and card_commits(tmp_path) == []
+
+
+def test_two_screenshots_saved_under_one_name_are_refused_before_anything_is_saved(ui_post, tmp_path):
+    """#343's review, finding 5: two files with one name, from two folders, overwrote each other on card/41. Names
+    that differ only in case are the same file on Windows and macOS, so they collide too."""
+    config, sent = ui_post
+    a = shots(tmp_path / "a", *FOUR)
+    b = shots(tmp_path / "b", "List-Desktop-Light.png")
+    with pytest.raises(cli.ColonyError, match=re.escape(
+            f"{a[0]} and {b[0]} would both be saved as .colony/images/41/List-Desktop-Light.png: rename one")):
+        wait.post(config, Namespace(card=41, to="lead", sentence=DONE_41, urgent=False, shots=a + b))
+    assert sent == [] and card_commits(tmp_path) == []
+
+
+@pytest.mark.parametrize("after", ["Done when:\n- the list shows", "\nDone when:\n- the list shows",
+                                   "- Done when: the list shows"])
+def test_a_brief_ends_at_the_next_label_with_or_without_a_blank_line(after):
+    """#343's review, finding 7: with no blank line between the brief and `Done when:`, the brief quoted under the
+    done line took in the whole done-when list."""
+    brief = UI_CARD.split("\n\n", 1)[1]
+    assert cards.brief_of(f"{UI_CARD}\n{after}") == brief
+    assert cards.brief_of(f"{UI_CARD}\n  and two columns at desktop width\n{after}") == \
+        f"{brief}\n  and two columns at desktop width"  # a line indented under a part stays in it
+
+
+@pytest.mark.parametrize("line", ["https://example.com/week-sketch.png", "Note the week: it starts on Monday",
+                                  "the week beside the list: two columns"])
+def test_a_brief_keeps_a_link_or_a_sentence_with_a_colon_and_still_ends_at_a_label(line):
+    """#376's review, nit 4: a URL or a sentence with a colon after its first words, unindented under a part, read as
+    a label of another kind and ended the brief early. A label is one or two words and a colon."""
+    brief = UI_CARD.split("\n\n", 1)[1]
+    assert cards.brief_of(f"{UI_CARD}\n{line}\nDone when:\n- the list shows") == f"{brief}\n{line}"
+    assert cards.brief_of(f"{UI_CARD}\n{line}\nWaits for: #12") == f"{brief}\n{line}"
+
+
 def test_a_done_line_posted_from_another_folder_reads_the_pushed_card_branch(gh, clone, monkeypatch):  # noqa: F811
     # The helper posts from the main checkout, whose HEAD is main: the list comes from origin/builder-2/41.
     git(clone, "checkout", "-q", "main")

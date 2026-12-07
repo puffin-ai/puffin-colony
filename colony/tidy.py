@@ -308,7 +308,10 @@ def new_card(config: dict, title: str, body: str, size: str, lead: str, summary:
     if not wait.hack(config) and not cli.card_folders(body or ""):  # hack mode refuses every card, in make_card
         raise cli.ColonyError("a card's --body names the folders it touches on a `Folders:` line, such as "
                               "`Folders: apps/web/, tests/`: `colony take` refuses a card without one")
+    if not wait.hack(config):  # a UI card or a redesign carries its Experience brief, and a redesign its directions
+        cards.refuse_unbriefed(config, body)
     title, lead, given = " ".join(title.split()), lead.lower(), body
+    body = body if wait.hack(config) else cards.with_directions(config, body)
     body = cards.with_waits(body, list(waits)) if waits else body
     if summary := " ".join((summary or "").split()):  # the plain line the dashboard shows
         body = f"Summary: {summary}\n\n{body}"

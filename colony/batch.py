@@ -148,6 +148,11 @@ class Stop(Exception):
     """A stop rule fired; the message says why."""
 
 
+class Refused(Stop):
+    """A `--resume` refused before the batch's saved state is loaded: the stop leaves state.json and the reports as
+    they are, since this run's state is empty, and writing it would drop the batch's cards and its result (#337)."""
+
+
 class Silent(Exception):
     """A fixer went silent, with no output and no new commit for FIXER_SILENT_SECONDS, and was stopped."""
 
@@ -1624,12 +1629,12 @@ def resume(b: Batch) -> None:
 
     path = b.reports / "state.json"
     if not path.is_file():
-        raise Stop(f"{b.wt} holds no state.json to go on from: run the batch under a new --name, without --resume")
+        raise Refused(f"{b.wt} holds no state.json to go on from: run the batch under a new --name, without --resume")
     saved = json.loads(path.read_text())
     if saved.get("pid") not in (None, os.getpid()) and recover.alive(saved["pid"]):
-        raise Stop(f"the batch still runs, as process {saved['pid']}: `colony status --name {b.name}` follows it")
+        raise Refused(f"the batch still runs, as process {saved['pid']}: `colony status --name {b.name}` follows it")
     if saved.get("result") and not str(saved["result"]).startswith("stopped"):
-        raise Stop(f"the batch already ended ({saved['result']}), so there is nothing to go on with")
+        raise Refused(f"the batch already ended ({saved['result']}), so there is nothing to go on with")
     started, clock = time.time(), time.strftime("%H:%M")
     b.state = {**b.state, **saved, "running": {}, "pid": os.getpid()}
     b.state.pop("result", None)
@@ -3330,6 +3335,10 @@ def run_rounds(b: Batch) -> int:
                       f"the pull request lists. {url} {left}".rstrip())
                 return 0
             fix_round(b, r, findings)
+    except Refused as stop:
+        # never `stopped:`, which tells the lead to make a card of the cause and resume: a refusal stopped nothing
+        print(f"colony batch {b.name}: --resume refused: {stop}\nReports: {b.reports}, as they were")
+        return 1
     except (Stop, OSError) as stop:
         b.state["running"] = {}
         try:

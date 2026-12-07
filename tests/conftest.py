@@ -61,6 +61,18 @@ def colony_checkout(folder: Path, branch: str = "main", main_py: str = "", origi
     return folder.resolve()
 
 
+HOLDS_REFUSAL = "error: GH013: Repository rule violations found for refs/colony/holds."
+
+
+def refuse_holds(origin: Path) -> None:
+    """Make the bare repository `origin` refuse every push to refs/colony/*, as a code host's rule does: its
+    pre-receive hook prints HOLDS_REFUSAL, which reaches the pusher as a `remote:` line, and declines."""
+    hook = origin / "hooks" / "pre-receive"
+    hook.write_text("#!/bin/sh\nwhile read old new ref; do\n  case \"$ref\" in refs/colony/*)\n"
+                    f"    echo '{HOLDS_REFUSAL}' >&2; exit 1;;\n  esac\ndone\n", newline="\n")
+    hook.chmod(0o755)
+
+
 def record_pin(cache_home: Path, commit: str | Path, pin: str = "9.9.9") -> None:
     """The record uv writes when the launcher installs Colony `pin` from GitHub, under the cache folder
     $XDG_CACHE_HOME: its direct_url.json, naming `commit`, or a checkout's HEAD when given a folder."""
