@@ -2149,7 +2149,9 @@ def load_queue(folder: Path | None = None) -> list[dict]:
 def tickets(where: Path) -> list[dict]:
     """The tickets waiting in the queue folder `where`, first in line first, each with its name as "ticket". A ticket
     whose waiter died, its file lock free, is stale, and goes. Its lock file goes only once closed, since Windows
-    deletes no open file, and stays for a later look while another reader still has it open."""
+    deletes no open file, and stays for a later look while another reader still has it open. It goes only once the
+    note has: a note whose delete was refused keeps its lock file, so the next look finds it stale again, where a
+    note with no lock file would read as a live ticket, first in line for good."""
     found = []
     for note in sorted(where.glob("*.json")) if where.is_dir() else []:
         path = note.with_suffix(".lock")
@@ -2157,9 +2159,9 @@ def tickets(where: Path) -> list[dict]:
             with open(path, "a") as handle, portable.lock(handle, block=False) as free:
                 stale = bool(free)
             if stale:
-                wait.remove_json(note)
-                with suppress(OSError):
-                    path.unlink(missing_ok=True)
+                if wait.remove_json(note):
+                    with suppress(OSError):
+                        path.unlink(missing_ok=True)
                 continue
         held = wait.read_json(note, {})
         if isinstance(held, dict):
