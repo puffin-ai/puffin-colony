@@ -395,6 +395,26 @@ def test_a_pass_with_no_session_alive_logs_a_card_running_late_as_a_bug(home, po
     assert any(line.startswith("#7 (builder-2) runs past 1.5 times its prediction") for line in lines)
 
 
+def test_a_pass_with_no_session_alive_logs_a_done_card_no_batch_picked_up_as_a_bug(home, posted, monkeypatch):
+    """Card 3773: a card done-posted hours ago, still In review with no batch, is a Colony bug from the watchdog's
+    pass with every session stopped."""
+    from colony import improve
+
+    monkeypatch.setattr(cli, "running_sessions", lambda config: [])
+    monkeypatch.setattr(presence, "everyone", lambda config: ([], [], ""))
+    monkeypatch.setattr(improve, "_review", {"at": None, "cards": None})
+    monkeypatch.setattr(progress, "cards_or_note", lambda config: ([progress.Card(7, "t", "In review")], None))
+    improve.append({"kind": "open", "card": 7, "tier": "S", "expected": {"edit": 2.0}, "session": "ana-main-lead",
+                    "helper": "builder-2", "at": time.time() - 4 * 3600})
+    improve.append({"kind": "task", "card": 7, "tier": "S", "expected": {"edit": 2.0}, "minutes": 2.0,
+                    "at": time.time() - 3 * 3600})
+    lines = watchdog.tick(CONFIG, S, {})
+    bugs = [r for r in improve.read() if r["kind"] == "bug"]
+    assert [(b["cause"], b["card"]) for b in bugs] == [("slow task, after done: no batch started", 7)]
+    assert any(line.startswith("#7 (builder-2) waits past 1.5 times its prediction since its done line")
+               for line in lines)
+
+
 def test_the_watchdog_belongs_to_no_session(monkeypatch):
     for name in ("CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CLAUDE_PID", "COLONY_SESSION", "COLONY_LEAD",
                  "COLONY_LEAD_TOKEN"):
