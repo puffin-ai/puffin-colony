@@ -84,6 +84,14 @@ def test_144_sends_an_open_from_a_mac_past_its_load_and_helper_caps_to_the_host_
         capacity.refuse_past_room(CONFIG, args(name="bench-copy"), "bench-copy")
 
 
+def test_open_with_no_slot_here_and_no_host_names_the_exact_queued_open(monkeypatch):
+    """#268: the refusal said `colony helpers <n> --open`, a different command from the open the lead ran."""
+    busy_mac(monkeypatch, [])
+    with pytest.raises(capacity.cli.ColonyError, match=r"queue it with `colony open bench-copy --person ana --account a "
+                                                       r"--card 12 --queue`, which opens it when a slot frees"):
+        capacity.refuse_past_room(CONFIG, args(name="bench-copy", card=12), "bench-copy")
+
+
 def test_the_pick_spreads_sessions_by_each_computers_share_of_free_slots(monkeypatch):
     """Serdar wants the work about even across the computers: a session goes to the computer with the larger share
     of its cap free, not the most free slots, so a small computer and a big one fill in step."""
@@ -858,3 +866,103 @@ def test_a_host_opens_nothing_on_an_account_it_does_not_have(monkeypatch):
     data = {"name": "builder-3", "role": "builder", "lead": "ana-main-lead", "account": "engineering"}
     assert hosting.open_here(CONFIG, data, "ana") == \
         f"not opened builder-3 on {HERE}: account engineering is not signed in here; this host has a, b"
+
+
+# `colony open` of a name a live helper holds (#268)
+
+
+def live_name_open(monkeypatch, lead="ana-main-lead", holder_lead="ana-main-lead"):
+    """open_builder up to its launch, with this lead's builder-3 live on win and builder-4 the next free name: returns
+    the launches, and the statuses' and comments' lists, which a test changes as the host acts."""
+    from colony import boot, cards, cli
+
+    monkeypatch.setenv(wait.LEAD_ENV, lead)
+    alive = [host("win", 2), presence.Status("builder-3", "helper", lead=holder_lead, computer="win",
+                                             at=hosting.time.time())]
+    comments = []
+    monkeypatch.setattr(presence, "everyone", lambda config, now=None: (list(alive), [], ""))
+    monkeypatch.setattr(presence, "read_comments", lambda config: list(comments))
+    monkeypatch.setattr(cards, "reserved_now", lambda config, lead, alive=None: {})
+    monkeypatch.setattr(cli, "free_helper", lambda config, alive, here=None, gone=(), held=(): "builder-4")
+    monkeypatch.setattr(capacity, "choose_helper_account", lambda config, given: None)
+    monkeypatch.setattr(capacity, "refuse_past_room", lambda config, given, name: object())  # a host takes it
+    monkeypatch.setattr(wait, "expect_status", lambda project, lead, name: None)
+    monkeypatch.setattr(boot, "helper_brief", lambda config, lead="": "")
+    launched = []
+    monkeypatch.setattr(cli, "launch", lambda config, given, name, role, prompt: launched.append(name) or 0)
+    return launched, alive, comments
+
+
+def opening(**given):
+    return argparse.Namespace(**{"name": "builder-3", "dry_run": False, "account": "a", "person": "ana", "here": False,
+                                 "on": HERE, **given})
+
+
+def test_open_right_after_a_stop_of_its_name_on_a_host_waits_for_that_stop_and_then_opens(monkeypatch, capsys):
+    """Regression (#268, 7 of open's 13 refusals in the leads' transcripts): `colony stop builder-1` for a helper on
+    the Mac only asks the Mac's host to stop it, so the lead's `colony open builder-1 --on Zerzar` right after was
+    refused, "builder-1 is live on Macs-Laptop", while that stop waited on the host."""
+    from colony import cli
+
+    launched, alive, comments = live_name_open(monkeypatch)
+    comments.append(comment("ana-gh", "stop", id="s1", to="win", name="builder-3", at=hosting.time.time()))
+    reads = []
+
+    def host_acts(seconds):  # the host takes the stop on its next pass: it replies and the helper's status goes
+        reads.append(seconds)
+        comments.append(reply("s1", "stopped builder-3 on win"))
+        alive[:] = [host("win", 3)]
+
+    monkeypatch.setattr(hosting, "SLEEP", host_acts)
+    assert cli.open_builder(CONFIG, opening()) == 0
+    assert launched == ["builder-3"] and len(reads) == 1
+    assert "builder-3 is live on win until the stop `colony stop builder-3` asked of it lands there: waiting up to 4 " \
+           "minutes" in capsys.readouterr().out
+
+
+def test_open_after_a_stop_the_host_refused_or_never_took_names_the_free_names_open(monkeypatch):
+    from colony import cli
+
+    launched, alive, comments = live_name_open(monkeypatch)
+    comments += [comment("ana-gh", "stop", id="s1", to="win", name="builder-3", at=hosting.time.time()),
+                 reply("s1", "not stopped builder-3 on win: its folder holds uncommitted work")]
+    monkeypatch.setattr(hosting, "SLEEP", lambda seconds: pytest.fail("the host's reply ends the wait"))
+    with pytest.raises(cli.ColonyError) as refused:
+        cli.open_builder(CONFIG, opening())
+    assert str(refused.value) == (
+        'builder-3 did not open: it is still live on win for ana-main-lead, since win replied "not stopped builder-3 '
+        f'on win: its folder holds uncommitted work": `colony open builder-4 --person ana --account a --on {HERE}` '
+        "opens a free name now")
+    comments[1:] = []  # no reply: the wait ends at STOP_WAIT
+    clock = [0.0]
+    monkeypatch.setattr(hosting.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(hosting, "SLEEP", lambda seconds: clock.__setitem__(0, clock[0] + seconds))
+    with pytest.raises(cli.ColonyError, match="since win has not stopped it within 4 minutes: `colony open builder-4"):
+        cli.open_builder(CONFIG, opening())
+    old = comment("ana-gh", "stop", id="s0", to="win", name="builder-3", at=hosting.time.time() - hosting.PATIENCE - 1)
+    comments[:] = [old]  # a stop older than the host's patience waits for nothing
+    with pytest.raises(cli.ColonyError, match="it is live on win for ana-main-lead: "):
+        cli.open_builder(CONFIG, opening())
+    assert launched == []
+
+
+def test_open_of_a_live_name_names_the_exact_next_commands(monkeypatch):
+    """#268: the refusal said "name a free one, or let `colony helpers <n> --open` pick it", so the lead guessed a
+    name, or ran another command, and was refused again."""
+    from colony import cli
+
+    launched, alive, comments = live_name_open(monkeypatch)
+    monkeypatch.setattr(hosting, "SLEEP", lambda seconds: pytest.fail("no stop was asked: nothing to wait for"))
+    with pytest.raises(cli.ColonyError) as refused:
+        cli.open_builder(CONFIG, opening(on=None, card=12))
+    assert str(refused.value) == (
+        "builder-3 did not open: it is live on win for ana-main-lead: `colony open builder-4 --person ana --account a "
+        "--card 12` opens a free name now, or `colony stop builder-3` stops it, and then `colony open builder-3 "
+        "--person ana --account a --card 12` waits for that stop and opens it")
+    launched, alive, comments = live_name_open(monkeypatch, holder_lead="burak-main-lead")  # another lead's name
+    comments.append(comment("ana-gh", "stop", id="s1", to="win", name="builder-3", at=hosting.time.time()))
+    with pytest.raises(cli.ColonyError) as refused:  # and never waits on a stop for another lead's helper
+        cli.open_builder(CONFIG, opening(on=None))
+    assert str(refused.value) == ("builder-3 did not open: it is live on win for burak-main-lead, whose name it is: "
+                                  "`colony open builder-4 --person ana --account a` opens a free name now")
+    assert launched == []
