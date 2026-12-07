@@ -359,6 +359,16 @@ def test_a_done_card_in_several_batches_is_named_for_the_newest(done_card):
     assert improve.batch_step(done_card, 7) == "batch running"
 
 
+def test_the_board_is_not_read_while_no_done_card_is_due(done_card, monkeypatch):
+    """Regression (builder-9's review of #308): the board is read only once a done card waits past its prediction."""
+    reads = []
+    monkeypatch.setattr(improve, "in_review", lambda config, now: reads.append(now) or {7})
+    assert improve.running_check(done_card, T0 + 3.9 * 60, everyone("lead-a")) == []  # under 1.5 times 2 min
+    assert reads == []
+    improve.running_check(done_card, T0 + 3600, everyone("lead-a"))
+    assert reads == [T0 + 3600]
+
+
 def test_a_merged_card_raises_nothing(done_card, monkeypatch):
     monkeypatch.setattr(improve, "in_review", lambda config, now: {8})  # #7 is Done on the board
     assert improve.running_check(done_card, T0 + 3600, everyone("lead-a")) == []
