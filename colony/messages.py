@@ -353,12 +353,14 @@ def sender_note(config: dict, sender: str, starts: bool) -> dict | None:
     return note
 
 
-def body(config: dict, args, text: str, sender: str, starts: bool, on: str | None = None) -> str:
-    """A post's comment: its lines, then the attached file (--attach), then the sender's note. `on` (post --on) names
+def body(config: dict, args, text: str, sender: str, starts: bool, on: str | None = None, shown: str = "") -> str:
+    """A post's comment: its lines, then `shown`, folded, such as a UI card's screenshots and brief, then the attached
+    file (--attach), then the sender's note. `on` (post --on) names
     the computer whose helper of that name alone takes the lines, when two live helpers share it (wait.poll)."""
     from colony import transport
 
-    parts = [text, *filter(None, [attached(config, args)])]
+    parts = [text, *filter(None, [shown and transport.attachment("screenshots and the card's brief", shown),
+                                  attached(config, args)])]
     note = sender_note(config, sender, starts)
     if on:
         note = {**(note or {}), "on": on}
