@@ -236,19 +236,41 @@ def taste_key(item: str) -> str:
     return " ".join(re.findall(r"\w+", item.lower()))
 
 
-def taste_scored(text: str) -> set[tuple[str, str, str]]:
-    """The (screen, width, item) each `taste:` line of a walk report scores, pass or miss, with the item as taste_key
-    reads it: the line's text from its screen and width up to its pass or miss part, so an item that holds a spaced
-    dash of its own, such as `No raw data — show words`, is read whole."""
-    scored = set()
+def taste_lines(text: str) -> list[tuple[str, str, list[str], int]]:
+    """Each `taste:` line of a walk report (TASTE), in order, as its screen, its width, its parts between spaced
+    dashes, and the index of its pass or miss part: the first one after the item that starts with pass or miss, so
+    an item that holds a spaced dash of its own, such as `No raw data — show words`, is read whole."""
+    found = []
     for raw in text.splitlines():
         if not TASTE.match(raw):
             continue
         parts = [part.strip(" `*") for part in re.split(r"\s+[—–]\s+", raw.strip())]
         verdict = next(at for at in range(2, len(parts)) if re.match(r"\W*(pass|miss)\b", parts[at], re.I))
         screen, _, width = re.sub(r"^\W*taste:\s*", "", parts[0], flags=re.I).rpartition(" ")
-        scored.add((screen.strip(), width.lower(), taste_key(" ".join(parts[1:verdict]))))
-    return scored
+        found.append((screen.strip(), width.lower(), parts, verdict))
+    return found
+
+
+def taste_scored(text: str) -> set[tuple[str, str, str]]:
+    """The (screen, width, item) each `taste:` line of a walk report scores, pass or miss, with the item as taste_key
+    reads it: the line's text from its screen and width up to its pass or miss part (taste_lines)."""
+    return {(screen, width, taste_key(" ".join(parts[1:verdict])))
+            for screen, width, parts, verdict in taste_lines(text)}
+
+
+def taste_shots(text: str) -> list[tuple[str, str, str]]:
+    """The (screen, width, screenshot) of each `taste:` line of a walk report that names one, in order, with the
+    screenshot as the line names it: its first part after the pass or miss part that names an image."""
+    return [(screen, width, shot) for screen, width, parts, verdict in taste_lines(text)
+            if (shot := next((part for part in parts[verdict + 1:] if IMAGE.search(part)), ""))]
+
+
+def taste_files(b: "Batch") -> list[Path]:
+    """The screenshots the batch's walk reports score in `taste:` lines (taste_shots) that are in its reports
+    folder, found by their file name there, so they go to the batch branch with the reports (commit_reports)."""
+    names = {Path(shot.replace("\\", "/")).name for report in sorted(b.reports.glob("walk-*.md"))
+             for _, _, shot in taste_shots(report.read_text(encoding="utf-8", errors="replace"))}
+    return [b.reports / name for name in sorted(names) if (b.reports / name).is_file()]
 
 
 def taste_result(walk: str, text: str, items: list[str] | None) -> tuple[str, list[Finding]]:
@@ -2881,7 +2903,9 @@ def carry_over(b: Batch, r: int, findings: list[Finding]) -> list[str]:
 
 
 def commit_reports(b: Batch, result: str) -> None:
-    """Write result.md and commit the batch's Markdown reports to the batch branch."""
+    """Write result.md and commit the batch's Markdown reports to the batch branch, with the screenshots its walks
+    scored against the taste rubric (taste_files), which a release's message to the person shows
+    (release.tell_screens)."""
     if not b.reports.is_dir():
         return
     b.state["result"] = result
@@ -2893,7 +2917,7 @@ def commit_reports(b: Batch, result: str) -> None:
     held = held_lines(b)
     rounds += ["", "Fixes held back:", *held] if held else []
     (b.reports / "result.md").write_text("\n".join([f"result: {result}", "", *rounds]) + "\n", newline="\n")
-    b.git("add", "--", *sorted(str(p.relative_to(b.wt)) for p in b.reports.glob("*.md")))
+    b.git("add", "--", *sorted(str(p.relative_to(b.wt)) for p in [*b.reports.glob("*.md"), *taste_files(b)]))
     if _run(["git", "diff", "--cached", "--quiet"], b.wt, check=False).returncode:
         b.git("commit", "-m", f"docs(colony): batch {b.name} reports\n\n{b.trailer}")
 

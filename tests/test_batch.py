@@ -2742,15 +2742,24 @@ TASTE_MISS = "taste: /form phone — no raw data — miss — shows the row's JS
 TASTE_RUBRIC = "# Taste\n\n- Plain words.\n- No raw data.\n"
 
 
-def taste_batch(repo, config, monkeypatch, report: str, rubric: str | None = TASTE_RUBRIC) -> tuple[dict, list]:
-    """Run a two-card batch whose round 1 walker writes `report`, with `[gate] taste` naming a file that holds
-    `rubric`, or unset when it is None; return the batch's state and the findings each fix round got."""
+def taste_batch(repo, config, monkeypatch, report: str, rubric: str | None = TASTE_RUBRIC,
+                shots: tuple[str, ...] = ()) -> tuple[dict, list]:
+    """Run a two-card batch whose round 1 walker writes `report`, and each of `shots` as a screenshot in the reports
+    folder, with `[gate] taste` naming a file that holds `rubric`, or unset when it is None; return the batch's state
+    and the findings each fix round got."""
     if rubric is not None:
         (repo.parent / "taste.md").write_text(rubric)
         config["gate"]["taste"] = str(repo.parent / "taste.md")
     monkeypatch.setattr(batch, "walk_skip", lambda settings, rounds, changed, screens=None: "" if not rounds else
                         "round 1 walked")
-    monkeypatch.setattr(batch, "walk_round", lambda b, r, head, changed: (b.reports / f"walk-{r}.md").write_text(report))
+
+    def walk_round(b, r, head, changed):
+        for shot in shots:
+            (b.reports / shot).parent.mkdir(parents=True, exist_ok=True)
+            (b.reports / shot).write_bytes(b"PNG " + shot.encode())
+        (b.reports / f"walk-{r}.md").write_text(report)
+
+    monkeypatch.setattr(batch, "walk_round", walk_round)
     fixed, real_fix_round = [], batch.fix_round
 
     def fix_round(b, r, findings):
@@ -2810,6 +2819,24 @@ def test_taste_result_scores_every_item_at_both_widths_on_each_screen_the_walker
         "fail", [batch.Finding("", 0, 'the walker didn\'t score "No raw data." on phone for /settings')])
     assert batch.taste_result("fail", "walk: fail\n", items) == ("fail", [])  # a failed walk stays failed
     assert batch.taste_result("pass", "walk: pass\n", None) == ("pass", [])  # no rubric, no scoring
+
+
+def test_the_screenshots_a_walk_scored_go_to_the_batch_branch_with_its_reports(repo, config, stubs, monkeypatch):
+    """Card 3862: a release shows the person each changed screen's screenshots, so the batch commits the ones its
+    walk scored against the taste rubric, by file name in its reports folder, and no other image."""
+    reports = Path(config["project"]["worktrees"]) / "demo-batch-b1" / ".colony" / "reports" / "b1"
+    lines = "".join(f"taste: /form {width} — {item} — pass — fine — {where}form-{width}.png — b.txt\n"
+                    for width, where in (("desktop", f"{reports.as_posix()}/"), ("phone", ""))
+                    for item in ("Plain words.", "No raw data."))
+    taste_batch(repo, config, monkeypatch, "walk: pass\nform: pass\n" + lines,
+                shots=("form-desktop.png", "form-phone.png", "stray.png", "walk-shots/step-1.png"))
+    origin = repo.parent / "origin.git"
+    kept = git(origin, "ls-tree", "-r", "--name-only", "demo/batch-b1", ".colony/reports/b1/").split()
+    assert {Path(p).name for p in kept if not p.endswith(".md")} == {"form-desktop.png", "form-phone.png"}
+    shown = subprocess.run(["git", "show", "demo/batch-b1:.colony/reports/b1/form-phone.png"], cwd=origin,
+                           capture_output=True, check=True).stdout
+    assert shown == b"PNG form-phone.png"
+    assert batch.taste_shots(lines)[:2] == [("/form", "desktop", f"{reports.as_posix()}/form-desktop.png")] * 2
 
 
 def test_a_rubric_item_that_holds_a_spaced_dash_of_its_own_is_scored_whole():

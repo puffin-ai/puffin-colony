@@ -135,7 +135,7 @@ A taste rubric says how a screen should read and look, so the walker can judge w
 - Nothing is cramped: content has room at phone width, and no text is cut off.
 ```
 
-Keep it short: the walker scores every item for every screenshot, so each item adds time to each changed screen. The walker names each item in the rubric's own words. Colony matches them without regard to case or punctuation, reading the item from a `taste:` line up to its `pass` or `miss` part, so an item may hold a dash of its own, such as `No raw data — show words`. An item it can't match counts as unscored, so the walk fails. The screenshots it scores are in light only, to keep the scoring short, while the walk itself still runs light and dark.
+Keep it short: the walker scores every item for every screenshot, so each item adds time to each changed screen. The walker names each item in the rubric's own words. Colony matches them without regard to case or punctuation, reading the item from a `taste:` line up to its `pass` or `miss` part, so an item may hold a dash of its own, such as `No raw data — show words`. An item it can't match counts as unscored, so the walk fails. The screenshots it scores are in light only, to keep the scoring short, while the walk itself still runs light and dark. The batch commits the screenshots its `taste:` lines name, from its reports folder, with its walk reports, and `colony release` sends them to you when the release pull request opens ([releases.md](releases.md#the-screens-it-ships)).
 
 ## `[checks]`
 

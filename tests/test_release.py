@@ -419,6 +419,70 @@ def test_a_long_warning_drops_the_lead_names_to_stay_one_line(world):
     assert len(line) < wait.MAX_LINE and "#100, #101" in line and "lead-number" not in line
 
 
+# The screens it ships
+
+
+def walk_report(screens: dict[str, str], folder: str = "b1", r: int = 1) -> dict:
+    """A batch's walk report for round `r` and the screenshots its `taste:` lines name, as `commit` takes them: each
+    screen at desktop and phone width, with `screens` giving the screenshot names' stem."""
+    lines = "".join(f"taste: {screen} {width} — Plain words. — pass — fine — {stem}-{width}.png — web/page.tsx\n"
+                    for screen, stem in screens.items() for width in ("desktop", "phone"))
+    reports = f".colony/reports/{folder}"
+    return {f"{reports}/walk-{r}.md": "walk: pass\n" + lines,
+            **{f"{reports}/{stem}-{width}.png": f"png {stem} {width}" for stem in screens.values()
+               for width in ("desktop", "phone")}}
+
+
+def test_a_release_sends_the_person_one_message_with_each_changed_screens_screenshots(world):
+    """Card 3862: the person saw what shipped only when they walked production. Opening the release pull request
+    sends them one message with its link and each released batch's screenshots, by screen and width; a screen two
+    batches changed shows the later one's."""
+    first = world.on_main(commit(world.clone, {"b.txt": "one\n", **walk_report({"/form": "form", "home": "home"})},
+                                 "batch 12"))
+    later = world.on_main(commit(world.clone, {"c.txt": "two\n", **walk_report({"/form": "form-2"}, "b2", 2)},
+                                 "batch 13"))
+    world.answer("prs-merged-main.json", [merged_pr(13, later, "demo/batch-b2"), merged_pr(12, first, "demo/batch-b1")])
+    assert run(world.config(extra=NO_FREEZE)) == 0
+    [(to, message, opened)] = world.said
+    assert (to, opened) == ("@ana", 1)  # to the person, once the pull request is open
+    line, _, shown = message.partition("\n")
+    assert line == ("@ana the release https://github.com/acme/demo/pull/20 ships 2 changed screens: the desktop and "
+                    "phone screenshots of each are below (from ana-lead)")
+    assert shown.startswith("<!-- colony-attachment -->")  # no wait reads the screenshots as lines
+    blob = "https://github.com/acme/demo/blob"
+    assert shown.index("### /form") < shown.index("### home")
+    for sha, path in ((later, "b2/form-2-desktop.png"), (later, "b2/form-2-phone.png"),
+                      (first, "b1/home-desktop.png"), (first, "b1/home-phone.png")):
+        assert f"({blob}/{sha}/.colony/reports/{path}?raw=true)" in shown
+    assert "b1/form-desktop.png" not in shown
+    assert shown.index("desktop:") < shown.index("phone:")
+
+
+def test_a_release_that_changes_no_screen_sends_no_message(world):
+    """Card 3862: a release whose batches walked no screen, or scored none against the taste rubric, sends nothing,
+    and nor does a screenshot the merge doesn't hold."""
+    plain = world.on_main(commit(world.clone, {"b.txt": "one\n", ".colony/reports/b1/walk-1.md": "walk: pass\n"},
+                                 "batch 12"))
+    report = walk_report({"/form": "form"}, "b2")[".colony/reports/b2/walk-1.md"]
+    lost = world.on_main(commit(world.clone, {"c.txt": "two\n", ".colony/reports/b2/walk-1.md": report}, "batch 13"))
+    world.answer("prs-merged-main.json", [merged_pr(13, lost, "demo/batch-b2"), merged_pr(12, plain, "demo/batch-b1")])
+    assert run(world.config(extra=NO_FREEZE)) == 0
+    assert len(world.created()) == 1 and world.said == []
+
+
+def test_screenshots_that_cant_be_read_leave_the_release_opened(world, monkeypatch, capsys):
+    """Card 3862: the message comes after the pull request is open, so a failure in it says so and stops nothing."""
+    sha = world.on_main(commit(world.clone, {"b.txt": "one\n", **walk_report({"/form": "form"})}, "batch 12"))
+    world.answer("prs-merged-main.json", [merged_pr(12, sha, "demo/batch-b1")])
+
+    def broken(root, work):
+        raise cli.ColonyError("git show failed")
+    monkeypatch.setattr(release, "screens", broken)
+    assert run(world.config(extra=NO_FREEZE)) == 0
+    assert len(world.created()) == 1 and world.said == []
+    assert "didn't get the release's screenshots: git show failed" in capsys.readouterr().err
+
+
 # The merge freeze
 
 

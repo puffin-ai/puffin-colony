@@ -356,6 +356,69 @@ def warn(config: dict, line: str) -> None:
     transport.send(config, f"@{wait.ALL}", line)
 
 
+# The screens it ships
+
+
+WIDTHS = ("desktop", "phone")  # the widths a walker's taste screenshots are taken at (batch.taste_text)
+
+
+def screens(root, work: list[dict]) -> dict[str, dict[str, tuple[str, str]]]:
+    """The screenshots of each screen the work's batches changed, by screen and width, as (merge commit, path): each
+    `taste:` line of every walk report a pull request's merge adds or changes (batch.taste_shots), whose screenshot
+    that merge holds in the report's folder, where the batch commits it (batch.commit_reports). A later round's
+    screenshot, or a later pull request's, of a screen and width replaces an earlier one."""
+    walk = re.compile(rf"^{re.escape(batch.REPORTS)}/[^/]+/walk-(\d+)\.md$")
+    found: dict[str, dict[str, tuple[str, str]]] = {}
+    for pr in work:
+        reports = [(int(m[1]), path) for status, path in files_of(root, pr["oid"])
+                   if status != "D" and (m := walk.match(path))]
+        for _, path in sorted(reports):
+            folder = path.rpartition("/")[0]
+            for screen, width, shot in batch.taste_shots(batch._git(root, "show", f"{pr['oid']}:{path}", check=False)):
+                file = f"{folder}/{shot.replace(chr(92), '/').rpartition('/')[2]}"
+                if batch._run(["git", "cat-file", "-e", f"{pr['oid']}:{file}"], root, check=False).returncode == 0:
+                    found.setdefault(screen, {})[width] = (pr["oid"], file)
+    return found
+
+
+def screens_text(config: dict, found: dict[str, dict[str, tuple[str, str]]]) -> str:
+    """The screenshots as Markdown, one heading per screen and one image per width, each from the merge commit that
+    holds it on the code host."""
+    repo, parts = config["project"]["repo"], []
+    for screen in sorted(found):
+        parts.append(f"### {screen}")
+        for width in sorted(found[screen], key=lambda w: (WIDTHS.index(w) if w in WIDTHS else len(WIDTHS), w)):
+            sha, path = found[screen][width]
+            parts.append(f"{width}:\n\n![{screen}, {width}](https://github.com/{repo}/blob/{sha}/{path}?raw=true)")
+    return "\n\n".join(parts)
+
+
+def tell_screens(config: dict, root, work: list[dict], url: str, me: str, mine: frozenset[str]) -> None:
+    """Send the person one message on the release pull request `url`: its link, with the desktop and phone screenshot
+    of every screen the released batches changed, named by screen (screens), so they see what ships before they walk
+    it. A release that changes no screen sends none. The message goes to the person's login, on the coordination
+    issue, or on the board in hack mode, as any `@<login>` line does. One that fails, in reading the screenshots or in
+    sending, says so on stderr alone, since the pull request is open."""
+    from colony import transport
+
+    try:
+        found = screens(root, work)
+        if not found:
+            return
+        if not mine:
+            print(f"{cli.NAME}: the release changes {len(found)} screens, but the person has no GitHub login in "
+                  "[people], so no one got their screenshots", file=sys.stderr)
+            return
+        login = sorted(mine)[0]
+        count = f"{len(found)} changed screen" + ("s" if len(found) > 1 else "")
+        sentence = f"the release {url} ships {count}: the desktop and phone screenshots of each are below"
+        line = wait.checked(wait.compose(f"@{login}", sentence, me), sentence)
+        transport.send(config, f"@{login}", line + "\n" + transport.shown("the screens it ships",
+                                                                          screens_text(config, found)))
+    except (cli.ColonyError, OSError, ValueError) as e:  # the pull request is open: a failed message stops nothing
+        print(f"{cli.NAME}: the person didn't get the release's screenshots: {e}", file=sys.stderr)
+
+
 # The release pull request
 
 
@@ -469,8 +532,10 @@ def open_release(config: dict, root, found: branches.Names, me: str, mine: froze
         if theirs:
             warn(config, warning(found.integration, found.release, theirs, me))
         title = f"{name}: release " + ", ".join(f"#{pr['number']}" for pr in chosen) + f" into {found.release}"
-        return wait.gh("pr", "create", "--repo", repo, "--base", found.release, "--head", branch, "--title", title,
-                       "--body", body(config, found, carried, theirs)).strip()
+        url = wait.gh("pr", "create", "--repo", repo, "--base", found.release, "--head", branch, "--title", title,
+                      "--body", body(config, found, carried, theirs)).strip()
+        tell_screens(config, root, carried["work"], url, me, mine)
+        return url
     carried = gather(config, root, found, f"origin/{found.integration}")
     theirs = others(carried["work"], me, mine)
     title = f"{name}: release {found.integration} into {found.release}"
@@ -487,14 +552,16 @@ def open_release(config: dict, root, found: branches.Names, me: str, mine: froze
     if theirs or until:
         warn(config, warning(found.integration, found.release, theirs, me, until, auto))
     try:
-        return wait.gh("pr", "create", "--repo", repo, "--base", found.release, "--head", found.integration, "--title",
-                       title, "--body", text).strip()
+        url = wait.gh("pr", "create", "--repo", repo, "--base", found.release, "--head", found.integration, "--title",
+                      title, "--body", text).strip()
     except cli.ColonyError:
         if until:  # no release pull request, so nothing to hold the integration branch for
             freeze.lift(root, found.integration, ("release",))
             freeze.post(config, args, f"freeze: {found.integration} is open again: the release pull request was not "
                                       "opened")
         raise
+    tell_screens(config, root, carried["work"], url, me, mine)
+    return url
 
 
 def released(config: dict, found: branches.Names) -> None:
