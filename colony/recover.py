@@ -133,10 +133,18 @@ def update(project: str, name: str, change) -> None:
         wait.write_json(path, entry)
 
 
+def typed_by_person(prompt: str) -> bool:
+    """Whether a prompt is one a person typed, not one Colony typed for them: a nudge's pointer (nudge.pointer) or a
+    reopened session's first line (restart_note)."""
+    return not prompt.lstrip().startswith((f"[{cli.NAME} nudge ", f"{cli.DISPLAY} reopened this session"))
+
+
 def note_session(config: dict, event: dict, kind: str, now: float | None = None) -> None:
     """Stamp this session's ledger file from a hook's event. `kind` is "start" for SessionStart, which also records
     the folder the session started in and clears the facts of its last stop, "prompt" for UserPromptSubmit, or
-    "turn" for Stop. A new Claude Code session id under the same name starts the file afresh."""
+    "turn" for Stop. A new Claude Code session id under the same name starts the file afresh. A prompt the person
+    typed in a lead or an orchestrator session also stamps `typed`, which tells a batch whether they are at this
+    computer (last_typed); the prompt itself is never kept."""
     name = session_name()
     if not name:
         return
@@ -161,7 +169,18 @@ def note_session(config: dict, event: dict, kind: str, now: float | None = None)
                      lead=os.environ.get(wait.LEAD_ENV, "").lower(), person=os.environ.get(cli.PERSON_ENV, ""),
                      account=cli.current_account(config), config_dir=os.environ.get("CLAUDE_CONFIG_DIR", ""),
                      computer=presence.computer(), seen=now)
+        if kind == "prompt" and cli.lead_named(name) and typed_by_person(str(event.get("prompt") or "")):
+            entry["typed"] = now
     update(project_of(config), name, change)
+
+
+def last_typed(config: dict, person: str = "") -> float:
+    """When the person last typed a prompt in any lead or orchestrator session on this computer (note_session), or
+    0.0 when none holds one. With `person`, a session another person runs doesn't count; one that names no person
+    does."""
+    return max((number(entry.get("typed")) for entry in read_ledger(config)
+                if cli.lead_named(str(entry.get("name", "")))
+                and (not person or entry.get("person", "") in ("", person))), default=0.0)
 
 
 def note_end(config: dict, event: dict, now: float | None = None) -> None:

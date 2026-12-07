@@ -206,6 +206,14 @@ def own_check_ledger(monkeypatch, tmp_path):
 
 
 @pytest.fixture(autouse=True)
+def own_later_list(monkeypatch, tmp_path):
+    """Each test keeps the later list of screens waiting for the person in its own folder, so no test reads another's
+    entries or writes the real ~/.colony/<project>/later.json, which a test whose fixtures keep the real home would."""
+    from colony import batch
+    monkeypatch.setattr(batch, "later_path", lambda config: tmp_path / "colony-later" / f"{batch.LATER}.json")
+
+
+@pytest.fixture(autouse=True)
 def own_locks(monkeypatch, tmp_path):
     """Each test keeps the computer's named locks, which every check run takes a slot of, in its own folder, so no
     test waits on another's slot or writes to the real ~/.colony/locks."""
