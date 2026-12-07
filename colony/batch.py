@@ -231,17 +231,44 @@ def taste_scores(text: str) -> list[str]:
     return [match[1].lower() for raw in text.splitlines() if (match := TASTE.match(raw))]
 
 
-def taste_result(walk: str, text: str, scored: bool) -> tuple[str, list[Finding]]:
+def taste_key(item: str) -> str:
+    """A rubric item as a `taste:` line is matched to it: its words, in lower case, without punctuation."""
+    return " ".join(re.findall(r"\w+", item.lower()))
+
+
+def taste_scored(text: str) -> set[tuple[str, str, str]]:
+    """The (screen, width, item) each `taste:` line of a walk report scores, pass or miss, with the item as taste_key
+    reads it."""
+    scored = set()
+    for raw in text.splitlines():
+        if not TASTE.match(raw):
+            continue
+        parts = [part.strip(" `*") for part in re.split(r"\s+[—–]\s+", raw.strip())]
+        screen, _, width = re.sub(r"^\W*taste:\s*", "", parts[0], flags=re.I).rpartition(" ")
+        scored.add((screen.strip(), width.lower(), taste_key(parts[1])))
+    return scored
+
+
+def taste_result(walk: str, text: str, items: list[str] | None) -> tuple[str, list[Finding]]:
     """A walk's result with the taste rubric applied: a `taste:` miss fails the walk like a blocker, even one whose
-    report says `walk: pass`. When `scored`, the walker had a `[gate] taste` rubric to score, so a passing walk with no
-    `taste:` line at all fails too, since it skipped the scoring. Returns the result and, for a walk the rubric
-    failed, a finding to stand in when no miss line parses (parse_walk_failures)."""
+    report says `walk: pass`. With `items`, the `[gate] taste` rubric's items the walker had to score, a passing walk
+    fails too unless each screen its `taste:` lines name has every item scored at both desktop and phone width, and
+    one with no `taste:` line at all fails, since it skipped the scoring. Returns the result and, for a walk the
+    rubric failed, the findings that stand in when no miss line parses (parse_walk_failures): one for each score the
+    walker left out."""
     scores = taste_scores(text)
     if walk == "pass" and "miss" in scores:
         return "fail", []
-    if walk == "pass" and scored and not scores:
+    if walk != "pass" or not items:
+        return walk, []
+    if not scores:
         return "fail", [Finding("", 0, "the walker scored no screenshot against the [gate] taste rubric")]
-    return walk, []
+    scored = taste_scored(text)
+    missing = [Finding("", 0, f'the walker didn\'t score "{item}" on {width} for {screen}')
+               for screen in dict.fromkeys(screen for screen, _, _ in sorted(scored))
+               for width in ("desktop", "phone") for item in items
+               if (screen, width, taste_key(item)) not in scored]
+    return ("fail", missing) if missing else ("pass", [])
 
 
 def taste_rubric(b: Batch) -> tuple[str, list[str]] | None:
@@ -274,8 +301,9 @@ def taste_text(b: Batch) -> str:
     return (f"Taste: score how each changed screen reads and looks against the project's taste rubric, {path}. Take a "
             f"desktop 1280×800 and a phone 390×844 screenshot of each changed screen, in light, and save them in "
             f"{b.reports}. For each screenshot, write one line per rubric item in your report, after the failures, as "
-            f"`taste: <screen> <desktop|phone> — <item> — pass|miss — <reason> — <screenshot path> — <likely file>`. "
-            f"A miss fails the walk like a blocker: the first line is then `walk: fail`. The rubric's items:\n{listed}")
+            f"`taste: <screen> <desktop|phone> — <item> — pass|miss — <reason> — <screenshot path> — <likely file>`, "
+            f"with the item in the rubric's own words. A miss fails the walk like a blocker: the first line is then "
+            f"`walk: fail`. So does an item left unscored on either screenshot of a screen. The rubric's items:\n{listed}")
 
 
 def parse_walk_failures(text: str) -> list[Finding]:
@@ -2391,8 +2419,8 @@ def gate(b: Batch, r: int, last: bool = False) -> list[Finding]:
     walk_text = walk_report.read_text() if walk else ""
     walk_result = parse_walk(walk_text) if walk else "skipped"
     person = parse_walk((b.reports / f"walked-{r}.md").read_text()) if (b.reports / f"walked-{r}.md").exists() else None
-    walk_result, unscored = taste_result(walk_result, walk_text, walk and person is None
-                                         and bool(b.config["gate"].get("taste")))  # a person's walk is their own
+    rubric = taste_rubric(b) if walk and person is None else None  # a person's walk is their own
+    walk_result, unscored = taste_result(walk_result, walk_text, rubric[1] if rubric else None)
     signature = sorted(DURATION.sub("", f.text) for f in check_findings)
     ran = proc is not None or reply is not None or bool(reused)
     checks = "skipped" if not ran else "fail" if not passed else "not run" if line.startswith(ONLY_NOT_RUN) \

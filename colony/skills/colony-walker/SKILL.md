@@ -13,7 +13,7 @@ Read `.colony/playbook.md`, the Lead section's batch step, for where the walk si
 - Take the flows from the cards' done-when lists, and walk each one from a fresh load at desktop 1280 by 800 and at phone 390 by 844 with touch input, in light and dark.
 - Time every interaction a card names, and record the figure beside its flow.
 - Start the report with exactly `walk: pass` when every flow passes, or `walk: fail`, then one line per flow, then each failure with its screenshot path, then any console errors.
-- When the prompt gives a taste rubric, `[gate] taste`, take a desktop and a phone screenshot of each changed screen. Score each one against every item, one `taste:` line each in the prompt's form, with the reason. Judge as the person would from the screenshot alone, and score a miss when in doubt: any miss fails the walk.
+- When the prompt gives a taste rubric, `[gate] taste`, take a desktop and a phone screenshot of each changed screen. Score each one against every item, one `taste:` line each in the prompt's form, with the item in the rubric's own words and the reason. An item left unscored on either screenshot fails the walk. Judge as the person would from the screenshot alone, and score a miss when in doubt: any miss fails the walk.
 
 ## As the guide
 
