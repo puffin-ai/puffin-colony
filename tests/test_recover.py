@@ -482,3 +482,25 @@ def test_reopen_opens_one_session_from_its_ledger_entry_for_any_recovery(config,
     assert entry(config, "builder-3")["resumed"] >= NOW
     assert recover.reopen(config, {"name": "builder-9"}, "x") == 1
     assert "kept builder-9: the ledger holds no Claude Code session id" in capsys.readouterr().err
+
+
+def test_a_prompt_the_person_types_in_a_lead_session_stamps_typed_and_colonys_own_prompts_dont(config, monkeypatch):
+    """Card 4031: a batch tells whether the person is at this computer by the last prompt they typed in a lead or
+    orchestrator session. A nudge's pointer and a reopened session's first line are Colony's own, and a helper's
+    prompts are its lead's, so none of them count."""
+    from colony import nudge
+
+    as_session(monkeypatch, "ana-main-lead", "c-1")
+    recover.note_session(config, {"session_id": "c-1", "prompt": "Ship the settings screen."}, "prompt", now=100.0)
+    assert entry(config, "ana-main-lead")["typed"] == 100.0
+    for prompt in (nudge.pointer("ana-main-lead", 7, "a1"),
+                   f"{cli.DISPLAY} reopened this session with `{cli.NAME} resume`: it stopped after now."):
+        recover.note_session(config, {"session_id": "c-1", "prompt": prompt}, "prompt", now=200.0)
+    recover.note_session(config, {"session_id": "c-1"}, "turn", now=300.0)
+    assert entry(config, "ana-main-lead")["typed"] == 100.0 and entry(config, "ana-main-lead")["seen"] == 300.0
+    as_session(monkeypatch, "builder-2", "c-2")
+    recover.note_session(config, {"session_id": "c-2", "prompt": "Take card 7."}, "prompt", now=400.0)
+    assert "typed" not in entry(config, "builder-2")
+    assert recover.last_typed(config, "ana") == 100.0
+    ledger("bo-web-orchestrator", 500.0, typed=500.0, person="bo")
+    assert recover.last_typed(config, "ana") == 100.0 and recover.last_typed(config) == 500.0

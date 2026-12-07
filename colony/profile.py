@@ -104,6 +104,10 @@ class Key:
     team: bool = True
 
 
+WHO = ("here", "later", "away")  # who looks at a batch's changed screens (checks.screens)
+WALKS = ("once", "loop")  # how hard the walker looks when it walks (checks.walks)
+AWAY_WHO = ("later", "away")  # who looks while the person is away, when they set `here` (checks.away_mode)
+
 KEYS = (
     Key("person.role", "text", "ask", "The person's role on the team, in a few words, such as owner or designer.",
         "The person's role on the team: {value}.", "owner", roles=LEAD_ROLES, team=False),
@@ -200,15 +204,40 @@ KEYS = (
          "start": "Start each request at once, without showing the plan first, unless the person asks to see it; "
                   "post the plan for the record."},
         "start", choices=("show", "start"), roles=LEAD_ROLES),
-    # The person's screen-check switch, which `colony checks` sets and colony batch reads (screen_checks).
-    Key("checks.screens", "choice", "ask", "How a batch checks its changed screens: `here` has a guide open them in a "
-        "visible browser for the person, and falls back to `once` when no answer comes in time, `once` has the walker check them one time with no "
-        "walk in later fix rounds, `loop` walks, fixes and walks again until the walk passes.",
-        {"here": "Have a guide open a batch's changed screens in a visible browser and ask the person to look; "
-                 "with no answer in time, the walker checks them once.",
-         "once": "Have the walker check a batch's changed screens one time, and walk no fix round again.",
-         "loop": "Walk a batch's changed screens, fix and walk again until the walk passes."},
-        "here", choices=("here", "once", "loop"), roles=LEAD_ROLES, team=False),
+    # The person's screen checks, which `colony checks` sets and colony batch reads each round (screen_checks): who
+    # looks at a batch's changed screens, and how hard the walker looks when it walks.
+    Key("checks.screens", "choice", "ask", "Who looks at a batch's changed screens: `here` has a guide open them in a "
+        "visible browser and asks the person, the walker walking when no answer comes in time, and follows "
+        "`checks.away_mode` while the person is away; `later` walks nothing and keeps each changed screen in one "
+        "list the person walks when back; `away` has the walker look and asks no one. 0.14's `once` and `loop` read "
+        "as `away` with that walk.",
+        {"here": "Have a guide open a batch's changed screens in a visible browser and ask the person to look, and "
+                 "with no answer in time have the walker look. While the person is away, follow their away mode "
+                 "instead and ask no one.",
+         "later": "Walk no batch's changed screens and ask no one: each waits in the later list for the person.",
+         "away": "Have the walker look at a batch's changed screens, and ask no one.",
+         "once": "Have the walker look at a batch's changed screens one time, and ask no one.",
+         "loop": "Have the walker look at a batch's changed screens until they pass, and ask no one."},
+        "here", choices=(*WHO, *WALKS), roles=LEAD_ROLES, team=False),
+    Key("checks.walks", "choice", "ask", "How hard the walker looks at changed screens: `once` walks one time and no "
+        "fix round again, `loop` walks, fixes and walks again until the walk passes. Unset, `here`'s walker looks "
+        "once and `away`'s loops.",
+        {"once": "When the walker looks at changed screens, have it walk one time and no fix round again.",
+         "loop": "When the walker looks at changed screens, walk, fix and walk again until the walk passes."},
+        "loop", choices=WALKS, roles=LEAD_ROLES, team=False),
+    # What `here` becomes while the person is away (batch.screen_mode), which `colony checks away-mode` sets.
+    Key("checks.away_mode", "choice", "ask", "Who looks at changed screens while the person is away or inside their "
+        "quiet hours, when their screen checks are `here`: `later` or `away`, never asking them.",
+        {"later": "While the person is away, keep each changed screen in the later list for them.",
+         "away": "While the person is away, have the walker look at changed screens and ask no one."},
+        "away", choices=AWAY_WHO, roles=LEAD_ROLES, team=False),
+    Key("checks.away_walks", "choice", "ask", "How hard the walker looks while the person is away: `once` or `loop`.",
+        {"once": "While the person is away, have the walker walk changed screens one time.",
+         "loop": "While the person is away, walk changed screens, fix and walk again until the walk passes."},
+        "loop", choices=WALKS, roles=LEAD_ROLES, team=False),
+    Key("checks.quiet_hours", "text", "ask", "The hours, on this computer's clock, when the person counts as away for "
+        "screen checks, such as 23:00-08:00.", "The person's quiet hours, when screen checks follow their away mode: "
+        "{value}.", "23:00-08:00", roles=LEAD_ROLES, team=False),
     # The person's small-change switch, which `colony small` sets (switch).
     Key("changes.small", "choice", "ask", "Who writes a small change: `self` lets the lead or orchestrator the person "
         "talks with write a change of about 30 lines or less itself, run the fast check and land it, with no card or "
@@ -850,14 +879,75 @@ def switch(command: str, config: dict | None = None, person: str | None = None, 
     return value if value in key.choices else key.example
 
 
-def screen_checks(config: dict | None = None, person: str | None = None, root=None) -> str:
-    """The person's screen-check switch, checks.screens: here, once or loop (switch)."""
-    return switch("checks", config, person, root)
+def setting(name: str, config: dict | None = None, person: str | None = None, root=None):
+    """One of the person's keys in force, or None when unset, unreadable or not one of its choices."""
+    key = BY_NAME[name]
+    try:
+        value = load(root, person, config=config).value(name, None)
+    except (cli.ColonyError, OSError, ValueError):
+        return None
+    return None if value is None or (key.choices and value not in key.choices) else value
+
+
+def screen_checks(config: dict | None = None, person: str | None = None, root=None) -> tuple[str, str]:
+    """The person's screen checks: who looks, here, later or away (checks.screens), and how hard the walker looks,
+    once or loop (checks.walks). Unset, they are `here` and `once`, the walker's walk when the person gives no answer
+    in time; `away` loops. 0.14's `once` and `loop` read as `away` with that walk."""
+    who, walks = setting("checks.screens", config, person, root) or "here", setting("checks.walks", config, person, root)
+    if who in WALKS:
+        who, walks = "away", walks or who
+    return who, walks or ("once" if who == "here" else "loop")
+
+
+def away_mode(config: dict | None = None, person: str | None = None, root=None) -> tuple[str, str]:
+    """What screen checks `here` become while the person is away: later or away (checks.away_mode), and once or loop
+    (checks.away_walks); `away` and `loop` by default."""
+    return (setting("checks.away_mode", config, person, root) or "away",
+            setting("checks.away_walks", config, person, root) or "loop")
+
+
+def shown_checks(who: str, walks: str) -> str:
+    """Screen checks as one setting reads, such as `away loop`; `later` alone, since no walker walks."""
+    return who if who == "later" else f"{who} {walks}"
+
+
+QUIET = re.compile(r"\s*(\d{1,2}):(\d{2})\s*-\s*(\d{1,2}):(\d{2})\s*")
+
+
+def quiet_hours(config: dict | None = None, person: str | None = None, root=None) -> tuple[str, int, int] | None:
+    """The person's quiet hours, checks.quiet_hours, as their text and their start and end in minutes after midnight;
+    None when unset or not `HH:MM-HH:MM`. Unset means none: the key's example only shows the form."""
+    try:
+        text = str(load(root, person, config=config).value("checks.quiet_hours", "") or "")
+    except (cli.ColonyError, OSError, ValueError):
+        return None
+    match = QUIET.fullmatch(text)
+    if not match:
+        return None
+    start, end = int(match[1]) * 60 + int(match[2]), int(match[3]) * 60 + int(match[4])
+    return (text.strip(), start, end) if start != end and max(start, end) < 24 * 60 else None
+
+
+def in_quiet_hours(hours: tuple[str, int, int] | None, minute: int) -> bool:
+    """Whether `minute`, after midnight, falls inside quiet hours, which may run past midnight, such as 23:00-08:00."""
+    if hours is None:
+        return False
+    _, start, end = hours
+    return start <= minute < end if start < end else minute >= start or minute < end
+
+
+def checks_line(config: dict | None = None, person: str | None = None) -> str:
+    """The person's screen checks as one line, such as `Screen checks: here once; away loop while you are away`."""
+    who, walks = screen_checks(config, person)
+    line = f"{SWITCHES['checks'][1]}: {shown_checks(who, walks)}"
+    return line + (f"; {shown_checks(*away_mode(config, person))} while you are away" if who == "here" else "")
 
 
 def switch_lines(config: dict | None = None) -> list[str]:
-    """Each switch in force as one line, such as `Screen checks: here`, for the status page."""
-    return [f"{label}: {switch(command, config)}" for command, (_, label) in SWITCHES.items()]
+    """Each switch in force as one line, such as `Small changes: self`, for the status page; the screen checks read
+    as checks_line does."""
+    return [checks_line(config) if command == "checks" else f"{label}: {switch(command, config)}"
+            for command, (_, label) in SWITCHES.items()]
 
 
 def stricter(config: dict, name: str, value):
@@ -1399,12 +1489,54 @@ def unset_cmd(args) -> int:
     return 0
 
 
+def checks_words(words: list[str]) -> dict[str, str | None]:
+    """The profile keys `colony checks <words>` sets, each to its value, or to None to drop it: `<who> [once|loop]`
+    sets who looks and how hard the walker looks as one setting, a bare `<who>` dropping the walk so that who's
+    default applies; `once` or `loop` alone means `away once` or `away loop`, as in 0.14; `away-mode <later|away> [once|loop]` sets what `here`
+    becomes while the person is away. Raises on any other words."""
+    usage = (f"`{cli.NAME} checks` takes <{'|'.join(WHO)}> [{'|'.join(WALKS)}], {'|'.join(WALKS)} alone, or away-mode "
+             f"<{'|'.join(AWAY_WHO)}> [{'|'.join(WALKS)}]")
+    head, rest = (words[0], words[1:]) if words else ("", [])
+    if head == "away-mode":
+        if not rest or rest[0] not in AWAY_WHO or len(rest) > 2 or (len(rest) == 2 and rest[1] not in WALKS):
+            raise cli.ColonyError(usage)
+        return {"checks.away_mode": rest[0], "checks.away_walks": rest[1] if len(rest) == 2 else None}
+    if head in WALKS and not rest:
+        return {"checks.screens": "away", "checks.walks": head}
+    if head in WHO and (not rest or (len(rest) == 1 and rest[0] in WALKS)):
+        return {"checks.screens": head, "checks.walks": rest[0] if rest else None}
+    raise cli.ColonyError(usage)
+
+
 def switch_cmd(args) -> int:
-    """`colony checks [here|once|loop]` and `colony small [self|helper]`: set one of the person's SWITCHES in their
-    own profile, which follows them across repos and computers, or print the value in force."""
+    """`colony checks [<who> [once|loop] | once|loop | away-mode <later|away> [once|loop]]` and `colony small
+    [self|helper]`: set one of the person's SWITCHES in their own profile, which follows them across repos and
+    computers, or print the value in force. `colony checks` alone also prints the later list of screens waiting for
+    the person (batch.later_lines)."""
     name, label = SWITCHES[args.command]
+    person = person_of(args) or None
+    if args.command == "checks":
+        if not args.mode:
+            from colony import batch
+
+            print(checks_line(person=person))
+            try:  # the later list is a repo's; outside one, the setting alone, as `checks` works in any folder
+                config = cli.load_config()
+            except cli.ColonyError:
+                return 0
+            print("\n".join(batch.later_lines(config)))
+            return 0
+        values = checks_words(args.mode)
+
+        def put(data: dict, level: str) -> None:
+            for key, value in values.items():
+                set_value(data, key, value) if value is not None else drop_value(data, key)
+
+        path, level, _ = change(args, put)
+        print(f"{checks_line(person=person)}: {written(path, level)}")
+        return 0
     if args.mode is None:
-        print(f"{label}: {switch(args.command, person=person_of(args) or None)}")
+        print(f"{label}: {switch(args.command, person=person)}")
         return 0
     path, level, _ = change(args, lambda data, level: set_value(data, name, args.mode))
     print(f"{label}: {args.mode}: {written(path, level)}")
@@ -1744,11 +1876,15 @@ def register(sub) -> None:
     a = actions.add_parser("init", help=f"write {TEAM_PATH} with every team key commented out")
     a.set_defaults(run=init_cmd)
 
-    p = sub.add_parser("checks", help="set how a batch checks changed screens, here, once or loop, in your own "
-                                      "profile; with no mode, print the one in force")
-    p.add_argument("mode", nargs="?", choices=BY_NAME["checks.screens"].choices,
-                   help="here: the person looks first, then the walker; once: one walk, none in fix rounds; loop: "
-                        "walk, fix and walk again until it passes")
+    p = sub.add_parser("checks", help="set who looks at a batch's changed screens, here, later or away, and how hard "
+                                      "the walker looks, once or loop, in your own profile; away-mode sets what here "
+                                      "becomes while you are away. With no words, print them and the screens waiting "
+                                      "for you")
+    p.add_argument("mode", nargs="*", metavar="word",
+                   help="here: the person looks first, then the walker; later: no walk, each screen waits for the "
+                        "person; away: the walker looks and no one is asked. once: one walk, none in fix rounds; "
+                        "loop: walk, fix and walk again until it passes. away-mode later|away [once|loop]: what here "
+                        "becomes while the person is away")
     person(p)
     p.set_defaults(run=switch_cmd)
 

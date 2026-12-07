@@ -130,23 +130,40 @@ def run_colony(home, *args, cwd):
 
 
 def test_colony_checks_prints_here_by_default_keeps_a_new_mode_and_the_status_page_shows_it(config, capsys):
-    assert cli.main(["checks"]) == 0 and capsys.readouterr().out == "Screen checks: here\n"
-    assert "Screen checks: here\n" in statuspage.render(config, {}, watch.settings(config), time.time())
-    assert cli.main(["checks", "loop"]) == 0 and capsys.readouterr().out.startswith("Screen checks: loop: wrote ")
-    assert cli.main(["checks"]) == 0 and capsys.readouterr().out == "Screen checks: loop\n"
-    assert "Screen checks: loop\n" in statuspage.render(config, {}, watch.settings(config), time.time())
-    with pytest.raises(SystemExit):
-        cli.main(["checks", "twice"])
+    """Card 4031: who looks, here, later or away, is set apart from how hard the walker looks, once or loop, and
+    `colony checks away loop` sets both as one setting; a bare `away` loops. `away-mode` sets what here becomes while
+    the person is away, away loop by default."""
+    def checks(*words):
+        assert cli.main(["checks", *words]) == 0
+        return capsys.readouterr().out
+
+    assert checks() == "Screen checks: here once; away loop while you are away\nScreens waiting for you: none\n"
+    assert "Screen checks: here once; away loop while you are away\n" in statuspage.render(
+        config, {}, watch.settings(config), time.time())
+    assert checks("away", "once").startswith("Screen checks: away once: wrote ")
+    assert checks("away").startswith("Screen checks: away loop: wrote ")  # a bare who drops the walk to its default
+    assert checks("later").startswith("Screen checks: later: wrote ")
+    assert "Screen checks: later\n" in statuspage.render(config, {}, watch.settings(config), time.time())
+    assert checks("here", "loop").startswith("Screen checks: here loop; away loop while you are away: wrote ")
+    # PR 401's review: a walk alone means away with that walk, as `colony checks once|loop` did in 0.14
+    assert checks("once").startswith("Screen checks: away once: wrote ")
+    assert checks("loop").startswith("Screen checks: away loop: wrote ")
+    assert checks("here").startswith("Screen checks: here once; ")
+    assert checks("away-mode", "later").startswith("Screen checks: here once; later while you are away: wrote ")
+    assert checks("away-mode", "away", "once").startswith("Screen checks: here once; away once while you are away")
+    for words in (["twice"], ["once", "loop"], ["away-mode"], ["away-mode", "here"], ["here", "later"]):
+        assert cli.main(["checks", *words]) != 0
+        assert "takes <here|later|away> [once|loop]" in "".join(capsys.readouterr())
 
 
 def test_colony_small_prints_self_by_default_keeps_helper_and_the_status_page_shows_it(config, capsys):
     assert cli.main(["small"]) == 0 and capsys.readouterr().out == "Small changes: self\n"
-    assert "Screen checks: here\nSmall changes: self\n" in statuspage.render(config, {}, watch.settings(config),
-                                                                              time.time())
+    assert "Screen checks: here once; away loop while you are away\nSmall changes: self\n" in statuspage.render(
+        config, {}, watch.settings(config), time.time())
     assert cli.main(["small", "helper"]) == 0 and capsys.readouterr().out.startswith("Small changes: helper: wrote ")
     assert cli.main(["small"]) == 0 and capsys.readouterr().out == "Small changes: helper\n"
     assert "Small changes: helper\n" in statuspage.render(config, {}, watch.settings(config), time.time())
-    assert cli.main(["checks"]) == 0 and capsys.readouterr().out == "Screen checks: here\n"
+    assert cli.main(["checks"]) == 0 and capsys.readouterr().out.startswith("Screen checks: here once;")
     with pytest.raises(SystemExit):
         cli.main(["small", "nobody"])
 
@@ -312,6 +329,14 @@ def test_outside_a_git_repo_every_command_says_to_run_inside_a_clone(home, capsy
     monkeypatch.chdir(home)
     assert cli.main(["--dry-run"]) == 2
     assert "run colony inside a clone of your repo" in capsys.readouterr().err
+
+
+def test_plain_colony_checks_outside_a_repo_prints_the_setting_as_before(home, capsys, monkeypatch):
+    """PR 401's review: `checks` works in any folder, so outside a clone it prints the setting, with no later list,
+    and exits 0, as in 0.14."""
+    monkeypatch.chdir(home)
+    assert cli.main(["checks"]) == 0
+    assert capsys.readouterr().out == "Screen checks: here once; away loop while you are away\n"
 
 
 def test_a_command_other_than_setup_names_the_missing_config(host, capsys):

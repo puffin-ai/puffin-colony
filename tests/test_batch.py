@@ -11,11 +11,12 @@ import threading
 import time
 from argparse import Namespace
 from concurrent import futures
+from datetime import datetime
 from pathlib import Path
 
 import pytest
 
-from colony import batch, cards, checks, cli, configs, improve, portable, transport, wait
+from colony import batch, cards, checks, cli, configs, improve, portable, statuspage, transport, wait, watch
 from colony.batch import Finding
 
 RUBRIC = ["bugs", "security and privacy", "data loading", "contract and write path",
@@ -665,7 +666,9 @@ def test_the_fixer_and_reviewer_prompts_carry_the_retro_lessons(repo, config):
     assert "name it in your final reply as a possible card for the lead" in fixer
     assert "starts `question for the lead:`" in fixer
     assert "start no stack or browser, and say in one line that the walk covers it" in fixer and "390×844" not in fixer
-    b.screens, b.state["rounds"] = "once", [{"walk": "pass"}]  # screen checks `once`: no later round walks again
+    b.screens, b.walks, b.state["rounds"] = "away", "once", [{"walk": "pass"}]  # walks once: no later round walks
+    assert "390×844" in batch.fixer_prompt(b, 2, [Finding("a.txt", 1, "wrong")], repo, "fix")
+    b.screens, b.state["rounds"] = "later", []  # screen checks `later`: no round walks
     assert "390×844" in batch.fixer_prompt(b, 2, [Finding("a.txt", 1, "wrong")], repo, "fix")
     config["gate"]["walk"] = False
     b = batch.Batch.from_args(config, batch_args(repo, "11=card/a"))
@@ -1362,13 +1365,120 @@ def test_zero_minutes_no_lead_or_a_dry_run_walks_at_once_and_asks_no_one(repo, c
     assert sent == [] and walkers == ["walker"]
 
 
-@pytest.mark.parametrize("screens", ["once", "loop"])
-def test_once_and_loop_send_the_walker_at_once_and_ask_no_one(repo, config, monkeypatch, screens):
+@pytest.mark.parametrize("walks", ["once", "loop"])
+def test_away_once_and_loop_send_the_walker_at_once_and_ask_no_one(repo, config, monkeypatch, walks):
     b, sent, walkers = waiting_batch(repo, config, monkeypatch)
-    b.screens = screens
+    b.screens, b.walks = "away", walks
     monkeypatch.setattr(batch, "time", Clock(lambda: pytest.fail("the round waited")))
     assert batch.walk_round(b, 1, "abc", ["web/panel.tsx"]) == {"role": "walker"}
-    assert sent == [] and walkers == ["walker"]
+    assert sent == [] and walkers == ["walker"] and batch.round_screens(b) == walks
+    settings = {"walk": True, "walk_paths": ["web/"]}
+    walked_again = batch.walk_skip(settings, [{"walk": "fail"}], ["web/panel.tsx"], batch.round_screens(b))
+    assert (walked_again == "") == (walks == "loop")
+
+
+def test_here_asks_no_one_for_a_round_that_changes_no_screen(repo, config, monkeypatch):
+    """Card 4031: a batch that changes no screen never pings the person. A round that walks again after a failed walk
+    with no screen file changed walks with the walker and asks no one."""
+    config["gate"]["walk_paths"] = ["web/"]
+    b, sent, walkers = waiting_batch(repo, config, monkeypatch)
+    monkeypatch.setattr(batch, "time", Clock(lambda: pytest.fail("the round waited")))
+    assert batch.walk_round(b, 2, "abc", ["api/app.py"]) == {"role": "walker"}
+    assert sent == [] and walkers == ["walker"] and b.guided == []
+
+
+def away_batch(repo, config, monkeypatch, who="here", walks="once", away=("away", "loop"), typed=0.0, quiet=None):
+    """A batch whose person's screen checks are `who` and `walks`, with `away` as their away mode, `quiet` as their
+    quiet hours, and their last typed prompt at `typed`."""
+    from colony import profile, recover
+
+    monkeypatch.setattr(profile, "screen_checks", lambda config, person=None, root=None: (who, walks))
+    monkeypatch.setattr(profile, "away_mode", lambda config, person=None, root=None: away)
+    monkeypatch.setattr(profile, "quiet_hours", lambda config, person=None, root=None: quiet)
+    monkeypatch.setattr(recover, "last_typed", lambda config, person="": typed)
+    config["gate"]["walk_after_minutes"] = 30
+    return batch.Batch(config, "b1", {}, "main", repo, ("one", ""))
+
+
+NOON = datetime(2026, 12, 7, 12, 0).timestamp()
+
+
+@pytest.mark.parametrize("typed, quiet, away, expected", [
+    (0.0, None, ("away", "loop"), ("here", "once")),  # no prompt typed yet: here
+    (NOON - 10 * 60, None, ("away", "loop"), ("here", "once")),  # typed 10 min ago, under walk_after_minutes
+    (NOON - 40 * 60, None, ("away", "loop"), ("away", "loop")),  # 40 min ago: the away mode, away loop by default
+    (NOON - 40 * 60, None, ("later", "loop"), ("later", "loop")),
+    (NOON - 60, ("11:00-13:00", 11 * 60, 13 * 60), ("away", "once"), ("away", "once")),  # inside quiet hours
+    (NOON - 60, ("23:00-08:00", 23 * 60, 8 * 60), ("away", "loop"), ("here", "once")),  # outside them
+])
+def test_here_becomes_the_away_mode_while_the_person_is_away(repo, config, monkeypatch, typed, quiet, away, expected):
+    """Card 4031: while the person is away, by their quiet hours or by no prompt typed in a lead or orchestrator
+    session on this computer for [gate] walk_after_minutes, `here` follows their away mode and asks no one."""
+    b = away_batch(repo, config, monkeypatch, typed=typed, quiet=quiet, away=away)
+    who, walks, why = batch.screen_mode(b, NOON)
+    assert (who, walks) == expected
+    assert ("counts as away" in why) == (expected[0] != "here")
+    if typed == NOON - 40 * 60:
+        assert "last typed in a lead or orchestrator session on this computer 40 min ago" in why
+    if quiet and expected[0] != "here":
+        assert "inside their quiet hours, 11:00-13:00" in why
+
+
+@pytest.mark.parametrize("who, walks", [("later", "loop"), ("away", "once"), ("away", "loop")])
+def test_screen_checks_other_than_here_stay_as_the_person_set_them_while_away(repo, config, monkeypatch, who, walks):
+    b = away_batch(repo, config, monkeypatch, who=who, walks=walks, typed=NOON - 600 * 60)
+    assert batch.screen_mode(b, NOON)[:2] == (who, walks)
+
+
+def test_later_walks_nothing_and_keeps_each_screen_until_colony_walked_even_after_the_batch(repo, config, monkeypatch,
+                                                                                           capsys):
+    """Card 4031: with screen checks `later`, a round that would walk walks nothing and asks no one: each changed
+    screen waits in one later list, with its batch, its pull request and how to walk it, which `colony checks` and
+    the status page show, until `colony walked <batch> pass|fail` takes the batch's screens off it."""
+    config["gate"].update(walk=True, walk_paths=["web/"])
+    config["walk"] = {"screens": {"/calendar": ["web/calendar/"], "/settings": ["web/settings/"]}}
+    settings = config["gate"]
+    assert batch.walk_skip(settings, [], ["web/calendar/page.tsx"], "later") == batch.LATER_SKIP
+    assert batch.walk_skip(settings, [], ["api/app.py"], "later").startswith("this change touches none")
+    b = batch.Batch(config, "b1", {}, "main", repo, ("one", ""))
+    b.screens = "later"
+    assert batch.round_screens(b) == "later"
+    assert batch.later_add(b, 1, ["web/calendar/page.tsx", "web/settings/page.tsx"]) == ["/calendar", "/settings"]
+    batch.later_add(b, 2, ["web/calendar/page.tsx"])  # a screen waits once per batch
+    other = batch.Batch(config, "b2", {}, "main", repo, ("one", ""))
+    batch.later_add(other, 1, ["web/settings/page.tsx"])
+    lines = batch.later_lines(config)
+    assert lines[0] == "Screens waiting for you: 3"
+    assert lines[1].startswith(f"- /calendar, batch b1, branch {b.branch}, its pull request not open yet: walk it ")
+    assert lines[1].endswith("then `colony walked b1 pass` or `fail \"<what>\"`")
+    assert "the walk" not in batch.later_opened(other, "https://github.com/o/r/pull/9")
+    assert batch.later_opened(b, "https://github.com/o/r/pull/8") == \
+        "its 2 changed screens wait in the later list for the person's walk"
+    assert "- /settings, batch b1, https://github.com/o/r/pull/8: walk it there" in batch.later_lines(config)[2]
+    assert "Screens waiting for you: 3" in statuspage.render(config, {}, watch.settings(config), time.time())
+    monkeypatch.setattr(batch, "_find_reports", lambda config, name, args=None: None)  # the batch has ended
+    assert batch.walked(config, Namespace(name="b1", result="pass", what=[])) == 0
+    assert "batch b1's 2 screens are off the later list" in capsys.readouterr().out
+    assert batch.walked(config, Namespace(name="b2", result="fail", what=["the", "list", "is", "empty"])) == 0
+    assert 'make a card of what failed: "the list is empty"' in capsys.readouterr().out
+    assert batch.later_lines(config) == ["Screens waiting for you: none"]
+    assert batch.walked(config, Namespace(name="b1", result="pass", what=[])) == 1  # nothing left to clear
+
+
+def test_later_after_a_failed_walk_keeps_the_screens_that_walk_covered(repo, config):
+    """PR 401's review: a `later` round after a failed walk walks nothing, so its later list holds the screens the
+    failed walk covered, even when the round's own change feeds no screen."""
+    config["gate"].update(walk=True, walk_paths=["web/"])
+    config["walk"] = {"screens": {"/calendar": ["web/calendar/"], "/settings": ["web/settings/"]}}
+    rounds = [{"walk": "fail", "screens": ["/calendar"]}]
+    assert batch.walk_skip(config["gate"], rounds, ["api/x.py"], "later") == batch.LATER_SKIP
+    assert batch.round_walk_screens(config, rounds, ["api/x.py"]) == ["/calendar"]
+    assert batch.round_walk_screens(config, rounds, ["web/settings/page.tsx"]) == ["/calendar", "/settings"]
+    assert batch.round_walk_screens(config, [{"walk": "pass", "screens": ["/calendar"]}], ["api/x.py"]) == []
+    b = batch.Batch(config, "b1", {}, "main", repo, ("one", ""))
+    b.state["rounds"] = rounds
+    assert batch.later_add(b, 2, ["api/x.py"]) == ["/calendar"]
+    assert batch.later_lines(config)[1].startswith("- /calendar, batch b1, ")
 
 
 def test_here_guides_with_a_test_account_stops_at_a_real_sign_in_and_the_persons_answer_stands_in(
