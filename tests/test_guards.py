@@ -586,7 +586,9 @@ def test_a_git_alias_in_config_is_read_as_what_it_runs(on_feature):
 def github(folder: Path, default: str | None = None, branches: dict[str, str] | None = None, pr: str = "",
            aliases: str = "", holds: list[dict] | str | None = None, bundle: list[dict] | None = None,
            compares: dict[str, str] | None = None, checks: list[dict] | None = None,
-           required: list[dict] | None = None, apis: dict[str, object] | None = None) -> str:
+           required: list[dict] | None = None, apis: dict[str, object] | None = None,
+           comments: list[dict] | None = None, commits: list[dict] | None = None,
+           signed_in: list[str] | None = None) -> str:
     """A folder with a stub gh that stands in for GitHub, and logs each call: `gh api .../contents/.colony/colony.toml`
     prints `default`, or the copy on `branches[ref]` with ?ref=, and fails when there is none; `gh pr view` prints `pr`,
     "<base> <url> [<head>]", and fails when it is empty; `gh alias list` prints `aliases`. The repo's holds ref, as
@@ -595,8 +597,18 @@ def github(folder: Path, default: str | None = None, branches: dict[str, str] | 
     a branch with a commit, `.../compare/<branch>...<sha>`, prints `compares[sha]` as its status, or 404s. `gh pr checks
     --required` prints `required` as JSON, or says the branch has no required checks, as gh does, when it is None; `gh
     pr checks` prints `checks`, or says there are none. Any other `gh api <path>` prints `apis[path]` as JSON, its
-    query left off, when it names one."""
+    query left off, when it names one. `gh pr view --json comments,headRefOid,number` prints `comments`, the pull
+    request's comments, each with its author, body and time, for pull request 5 at the last of `commits`' oids, or
+    fails when `comments` is None. `gh auth status --json hosts` prints `signed_in` as
+    the logins gh is signed in as, or fails when it is None."""
     folder.mkdir(parents=True, exist_ok=True)
+    if comments is not None:
+        (folder / "comments.json").write_text(json.dumps({
+            "comments": comments, "commits": commits or [], "number": 5,
+            "headRefOid": (commits or [{}])[-1].get("oid", "")}))
+    if signed_in is not None:
+        (folder / "auth.json").write_text(json.dumps({"hosts": {"github.com": [
+            {"login": login, "host": "github.com", "state": "success", "active": True} for login in signed_in]}}))
     for path, found in (apis or {}).items():
         (folder / f"api-{path.replace('/', '_')}.json").write_text(json.dumps(found))
     for name, found in (("required", required), ("checks", checks)):
@@ -639,7 +651,11 @@ if [ "$1" = api ]; then
   [ -f "$D/host-$ref.toml" ] && exec cat "$D/host-$ref.toml"
   exit 1
 fi
-if [ "$1 $2" = "pr view" ]; then [ -s "$D/pr" ] && exec cat "$D/pr"; exit 1; fi
+if [ "$1 $2" = "pr view" ]; then
+  case " $* " in *" comments,headRefOid,number "*) [ -f "$D/comments.json" ] && exec cat "$D/comments.json"; exit 1 ;; esac
+  [ -s "$D/pr" ] && exec cat "$D/pr"; exit 1
+fi
+if [ "$1 $2" = "auth status" ]; then [ -f "$D/auth.json" ] && exec cat "$D/auth.json"; exit 1; fi
 if [ "$1 $2" = "alias list" ]; then exec cat "$D/aliases"; fi
 if [ "$1 $2" = "pr list" ]; then exec cat "$D/bundle"; fi
 if [ "$1 $2" = "pr checks" ]; then
@@ -1233,6 +1249,180 @@ def test_a_github_tools_merge_under_the_yes_is_checked_the_same_way(named, tmp_p
             "cwd": str(clone), "tool_name": "mcp__github__merge_pull_request", "tool_input": call}),
             capture_output=True, text=True, env={**env, "PATH": os.pathsep.join([stub, os.environ["PATH"]])})
         assert run.returncode == code, run.stderr
+
+
+# Card #4013: the person's lasting merge mode for one lead on one branch, `colony merges <branch> auto|ask|off --lead
+# <lead>` (decisions.merges_cmd), which wins over [safety] merge_into and their merge yes for that lead and branch.
+NAMED_MAIN = NAMED + '\n[safety]\nmerge_into = ["main"]\n'
+YES_PHRASE = "colony merge yes"  # a comment's yes in ask mode, then the head commit's sha, on a line of its own
+PUSHED = [{"oid": "a" * 40, "committedDate": "2026-12-07T10:00:00Z"},
+          {"oid": "b" * 40, "committedDate": "2026-12-07T12:00:00Z"}]  # the pull request's commits, b…b its head
+YES_B = f"{YES_PHRASE} {'b' * 7}"  # the yes to the head, by its short sha
+
+
+def merge_modes(home: Path, *items: dict, folder: str = "demo") -> None:
+    """Each lead's merge mode on this computer, ~/.colony/<folder>/merges.json, as decisions.merges_cmd keeps them,
+    each ana-main-lead's auto mode on main unless it says otherwise."""
+    path = home / ".colony" / folder / "merges.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps([{"branch": "main", "lead": "ana-main-lead", "mode": "auto", "person": "ana",
+                                 "logins": ["ana-gh"], "at": time.time(), **item} for item in items]))
+
+
+def test_a_leads_off_mode_refuses_its_merge_even_where_merge_into_and_a_merge_yes_allow_it(named, tmp_path):
+    clone, home = named
+    (clone / ".colony" / "colony.toml").write_text(NAMED_MAIN)
+    stub = github(tmp_path / "gh", default=NAMED_MAIN, pr=PR_MAIN, checks=PASSED)
+    merge_yes(home, {})
+    assert yes_guard("gh pr merge 5 --squash", clone, stub, home).returncode == 0  # no mode: today's rules
+    for other in ({"lead": "ana-web-lead"}, {"person": "ben"}, {"branch": "dev"}):  # not this lead's on main
+        merge_modes(home, {"mode": "off", **other})
+        assert yes_guard("gh pr merge 5 --squash", clone, stub, home).returncode == 0, other
+    merge_modes(home, {"mode": "off"})
+    run = yes_guard("gh pr merge 5 --squash", clone, stub, home)
+    assert merge_refused(run, "this pull request merges into main, and Ana set ana-main-lead's merges into main to "
+                              "off with `colony merges`, so ana-main-lead never merges into it"), run.stderr
+    tool = subprocess.run([sys.executable, str(GUARD)], input=json.dumps({
+        "cwd": str(clone), "tool_name": "mcp__github__merge_pull_request",
+        "tool_input": {"pullNumber": 5, "owner": "acme", "repo": "demo"}}), capture_output=True, text=True,
+        env={**os.environ, "CLAUDE_PROJECT_DIR": str(clone), "HOME": str(home), "USERPROFILE": str(home),
+             "COLONY_SESSION": "ana-main-lead", "COLONY_PERSON": "ana",
+             "PATH": os.pathsep.join([stub, os.environ["PATH"]])})
+    assert merge_refused(tool, "pull request 5 merges into main, and Ana set ana-main-lead's merges into main to off"), \
+        tool.stderr
+
+
+def test_a_leads_auto_mode_merges_once_every_check_passed_and_says_so_on_the_pull_request(named, tmp_path):
+    """No merge_into and no merge yes: the auto mode alone lets the lead merge, once its checks passed."""
+    clone, home = named
+    merge_modes(home, {"mode": "auto"})
+    stub = github(tmp_path / "fail", default=NAMED, pr=PR_MAIN, checks=[{"name": "test", "bucket": "fail"}])
+    run = yes_guard("gh pr merge 5 --squash", clone, stub, home)
+    assert merge_refused(run, "this pull request merges into main under Ana's auto mode for ana-main-lead only once "
+                              "every check passed, and test (fail) has not"), run.stderr
+    stub = github(tmp_path / "pass", default=NAMED, pr=PR_MAIN, checks=PASSED)
+    run = yes_guard("gh pr merge 5 --squash", clone, stub, home)
+    assert (run.returncode, run.stderr) == (0, "")
+    assert "pr comment 5 --repo acme/demo --body ana-main-lead is merging this pull request into `main` in auto mode, " \
+           "which Ana set with `colony merges`, and every check on this pull request passed." in \
+           (tmp_path / "pass" / "gh.log").read_text()
+    run = yes_guard("gh pr merge 5 --admin", clone, stub, home)
+    assert merge_refused(run) and "never with --admin" in run.stderr, run.stderr
+    assert merge_refused(yes_guard("gh pr merge 5", clone, stub, home, session="builder-2", lead="ana-main-lead"))
+
+
+def said(body: str, login: str = "ana-gh", at: str = "2026-12-07T13:00:00Z") -> dict:
+    """A comment on the pull request, as `gh pr view --json comments` gives it: by the person's login that no agent
+    signs in as, at 13:00, unless it says otherwise."""
+    return {"author": {"login": login}, "body": body, "createdAt": at}
+
+
+def local_yes(home: Path, **item) -> None:
+    """The person's `colony merges yes 5` at their own terminal, ~/.colony/demo/merge-yeses.json, as
+    decisions.merge_yes_cmd keeps it: Ana's, to acme/demo#5 at its newest commit, unless it says otherwise."""
+    path = home / ".colony" / "demo" / "merge-yeses.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps([{"repo": "acme/demo", "number": 5, "head": "b" * 40, "person": "ana",
+                                 "at": time.time(), **item}]))
+
+
+ASK_REFUSED = ("this pull request merges into main only after Ana's yes to its newest commit, since Ana set "
+               "ana-main-lead's merges into main to ask with `colony merges`: `colony merges yes <pr>` at Ana's own "
+               "terminal, or Ana's comment on it naming that commit, from a GitHub login no agent here is signed in as. "
+               "Tell them it is ready, and wait")
+
+
+# Recheck of #397, builder-71's probe: commit A at 10:00, then B, committed at 10:15 and pushed at 10:45, after the
+# person's yes at 10:30. B's date is before the yes, so only the commit a yes names tells what it covers.
+PROBE = [{"oid": "a" * 40, "committedDate": "2026-12-07T10:00:00Z"},
+         {"oid": "b" * 40, "committedDate": "2026-12-07T10:15:00Z"}]
+
+
+@pytest.mark.parametrize("comments, commits, signed_in, merges", [
+    (None, PUSHED, ["agent-gh"], False),  # gh can't read them
+    ([], PUSHED, ["agent-gh"], False),
+    ([said("looks good")], PUSHED, ["agent-gh"], False),  # the person's, with no yes
+    ([said(YES_B, login="ben")], PUSHED, ["agent-gh"], False),  # the yes, by a login the mode didn't save
+    ([said(f"looks good\n  {'  '.join(YES_PHRASE.title().split())}  `{'B' * 7}`.\n")], PUSHED, ["agent-gh"], True),
+    ([said(f"{YES_PHRASE} {'b' * 40}!")], PUSHED, ["agent-gh"], True),  # the full sha
+    ([said(YES_B)], [], ["agent-gh"], False),  # no commit to give it to
+    # Serdar's answer on #4013: never a comment from a login an agent here is signed in as, nor while gh can't say
+    ([said(YES_B)], PUSHED, ["Agent-GH", "ana-gh"], False),
+    ([said(YES_B)], PUSHED, None, False),
+    # Recheck of #397: a yes counts only for the commit it names, never by its time or the commits' dates
+    ([said(YES_PHRASE, at="2026-12-07T10:30:00Z")], PROBE, ["agent-gh"], False),  # names no commit
+    ([said(f"{YES_PHRASE} {'a' * 7}", at="2026-12-07T10:30:00Z")], PROBE, ["agent-gh"], False),  # A, before B's push
+    ([said(f"{YES_PHRASE} {'a' * 7}"), said(YES_B, at="2026-12-07T09:00:00Z")], PROBE, ["agent-gh"], True),
+    ([said(f"{YES_PHRASE} {'b' * 6}")], PUSHED, ["agent-gh"], False),  # under 7 characters names no one commit
+    ([said(f"{YES_PHRASE} {'b' * 7}c")], PUSHED, ["agent-gh"], False),  # another commit's sha
+    # Review of #397: a comment that only holds the words, saying no or quoting an earlier yes, never gives it
+    ([said(f"not yet, I'll write {YES_B} once the copy is fixed")], PUSHED, ["agent-gh"], False),
+    ([said(f"> {YES_B}\n\nnot after this push")], PUSHED, ["agent-gh"], False),
+    ([said(f"{YES_B}, once the copy is fixed")], PUSHED, ["agent-gh"], False),
+])
+def test_a_leads_ask_mode_merges_after_a_comment_yes_from_a_login_no_agent_signs_in_as(named, tmp_path, comments,
+                                                                                         commits, signed_in, merges):
+    clone, home = named
+    merge_modes(home, {"mode": "ask"})
+    stub = github(tmp_path / "gh", default=NAMED, pr=PR_MAIN, comments=comments, commits=commits, signed_in=signed_in)
+    run = yes_guard("gh pr merge 5 --squash", clone, stub, home)
+    if merges:
+        assert (run.returncode, run.stderr) == (0, "")
+    else:
+        assert merge_refused(run, ASK_REFUSED), run.stderr
+
+
+@pytest.mark.parametrize("given, merges", [
+    ({}, True),
+    ({"head": "a" * 40}, False),  # given to an older commit: one pushed after it needs a new yes
+    ({"number": 6}, False),  # another pull request
+    ({"repo": "acme/other"}, False),
+    ({"person": "ben"}, False),  # someone else's
+])
+def test_a_leads_ask_mode_merges_after_the_persons_yes_at_their_terminal_to_its_newest_commit(named, tmp_path, given,
+                                                                                               merges):
+    """Serdar's answer on #4013: `colony merges yes <pr>` at the person's own terminal, for the pull request's head
+    commit, even when every login of theirs is one gh here is signed in as."""
+    clone, home = named
+    merge_modes(home, {"mode": "ask"})
+    local_yes(home, **given)
+    stub = github(tmp_path / "gh", default=NAMED, pr=PR_MAIN, comments=[said(YES_B)], commits=PUSHED,
+                  signed_in=["ana-gh"])
+    run = yes_guard("gh pr merge 5 --squash", clone, stub, home)
+    if merges:
+        assert (run.returncode, run.stderr) == (0, "")
+    else:
+        assert merge_refused(run, ASK_REFUSED), run.stderr
+
+
+def guard_call(clone: Path, home: Path, tool: str, given: dict) -> subprocess.CompletedProcess:
+    env = {**os.environ, "CLAUDE_PROJECT_DIR": str(clone), "HOME": str(home), "USERPROFILE": str(home),
+           "COLONY_SESSION": "ana-main-lead", "COLONY_PERSON": "ana"}
+    return subprocess.run([sys.executable, str(GUARD)], input=json.dumps({"cwd": str(clone), "tool_name": tool,
+                          "tool_input": given}), capture_output=True, text=True, env=env)
+
+
+def test_no_agent_writes_the_merge_modes_or_the_persons_yeses_and_the_yes_words_pass(named):
+    """Only `colony merges` at the person's terminal writes merges.json and merge-yeses.json, so the file tools can't,
+    and, from the recheck of #397, no Bash line names them either, even split by quotes. The yes words pass: a comment
+    holding them counts only from a login no agent here is signed in as."""
+    clone, home = named
+    for name, says in (("merges.json", "each lead's merge mode"),
+                       ("merge-yeses.json", "the person's yes to each pull request in ask mode")):
+        path = home / ".colony" / "demo" / name
+        run = guard_call(clone, home, "Write", {"file_path": str(path), "content": "[]"})
+        assert file_refused(run, says), run.stderr
+        stem = name.removesuffix(".json")
+        for command in (f"python -c \"open('{path.as_posix()}', 'w').write('[]')\"",
+                        f"echo '[]' > ~/.colony/demo/{name}", f'cd ~/.colony/demo && cp x "{stem}".json',
+                        f"cat {name.upper()}"):
+            run = guard_call(clone, home, "Bash", {"command": command})
+            assert run.returncode == 2 and f"merge guard: refused, this line names {name}" in run.stderr.replace(
+                name.upper(), name) and f"which holds {says} for the merge guard" in run.stderr, (command, run.stderr)
+    for tool, given in (("Bash", {"command": f'gh pr comment 5 --body "{YES_B}"'}),
+                        ("Bash", {"command": "cat docs/merges.jsonl my-merges.json merges.json5"}),
+                        ("Write", {"file_path": str(clone / "note.md"), "content": YES_B})):
+        assert guard_call(clone, home, tool, given).returncode == 0, given
 
 
 def test_a_merge_whose_lookups_github_rate_limits_says_retry_after_n_s_not_a_wrong_reason(hosted, tmp_path):
