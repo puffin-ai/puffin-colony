@@ -173,6 +173,21 @@ def test_a_long_sentence_goes_as_lines_cut_at_its_sentence_ends_in_one_comment(g
     assert "a sentence of 492 characters is over 300, so it goes as 3 lines" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("gap, opens", [(", ", ""), (": ", ""), (" — ", "— "), (" - ", "- ")])
+def test_a_sentence_just_over_the_limit_with_no_sentence_end_is_cut_at_a_comma_colon_or_dash(
+        gh, sized_card, monkeypatch, capsys, gap, opens):
+    """Card 4010 (#365): a single sentence a few characters over 300, with no `. ? ! ;` in it, was refused, so its
+    agent wrote it again. It is cut at a comma, colon or dash, as at a sentence end, and goes in one comment."""
+    monkeypatch.setenv("COLONY_SESSION", "builder-2")
+    head, tail = "done, builder-2/41 pushed with " + "a" * 200, "b" * 95
+    sentence = f"{head}{gap}{tail}"  # 328 or 329 characters, with no . ? ! or ; in it
+    assert wait.post(GITHUB, Namespace(card=41, to="lead", sentence=sentence, urgent=False)) == 0
+    assert gh()[0][-1] == (f"for lead: {head}{gap.rstrip() if not opens else ''} (from builder-2)\n"
+                           f"for lead: … {opens}{tail} (from builder-2)")
+    assert f"a sentence of {len(sentence)} characters is over 300, so it goes as 2 lines, cut at its sentence ends " \
+           "or commas" in capsys.readouterr().err
+
+
 def test_a_long_sentence_with_no_sentence_end_within_the_limit_is_still_refused(gh, sized_card, monkeypatch):
     monkeypatch.setenv("COLONY_SESSION", "lead")
     with pytest.raises(cli.ColonyError, match=r"so cut 14 or end a sentence \(\. \? ! ;\) within each 300") as refused:
