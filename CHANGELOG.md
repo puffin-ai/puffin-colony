@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.13.0, 2026-12-07
+
+Each self-improve round's top cause now becomes a card, keeps one open issue per cause, and shows its trend. The dashboard's Improve panel replaces the Speed panel. A batch's walker can score each changed screen against a taste rubric. `colony open` on a plan group's lead name opens that lead. A long line goes out as its sentences, and a one-line field is kept cut instead of refused. New: `[gate] taste` and `colony improve dedupe [--dry-run]`. Gone: `[bench]` and the dashboard's Speed panel. Changes that can stop someone's work:
+
+- **`[gate] taste`**: a rubric file that is missing or lists no item stops the batch. A walk that misses an item, or leaves one unscored on either width of a screen it scored, fails like a blocker. Unset, nothing changes.
+- **`[bench]`** is no longer read, and the Speed panel is gone. A `[bench]` table left in `colony.toml` is ignored, so delete it.
+- **`colony open <group lead name>`** now opens that plan group's lead, never a helper, and refuses while that lead is live or while the live leads can't be read.
+
+The minor number rises because of the new key, the new command, the removed key and the new refusals, by the rule in `docs/install.md`.
+
+- A self-improve round makes a size S card for its top cause, `Colony fix: <cause>`, for the live lead whose folders hold `.colony/bin/`, else for the lead that ran it, through `card new`'s own path, so the open-card limit and the duplicate check hold. With that card open, the round comments on it instead. `colony improve` shows each cause's trend against the round before and the release before (#339, card #3763).
+- With `[gate] taste` naming a rubric, the walker takes a desktop 1280×800 and a phone 390×844 screenshot of each changed screen, scores each against every item, and a miss reaches the card's fixer with its screenshot and likely file (#336, card #3858).
+- `colony open` on a started group's lead name opens it as `<project>-<group>-lead` with the group's folders and brief. `colony plan start` run again reopens each started group's lead that isn't live, leaving one opened under 10 minutes ago (#340, card #3912).
+- The dashboard's Improve panel shows each round's top causes and the same trend table `colony improve` prints, from one report. A bug logged after a task's done line shows on that task (#354, card #3807).
+- Each bug's cause becomes one key, and a slow task stuck on a refusal counts as that refusal. A round lists the open improve issues once, with no search, and comments on the one that holds the key: a command's issue from before refusals carried a reason, else the oldest. A reason Colony doesn't know counts as `other`. `colony improve dedupe` closes each open duplicate as not planned, with a `Duplicate of #N` comment (#348, card #3930).
+- `colony post` and `colony say` refuse only a single sentence over the limit, and the refusal shows it cut at the limit. `colony intent`, `report`, `needs`, `need` and `idea` keep a long line cut at the limit, ending in `…`, with a note on stderr. The leading `… ` of a continued line counts toward the limit (#356, card #3931).
+
 ## 0.12.0, 2026-12-07
 
 Under the person's merge yes, the lead that merged a release into a branch may now approve that release run's waiting environment, such as `production`, once the run's staging job has passed. Each finished task's record now carries its tokens beside its time and quality. New: `[safety] approve_environments` and `approve_after`. Changes that can stop someone's work:
