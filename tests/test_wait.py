@@ -698,6 +698,21 @@ def test_say_posts_a_line_for_another_lead_on_the_coordination_issue(gh, tmp_pat
     assert gh.calls()[-1] == ["issue", "comment", "5", "--repo", "owner/myapp", "--body", line]
 
 
+def test_say_sends_a_line_of_several_sentences_over_the_limit_as_its_sentences(gh, tmp_path):
+    """#314: say refused a line over 300 characters, which cost the lead a retry; its sentences now go as lines."""
+    host = tmp_path / "host"
+    (host / ".colony").mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(host)], check=True)
+    (host / ".colony" / "colony.toml").write_text(Path(str(resources.files("colony") / "colony.toml.example")).read_text())
+    env = {"HOME": str(tmp_path), "PATH": stub_path(gh.bin), "COLONY_SESSION": "lead", "COLONY_PERSON": "Ana"}
+    first, second = "can you review #12 " + "a" * 180 + ".", "the batch waits on it " + "b" * 150 + "?"
+    run = subprocess.run([sys.executable, "-m", "colony", "say", "sam-lead", f"{first} {second}"],
+                         capture_output=True, text=True, cwd=host, env=env)
+    assert run.returncode == 0, run.stderr
+    assert gh.calls()[-1][-1] == f"for sam-lead: {first} (from ana-lead)\nfor sam-lead: … {second} (from ana-lead)"
+    assert "so it goes as 2 lines" in run.stderr
+
+
 @pytest.mark.parametrize("session, to, why", [
     ("builder-1", "sam-lead", "say is for leads"),
     ("lead", "sam", "say is for another lead.*use colony post sam"),

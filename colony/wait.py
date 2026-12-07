@@ -1856,10 +1856,11 @@ CONTINUED = "… "
 def split_lines(given: list[str], limit: int = MAX_LINE) -> list[str]:
     """Each sentence as one line, and one over `limit` cut at its sentence ends into several, each packed up to
     `limit`, which go out together in the one comment, saying so on stderr: the refusal it replaced cost an agent a
-    retry each time (#266, #267). Every piece after the first opens with CONTINUED. One with a piece over `limit` between two sentence ends is refused
-    (check_sentence)."""
+    retry each time (#266, #267, #313, #314). Every piece after the first opens with CONTINUED. Only a single sentence
+    over `limit`, between two sentence ends, is refused, and the refusal quotes that sentence alone (check_sentence)."""
     found = []
     for sentence in given:
+        check_sentence(sentence, limit, whole=False)  # an empty one is refused before any cut
         pieces = split_long(sentence, limit) if len(sentence) > limit else []
         if pieces:
             print(f"{cli.NAME}: a sentence of {len(sentence)} characters is over {limit}, so it goes as {len(pieces)} "
@@ -1872,31 +1873,43 @@ def split_lines(given: list[str], limit: int = MAX_LINE) -> list[str]:
 
 def split_long(sentence: str, limit: int) -> list[str]:
     """A sentence cut after its `.`, `?`, `!` and `;` into pieces of at most `limit`, packed greedily, each after the
-    first opening with CONTINUED, or [] when one piece alone is still over `limit`, or no cut is needed."""
+    first opening with CONTINUED, or [] when no cut is needed. A piece alone still over `limit` is refused by name,
+    as it would go out (check_sentence)."""
     pieces, current = [], ""
     for part in SENTENCE_END.split(sentence):
         joined = f"{current} {part}" if current else part
         if len(joined) <= limit:
             current = joined
             continue
-        if len(CONTINUED + part) > limit:
-            return []
+        if not current or len(CONTINUED + part) > limit:
+            check_sentence(CONTINUED + part if current else part, limit)
         pieces.append(current)
         current = CONTINUED + part
     pieces.append(current)
     return pieces if len(pieces) > 1 else []
 
 
-def check_sentence(sentence: str, limit: int = MAX_LINE) -> None:
-    """Refuse an empty sentence, or one over `limit` characters, saying how much to cut, that a sentence end before
-    `limit` lets post and say split it themselves (split_lines), and that a longer note travels as an attached file."""
+def check_sentence(sentence: str, limit: int = MAX_LINE, whole: bool = True) -> None:
+    """Refuse an empty sentence, or, when `whole`, one over `limit` characters, naming the limit and showing the
+    sentence cut at it, so the sender sees what fits; a longer note travels as an attached file. post and say only
+    get here for a single sentence, since they cut several at their ends first (split_lines)."""
     if not sentence:
         raise cli.ColonyError("a line holds one sentence, and this one is empty")
-    if len(sentence) > limit:
+    if whole and len(sentence) > limit:
         raise cli.ColonyError(f"a line holds one sentence of at most {limit} characters, and this one has "
                               f"{len(sentence)}, so cut {len(sentence) - limit} or end a sentence (. ? ! ;) within "
-                              f"each {limit}, or put the rest in a file and send it with --attach <file>: "
-                              f"{sentence[:40]}…")  # within improve.LINE_MAX, quote aside, so its log keeps the end
+                              f"each {limit}, or send the rest with --attach <file>; cut at {limit}: "
+                              f"{sentence[:limit]}…")  # within improve.LINE_MAX before the quote, logged as <text>
+
+
+def cut_line(text: str, limit: int, what: str) -> str:
+    """A one-line field kept, not refused, when it is over `limit` characters: cut at the limit, ending in …, with
+    a note on stderr saying so (#332, #334, #344, #346). A refusal there cost the session a retry each time."""
+    if len(text) <= limit:
+        return text
+    print(f"{cli.NAME}: {what} has {len(text)} characters, over its {limit}, so it is kept cut at {limit}",
+          file=sys.stderr)
+    return text[:limit - 1].rstrip() + "…"
 
 
 def checked(line: str, sentence: str) -> str:

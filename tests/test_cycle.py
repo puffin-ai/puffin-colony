@@ -387,8 +387,10 @@ def test_needs_for_another_person_posts_on_their_issue(gh, lead):  # noqa: F811
 
 
 def test_needs_needs_a_session_and_one_short_line(gh, lead, monkeypatch):  # noqa: F811
-    with pytest.raises(cli.ColonyError, match="under 300 characters"):
-        cycle.needs_line("ana-lead", "ana", "why " * 80, "yes")
+    line = cycle.needs_line("ana-lead", "ana", "why " * 80, "yes")  # #334: kept cut to fit, never refused
+    assert len(line) == 299 and line.endswith("… Default: yes (from ana-lead)")
+    both = cycle.needs_line("ana-lead", "ana", "why " * 80, "no " * 80)
+    assert 290 < len(both) < 300 and "why why" in both and "Default: no no" in both
     monkeypatch.delenv(cli.SESSION_ENV)
     args = parse("needs", "a question", "--default", "x")
     with pytest.raises(cli.ColonyError, match="set COLONY_SESSION to this session's name"):

@@ -151,11 +151,12 @@ def future_work_path(config: dict, root: Path) -> Path:
 def add_idea(path: Path, text: str, today: str) -> str:
     """Add `- <today>: <text>` at the end of the register's Ideas section, making the file or the section when it is
     missing, and return the line. When the section holds a table, the idea goes in as a row after its last one, with
-    `<today>: <text>` in the first cell and the others empty."""
+    `<today>: <text>` in the first cell and the others empty. An idea too long for one line under wait.MAX_LINE is
+    kept cut to fit, with a note (wait.cut_line)."""
     text = " ".join(text.split())
-    line = f"- {today}: {text}"
-    if not text or len(line) >= wait.MAX_LINE:
-        raise cli.ColonyError(f"an idea is one line under {wait.MAX_LINE} characters, and this one has {len(line)}")
+    if not text:
+        raise cli.ColonyError("an idea is one line, and this one is empty")
+    line = f"- {today}: {wait.cut_line(text, wait.MAX_LINE - 1 - len(f'- {today}: '), 'the idea')}"
     page = path.read_text() if path.exists() else ("# Future work\n\nIdeas and deferred work, one dated line each. None "
                                                     "of them is a card: a card is an issue only when its work starts "
                                                     "this week.\n")

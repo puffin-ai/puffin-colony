@@ -837,7 +837,7 @@ def intent_command(config: dict, args) -> int:
         return 0
     if args.state in NEEDS_WHY and not what:
         raise cli.ColonyError(f"say what you are {args.state} on, such as {cli.NAME} intent {args.state} \"#42 to land\"")
-    check_text(what)
+    what = check_text(what, "the reason")
     on = (args.on or "").lower()
     if on and not cli.SESSION_NAME.fullmatch(on):
         raise cli.ColonyError(f"--on takes a session's name, such as ana-main-lead, not {args.on!r}")
@@ -847,16 +847,16 @@ def intent_command(config: dict, args) -> int:
     return 0
 
 
-def check_text(text: str) -> None:
-    """Refuse a reason or report too long for one line, or one that names a path on this computer, which goes out in
-    the status comment on GitHub."""
+def check_text(text: str, what: str = "the line") -> str:
+    """A reason or report as it is kept: cut at TEXT_MAX with a note when it is longer (wait.cut_line), never refused
+    for its length. One that names a path on this computer, which goes out in the status comment on GitHub, is
+    refused."""
     from colony import messages
 
-    if len(text) > TEXT_MAX:
-        raise cli.ColonyError(f"keep it to one line of at most {TEXT_MAX} characters; this one has {len(text)}")
     if found := messages.LOCAL_PATH.search(text):
         raise cli.ColonyError(f"{found[0]} is a path on this computer, which your status comment would carry to "
                               "GitHub: name the file in the repo instead")
+    return wait.cut_line(text, TEXT_MAX, what)
 
 
 def report_command(config: dict, args) -> int:
@@ -867,7 +867,7 @@ def report_command(config: dict, args) -> int:
     text = " ".join(" ".join(args.text).split())
     if not text:
         raise cli.ColonyError("a report is one line of progress, such as \"the login form passes its tests\"")
-    check_text(text)
+    text = check_text(text, "the report")
     held = read_intent(project, name)
     if held.get("intent") != "working":
         held = set_intent(project, name, "working", f"#{args.card}" if args.card else "", now=now)

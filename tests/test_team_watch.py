@@ -136,6 +136,18 @@ def test_intent_refuses_a_wait_with_no_reason_and_a_path_on_this_computer(home, 
         watch.intent_command(CONFIG, Namespace(state="done", what=[], on=None, minutes=None))
 
 
+def test_intent_and_report_keep_a_long_line_cut_at_the_limit_with_a_note(home, monkeypatch, capsys):
+    monkeypatch.setenv("COLONY_SESSION", "builder-2")  # #344, #332, #346: refused before, which cost a retry
+    long = "the lead to land the batch " * 6
+    assert watch.intent_command(CONFIG, Namespace(state="waiting", what=[long], on=None, minutes=None)) == 0
+    why = watch.read_intent("demo", "builder-2")["why"]
+    assert len(why) == watch.TEXT_MAX and why.endswith("…") and long.startswith(why[:-1])
+    assert "the reason has 161 characters, over its 120, so it is kept cut at 120" in capsys.readouterr().err
+    assert watch.report_command(CONFIG, Namespace(text=[long], card=None)) == 0
+    assert len(watch.read_intent("demo", "builder-2")["report"]) == watch.TEXT_MAX
+    assert "the report has 161 characters" in capsys.readouterr().err
+
+
 def test_a_status_comment_carries_the_intent_and_a_forged_one_is_cleaned(home):
     watch.set_intent("demo", "builder-2", "holding", "merges until the release checks pass")
     status = presence.Status("builder-2", "helper", lead="ana-main-lead", at=time.time(),
