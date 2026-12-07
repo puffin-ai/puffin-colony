@@ -11,7 +11,8 @@ from pathlib import Path
 
 import pytest
 
-from colony import cli, freeze, merge, transport
+from colony import cli, freeze, merge, transport, wait
+from conftest import HOLDS_REFUSAL, refuse_holds
 
 GH_STUB = """#!{python}
 import json, pathlib, sys
@@ -272,6 +273,122 @@ def test_freeze_on_holds_the_integration_branch_and_tells_every_lead(world, caps
     assert capsys.readouterr().out.startswith("froze main until ")
     [(to, line)] = world.said
     assert to == "@all" and line.startswith("@all freeze: main is frozen until ") and "(a risky upgrade)" in line
+
+
+def test_a_refused_holds_push_stops_freeze_with_origins_reason_and_the_fix(world, capsys):
+    """Card puffin-calendar#3982: origin refused the push of refs/colony/holds, and `colony freeze` said only git's
+    closing `failed to push some refs`, so nobody could tell why the branch wasn't frozen or what to change."""
+    refuse_holds(world.origin)
+    with pytest.raises(freeze.Refused) as refused:
+        colony(world.config(), "on", "--why", "the release")
+    said = str(refused.value)
+    assert said.startswith(f"origin refused the push of {freeze.HOLDS_REF}, so nothing is held: ")
+    assert HOLDS_REFUSAL in said and "pre-receive hook declined" in said
+    assert "failed to push some refs" not in said and said.endswith(freeze.REFUSED_FIX)
+    assert world.holds_on_origin() == [] and world.said == []
+    assert "froze" not in capsys.readouterr().out
+
+
+class GitHub:
+    """A stand-in for GitHub's API, as `gh api` reaches it: commits by sha, the repo's node id, and GraphQL's
+    updateRefs, which moves a ref only while it is at the update's beforeOid, all zeros for a ref that doesn't exist
+    yet. GitHub answers a stale beforeOid with no reason, as here."""
+
+    def __init__(self, refuse: str = ""):
+        self.commits: dict[str, dict] = {}
+        self.refs: dict[str, str] = {}
+        self.refuse = refuse
+        self.calls: list[tuple[str, ...]] = []
+        self.stale: list[tuple[str, str]] = []  # (old, holds read) that read() answers first, as a racing read did
+
+    def gh(self, *args, input_text=None, **_):
+        self.calls.append(args)
+        if self.refuse:
+            raise wait.GhError(f"gh api failed: {self.refuse}")
+        if args[:2] == ("api", "repos/acme/demo"):
+            return "R_demo\n"
+        if args[:2] == ("api", "graphql"):
+            fields = dict(arg.split("=", 1) for arg in args[2:] if arg != "-f")
+            assert "updateRefs" in fields["query"] and fields["repo"] == "R_demo"
+            if self.refs.get(fields["name"], freeze.NO_SHA) != fields["before"]:
+                raise wait.GhError("gh api failed: gh: Something went wrong while executing your query.")
+            self.refs[fields["name"]] = fields["after"]
+            return "{}"
+        assert args[1:4] == ("-X", "POST", "repos/acme/demo/git/commits")
+        sha = f"{len(self.commits) + 1:040x}"
+        self.commits[sha] = json.loads(input_text)
+        return json.dumps({"sha": sha})
+
+    def holds(self) -> list[dict]:
+        message = self.commits[self.refs[freeze.HOLDS_REF]]["message"]
+        return json.loads(message.partition("\n\n")[2])
+
+    def read(self, root) -> tuple[str, list[dict]]:
+        if self.stale:
+            return self.stale.pop(0)
+        return (self.refs[freeze.HOLDS_REF], self.holds()) if freeze.HOLDS_REF in self.refs else ("", [])
+
+
+def on_github(monkeypatch, hub: GitHub):
+    """Make origin a GitHub repo whose holds `hub` keeps."""
+    monkeypatch.setattr(freeze, "github_repo", lambda root: "acme/demo")
+    monkeypatch.setattr(wait, "gh", hub.gh)
+    monkeypatch.setattr(freeze, "read", hub.read)
+
+
+def test_on_github_the_holds_are_a_commit_on_the_one_read_and_the_ref_moves_only_from_it(world, monkeypatch):
+    """Card puffin-calendar#3982: GitHub refused a git push to refs/colony/holds that its API accepts, the way the
+    merge guard reads the holds, so on GitHub a change writes them there: no git push at all."""
+    hub = GitHub()
+    on_github(monkeypatch, hub)
+    config = world.config()
+    colony(config, "on", "--why", "the release")
+    first = hub.refs[freeze.HOLDS_REF]
+    assert [h["why"] for h in hub.holds()] == ["the release"] and hub.commits[first]["parents"] == []
+    assert hub.commits[first]["tree"] == freeze.EMPTY_TREE and hub.commits[first]["author"]["name"] == "Colony"
+    assert f"before={freeze.NO_SHA}" in hub.calls[2]
+    colony(config, "off")
+    assert hub.holds() == [] and hub.commits[hub.refs[freeze.HOLDS_REF]]["parents"] == [first]
+    assert f"before={first}" in hub.calls[-1]
+    assert world.holds_on_origin() == []  # nothing went through git
+
+
+def test_on_github_a_ref_another_computer_moved_is_read_again_and_written_on_top(world, monkeypatch):
+    """updateRefs' beforeOid is the compare and swap: a change made on stale holds is refused, read again and made
+    on top of the other computer's change, never over it."""
+    hub = GitHub()
+    other = freeze.hold("freeze", "main", "ana-lead", "theirs")
+    hub.commits["a" * 40] = {"message": "colony holds\n\n[]", "parents": []}
+    hub.commits["b" * 40] = {"message": f"colony holds\n\n{json.dumps([other])}", "parents": ["a" * 40]}
+    hub.refs[freeze.HOLDS_REF] = "b" * 40
+    hub.stale = [("a" * 40, [])]
+    on_github(monkeypatch, hub)
+    freeze.put(world.clone, freeze.hold("red", "main", "bob-lead", "ours"))
+    assert [h["why"] for h in hub.holds()] == ["theirs", "ours"]
+    assert hub.commits[hub.refs[freeze.HOLDS_REF]]["parents"] == ["b" * 40]
+
+
+def test_on_github_a_refused_write_stops_freeze_with_githubs_reason_and_the_fix(world, monkeypatch, capsys):
+    """Card puffin-calendar#3982: when GitHub refuses the write, `colony freeze on` stops with its answer, holds
+    nothing and tells no lead the branch is frozen."""
+    hub = GitHub(refuse="gh: Resource not accessible by integration (HTTP 403)")
+    on_github(monkeypatch, hub)
+    with pytest.raises(freeze.Refused) as refused:
+        colony(world.config(), "on")
+    said = str(refused.value)
+    assert said.startswith(f"GitHub refused the write of {freeze.HOLDS_REF}, so nothing is held: ")
+    assert "Resource not accessible by integration (HTTP 403)" in said and said.endswith(freeze.REFUSED_FIX)
+    assert hub.refs == {} and world.said == [] and "froze" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("url, repo", [("https://github.com/acme/demo.git", "acme/demo"),
+                                       ("git@github.com:acme/demo.git", "acme/demo"),
+                                       ("ssh://git@github.com/acme/demo", "acme/demo"),
+                                       ("https://gitlab.com/acme/demo.git", ""), ("C:/repos/demo.git", "")])
+def test_github_repo_names_origin_only_on_github(tmp_path, url, repo):
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    subprocess.run(["git", "-C", str(tmp_path), "remote", "add", "origin", url], check=True)
+    assert freeze.github_repo(tmp_path) == repo
 
 
 def test_freeze_on_lasts_freeze_hours_by_default(world):

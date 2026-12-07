@@ -9,8 +9,12 @@ A hold pauses landings on one branch. There are three kinds:
 - `red`: `colony health` found the branch failing its checks, and pauses new landings until it passes again.
 
 The holds live on the code host, as one commit on origin's `refs/colony/holds` whose message holds them as JSON, so
-every computer reads the same holds, whoever's leads run there. A change reads the holds, changes them, and pushes
-only while the ref is still where it was read (compare and swap), so two computers never lose each other's change.
+every computer reads the same holds, whoever's leads run there. A change reads the holds, changes them, and writes
+them only while the ref is still where it was read (compare and swap), so two computers never lose each other's
+change. On GitHub the write goes through its API, where the merge guard reads it, since GitHub may refuse a git
+push to refs/colony/*: a new commit on top of the one read, then GraphQL's updateRefs moves the ref only from the
+commit read (its beforeOid), as REST's fast-forward check doesn't hold outside refs/heads/. Elsewhere it is a git push
+with a lease. A refused write holds nothing, and its command stops with the code host's reason.
 A `freeze` or `release` hold ends by itself at its `until` time, `[release] freeze_hours` after it started by
 default, so a forgotten freeze never blocks the team for long. A `red` hold stays until the branch passes again.
 
@@ -23,6 +27,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -35,10 +40,37 @@ KINDS = ("freeze", "release", "red")
 FREEZE_HOURS = 12  # [release] freeze_hours: a freeze ends by itself after this long
 TRIES = 5  # changes in a row another computer may beat, before a change gives up
 LEASE_LOST = ("[rejected]", "stale info", "fetch first", "already exists")
+NO_SHA = "0" * 40  # updateRefs' beforeOid for a ref that doesn't exist yet
+UPDATE_REFS = ("mutation($repo: ID!, $name: GitRefname!, $before: GitObjectID!, $after: GitObjectID!) {"
+               " updateRefs(input: {repositoryId: $repo, refUpdates: [{name: $name, beforeOid: $before,"
+               " afterOid: $after, force: true}]}) { clientMutationId } }")
+EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"  # git's empty tree: a holds commit carries no files
+GITHUB = re.compile(r"^(?:https://|ssh://)?(?:[^@/\s]+@)?github\.com[:/]([^/\s]+/[^/\s]+?)(?:\.git)?/?$", re.I)
 
 
 class Unreadable(Exception):
     """Origin's holds could not be read, as when origin can't be reached."""
+
+
+class Refused(cli.ColonyError):
+    """Origin refused the write of the holds: the change holds nothing, so its command stops with origin's reason."""
+
+
+REFUSED_FIX = (f"Origin must let your login create and update {HOLDS_REF}: a ruleset or push rule that covers "
+               f"refs/colony/* must exempt it, and on GitHub gh's login needs write access to the repo's contents "
+               f"(`{cli.NAME} freeze status` reads what is held)")
+
+
+def refusal(push: subprocess.CompletedProcess) -> str:
+    """Origin's reason for refusing a push, from its output: the porcelain line's `[remote rejected] (<why>)`, or
+    another `[...]` status, and each `remote:` line the code host added, such as a rule it broke, never git's closing
+    `failed to push some refs`, which says no why."""
+    status = [line.split("\t")[-1].strip() for line in push.stdout.splitlines() if line.startswith("!")]
+    remote = [" ".join(line.split()[1:]) for line in push.stderr.splitlines() if line.startswith("remote:")]
+    said = "; ".join(part for part in [*status, *remote] if part)
+    if not said:
+        said = next((line.strip() for line in reversed(push.stderr.splitlines()) if line.strip()), "git push failed")
+    return said[:400]
 
 
 def freeze_hours(config: dict) -> float:
@@ -51,6 +83,46 @@ def freeze_hours(config: dict) -> float:
 
 AS_COLONY = {"GIT_AUTHOR_NAME": "Colony", "GIT_AUTHOR_EMAIL": "colony@localhost", "GIT_COMMITTER_NAME": "Colony",
              "GIT_COMMITTER_EMAIL": "colony@localhost"}
+
+
+def github_repo(root) -> str:
+    """origin's owner/name when origin is a repo on github.com, else "": a folder or another code host."""
+    url = subprocess.run(["git", "remote", "get-url", "origin"], cwd=root, capture_output=True, text=True)
+    found = GITHUB.match(url.stdout.strip()) if not url.returncode else None
+    return found[1] if found else ""
+
+
+def _api(repo: str, method: str, path: str, body: dict) -> dict:
+    """One `gh api` write to the repo, its JSON body on stdin; raises wait.GhError with GitHub's answer."""
+    out = wait.gh("api", "-X", method, f"repos/{repo}/{path}", "--input", "-", input_text=json.dumps(body))
+    try:
+        return json.loads(out or "{}")
+    except ValueError:
+        return {}
+
+
+def write_by_api(root, repo: str, old: str, holds: list[dict]) -> bool:
+    """Write the holds on GitHub through its API (write): a commit of them on top of `old`, then GraphQL's updateRefs
+    moves the ref to it only while the ref is still at `old`, or doesn't exist when `old` is "": the compare and swap.
+    An empty list is a commit of none, so the ref stays. False when the ref moved since it was read, which a fresh
+    read tells, since GitHub's answer to a stale beforeOid names no reason; Refused with GitHub's answer otherwise."""
+    message = f"colony holds\n\n{json.dumps(holds, indent=1)}"
+    who = {"name": AS_COLONY["GIT_AUTHOR_NAME"], "email": AS_COLONY["GIT_AUTHOR_EMAIL"]}
+    try:
+        made = _api(repo, "POST", "git/commits", {"message": message, "tree": EMPTY_TREE,
+                                                  "parents": [old] if old else [], "author": who, "committer": who})
+        sha = made.get("sha")
+        if not isinstance(sha, str) or not sha:
+            raise wait.GhError("GitHub made the commit of the holds but named no sha")
+        node = wait.gh("api", f"repos/{repo}", "--jq", ".node_id").strip()
+        wait.gh("api", "graphql", "-f", f"query={UPDATE_REFS}", "-f", f"repo={node}", "-f", f"name={HOLDS_REF}",
+                "-f", f"before={old or NO_SHA}", "-f", f"after={sha}")
+    except wait.GhError as e:
+        if read(root)[0] != old:
+            return False
+        raise Refused(f"GitHub refused the write of {HOLDS_REF}, so nothing is held: {str(e)[:400]}. "
+                      f"{REFUSED_FIX}") from None
+    return True
 
 
 def _git(root, *args: str, text: str | None = None) -> subprocess.CompletedProcess:
@@ -93,14 +165,20 @@ def on(holds: list[dict], branch: str, now: float | None = None) -> list[dict]:
 
 
 def write(root, change) -> list[dict]:
-    """Change origin's holds: `change` takes the holds whose time isn't up and returns the new list. The push goes
+    """Change origin's holds: `change` takes the holds whose time isn't up and returns the new list. The write goes
     through only while origin's ref is still the one read, else it reads again and tries once more, up to TRIES
-    times. An empty list removes the ref."""
+    times: through GitHub's REST API when origin is on GitHub (write_by_api), else as a git push with a lease, where
+    an empty list removes the ref."""
+    repo = github_repo(root)
     for _ in range(TRIES):
         old, holds = read(root)
         new = change([hold for hold in holds if not ended(hold)])
         if new == holds:
             return new
+        if repo:
+            if write_by_api(root, repo, old, new):
+                return new
+            continue
         if new:
             tree = _git(root, "hash-object", "-w", "-t", "tree", "--stdin", text="").stdout.strip()
             made = _git(root, "commit-tree", tree, "-m", f"colony holds\n\n{json.dumps(new, indent=1)}")
@@ -114,7 +192,7 @@ def write(root, change) -> list[dict]:
             return new
         said = f"{push.stdout}\n{push.stderr}"
         if not any(sign in said for sign in LEASE_LOST):
-            raise cli.ColonyError(f"origin refused the holds: {said.strip().splitlines()[-1][:200]}")
+            raise Refused(f"origin refused the push of {HOLDS_REF}, so nothing is held: {refusal(push)}. {REFUSED_FIX}")
     raise cli.ColonyError(f"origin's holds changed {TRIES} times while this change was made: run it again")
 
 
