@@ -46,6 +46,7 @@ import subprocess
 import sys
 import time
 import uuid
+from collections.abc import Callable
 from pathlib import Path
 
 from colony import cli, portable, wait
@@ -341,6 +342,44 @@ def not_opened(config: dict, data: dict, text: str) -> None:
         transport.send(config, data.get("lead") or cli.LEAD, f"{head}{reason} (from {name})", card=int(card))
     except (cli.ColonyError, OSError, ValueError) as e:
         print(f"{cli.NAME}: card #{card} was not told that {name} was not opened: {e}", file=sys.stderr)
+
+
+STOP_WAIT = PATIENCE + 2 * SERVE_EVERY  # seconds `colony open` waits for a host to stop the name it reuses
+
+
+def stop_request(config: dict, comments: list[dict], name: str, computer: str, person: str = "",
+                 now: float | None = None) -> dict | None:
+    """The newest stop request for `name` on `computer` that the person's own logins wrote (request_stop) and whose
+    host still has its PATIENCE to take it, or None."""
+    now = time.time() if now is None else now
+    found, _ = requests(config, comments, own_logins(config, person))
+    asked = [data for kind, data in found if kind == "stop" and str(data.get("name", "")).lower() == name.lower()
+             and data.get("to") == computer and now - _number(data.get("at")) <= PATIENCE]
+    return asked[-1] if asked else None
+
+
+def await_stop(config: dict, request: dict, held: Callable[[], bool], person: str = "") -> str:
+    """`colony open`'s wait for the stop `request` asked of a host: "" once the host replied that it stopped the
+    session and `held` says no live helper holds its name any more, else why not: the host's reply that it did not
+    stop it, or no such reply, or the name still held, within STOP_WAIT."""
+    from colony import presence
+
+    logins = own_logins(config, person)
+    deadline = time.monotonic() + STOP_WAIT
+    while True:
+        try:
+            comments = presence.read_comments(config)
+        except (cli.ColonyError, OSError, ValueError, KeyError):
+            comments = []
+        text = reply_to(comments, request["id"], logins)
+        if text is not None and not text.startswith("stopped "):
+            return f"{request['to']} replied \"{text}\""
+        if text is not None and not held():
+            return ""
+        if time.monotonic() >= deadline:
+            return f"{request['to']} has not stopped it within {STOP_WAIT // 60} minutes" if text is None else \
+                f"{request['to']} stopped it, but its status still showed it live {STOP_WAIT // 60} minutes later"
+        SLEEP(REPLY_EVERY)
 
 
 def request_stop(config: dict, name: str, computer: str) -> None:
