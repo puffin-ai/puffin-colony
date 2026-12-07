@@ -191,9 +191,61 @@ def test_a_finished_tasks_steps_land_in_the_history_and_on_the_status_page(repo)
     assert [r["kind"] for r in improve.read()] == ["open", "step", "step", "step", "task"]
     page = statuspage.render(config, {}, watch.settings(config), T0 + 600)
     assert "## Colony's own speed" in page
-    assert ("| #7 | S | 3 min | not batched yet | 2 min | 1 min | lock waits | startup reading 30 s, edit 45 s, "
-            "tests 45 s, lock waits 1 min |") in page
+    assert ("| #7 | S | 3 min | not batched yet | none recorded | 2 min | 1 min | lock waits | startup reading 30 s, "
+            "edit 45 s, tests 45 s, lock waits 1 min |") in page
     assert "Colony's overhead, expected above ideal a task: edit 1 min." in page
+
+
+# Tokens per card, by the one count colony stats uses
+
+
+def stamp(at: float) -> str:
+    return datetime.fromtimestamp(at, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def test_a_finished_tasks_tokens_are_measured_in_its_helpers_transcripts_as_colony_stats_counts_them(
+        repo, home, monkeypatch, capsys):
+    config = config_with(repo)
+    monkeypatch.setenv(cli.SESSION_ENV, "builder-1")
+    start = time.time() - 600  # the transcript is written after the task opened, as a real one is
+    folder = home / "main" / "projects" / cycle.project_folder(cycle.main_root())
+    folder.mkdir(parents=True)
+    lines = [{"type": "user", "timestamp": stamp(start), "message": {"content": "You are builder-1."}},
+             {"type": "assistant", "timestamp": stamp(start + 60), "requestId": "r1",
+              "message": {"id": "a", "usage": {"input_tokens": 1_200_000, "output_tokens": 300_000}}},
+             {"type": "assistant", "timestamp": stamp(start + 400), "requestId": "r2",  # after its done line
+              "message": {"id": "b", "usage": {"input_tokens": 5_000_000}}}]
+    (folder / "s1.jsonl").write_text("\n".join(json.dumps(line) for line in lines) + "\n", encoding="utf-8")
+    task = finish(config, 7, 3, start=start)
+    assert (task["tokens"], task["tokens_how"]) == (1_500_000.0, "measured")
+    assert improve.tokens_words(task) == "1.5M measured"
+    assert "| #7 | S | 3 min | not batched yet | 1.5M measured |" in run(capsys, "improve")[1]
+
+
+def test_a_card_with_no_transcript_on_this_computer_has_its_predicted_tokens_or_none(repo, monkeypatch):
+    config = config_with(repo)
+    monkeypatch.setenv(cli.SESSION_ENV, "builder-1")
+    improve.task_open(config, 7, "predicted: S, 2 min, 3M tokens\nFiles: src/a.py", now=T0)
+    task = improve.task_done(config, 7, now=T0 + 180)
+    assert (task["tokens"], task["tokens_how"]) == (3_000_000.0, "predicted")
+    assert improve.tokens_words(task) == "3.0M predicted"
+    bare = finish(config, 8, 3, start=T0 + 600)  # no tokens in its prediction line either
+    assert (bare["tokens"], bare["tokens_how"]) == (None, "none")
+    assert improve.tokens_words(bare) == "none recorded"
+
+
+def test_a_rounds_issue_names_the_tokens_of_each_task_its_cause_came_from(repo, github, monkeypatch):
+    config = config_with(repo)
+    monkeypatch.setattr(improve, "orchestrator", lambda config: "")
+    finish(config, 7, 30)  # past 1.5 times its expected time: a slow task bug
+    improve.bug(config, "slow task: edit", "another", 8, "edit")
+    assert improve.run_round(config, "now")
+    created = [c for c in github if c[:2] == ("issue", "create")]
+    body = created[0][created[0].index("--body") + 1]
+    assert "Tokens per task: none recorded." in body  # #7's task; #8 has no finished task to name
+    assert "#7" not in body and "#8" not in body
+    task = {"card": 7, "tokens": 1_500_000.0, "tokens_how": "measured"}
+    assert "Tokens per task: 1.5M measured." in improve.issue_body("slow task: edit", [{"card": 7}], "now", {7: task})
 
 
 # Quality per card: the review's open count, fix rounds, a failed walk and a reopen after merge
@@ -216,7 +268,7 @@ def test_each_quality_field_joins_the_finished_task_it_follows_and_shows_beside_
     assert improve.quality(config, 7, speed=1) is None  # no such field: it says so on stderr, and logs nothing
     assert len(kinds("quality")) == 1
     out = run(capsys, "improve")[1]
-    assert "| Card | Tier | Time | Quality | Expected |" in out
+    assert "| Card | Tier | Time | Quality | Tokens | Expected |" in out
     assert "| #7 | S | 3 min | 2 open in review, 1 fix round, walk failed |" in out
 
 
@@ -511,6 +563,16 @@ def test_a_done_card_in_several_batches_is_named_for_the_newest(done_card):
     os.utime(reports / "demo-batch-b4" / ".colony" / "reports" / "b4" / "state.json", (T0, T0))
     os.utime(reports / "demo-batch-b5" / ".colony" / "reports" / "b5" / "state.json", (T0 + 60, T0 + 60))
     assert improve.batch_step(done_card, 7) == "batch running"
+
+
+def test_the_board_is_not_read_while_no_done_card_is_due(done_card, monkeypatch):
+    """Regression (builder-9's review of #308): the board is read only once a done card waits past its prediction."""
+    reads = []
+    monkeypatch.setattr(improve, "in_review", lambda config, now: reads.append(now) or {7})
+    assert improve.running_check(done_card, T0 + 3.9 * 60, everyone("lead-a")) == []  # under 1.5 times 2 min
+    assert reads == []
+    improve.running_check(done_card, T0 + 3600, everyone("lead-a"))
+    assert reads == [T0 + 3600]
 
 
 def test_a_merged_card_raises_nothing(done_card, monkeypatch):

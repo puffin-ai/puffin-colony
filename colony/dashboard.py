@@ -14,8 +14,10 @@ The page shows rather than tells, top to bottom, on Puffin's glass look:
    its cards done, in flight and left, said in words too, and its live helpers inside, each with what its card does,
    its note for that card, its card number and account, and a bar of its time against its card's prediction, orange
    when over (floor). A lead that is gone shows grey, never as building. A lead with nothing live shrinks to a grey
-   pill, and every gone helper folds into one count pill. A session whose pulse here went stale counts as gone
-   (words_of), and a lead with a fresh pulse here shows here alone (place_of).
+   pill, a lead gone a day or more reads stale with when it was last seen (stale_words), and every gone helper folds
+   into one count pill. A card closed on GitHub counts as done (progress.survey), so it never shows in review. A
+   session whose pulse here went stale counts as gone (words_of), and a lead with a fresh pulse here shows here alone
+   (place_of).
    Sessions, Needs you and You decided are the viewer's own (Owners): the person who runs the dashboard, their leads
    and their helpers. Every other person's leads and helpers show under Others, on their computers, read-only, with
    no button and none of their decisions; each computer says whose it is, "pc-2 (yours)" or "macbook (Burak)". Their
@@ -80,7 +82,6 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer
-from pathlib import Path
 
 from colony import __version__, cli, wait
 
@@ -100,6 +101,7 @@ CARD = re.compile(r"#(\d+)")
 SHORT = {"working": "working", "waiting": "waiting", "holding": "waiting", "limited": "waiting", "prompt": "stuck",
          "done": "done", "idle": "idle", "gone": "gone"}  # watch.standing's word, as the page says it
 FLIGHT = ("In progress", "In review")  # the board's columns of cards being built
+STALE_AFTER = 24 * 60 * 60  # a lead gone this long, with nothing live, reads stale: its cards are no one's live work
 HELPER_BRANCH = re.compile(r"[A-Za-z0-9_.-]+/(\d+)")  # a helper's branch, <helper>/<card>
 BATCH_BRANCH = re.compile(r"[A-Za-z0-9_.-]+/(?:batch|retro)-\d{4}-\d\d-\d\d-([a-z0-9-]+)")  # a lead's batch
 DECISION = re.compile(r"D\d{1,6}")
@@ -404,6 +406,7 @@ class View:
     older_todo: list[Item] = field(default_factory=list)  # To do cards of leads no longer live
     improve: object = None  # the Improve panel's report (improve.report), or None
     costs: dict[str, str] = field(default_factory=dict)  # each Improve card's tokens in words, by its number
+    merge_yes: list[str] = field(default_factory=list)  # each person's time-limited yes to merge (decisions)
 
 
 def issue_url(repo: str, number) -> str:
@@ -799,21 +802,37 @@ def floor(config: dict, team: dict, cards: dict, held_plans: list[dict], s, now:
         left = len([c for c in cards.values() if c.lead == lead and c.status in (*FLIGHT, "To do")])
         if cards and not left:
             continue  # nothing left on the board and nobody live: nothing for the person to see
-        pills.append((f"{label_of(lead, group, people)} · {left} left" if cards else
-                      f"{label_of(lead, group, people)} · {'lead gone' if lead in team else 'not seen'}", lead))
+        stale = stale_words(team.get(lead), now)
+        if cards:
+            said = f"{left} left" + (f" · {stale}" if stale else "")
+        else:
+            said = stale or ("lead gone" if lead in team else "not seen")
+        pills.append((f"{label_of(lead, group, people)} · {said}", lead))
     for m in sorted(team.values(), key=lambda m: m.name):
         if m.kind == "lead" and m.name not in shown and m.name not in group_of and owners.mine(owners.of(m.name)):
             left = len([c for c in cards.values() if c.lead == m.name and c.status in (*FLIGHT, "To do")])
             if left:
-                pills.append((f"{label_of(m.name, None, people)} · {left} left", m.name))
-    return machines, pills, gone, gone_theirs(others, team, cards, group_of, shown, owners, people)
+                stale = stale_words(m, now)
+                pills.append((f"{label_of(m.name, None, people)} · {left} left" + (f" · {stale}" if stale else ""),
+                              m.name))
+    return machines, pills, gone, gone_theirs(others, team, cards, group_of, shown, owners, people, now)
+
+
+def stale_words(member, now: float) -> str:
+    """How a lead with nothing live reads once it is gone STALE_AFTER or more: `stale · lead last seen 3 days ago`,
+    so its tile or pill never reads as live work. "" for a lead gone less long, or never seen."""
+    if member is None or not member.seen or now - member.seen < STALE_AFTER:
+        return ""
+    days = int((now - member.seen) // (24 * 60 * 60))
+    return f"stale · lead last seen {days} day{'s' if days != 1 else ''} ago"
 
 
 def gone_theirs(others: list[tuple[str, list[Machine]]], team: dict, cards: dict, group_of: dict, shown: set,
-                owners: Owners, people: set) -> list[tuple[str, list[Machine]]]:
+                owners: Owners, people: set, now: float) -> list[tuple[str, list[Machine]]]:
     """Others with each other person's lead that has nothing live but cards left: a grey tile, `lead gone` or `lead
-    not seen`, with a row per open card, on the computer its last status named, read-only. The viewer's own such
-    lead is a grey pill under Sessions instead."""
+    not seen`, or stale with when its lead was last seen once it is gone a day (stale_words), with a row per open
+    card, on the computer its last status named, read-only. The viewer's own such lead is a grey pill under Sessions
+    instead."""
     leads = {lead for lead, group in group_of.items() if not group.get("done_at")}
     leads |= {m.name for m in team.values() if m.kind == "lead"} | {c.lead for c in cards.values() if c.lead}
     found: dict[str, list[Machine]] = {person: list(machines) for person, machines in others}
@@ -830,7 +849,7 @@ def gone_theirs(others: list[tuple[str, list[Machine]]], team: dict, cards: dict
         done, flight = len([c for c in mine if c.status == "Done"]), len([c for c in mine if c.status in FLIGHT])
         todo = len(open_cards) - flight
         state = "gone" if member else "unseen"
-        words = [{"gone": "lead gone", "unseen": "lead not seen"}[state],
+        words = [stale_words(member, now) or {"gone": "lead gone", "unseen": "lead not seen"}[state],
                  f"{done} of {done + flight + todo} done", f"{flight + todo} left"]
         rows = [Row(c.helper or "no one", "off", c.number, c.plain, line=f"{c.status}, no one on it")
                 for c in open_cards]
@@ -1158,7 +1177,7 @@ def improve_report(config: dict, now: float):
 
 
 def card_cost(config: dict, number: str) -> Cost:
-    """A card's tokens as `colony stats` counts them (cycle.card_window, transcripts, measure): the tokens its
+    """A card's tokens as `colony stats` counts them (cycle.card_window, card_tokens): the tokens its
     helper's Claude Code transcripts in this computer's account folders spent between its start and done lines, else
     the tokens its prediction line names. One `gh issue view`; it raises cli.ColonyError when gh fails."""
     from colony import cycle
@@ -1166,16 +1185,8 @@ def card_cost(config: dict, number: str) -> Cost:
     card = json.loads(wait.gh("issue", "view", number, "--repo", config["project"]["repo"], "--json",
                               "title,body,comments"))
     window = cycle.card_window(card)
-    if window.start is not None and window.end is not None:
-        homes = [Path(a["config_dir"]).expanduser() for a in (config.get("accounts") or {}).values()
-                 if isinstance(a, dict) and a.get("config_dir")]
-        used = cycle.measure(cycle.transcripts(window.builder, homes, cycle.main_root(), window.start), window.start,
-                             window.end)
-        if used.calls:
-            return Cost(float(used.tokens), "measured")
-    if window.prediction is not None and window.prediction.tokens:
-        return Cost(window.prediction.tokens, "predicted")
-    return Cost(None, "none")
+    return Cost(*cycle.card_tokens(config, window.builder, window.start, window.end,
+                                   window.prediction.tokens if window.prediction else None))
 
 
 def cost_words(cards: list[str], costs: dict[str, Cost]) -> str:
@@ -1184,9 +1195,9 @@ def cost_words(cards: list[str], costs: dict[str, Cost]) -> str:
     from colony import cycle
 
     if not cards:
-        return "no card, no cost recorded"
+        return "no card, no tokens recorded"
     if any(n not in costs for n in cards):
-        return "cost not read yet"
+        return "tokens not read yet"
     found = [costs[n] for n in cards]
     if any(c.tokens is None for c in found):
         return "no tokens recorded on this computer"
@@ -1353,7 +1364,7 @@ class Reader:
             try:
                 self.costs[wanted[0]] = card_cost(self.config, wanted[0])
             except (cli.ColonyError, OSError, ValueError, KeyError):
-                pass  # no cost yet: the row says "cost not read yet", and the next minute tries again
+                pass  # no cost yet: the row says "tokens not read yet", and the next minute tries again
         return {n: cost_words([n], self.costs) for n in cards}
 
     def github(self, now: float) -> None:
@@ -1399,7 +1410,7 @@ class Reader:
             self.failed[source] = now  # why stays off the page: an error's text can hold a command's output
 
     def view(self, now: float) -> View:
-        from colony import watch
+        from colony import decisions, watch
 
         self.github(now)
         s = watch.settings(self.config)
@@ -1428,7 +1439,8 @@ class Reader:
                     decided(self.config, now, owners), notes, self.token, accounts_of(self.config, self.statuses, now),
                     done, commits(self.config), progress, todo, found_ideas, ideas_link, self.good_at, others,
                     asked(self.config, held_plans, cards, team, self.statuses, words_of(team, s, now), now, owners),
-                    old_progress, old_todo, shown_improve, costs)
+                    old_progress, old_todo, shown_improve, costs,
+                    decisions.merge_yes_lines(self.config, now))
 
     def html(self) -> str:
         now = self.clock()
@@ -1624,6 +1636,7 @@ background:conic-gradient(var(--c) calc(var(--p)*1%),var(--line) 0)}
 .ring::after{content:"";width:14px;height:14px;border-radius:50%;background:var(--surface)}
 .ring.warn{--c:var(--waiting)}.ring.full{--c:var(--danger)}.ring.stale,.ring.none{--c:var(--grey)}
 .notes{color:var(--ink-faint);font-size:12px;margin:-8px 0 14px}
+.notes.yes{color:var(--ink-muted)}
 .banner{display:flex;align-items:center;gap:8px;margin:0 0 16px;padding:10px 14px;border-radius:var(--radius-lg);
 background:var(--waiting-wash);box-shadow:inset 0 0 0 1px color-mix(in oklch,var(--waiting) 40%,transparent);
 font-weight:600}
@@ -2353,7 +2366,7 @@ def improve_html(shown, costs: dict[str, str], repo: str, now: float) -> str:
         body += (f'<div class="legend">Past {shown.factor:g} times its expected time a card is a Colony bug, while it '
                  "runs too. Quality: the review's open count, the fix rounds, a failed walk and a reopen or revert "
                  "after merge. Tokens: measured in the card's helper's Claude Code transcripts on this computer as "
-                 "colony stats counts them, else its prediction line's.</div>")
+                 "colony stats counts them, else its prediction line's. Colony has no real per-token price, so it shows no cost.</div>")
     if shown.overhead:
         said = ", ".join(f"{step} {took(m)}" for step, m in shown.overhead.items())
         body += f'<div class="legend">Colony\'s overhead, expected above ideal a task: {e(said)}.</div>'
@@ -2391,6 +2404,9 @@ def render(view: View) -> str:
              + '<button class="mini" id="again" type="button" title="Read GitHub now">Refresh</button></header>']
     if view.notes:
         parts.append(f'<div class="notes">{e(". ".join(view.notes))}.</div>')
+    if view.merge_yes:
+        parts.append(f'<div class="notes yes" title="Given with colony approve merge; colony approve --revoke ends it">'
+                     f'{e(". ".join(view.merge_yes))}.</div>')
     if view.needs:
         stuck = len([n for n in view.needs if n.stuck])
         count = len(view.needs)

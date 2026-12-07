@@ -496,6 +496,33 @@ def test_stats_sums_each_cards_predicted_and_actual_minutes_and_tokens(gh, tmp_p
     assert rows[2] == ["**total**", "", "", "", "60 min", "90 min", "3 min", "1.0M", "10K", ""]
 
 
+def test_stats_and_card_tokens_count_through_one_step_in_the_config_account_folders(gh, tmp_path,  # noqa: F811
+                                                                                     monkeypatch):
+    """Regression (#316 review): `colony stats` built its own account-folder list and measured inline, a second copy
+    of the count the task record and the Speed panel read through card_tokens."""
+    root = tmp_path / "repo"
+    gh.answer("issue view 12", card("builder-1: the banner", "predicted: S, 20 min",
+                                    (0, "for builder-1: start this card (from lead)"),
+                                    (30, "for lead: done, builder-1/12 pushed, 12 passed (from builder-1)")))
+    transcript(tmp_path / "acct", root, "s1", "builder-1", [(1, "a", 1000), (2, "b", 2500)])
+    config = {**CONFIG, "accounts": {"main": {"config_dir": str(tmp_path / "acct")}, "spare": {}}}
+    table = cycle.stats_table(config, {"12": None}, now=T0 + timedelta(minutes=70), root=root)
+    assert table.splitlines()[2].split("|")[9].strip() == "4K"
+    assert cycle.card_tokens(config, "builder-1", T0, T0 + timedelta(minutes=30), None, root) == (3500.0, "measured")
+
+    counted = []
+
+    def one_step(config, builder, start, end, homes=None, root=None):
+        counted.append(builder)
+        return cycle.Usage(calls=1, tokens=7000)
+
+    monkeypatch.setattr(cycle, "card_usage", one_step)
+    table = cycle.stats_table(config, {"12": None}, now=T0 + timedelta(minutes=70), root=root)
+    assert table.splitlines()[2].split("|")[9].strip() == "7K"
+    assert cycle.card_tokens(config, "builder-1", T0, T0 + timedelta(minutes=30), None, root) == (7000.0, "measured")
+    assert counted == ["builder-1", "builder-1"]
+
+
 def test_a_card_with_no_start_line_counts_from_the_first_commit_on_its_branch(gh, tmp_path):  # noqa: F811
     """Regression (bench-9): a card a builder took with no start line had empty stats."""
     root = tmp_path / "repo"

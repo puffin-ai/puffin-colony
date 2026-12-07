@@ -17,7 +17,7 @@ from datetime import UTC, datetime
 
 import pytest
 
-from colony import boot, capacity, cli, dashboard, decisions, presence, progress, watch
+from colony import board, boot, capacity, cli, dashboard, decisions, presence, progress, watch
 
 CONFIG = {"project": {"name": "demo", "repo": "acme/demo"}, "accounts": {}, "safety": {"merge_into": ["dev"]}}
 
@@ -672,6 +672,38 @@ def test_another_persons_gone_lead_with_cards_left_shows_under_others_grey_with_
     assert "<button" not in others and 'data-focus="burak-mail-lead"' not in others  # read-only
 
 
+def test_a_closed_card_never_shows_in_review_and_a_lead_gone_a_day_reads_stale_with_when_it_was_seen(
+        home, monkeypatch):
+    now = noon()
+    mac = "Buraks-MacBook-Pro"
+    fixture_team(monkeypatch, now, extra=[
+        presence.Status("burak-mail-lead", "lead", person="burak", computer=mac, at=now - 3 * 24 * 3600,
+                        watch={"intent": "working", "why": "#60", "since": now - 4 * 24 * 3600}),
+        presence.Status("serdar-push-lead", "lead", person="serdar", computer="pc-2", at=now - 2 * 24 * 3600,
+                        watch={"intent": "working", "why": "#47", "since": now - 3 * 24 * 3600})])
+
+    def item(number, status, state="OPEN", reason=""):
+        return {"id": f"I{number}", "number": number, "title": f"mail card {number}", "state": state,
+                "stateReason": reason, "updatedAt": "2026-12-01T10:00:00Z",
+                "fields": {"status": status, "lead": "burak-mail-lead", "helper": "", "size": "S"}}
+    items = [item(60, "In review", "CLOSED", "COMPLETED"), item(61, "In progress"),
+             item(62, "In review", "CLOSED", "NOT_PLANNED")]
+    monkeypatch.setattr(board, "find_board", lambda config: {"id": "P1"})
+    monkeypatch.setattr(board, "items", lambda found: items)
+    monkeypatch.setattr(progress, "window_of", lambda config, number: {})
+    cards = progress.cards_or_note
+    monkeypatch.setattr(progress, "cards_or_note",
+                        lambda config: (cards(config)[0] + progress.survey(config), None))
+    page = built(dashboard.Reader(CONFIG, clock=lambda: now, viewer="serdar"), now, 3)
+    others = part(page, "others")
+    mail = others[others.index(f'<span class="name">{mac} (Burak)</span>'):]
+    mail = mail[mail.index('<div class="lead gone"'):]
+    assert "stale · lead last seen 3 days ago · 1 of 2 done · 1 left" in mail  # #60 closed is done, #62 dropped
+    assert ">mail card 61</a>" in mail and "now: In progress, no one on it" in mail
+    assert "In review" not in mail and "mail card 62" not in page
+    assert "1 left · stale · lead last seen 2 days ago" in part(page, "now")  # the viewer's own gone lead's pill
+
+
 def with_canvas_cards(monkeypatch, now: float) -> None:
     """Two more cards of the web lead: #52 titled with its builder's name, and #53 with a plain summary line."""
     cards = progress.cards_or_note
@@ -869,12 +901,13 @@ def test_a_task_logged_with_no_card_links_nowhere(home, history):
 def test_the_panel_and_colony_improve_show_one_report(home, history, capsys, monkeypatch):
     from colony import improve
 
-    one = improve.Report(2.0, [improve.TaskRow(4, "S", 9.0, 2.0, 1.0, "edit", {"edit": 9.0}, {}, ["slow task: edit"])],
+    one = improve.Report(2.0, [improve.TaskRow(4, "S", 9.0, 2.0, 1.0, "edit", {"edit": 9.0}, {}, ["slow task: edit"],
+                                          "1.5M measured")],
                          [], [], {}, [])
     monkeypatch.setattr(improve, "report", lambda config, now, shown=10: one)
     assert dashboard.improve_report(CONFIG, noon()) is one
     text = "\n".join(improve.page_lines(CONFIG, noon()))
-    assert "| #4 | S | 9 min | not batched yet | 2 min | 1 min | edit | edit 9 min | slow task: edit |" in text
+    assert "| #4 | S | 9 min | not batched yet | 1.5M measured | 2 min | 1 min | edit | edit 9 min | slow task: edit |" in text
     monkeypatch.setattr(improve, "report", lambda config, now, shown=10: None)
     assert improve.page_lines(CONFIG, noon()) == [] and dashboard.improve_report(CONFIG, noon()) is None
 
@@ -926,8 +959,8 @@ def test_improves_tokens_are_each_cards_measured_or_predicted_and_never_invented
     shown = improve.Report(1.5, [improve.TaskRow(n, "S", 3.0, 3.0, 1.0, "edit", {}, {}, []) for n in (11, 12, 13)],
                            [], [], {}, [])
     start = noon()
-    assert reader.card_costs(shown, start) == {"11": "1.5M tokens measured", "12": "cost not read yet",
-                                               "13": "cost not read yet"}
+    assert reader.card_costs(shown, start) == {"11": "1.5M tokens measured", "12": "tokens not read yet",
+                                               "13": "tokens not read yet"}
     reader.card_costs(shown, start + 30)  # within the minute: no second read
     assert asked == ["11"]
     for later in (60, 120, 180):  # then every card read: nothing more
@@ -936,6 +969,9 @@ def test_improves_tokens_are_each_cards_measured_or_predicted_and_never_invented
     assert costs == {"11": "1.5M tokens measured", "12": "2.0M tokens predicted",
                      "13": "no tokens recorded on this computer"}
     assert reader.card_costs(None, start) == {}
+    panel = html.unescape(dashboard.improve_html(shown, costs, "o/r", start))
+    assert '<span class="cost">1.5M tokens measured</span>' in panel
+    assert "Colony has no real per-token price, so it shows no cost" in panel and "Cost:" not in panel
 
 
 def test_commits_come_from_the_local_branch_work_merges_into_and_link_to_github(home, monkeypatch):

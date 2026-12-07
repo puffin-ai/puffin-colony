@@ -1704,10 +1704,10 @@ def open_builder(config: dict, args) -> int:
     from colony import cards
 
     lead = os.environ.get(wait.LEAD_ENV, "").lower()
-    cards.refuse_reserved(args.name, cards.reserved_now(config, lead), f"{args.name} did not open")
+    reserved = cards.reserved_now(config, lead)
+    cards.refuse_reserved(args.name, reserved, f"{args.name} did not open")
     if (held := holder(config, args.name, lead)) is not None:
-        raise ColonyError(f"{args.name} is live on {held.computer or 'another computer'} for "
-                          f"{held.lead or 'another lead'}: name a free one, or let `{NAME} helpers <n> --open` pick it")
+        free_of_held(config, args, held, lead, reserved)
     named_account = getattr(args, "account", None)  # a queued open picks its account once its slot frees
     capacity.choose_helper_account(config, args)  # an account under its cap of busy helpers, unless --account
     args.hosts = True  # a host with more room may open it (hosting.choose)
@@ -1724,6 +1724,53 @@ def open_builder(config: dict, args) -> int:
 
     return launch(config, args, args.name, "builder", builder_prompt(args.name, config, boot.helper_brief(config),
                                                                      card=getattr(args, "card", None)))
+
+
+def open_again(args, name: str, queue: bool = False) -> str:
+    """The `colony open` command that opens `name` with the options this one was given, --queue added with `queue`:
+    the exact next command a refusal names."""
+    options = [f"--{flag} {value}" for flag in ("person", "account", "on", "card")
+               if (value := getattr(args, flag, None)) not in (None, "")]
+    return " ".join([NAME, "open", name, *options, *(["--queue"] if queue or getattr(args, "queue", False) else [])])
+
+
+def free_of_held(config: dict, args, held, lead: str, reserved: dict) -> None:
+    """`colony open`'s check of a name a live helper holds on another computer or for another lead (holder): one name
+    is one session. When it is this lead's own helper on a host, and a stop `colony stop` asked of that host for it
+    waits there (hosting.stop_request), open waits for that stop to land (hosting.await_stop) and returns once the
+    name is free, since a lead that stops a helper and opens it again, such as on another computer, means that. Else
+    it refuses, naming the exact next command: the open of the next free name (free_helper), and for this lead's own
+    helper the stop that frees its name."""
+    from colony import hosting, presence
+
+    name, where, owner = args.name, held.computer or "another computer", held.lead or "another lead"
+    ours = not (lead and held.lead and held.lead != lead)
+    why = ""
+    if ours and held.computer and held.computer != presence.computer():
+        try:
+            comments = presence.read_comments(config)
+        except (ColonyError, OSError, ValueError, KeyError):
+            comments = []
+        person = person_of(config, args)
+        if (request := hosting.stop_request(config, comments, name, held.computer, person)) is not None:
+            print(f"{name} is live on {where} until the stop `{NAME} stop {name}` asked of it lands there: waiting up "
+                  f"to {hosting.STOP_WAIT // 60} minutes for it", flush=True)
+            why = hosting.await_stop(config, request, lambda: holder(config, name, lead) is not None, person)
+            if not why:
+                return
+    try:
+        alive, gone, _ = presence.everyone(config)
+        free = free_helper(config, alive, gone=gone, held=reserved)
+    except (ColonyError, OSError, ValueError, KeyError):
+        free = ""
+    first = f"`{open_again(args, free)}` opens a free name now" if free else \
+        f"`{NAME} helpers 1 --open` opens a free name now"
+    if why:
+        raise ColonyError(f"{name} did not open: it is still live on {where} for {owner}, since {why}: {first}")
+    if ours:
+        raise ColonyError(f"{name} did not open: it is live on {where} for {owner}: {first}, or `{NAME} stop {name}` "
+                          f"stops it, and then `{open_again(args, name)}` waits for that stop and opens it")
+    raise ColonyError(f"{name} did not open: it is live on {where} for {owner}, whose name it is: {first}")
 
 
 LOCAL = "local.toml"  # this computer's own answers, such as the last helpers answer; git-ignored
@@ -2274,15 +2321,44 @@ def join(config: dict, args) -> int:
     return launch(config, args, name, "builder", builder_prompt(name, config, orders))
 
 
+def listed_words(listed: str) -> tuple[list[str], list[str]]:
+    """A card's `Folders:` or `Files:` line read as (paths, prose): the paths it lists, and the words beside them
+    that are no path, which take once read as folders `the/` and `and/` and refused (#276). Each word loses the
+    brackets, quotes and stops around it, as in `(asked of sam-lead).`. A word with a `/` or a `.` in it is a path,
+    inside brackets too, so no path a card names escapes take's check. A bare word, such as `and` or `Makefile`, is a
+    path only when it names a file or folder at the repo's top, or when the line holds nothing but bare words, as in
+    `Folders: docs tests`; otherwise it is prose, and `colony card new` warns about it. After builder-2's first cut
+    (8f974b2)."""
+    words = []
+    for part in re.split(r"[,\s]+", listed.replace("`", " ")):
+        word = part.strip("'\"[]{};()")
+        word = word if word.endswith("/") else word.rstrip(".,:;")
+        if word.strip(" ./"):
+            words.append(word)
+    shaped = [word for word in words if "/" in word or "." in word.strip(".")]
+    if not shaped or len(shaped) == len(words):
+        return words, []
+    try:
+        top = repo_root()
+    except ColonyError:
+        top = Path.cwd()
+    paths = [word for word in words if word in shaped or (top / word).exists()]
+    return paths, [word for word in words if word not in paths]
+
+
+def path_words(listed: str) -> list[str]:
+    """The paths a card's `Folders:` or `Files:` line lists, without the prose beside them (listed_words)."""
+    return listed_words(listed)[0]
+
+
 def card_folders(text: str) -> list[str]:
-    """The folders a card's body names on its `Folders:` line, such as `Folders: apps/web/, tools/`."""
+    """The folders a card's body names on its `Folders:` line, such as `Folders: apps/web/, tools/` (path_words)."""
     from colony import presence
 
     for line in text.splitlines():
         found = re.match(r"^\W*folders?\W*:\s*(.+)$", line.strip(), re.I)
         if found:
-            parts = re.split(r"[,\s]+", found[1].replace("`", " "))
-            return [presence.folder(part) for part in parts if part.strip(" ./")]
+            return [presence.folder(part) for part in path_words(found[1])]
     return []
 
 
@@ -2350,26 +2426,22 @@ def take(config: dict, args) -> int:
 
     me = os.environ.get(SESSION_ENV, "").lower()
     lead = os.environ.get(wait.LEAD_ENV, "").lower()
-    if not me or me == LEAD or not lead:
-        raise ColonyError(f"take is for a helper, with {SESSION_ENV} and {wait.LEAD_ENV} set")
+    if me == LEAD:
+        raise ColonyError(f"take is for a helper, and this session is the lead: hand the card out with "
+                          f"`{NAME} post {args.card} <helper> \"start: …\"`, and its helper runs `{NAME} take "
+                          f"{args.card}`")
+    if not me or not lead:
+        raise ColonyError(f"take is for a helper, with {SESSION_ENV} and {wait.LEAD_ENV} set: start one with "
+                          f"`{NAME} join <lead>`, or run `{NAME} take {args.card}` in the helper's own session")
     card = json.loads(wait.gh("issue", "view", str(args.card), "--repo", config["project"]["repo"], "--json", "body"))
-    folders = card_folders(card.get("body") or "")
-    if not folders:
-        raise ColonyError(f"card #{args.card} names no folders: ask {lead} to add a `Folders:` line")
-    from colony import folders as registry
+    from colony import cards, folders as registry
 
+    if not card_folders(card.get("body") or ""):
+        raise ColonyError(registry.take_refusal(config, [], lead, args.card, card.get("body") or "", me))
     alive, _, note = presence.everyone(config)  # the lead's folders, and its loans and borrows, on any computer
     if note:
         print(note, file=sys.stderr)
-    from colony import cards
-
-    files = cards.line_paths(card.get("body") or "", cards.FILES, file=True)
-    why = registry.why_not_take(config, alive, lead, args.card, files or folders)
-    if why and not files:
-        narrow = registry.narrower(config, alive, lead, args.card, folders)
-        if narrow:
-            why += f"; or use Folders: {', '.join(narrow)}, which {me} may take"
-    if why:
+    if why := registry.take_refusal(config, alive, lead, args.card, card.get("body") or "", me):
         raise ColonyError(why)
     from colony import hosting  # a card [placement] keeps off this computer's system goes to another helper
 
@@ -2681,7 +2753,8 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("walked", help="give a batch round waiting on it the person's walk of its changed screens, which "
                                       "stands in for the walker's ([gate] walk_after_minutes)")
     p.add_argument("name", help="the batch name")
-    p.add_argument("result", choices=("pass", "fail"), help="whether the screens worked")
+    p.add_argument("result", choices=("pass", "fail", "walker"),
+                   help="whether the screens worked, or `walker` to stop waiting for the person and send the walker now")
     p.add_argument("what", nargs="*", help="on a fail, what failed, in the person's words")
     p.set_defaults(run=walked)
 

@@ -12,6 +12,10 @@ repo for the top causes, so a slow or refused path gets fixed instead of repeate
   file keeps out of commits. Each line is one JSON record: `open` when a helper takes a card, with its prediction,
   `step` for a step Colony timed or an agent logged, `task` when the card is done, with its features, its minutes by
   step and its prediction's, `quality` for what happened to a card after its `done` line, `bug`, and `round`.
+- **Tokens.** A finished task's record carries its tokens and where they come from, `tokens` and `tokens_how`: the
+  one count `colony stats` uses (cycle.card_tokens), the tokens this helper's transcripts on this computer spent from
+  `colony take` to its `done` line, "measured", else the card's prediction line's, "predicted", else none. Colony has
+  no real per-token price, so it shows tokens and never a cost.
 - **Quality.** A finished task's quality joins its time: the review's open count, its fix rounds and a failed walk,
   which `colony batch` adds once its pull request opens (batch.record_quality), and each reopen after its pull
   request merged, and each merged revert of its pull request, which `colony tidy` adds when it finds one
@@ -219,7 +223,8 @@ def task_open(config: dict, card: int, text: str = "", now: float | None = None)
           f"{cycle.duration_text(found.ideal_total)}.")
     return append({"kind": "open", "card": int(card), "tier": tier, "features": features, "expected": found.expected,
                    "ideal": found.ideal, "similar": found.similar, "session": session(),
-                   "helper": os.environ.get(cli.SESSION_ENV, "").lower(), "at": time.time() if now is None else now})
+                   "helper": os.environ.get(cli.SESSION_ENV, "").lower(),
+                   "predicted_tokens": own.tokens if own else None, "at": time.time() if now is None else now})
 
 
 def expected_total(opened: dict) -> float:
@@ -251,6 +256,32 @@ def step(config: dict, name: str, minutes: float, card: int | None = None, now: 
                    "at": time.time() if now is None else now})
 
 
+def task_tokens(config: dict, opened: dict, now: float) -> tuple[float | None, str]:
+    """A task's tokens from `colony take` to now, by the one count `colony stats` uses (cycle.card_tokens): measured
+    in its helper's transcripts on this computer, else its card's predicted tokens, else (None, "none"). Transcripts
+    that can't be read count as none measured."""
+    from datetime import datetime, timezone
+
+    from colony import cycle
+
+    predicted = opened.get("predicted_tokens")
+    try:
+        return cycle.card_tokens(config, str(opened.get("helper") or ""),
+                                 datetime.fromtimestamp(float(opened["at"]), timezone.utc),
+                                 datetime.fromtimestamp(now, timezone.utc), predicted)
+    except (cli.ColonyError, OSError, ValueError):
+        return (float(predicted), "predicted") if predicted else (None, "none")
+
+
+def tokens_words(task: dict) -> str:
+    """A task's tokens in words, such as "1.5M measured" or "2.0M predicted", or "none recorded"."""
+    from colony import cycle
+
+    tokens, how = task.get("tokens"), task.get("tokens_how")
+    return f"{cycle.tokens_text(tokens)} {how}" if tokens is not None and how in ("measured", "predicted") \
+        else "none recorded"
+
+
 @quietly
 def task_done(config: dict, card: int | None, now: float | None = None) -> dict | None:
     """A helper's `done` line's part: the task ends now. Its minutes by step land in the history, what no step
@@ -274,9 +305,10 @@ def task_done(config: dict, card: int | None, now: float | None = None) -> dict 
         features["screen"] = features["screen"] or planned_screen  # a card that said screen keeps it
     expected = opened.get("expected") or {"edit": predict.agent_edit(tier)}
     total = sum(expected.values())
+    tokens, how = task_tokens(config, opened, now)
     task = append({"kind": "task", "card": opened["card"], "tier": tier, "features": features, "expected": expected,
                    "ideal": opened.get("ideal") or {}, "minutes": round(minutes, 3), "steps": steps,
-                   "slowest": slowest(steps), "at": now})
+                   "slowest": slowest(steps), "tokens": tokens, "tokens_how": how, "at": now})
     if minutes > settings(config)["bug_factor"] * total and not late_while_running(records, opened):
         top = task["slowest"]
         append({"kind": "bug", "cause": f"slow task: {top}", "card": opened["card"], "slowest": top,
@@ -511,10 +543,8 @@ def batch_step(config: dict, card) -> str:
     the person's merge`, since a batch's result is `done` once its pull request is open."""
     from colony import batch, recover
 
-    tag, worktrees = config["project"]["name"], config["project"].get("worktrees")
     states = []
-    for path in [] if not worktrees else Path(worktrees).expanduser().glob(
-            f"{tag}-batch-*/{batch.REPORTS}/*/state.json"):
+    for path in [folder / "state.json" for folder in batch.worktree_reports(config)]:
         try:
             state = json.loads(path.read_text(encoding="utf-8"))
             if isinstance(state, dict) and str(card) in {str(held) for held in state.get("cards") or {}}:
@@ -668,16 +698,20 @@ def since_round(records: list[dict]) -> list[dict]:
     return [r for r in records if r["kind"] == "bug" and float(r.get("at", 0)) > last]
 
 
-def issue_body(cause: str, bugs: list[dict], label: str) -> str:
-    """An issue's text: the cause, how many times, each bug's size and minutes and slowest step. No card title, path,
-    output or project name, since Colony's repo may be public and the project's may not."""
+def issue_body(cause: str, bugs: list[dict], label: str, tasks: dict | None = None) -> str:
+    """An issue's text: the cause, how many times, each bug's size and minutes and slowest step, and the tokens of
+    each task its bugs came from (tokens_words), from `tasks`, each card's newest finished task. No card title or
+    number, path, output or project name, since Colony's repo may be public and the project's may not."""
     steps = Counter(b.get("slowest") or "none" for b in bugs)
+    found = [tasks[card] for card in dict.fromkeys(b.get("card") for b in bugs) if card in (tasks or {})]
     reasons = Counter(b["reason"] for b in bugs if b.get("reason"))
     lines = [f"Colony's self-improving agent logged {len(bugs)} bug{'s' if len(bugs) != 1 else ''} with the cause "
              f"`{cause}` {label}.", "", "Slowest steps: " + ", ".join(f"{step} ({n})" for step, n in steps.most_common())
              + ".", ""]
     if reasons:  # a refusal's reason kind, never its line, which may name a path on this computer
         lines[-1:-1] = ["Refused because: " + ", ".join(f"{kind} ({n})" for kind, n in reasons.most_common()) + "."]
+    if found:
+        lines[-1:-1] = ["Tokens per task: " + ", ".join(tokens_words(t) for t in found) + "."]
     lines += [f"- {short(b.get('what')) or cause}" for b in bugs[:20]]
     lines += ["", "A lead's helper builds the fix, opened through `colony helpers`. Filed by `colony improve round`."]
     return "\n".join(lines)
@@ -689,10 +723,10 @@ def short(text) -> str:
     return watch.short_text(text, 200)
 
 
-def file_issue(config: dict, cause: str, bugs: list[dict], label: str) -> int:
+def file_issue(config: dict, cause: str, bugs: list[dict], label: str, tasks: dict | None = None) -> int:
     """The open issue for this cause in [improve] repo, with these bugs added as a comment, or a new one."""
     repo, title = settings(config)["repo"], f"{TITLE}{cause}"
-    body = issue_body(cause, bugs, label)
+    body = issue_body(cause, bugs, label, tasks)
     listed = json.loads(wait.gh("issue", "list", "--repo", repo, "--state", "open", "--search", f'"{title}" in:title',
                                 "--json", "number,title", "--limit", "20") or "[]")
     found = sorted(item["number"] for item in listed if item.get("title") == title)
@@ -754,8 +788,9 @@ def run_round(config: dict, label: str, now: float | None = None, dry_run: bool 
         return [f"This would file {len(top)} issue{'s' if len(top) != 1 else ''} in {s['repo']}, for "
                 + ", ".join(f"{cause} ({n})" for cause, n in top) + ". Nothing ran."]
     append({"kind": "round", "label": label, "bugs": len(bugs), "at": now})  # first, so a second lead finds it done
-    issues = {cause: file_issue(config, cause, [b for b in bugs if (b.get("cause") or "unknown") == cause], label)
-              for cause, _ in top}
+    tasks = {t.get("card"): t for t in tasks_of(records)}  # each card's newest finished task
+    issues = {cause: file_issue(config, cause, [b for b in bugs if (b.get("cause") or "unknown") == cause], label,
+                                tasks) for cause, _ in top}
     line = round_line(bugs, top, issues, label, overhead(config, records))
     if to := orchestrator(config):
         folders.tell(config, to, line, session() or cli.LEAD)
@@ -820,7 +855,7 @@ ROUNDS_SHOWN = 5  # the newest rounds a report keeps, with the bugs since the la
 @dataclass
 class TaskRow:
     """One finished task: its time against its prediction, its quality (quality_of), and the causes of the Colony bugs
-    its overrun logged, while it ran or at its done line (overruns)."""
+    its overrun logged, while it ran or at its done line (overruns), and its tokens in words (tokens_words)."""
 
     card: int | None
     tier: str
@@ -831,6 +866,7 @@ class TaskRow:
     steps: dict[str, float]
     quality: dict
     bugs: list[str]
+    tokens: str = "none recorded"  # tokens_words of its record
 
 
 @dataclass
@@ -921,7 +957,7 @@ def report(config: dict, now: float, shown: int = 10) -> Report | None:
     rows = [TaskRow(t.get("card"), str(t.get("tier") or ""), float(t.get("minutes", 0)),
                     float(sum((t.get("expected") or {}).values())), float(sum((t.get("ideal") or {}).values())),
                     str(t.get("slowest") or ""), dict(t.get("steps") or {}), quality_of(records, t),
-                    overruns(records, t)) for t in reversed(tasks)]
+                    overruns(records, t), tokens_words(t)) for t in reversed(tasks)]
     return Report(float(s["bug_factor"]), rows, late, waiting, overhead(config, records), rounds)
 
 
@@ -943,7 +979,9 @@ def page_lines(config: dict, now: float, shown: int = 10) -> list[str]:
     lines = ["## Colony's own speed", "", "Self-improve is on: each finished task's time and quality against the time "
              "expected from similar past tasks and the ideal at frontier speed; past "
              f"{found.factor:g} times the expected it is a Colony bug, while it runs too. Quality is "
-             "the review's open count, the fix rounds, a failed walk and a reopen or revert after merge.", ""]
+             "the review's open count, the fix rounds, a failed walk and a reopen or revert after merge. Tokens are "
+             "measured in the helper's transcripts on this computer, else predicted by its card; Colony has no "
+             "per-token price, so no cost is shown.", ""]
     if found.late:
         lines += ["Running past it now: " + "; ".join(f"#{b.get('card')} stuck on {b.get('slowest')}"
                                                      for b in found.late) + ".", ""]
@@ -951,12 +989,12 @@ def page_lines(config: dict, now: float, shown: int = 10) -> list[str]:
         lines += ["Waiting past it since done: " + "; ".join(f"#{b.get('card')} stuck on {b.get('slowest')}"
                                                              for b in found.waiting) + ".", ""]
     if found.tasks:
-        lines += ["| Card | Tier | Time | Quality | Expected | Ideal | Slowest step | Steps | Colony bug |",
-                  "| --- | --- | --- | --- | --- | --- | --- | --- | --- |"]
+        lines += ["| Card | Tier | Time | Quality | Tokens | Expected | Ideal | Slowest step | Steps | Colony bug |",
+                  "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"]
         for task in found.tasks:
             steps = ", ".join(f"{name} {cycle.duration_text(task.steps[name])}" for name in STEPS if name in task.steps)
             lines.append(f"| #{task.card} | {task.tier} | {cycle.duration_text(task.minutes)} "
-                         f"| {quality_words(task.quality)} | {cycle.duration_text(task.expected)} | "
+                         f"| {quality_words(task.quality)} | {task.tokens} | {cycle.duration_text(task.expected)} | "
                          f"{cycle.duration_text(task.ideal)} | {task.slowest or '-'} | {steps or '-'} | "
                          f"{'; '.join(task.bugs) or '-'} |")
     if found.overhead:
