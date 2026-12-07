@@ -301,3 +301,80 @@ def test_a_round_can_send_another_commit_than_head_for_the_host_to_check(setting
     remote_checks.run_round(b, 1, "pytest -q", [], HEAD, alive=alive, hosts=[alive[1]], why="--on names win",
                             ref=HEAD, comments=Replies(setting, {"win": passed}), sleep=sleep, now=now)
     assert b.pushed == [("push", "-u", "origin", f"{HEAD}:refs/heads/demo/check-b1-r1-{HEAD[:9]}")]
+
+
+ENV_CONFIG = {**CONFIG, "project": {**CONFIG["project"], "check_env_file": "/nowhere/check.env",
+                                    "check_env_areas": ["backend"]}}
+
+
+def env_host(computer, env_file):
+    return presence.Status(f"host-{computer}", "host", computer=computer,
+                           host={"tests_free": 2, "load": 1.0, "cores": 8, "env_file": env_file})
+
+
+def test_a_host_without_the_env_file_is_never_offered_a_backend_round_but_one_with_it_is(setting, monkeypatch,
+                                                                                          tmp_path):
+    """#3929: Zerzar has no check.env, so every backend round it was asked came back "can't run here"."""
+    b, (now, sleep) = batch(tmp_path), clock()
+    b.config = ENV_CONFIG
+    alive = [lead(), env_host("zerzar", False), env_host("box", True)]
+    monkeypatch.setattr(presence, "everyone", lambda config, now=None: (list(alive), [], ""))
+    monkeypatch.setattr(remote_checks, "local_room", lambda config: (0, False, 0.0))
+    for areas in (["backend"], ["web", "backend"], None):  # a round of every area checks the backend too
+        assert [host.computer for host in remote_checks.placed(b, areas)[1]] == ["box"]
+    assert [host.computer for host in remote_checks.placed(b, ["web"])[1]] == ["zerzar", "box"]
+    passed = {"passed": True, "code": 0, "seconds": 9.0, "last": "9 passed", "lines": []}
+    reply = remote_checks.run_round(b, 1, "pytest -q", ["backend"], HEAD, alive=alive,
+                                    comments=Replies(setting, {"zerzar": {"cant": "no env"}, "box": passed}),
+                                    sleep=sleep, now=now)
+    assert asked(setting) == ["box"] and reply["computer"] == "box"
+    status = presence.clean_host({"tests_free": 1, "env_file": True})
+    assert status["env_file"] is True and presence.clean_host({"tests_free": 1})["env_file"] is None
+
+
+def test_a_host_that_said_cant_run_here_for_an_area_is_not_asked_it_again_in_the_batch(setting, tmp_path):
+    b, (now, sleep) = batch(tmp_path), clock()
+    alive = [lead(), host("zerzar", 3), host("box", 1)]
+    lockfile = {"cant": "the install exited 2: the current platform is not compatible with the lockfile"}
+    passed = {"passed": True, "code": 0, "seconds": 9.0, "last": "9 passed", "lines": []}
+    answers = Replies(setting, {"zerzar": lockfile, "box": passed})
+    remote_checks.run_round(b, 1, "pytest -q", ["backend"], HEAD, alive=alive, comments=answers, sleep=sleep, now=now)
+    assert asked(setting) == ["zerzar", "box"] and b.state["cant_run"] == {"zerzar": {"backend": lockfile["cant"]}}
+    setting.clear()
+    remote_checks.run_round(b, 2, "pytest -q", ["backend"], HEAD, alive=alive, comments=answers, sleep=sleep, now=now)
+    remote_checks.run_round(b, 3, "pytest -q", None, HEAD, alive=alive, comments=answers, sleep=sleep, now=now)
+    assert asked(setting) == ["box", "box"]  # nor a round of every area, which checks the backend too
+    setting.clear()
+    remote_checks.run_round(b, 4, "pytest -q", ["web"], HEAD, alive=alive, comments=answers, sleep=sleep, now=now)
+    assert asked(setting)[0] == "zerzar"  # another area it may still run: it is asked first again
+
+
+def test_when_no_host_can_run_a_round_the_batch_says_so_at_once_with_each_hosts_reason(setting, monkeypatch,
+                                                                                        tmp_path, capsys):
+    b, (now, sleep) = batch(tmp_path), clock()
+    b.config = ENV_CONFIG
+    remote_checks.refused(b, "box", ["backend"], "the install exited 2")
+    alive = [lead(), env_host("zerzar", False), env_host("box", True)]
+    monkeypatch.setattr(presence, "everyone", lambda config, now=None: (list(alive), [], ""))
+    monkeypatch.setattr(remote_checks, "local_room", lambda config: (0, False, 0.0))
+    _, hosts, why = remote_checks.placed(b, ["backend"])
+    assert hosts == [] and why.startswith("no host can run them")
+    assert "zerzar: it has no check_env_file, which the backend area needs" in why
+    assert "box: it replied can't run here earlier in this batch: the install exited 2" in why
+    assert why in capsys.readouterr().out
+    started = now()
+    assert remote_checks.run_round(b, 1, "pytest -q", ["backend"], HEAD, alive=alive, hosts=alive[1:],
+                                   comments=Replies(setting, {}), sleep=sleep, now=now) is None
+    assert now() == started and setting == [] and b.pushed == []  # no request, no wait
+    assert "no host can run them" in capsys.readouterr().out
+    b.away = "zerzar"  # a batch that runs only on a host stops with the reason instead
+    assert "no check_env_file" in remote_checks.placed(b, ["backend"])[2]
+
+
+def test_a_host_says_in_its_status_whether_it_has_the_check_env_file(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli, "repo_root", lambda: tmp_path)
+    assert remote_checks.env_file_here(CONFIG)  # none set: nothing is missing
+    config = {**CONFIG, "project": {**CONFIG["project"], "check_env_file": (tmp_path / "check.env").as_posix()}}
+    assert not remote_checks.env_file_here(config)
+    (tmp_path / "check.env").write_text("A=1\n")
+    assert remote_checks.env_file_here(config)

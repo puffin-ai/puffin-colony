@@ -2351,7 +2351,7 @@ def gate(b: Batch, r: int, last: bool = False) -> list[Finding]:
     remote, remote_reply = None, None  # the live host with the most room may run them (remote_checks.place)
     if planned.cmd is not None and not reused:
         b.running(f"checks-r{r}", True)
-        alive, hosts, why = ([], [], "") if b.dry or (light and not b.away) else remote_checks.placed(b)
+        alive, hosts, why = ([], [], "") if b.dry or (light and not b.away) else remote_checks.placed(b, areas)
         if b.away and not hosts:
             raise Stop(f"round {r}'s checks run only on {b.away}, which --on names, and it can't take them: {why}")
         if hosts:
