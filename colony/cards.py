@@ -150,15 +150,16 @@ def ui_reason(config: dict, body: str) -> str:
 
 def brief_of(body: str) -> str:
     """A card's Experience brief: its `Experience:` line and the lines after it, up to a line that starts no part of
-    the brief after a blank line, or a label of another kind, such as `Done when:`, with or without a blank line
-    before it; "" with none."""
+    the brief after a blank line, or a label of another kind, one or two words and a colon that ends the line or
+    comes before a space, such as `Done when:`, with or without a blank line before it; "" with none. A URL or a
+    sentence with a colon after its first words, such as `Note the week: …`, stays in the brief."""
     found = EXPERIENCE.search(body or "")
     if not found:
         return ""
     start = body.rfind("\n", 0, found.start()) + 1
     lines = body[start:].splitlines()
     part = re.compile(r"^\s*[-*]?\s*(?:" + "|".join(label for label, _ in BRIEF_PARTS) + r")\s*:", re.I)
-    other = re.compile(r"^[-*]?\s*\w[\w ]*:")  # a label at the line's start, unindented, such as `Done when:`
+    other = re.compile(r"^[-*]?\s*\w+(?: \w+)?:(?:\s|$)")  # a label at the line's start, unindented: `Done when:`
     kept = [lines[0]]
     for line in lines[1:]:
         if line.strip() and not part.match(line) and (not kept[-1].strip() or other.match(line)):

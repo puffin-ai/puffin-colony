@@ -739,7 +739,33 @@ def test_a_done_line_with_no_ui_paths_and_no_shots_never_reads_its_card_from_git
     assert sent == [f"for lead: {DONE_41} (from builder-2)"]
 
 
-def test_a_done_line_whose_send_fails_keeps_its_screenshots_and_its_retry_pushes_nothing_new(ui_post, tmp_path):
+def test_a_done_line_whose_card_github_does_not_return_goes_with_a_note_unless_it_carries_shots(ui_post, monkeypatch,
+                                                                                                 tmp_path, capsys):
+    """#376's review, open 2: with [gate] ui_paths set, a GitHub failure reading the card refused every helper's done
+    line, on a card with no screens too. With no --shots it now goes, saying the UI card check didn't run; screenshots
+    are checked against the card, so a line with --shots still waits for it."""
+    config, sent = ui_post
+    monkeypatch.setattr(cards, "done_files", lambda config, card, text, cwd=None: text)
+
+    def down(*args, **kwargs):
+        raise wait.GhError("gh issue view failed: GitHub is down")
+
+    monkeypatch.setattr(wait, "gh", down)
+    with pytest.raises(wait.GhError, match="GitHub is down"):
+        wait.post(config, Namespace(card=41, to="lead", sentence=DONE_41, urgent=False,
+                                    shots=shots(tmp_path / "shots", *FOUR)))
+    assert sent == [] and card_commits(tmp_path) == []
+    wait.post(config, Namespace(card=41, to="lead", sentence=DONE_41, urgent=False))
+    assert sent == [f"for lead: {DONE_41}{wait.UI_UNCHECKED} (from builder-2)"]
+    assert "could not read #41 from GitHub, so its done line goes without the UI card check: gh issue view failed: " \
+           "GitHub is down" in capsys.readouterr().err
+    # only a done line gets the note
+    wait.post(config, Namespace(card=41, to="lead", sentence="question: keep it? I'm going with yes", urgent=False))
+    assert sent[1] == "for lead: question: keep it? I'm going with yes (from builder-2)"
+
+
+def test_a_done_line_whose_send_fails_keeps_its_screenshots_and_its_retry_pushes_nothing_new(ui_post, monkeypatch,
+                                                                                            tmp_path):
     """#343's review, finding 2: the screenshots are pushed before the line goes, so the line never names a file its
     branch lacks. A send that fails leaves them on card/41, and the retry, the same command again, goes through
     without a second commit."""
@@ -750,12 +776,10 @@ def test_a_done_line_whose_send_fails_keeps_its_screenshots_and_its_retry_pushes
     def fails(config, to, body, card=None):
         raise cli.ColonyError("gh issue comment failed: timeout")
 
-    transport.send = fails
-    try:
-        with pytest.raises(cli.ColonyError, match="timeout"):
-            wait.post(config, Namespace(card=41, to="lead", sentence=DONE_41, urgent=False, shots=files))
-    finally:
-        transport.send = real
+    monkeypatch.setattr(transport, "send", fails)
+    with pytest.raises(cli.ColonyError, match="timeout"):
+        wait.post(config, Namespace(card=41, to="lead", sentence=DONE_41, urgent=False, shots=files))
+    monkeypatch.setattr(transport, "send", real)
     assert card_commits(tmp_path) == ["card #41: add " + ", ".join(FOUR)]
     wait.post(config, Namespace(card=41, to="lead", sentence=DONE_41, urgent=False, shots=files))
     assert len(sent) == 1 and "screenshots on card/41" in sent[0]
@@ -811,6 +835,16 @@ def test_a_brief_ends_at_the_next_label_with_or_without_a_blank_line(after):
     assert cards.brief_of(f"{UI_CARD}\n{after}") == brief
     assert cards.brief_of(f"{UI_CARD}\n  and two columns at desktop width\n{after}") == \
         f"{brief}\n  and two columns at desktop width"  # a line indented under a part stays in it
+
+
+@pytest.mark.parametrize("line", ["https://example.com/week-sketch.png", "Note the week: it starts on Monday",
+                                  "the week beside the list: two columns"])
+def test_a_brief_keeps_a_link_or_a_sentence_with_a_colon_and_still_ends_at_a_label(line):
+    """#376's review, nit 4: a URL or a sentence with a colon after its first words, unindented under a part, read as
+    a label of another kind and ended the brief early. A label is one or two words and a colon."""
+    brief = UI_CARD.split("\n\n", 1)[1]
+    assert cards.brief_of(f"{UI_CARD}\n{line}\nDone when:\n- the list shows") == f"{brief}\n{line}"
+    assert cards.brief_of(f"{UI_CARD}\n{line}\nWaits for: #12") == f"{brief}\n{line}"
 
 
 def test_a_done_line_posted_from_another_folder_reads_the_pushed_card_branch(gh, clone, monkeypatch):  # noqa: F811
