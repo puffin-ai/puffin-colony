@@ -328,6 +328,33 @@ def test_a_cards_files_decide_take_not_a_parent_folders_line(home, config, githu
         take(config, 13)
 
 
+def test_a_card_whose_work_lives_in_another_repo_is_taken_by_its_folders_not_that_repos_files(home, config, github,
+                                                                                               board, monkeypatch):
+    """Regression (puffin-ai/puffin-colony#319, 24 refusals on puffin-calendar): a Colony fix card's `Folders:` line is
+    `.colony/bin/`, which the Colony lead holds, and its lead adds the Colony files it changes on a `Files:` line, such
+    as `colony/batch.py`. Take checked those against this repo's folders and refused, so the lead borrowed paths this
+    repo doesn't have. A card whose `Repo:` line names another repo is checked by its folders alone."""
+    from colony import improve
+
+    github.add(lead(name="ana-colony-lead", folders=[".colony/bin/", ".colony/hooks/"]))
+    as_helper(monkeypatch, "builder-1", "ana-colony-lead")
+    files = "Files: colony/batch.py, colony/release.py, tests/test_batch.py"
+    card_says(monkeypatch, github, f"Folders: .colony/bin/\n{files}")  # no Repo: line, as before the fix
+    with pytest.raises(cli.ColonyError, match="touches colony/batch.py, colony/release.py, tests/test_batch.py, "
+                                              "outside ana-colony-lead's folders"):
+        take(config, 12)
+    made = improve.card_body(config, "refused: colony take: not-your-card", {"count": 2}, 319, "this hour")
+    assert "\nRepo: puffin-ai/puffin-colony\n" in made
+    card_says(monkeypatch, github, f"{made}\n{files}")
+    assert take(config, 13) == 0 and board == [13]
+    card_says(monkeypatch, github, f"Folders: apps/web/\nRepo: puffin-ai/puffin-colony\n{files}")
+    with pytest.raises(cli.ColonyError, match="touches apps/web/, outside"):  # its folders still count
+        take(config, 14)
+    card_says(monkeypatch, github, f"Folders: .colony/bin/\nRepo: ACME/demo\n{files}")  # this repo: its files count
+    with pytest.raises(cli.ColonyError, match="touches colony/batch.py"):
+        take(config, 15)
+
+
 def test_a_rest_owners_card_with_files_is_refused_only_for_a_file_another_lead_holds(home, config, github, board,
                                                                                     monkeypatch):
     owner = lead(name="ana-student-lead")

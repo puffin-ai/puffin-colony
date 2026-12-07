@@ -380,14 +380,16 @@ def take_refusal(config: dict, alive: list, lead: str, card: int, body: str, me:
     """Why a helper of `lead` may not take card `card` with this body, by its folders (why_not_take), or "" when it
     may: for `colony take`, and for the warning a lead's `start:` line gives before its helper is refused. A card with
     a `Files:` line is checked by those files, so a broad `Folders:` line that names a parent of another lead's path
-    doesn't refuse it; without one, the refusal names the narrower `Folders:` line that would pass (narrower)."""
+    doesn't refuse it; without one, the refusal names the narrower `Folders:` line that would pass (narrower). A card
+    whose `Repo:` line names another repo, such as a Colony fix's, is checked by its `Folders:` line alone, since its
+    `Files:` line names that repo's paths, which no lead here holds (cards.elsewhere)."""
     from colony import cards
 
     folders = cli.card_folders(body)
     if not folders:
         return (f"card #{card} names no folders: post `question:` to {lead}, which adds a `Folders:` line to the "
                 f"card's body with `gh issue edit {card} --body-file <file>`, then take it again")
-    files = cards.line_paths(body, cards.FILES, file=True)
+    files = [] if cards.elsewhere(config, body) else cards.line_paths(body, cards.FILES, file=True)
     why = why_not_take(config, alive, lead, card, files or folders)
     if why and not files:
         narrow = narrower(config, alive, lead, card, folders)

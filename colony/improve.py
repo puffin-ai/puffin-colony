@@ -870,7 +870,8 @@ def colony_lead(config: dict) -> str:
 
 
 def card_body(config: dict, cause: str, stats: dict, issue: int, label: str) -> str:
-    """A round's card: its Folders: line, the cause, its counts and the issue's link. Like the issue, it names no card
+    """A round's card: its Folders: line, its Repo: line, Colony's own repo, so `colony take` checks it by its folders
+    and never by the Colony files a lead adds on a Files: line (folders.take_refusal), the cause, its counts and the issue's link. Like the issue, it names no card
     title, path or output."""
     from colony import cycle
 
@@ -879,7 +880,7 @@ def card_body(config: dict, cause: str, stats: dict, issue: int, label: str) -> 
            f"{cycle.tokens_text(stats['tokens'])} tokens" if stats.get("tokens") is not None else ""]
     per = [p for p in per if p]
     return "\n".join([
-        f"Folders: {COLONY_FOLDER}", "",
+        f"Folders: {COLONY_FOLDER}", f"Repo: {repo}", "",
         f"Colony's self-improve round {label} found `{cause}` {stats['count']} time{'s' if stats['count'] != 1 else ''}, "
         "its top cause" + (f", at {' and '.join(per)} a task" if per else "") + ".", "",
         f"Issue: https://github.com/{repo}/issues/{issue}", "",
