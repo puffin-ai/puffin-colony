@@ -1866,23 +1866,26 @@ def sentences(args, limit: int = MAX_LINE) -> list[str]:
 
 
 SENTENCE_END = re.compile(r"(?<=[.?!;])\s+")  # where split_lines may cut a long sentence: after . ? ! or ;
+# Where else, when that leaves a piece too long: after , or :, or before a dash between spaces.
+SOFT_END = re.compile(r"(?<=[,:])\s+|\s+(?=[—–-]\s)")
 # What opens every line split_lines cuts after a sentence's first: each comment line is read on its own (taken), so a
 # piece with no kind word says it carries on the line above it.
 CONTINUED = "… "
 
 
 def split_lines(given: list[str], limit: int = MAX_LINE) -> list[str]:
-    """Each sentence as one line, and one over `limit` cut at its sentence ends into several, each packed up to
-    `limit`, which go out together in the one comment, saying so on stderr: the refusal it replaced cost an agent a
-    retry each time (#266, #267, #313, #314). Every piece after the first opens with CONTINUED. Only a single sentence
-    over `limit`, between two sentence ends, is refused, and the refusal quotes that sentence alone (check_sentence)."""
+    """Each sentence as one line, and one over `limit` cut at its sentence ends, else at its commas, colons and
+    dashes too (split_long), into several, each packed up to `limit`, which go out together in the one comment, saying
+    so on stderr: the refusal it replaced cost an agent a retry each time (#266, #267, #313, #314, #365). Every piece
+    after the first opens with CONTINUED. Only a stretch over `limit` with none of those in it is refused, and the
+    refusal quotes the single sentence over it alone (check_sentence)."""
     found = []
     for sentence in given:
         check_sentence(sentence, limit, whole=False)  # an empty one is refused before any cut
         pieces = split_long(sentence, limit) if len(sentence) > limit else []
         if pieces:
             print(f"{cli.NAME}: a sentence of {len(sentence)} characters is over {limit}, so it goes as {len(pieces)} "
-                  "lines, cut at its sentence ends, in one comment", file=sys.stderr)
+                  "lines, cut at its sentence ends or commas, in one comment", file=sys.stderr)
         for piece in pieces or [sentence]:
             check_sentence(piece, limit)
         found += pieces or [sentence]
@@ -1891,10 +1894,27 @@ def split_lines(given: list[str], limit: int = MAX_LINE) -> list[str]:
 
 def split_long(sentence: str, limit: int) -> list[str]:
     """A sentence cut after its `.`, `?`, `!` and `;` into pieces of at most `limit`, packed greedily, each after the
-    first opening with CONTINUED, or [] when no cut is needed. A piece alone still over `limit` is refused by name,
-    as it would go out (check_sentence)."""
+    first opening with CONTINUED, or [] when no cut is needed. When a piece between two of those is still over
+    `limit`, the sentence is cut at its commas, colons and dashes too (SOFT_END): a sentence a few characters over with
+    none of them was refused, a retry each time (#365). Only when no cut fits is it refused, by the first refusal, as
+    it would go out (check_sentence)."""
+    try:
+        return pack(SENTENCE_END.split(sentence), limit)
+    except cli.ColonyError as refused:
+        soft = [piece for part in SENTENCE_END.split(sentence) for piece in SOFT_END.split(part)]
+        if len(soft) > 1 and " " not in soft[0]:  # never cut off the line's kind word alone, as "start:" or "done,"
+            soft[:2] = [f"{soft[0]} {soft[1]}"]
+        try:
+            return pack(soft, limit)
+        except cli.ColonyError:
+            raise refused from None
+
+
+def pack(parts: list[str], limit: int) -> list[str]:
+    """`parts` joined by spaces into pieces of at most `limit`, packed greedily, each after the first opening with
+    CONTINUED, or [] when they fit in one; a part alone over `limit` is refused (check_sentence)."""
     pieces, current = [], ""
-    for part in SENTENCE_END.split(sentence):
+    for part in parts:
         joined = f"{current} {part}" if current else part
         if len(joined) <= limit:
             current = joined
