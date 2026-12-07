@@ -843,6 +843,39 @@ def test_an_issue_from_before_refusals_had_a_reason_holds_every_reason_of_its_co
     assert improve.file_issue(config, "refused: colony report: empty", [], "this hour") == 269
 
 
+def test_a_reasonless_issue_holds_its_command_even_when_an_issue_by_one_reason_is_older(repo, monkeypatch):
+    config = config_with(repo)  # builder-4's review of #348: empty landed on too-long's #200, and dedupe closed #300
+    calls = open_issues_gh(monkeypatch, {200: "improve: refused: colony x: too-long", 300: "improve: refused: colony x"})
+    assert improve.file_issue(config, "refused: colony x: empty", [], "this hour") == 300
+    assert improve.file_issue(config, "refused: colony x: too-long", [], "this hour") == 300
+    assert improve.dedupe(config, dry_run=True) == ["Would close #200 (refused: colony x: too-long) as a duplicate of #300."]
+    assert not [c for c in calls if c[:2] in (("issue", "create"), ("issue", "close"))]
+
+
+def test_a_reason_outside_the_known_kinds_counts_as_other_and_never_as_a_command(repo, monkeypatch):
+    assert improve.refusal_parts("refused: colony post: weird") == ("colony post", "other")
+    assert improve.refusal_parts("refused: colony post") == ("colony post", "")
+    config = config_with(repo)
+    calls = open_issues_gh(monkeypatch, {300: "improve: refused: colony post: weird"})
+    assert improve.file_issue(config, "refused: colony post: other", [], "this hour") == 300
+    assert improve.file_issue(config, "refused: colony post: too-long", [], "this hour") == 400  # no command holds all
+    created = [c for c in calls if c[:2] == ("issue", "create")]
+    assert [c[c.index("--title") + 1] for c in created] == ["improve: refused: colony post: too-long"]
+
+
+def test_a_round_lists_the_open_issues_once_whatever_its_number_of_causes(repo, monkeypatch):
+    config = config_with(repo, "top = 3")
+    monkeypatch.setattr(improve, "orchestrator", lambda config: "")
+    calls = open_issues_gh(monkeypatch, {7: "improve: stuck wait"})
+    for cause in ["stuck wait", "stuck wait", "refused: colony post: too-long", "slow task: edit"]:
+        improve.bug(config, cause, "seen", 4)
+    improve.run_round(config, "this hour")
+    ours = [c for c in calls if "--repo" in c and c[c.index("--repo") + 1] == "puffin-ai/puffin-colony"]
+    assert len([c for c in ours if c[:2] == ("issue", "list")]) == 1
+    assert [c[2] for c in ours if c[:2] == ("issue", "comment")] == ["7"]
+    assert len([c for c in ours if c[:2] == ("issue", "create")]) == 2
+
+
 def test_a_round_groups_a_slow_task_stuck_on_a_refusal_with_that_refusal(repo, monkeypatch):
     config = config_with(repo, "top = 1")
     monkeypatch.setattr(improve, "orchestrator", lambda config: "")

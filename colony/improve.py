@@ -753,13 +753,16 @@ def bug_key(record: dict) -> str:
 
 
 def refusal_parts(key: str) -> tuple[str, str] | None:
-    """A refusal key's command and reason kind, such as ("colony report", "too-long"), with "" for the reason of one
-    written before refusals carried it, such as `refused: colony report`; None for any other cause."""
+    """A refusal key's command and reason kind, such as ("colony report", "too-long"), with a reason outside REASONS
+    as "other", since reason_kind gives every such reason that kind, and "" for the reason of one written before
+    refusals carried it, such as `refused: colony report`, whose command holds no ": "; None for any other cause."""
     if not key.startswith("refused: "):
         return None
     rest = key[len("refused: "):]
     command, cut, kind = rest.rpartition(": ")
-    return (command, kind) if cut and kind in KINDS else (rest, "")
+    if not cut:
+        return rest, ""
+    return command, kind if kind in KINDS else "other"
 
 
 def improve_issues(repo: str) -> list[dict]:
@@ -772,34 +775,46 @@ def improve_issues(repo: str) -> list[dict]:
 
 
 def homes(issues: list[dict]):
-    """The key each cause's issue is kept under, as a function of the key: the key itself, except a refusal whose
-    command has an open issue from before refusals carried a reason, such as `refused: colony report`, which holds
-    every reason of that command, so its later issues by reason are its duplicates."""
+    """The key each cause's issue is kept under, as a function of the key: the key itself, a refusal's as its command
+    and reason kind (refusal_parts), except a refusal whose command has an open issue from before refusals carried a
+    reason, such as `refused: colony report`, which holds every reason of that command, so its issues by reason are
+    its duplicates."""
     legacy = {parts[0] for i in issues if (parts := refusal_parts(i["key"])) and not parts[1]}
 
     def home(key: str) -> str:
         parts = refusal_parts(key)
-        return f"refused: {parts[0]}" if parts and parts[0] in legacy else key
+        if not parts:
+            return key
+        return f"refused: {parts[0]}" if parts[0] in legacy else f"refused: {parts[0]}: {parts[1]}"
     return home
 
 
 def issue_for(key: str, issues: list[dict]) -> int | None:
-    """The open issue that holds this cause key: the oldest one kept under its home (homes), or None."""
+    """The open issue that holds this cause key, among those kept under its home (homes): the oldest one titled with
+    the home itself, so a command's issue from before refusals carried a reason holds every reason even when an issue
+    by one reason is older, else the oldest; None when none is open."""
     home = homes(issues)
-    return next((i["number"] for i in issues if home(i["key"]) == home(key)), None)
+    under = [i for i in issues if home(i["key"]) == home(key)]
+    held = [i for i in under if i["key"] == home(key)] or under
+    return held[0]["number"] if held else None
 
 
-def file_issue(config: dict, cause: str, bugs: list[dict], label: str, tasks: dict | None = None) -> int:
+def file_issue(config: dict, cause: str, bugs: list[dict], label: str, tasks: dict | None = None,
+               issues: list[dict] | None = None) -> int:
     """The open issue for this cause's key in [improve] repo (issue_for), with these bugs added as a comment, or a new
-    one titled `improve: <key>`, so a cause never gets a second open issue."""
+    one titled `improve: <key>`, so a cause never gets a second open issue. `issues` is the open improve issues a round
+    listed once (improve_issues), else they are listed now; a new issue joins it, so a later cause sees it."""
     repo, key = settings(config)["repo"], cause_key(cause)
     body = issue_body(key, bugs, label, tasks)
-    found = issue_for(key, improve_issues(repo))
+    issues = improve_issues(repo) if issues is None else issues
+    found = issue_for(key, issues)
     if found is not None:
         wait.gh("issue", "comment", str(found), "--repo", repo, "--body", body)
         return found
     url = wait.gh("issue", "create", "--repo", repo, "--title", f"{TITLE}{key}", "--body", body)
-    return int(url.strip().rstrip("/").rsplit("/", 1)[-1])
+    number = int(url.strip().rstrip("/").rsplit("/", 1)[-1])
+    issues.append({"number": number, "key": key})
+    return number
 
 
 def dedupe(config: dict, dry_run: bool = False) -> list[str]:
@@ -957,8 +972,9 @@ def run_round(config: dict, label: str, now: float | None = None, dry_run: bool 
     stats = cause_stats(bugs, tasks)
     append({"kind": "round", "label": label, "bugs": len(bugs), "causes": stats, "version": __version__,
             "at": now})  # first, so a second lead finds it done
+    listed = improve_issues(s["repo"])  # once a round, not once a cause
     issues = {cause: file_issue(config, cause, [b for b in bugs if bug_key(b) == cause], label,
-                                tasks) for cause, _ in top}
+                                tasks, listed) for cause, _ in top}
     card = file_card(config, top[0][0], stats[top[0][0]], issues[top[0][0]], label)
     line = round_line(bugs, top, issues, label, overhead(config, records), card)
     if to := orchestrator(config):
