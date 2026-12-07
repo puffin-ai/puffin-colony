@@ -943,7 +943,7 @@ MERGE_MODES = {
     "off": "never merges a pull request",
     "none": "has no mode, so [safety] merge_into and `colony approve merge` decide again whether it merges",
 }
-MERGE_YES_PHRASE = "colony merge yes"  # a comment's yes in ask mode, on a line of its own (wait_guard.gives_yes)
+MERGE_YES_PHRASE = "colony merge yes"  # a comment's yes in ask mode, then the head's sha, on a line of its own (gives_yes)
 MERGE_YES_DAYS = 30  # how long a `colony merges yes` is kept; a new commit on the pull request ends it sooner
 
 
@@ -1084,8 +1084,8 @@ def merges_cmd(config: dict, args) -> int:
                       "can't be your yes.")
             else:
                 logins.append(login)
-    comment = (f", or a comment by {' or '.join(logins)} on GitHub, after its newest commit, with `{MERGE_YES_PHRASE}` "
-               "on a line of its own") if logins else ""
+    comment = (f", or a comment by {' or '.join(logins)} on GitHub with `{MERGE_YES_PHRASE} <sha>` on a line of its "
+               "own, where <sha> is that commit's sha or its first 7 characters") if logins else ""
     print(f"From now on, into {branch}, {lead} {MERGE_MODES[mode].format(name=cli.NAME, comment=comment)}, until you "
           "change it.")
     if input("Type yes to set it: ").strip().lower() != "yes":

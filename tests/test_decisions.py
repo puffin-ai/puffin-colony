@@ -435,8 +435,9 @@ def test_the_person_sets_a_lasting_merge_mode_for_one_lead_and_changes_it(termin
     assert code == 0 and "Not saved: ana-work, which gh here is signed in as, so an agent can post as it and its " \
                          "comment can't be your yes." in out
     assert "From now on, into main, ana-main-lead merges a pull request only after your yes to its newest commit: " \
-           "`colony merges yes <pr>` here, at your own terminal, or a comment by ana-gh on GitHub, after its newest " \
-           "commit, with `colony merge yes` on a line of its own, until you change it." in out
+           "`colony merges yes <pr>` here, at your own terminal, or a comment by ana-gh on GitHub with `colony merge " \
+           "yes <sha>` on a line of its own, where <sha> is that commit's sha or its first 7 characters, until you " \
+           "change it." in out
     item = decisions.read_merges(config)[0]
     assert (item["branch"], item["lead"], item["mode"], item["person"], item["logins"]) == \
         ("main", "ana-main-lead", "ask", "ana", ["ana-gh"])
