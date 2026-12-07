@@ -377,6 +377,27 @@ def test_the_person_gives_their_own_leads_a_yes_to_merge_into_main_that_runs_out
     assert decisions.merge_yes_lines(CONFIG, time.time()) == []
 
 
+def test_the_status_page_shows_who_approved_production_under_a_live_merge_yes(terminal, capsys):
+    """Card #3843: the merge guard logs each production approval it lets through under the person's yes in
+    yes-log.json, and the status page shows it while that yes lasts."""
+    terminal.append("yes")
+    assert run(capsys, "approve", "merge", "main")[0] == 0
+    item = decisions.read_approvals(CONFIG)[0]
+    at = item["at"]
+    wait.write_json(decisions.yes_log_path(CONFIG), [
+        {"kind": "merge", "repo": "acme/demo", "number": 5, "session": "ana-main-lead", "person": "ana", "id": "A1",
+         "at": at},
+        {"kind": "approve", "repo": "acme/demo", "number": 5, "run": 77, "environments": ["production"],
+         "session": "ana-main-lead", "person": "ana", "id": "A1", "at": at},
+        {"kind": "approve", "repo": "acme/demo", "number": 4, "run": 70, "environments": ["production"],
+         "session": "ana-main-lead", "person": "ana", "id": "A0", "at": at}])  # under a yes no longer held
+    line = f"ana-main-lead approved production for #5 under Ana's yes (A1) at {decisions.until_text(at)}"
+    assert decisions.approved_lines(CONFIG, time.time()) == [line]
+    from colony import statuspage, watch
+    assert f"\n{line}.\n" in statuspage.render(CONFIG, {}, watch.settings(CONFIG), time.time())
+    assert decisions.approved_lines(CONFIG, item["until"] + 1) == []
+
+
 def test_a_merge_yes_for_one_lead_names_it_and_ends_on_time(terminal, capsys, monkeypatch):
     terminal.append("yes")
     code, out = run(capsys, "approve", "merge", "main", "--lead", "Ana-Web-Orchestrator")
