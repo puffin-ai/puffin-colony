@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.12.0, 2026-12-07
+
+Under the person's merge yes, the lead that merged a release into a branch may now approve that release run's waiting environment, such as `production`, once the run's staging job has passed. Each finished task's record now carries its tokens beside its time and quality. New: `[safety] approve_environments` and `approve_after`. Changes that can stop someone's work:
+
+- **The merge guard** checks every `gh api` approval of a run's waiting deployments. It refuses one the yes doesn't cover, one by GraphQL's `approveDeployments`, and a write to a `pending_deployments` endpoint it can't read as a run's path. It also reads a full-URL endpoint by its own host and path.
+- **A `gh api` line that names `pending_deployments` or `approveDeployments`** must be a command of its own, as a merge line must.
+- **The file guard** also refuses a Write or Edit to `~/.colony/<project>/yes-log.json`.
+
+The minor number rises because of the new keys and the new refusals, by the rule in `docs/install.md`.
+
+- `gh api -X POST repos/<owner>/<repo>/actions/runs/<run>/pending_deployments -f state=approved` passes under the person's merge yes only when every check holds:
+  - The repo is origin's, and `[safety] approve_environments` and `approve_after` are named on both the working copy and the default branch's copy.
+  - The run is a `push` of the merge commit of a pull request that this same lead merged under this same yes.
+  - Every job `approve_after` names passed in that run.
+  - Each environment it approves waits on the run, and `approve_environments` names it.
+  - The guard logs each merge and approval under the yes in `yes-log.json` and posts the approval on the pull request. The status page and the dashboard show it while the yes lasts. A rejection and a read pass, as before.
+  - A job that waits on the environment before staging, such as a one-time setup job, is never covered (#333, card #3843).
+- Each finished task's record in the self-improve history carries `tokens` and `tokens_how`:
+  - The value is the tokens its helper's Claude Code transcripts on this computer spent between take and done, "measured". Else it is the card's predicted tokens, "predicted". Else it is none.
+  - `colony improve` and the status page show them in a Tokens column beside time and quality, and a round's issue names the tokens of each task its cause came from.
+  - `colony stats` and the dashboard count tokens through the same one step. Colony has no real per-token price, so it shows tokens and never a cost (#316).
+
 ## 0.11.0, 2026-12-07
 
 The person can give their own leads a yes to merge into a branch, such as `main` for a release, that runs out after a few hours. A done card left unmerged past its prediction now counts as a Colony bug, and each card's quality is recorded beside its time. `colony walked <batch> walker` sends a waiting round to the walker at once. `colony take`, `colony open`, `colony post` and `colony say` refuse less often, and each refusal names the command to run next. A closed card no longer shows as In review on the dashboard. New: `colony approve merge <branch> [--for HOURS] [--lead <lead>]` and the `walker` answer to `colony walked`. Changes that can stop someone's work:
