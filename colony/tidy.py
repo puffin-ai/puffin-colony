@@ -86,11 +86,32 @@ def card_title(title: str) -> str:
 # Lines
 
 
+BARE_KIND = re.compile(r"([a-z]+)(?:\s*[-–—]\s*|\s+)(?=\S)", re.I)  # a kind word with a space or a dash, no : or ,
+
+
+def free_text(from_lead: bool, to: str) -> bool:
+    """Whether a lead's line goes to another lead or a person, which is free text with no kind."""
+    return from_lead and (to.startswith("@") or to.endswith((f"-{cli.LEAD}", f"-{cli.ORCHESTRATOR}")))
+
+
+def with_kind(from_lead: bool, to: str, sentence: str) -> str:
+    """The sentence with the `:` its kind word lacks, or a done's `,`: `done builder-2/41 pushed` reads `done,
+    builder-2/41 pushed`, and `question - keep it?` reads `question: keep it?`, since the sender clearly meant that
+    kind and its refusal cost a retry (#266). Any other sentence is as it was, for check_kind."""
+    if free_text(from_lead, to) or KIND.match(sentence):
+        return sentence
+    found = BARE_KIND.match(sentence)
+    kind = found[1].lower() if found else ""
+    if kind not in (LEAD_KINDS if from_lead else HELPER_KINDS):
+        return sentence
+    return f"{kind}{',' if kind == 'done' else ':'} {sentence[found.end():]}"
+
+
 def check_kind(from_lead: bool, to: str, sentence: str) -> None:
     """Refuse a card line of a kind its sender may not send. A helper's line to its lead starts done, question:,
     blocked: or urgent:, and a lead's line to a helper starts start:, answer: or urgent:. A lead's line for another
     lead, `<person>-lead`, `@<login>` or `@all`, is free text. Progress goes in the board's fields, never in a line."""
-    if from_lead and (to.startswith("@") or to.endswith((f"-{cli.LEAD}", f"-{cli.ORCHESTRATOR}"))):
+    if free_text(from_lead, to):
         return
     found = KIND.match(sentence)
     kind = found[1].lower() if found else ""

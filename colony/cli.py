@@ -1704,10 +1704,10 @@ def open_builder(config: dict, args) -> int:
     from colony import cards
 
     lead = os.environ.get(wait.LEAD_ENV, "").lower()
-    cards.refuse_reserved(args.name, cards.reserved_now(config, lead), f"{args.name} did not open")
+    reserved = cards.reserved_now(config, lead)
+    cards.refuse_reserved(args.name, reserved, f"{args.name} did not open")
     if (held := holder(config, args.name, lead)) is not None:
-        raise ColonyError(f"{args.name} is live on {held.computer or 'another computer'} for "
-                          f"{held.lead or 'another lead'}: name a free one, or let `{NAME} helpers <n> --open` pick it")
+        free_of_held(config, args, held, lead, reserved)
     named_account = getattr(args, "account", None)  # a queued open picks its account once its slot frees
     capacity.choose_helper_account(config, args)  # an account under its cap of busy helpers, unless --account
     args.hosts = True  # a host with more room may open it (hosting.choose)
@@ -1724,6 +1724,53 @@ def open_builder(config: dict, args) -> int:
 
     return launch(config, args, args.name, "builder", builder_prompt(args.name, config, boot.helper_brief(config),
                                                                      card=getattr(args, "card", None)))
+
+
+def open_again(args, name: str, queue: bool = False) -> str:
+    """The `colony open` command that opens `name` with the options this one was given, --queue added with `queue`:
+    the exact next command a refusal names."""
+    options = [f"--{flag} {value}" for flag in ("person", "account", "on", "card")
+               if (value := getattr(args, flag, None)) not in (None, "")]
+    return " ".join([NAME, "open", name, *options, *(["--queue"] if queue or getattr(args, "queue", False) else [])])
+
+
+def free_of_held(config: dict, args, held, lead: str, reserved: dict) -> None:
+    """`colony open`'s check of a name a live helper holds on another computer or for another lead (holder): one name
+    is one session. When it is this lead's own helper on a host, and a stop `colony stop` asked of that host for it
+    waits there (hosting.stop_request), open waits for that stop to land (hosting.await_stop) and returns once the
+    name is free, since a lead that stops a helper and opens it again, such as on another computer, means that. Else
+    it refuses, naming the exact next command: the open of the next free name (free_helper), and for this lead's own
+    helper the stop that frees its name."""
+    from colony import hosting, presence
+
+    name, where, owner = args.name, held.computer or "another computer", held.lead or "another lead"
+    ours = not (lead and held.lead and held.lead != lead)
+    why = ""
+    if ours and held.computer and held.computer != presence.computer():
+        try:
+            comments = presence.read_comments(config)
+        except (ColonyError, OSError, ValueError, KeyError):
+            comments = []
+        person = person_of(config, args)
+        if (request := hosting.stop_request(config, comments, name, held.computer, person)) is not None:
+            print(f"{name} is live on {where} until the stop `{NAME} stop {name}` asked of it lands there: waiting up "
+                  f"to {hosting.STOP_WAIT // 60} minutes for it", flush=True)
+            why = hosting.await_stop(config, request, lambda: holder(config, name, lead) is not None, person)
+            if not why:
+                return
+    try:
+        alive, gone, _ = presence.everyone(config)
+        free = free_helper(config, alive, gone=gone, held=reserved)
+    except (ColonyError, OSError, ValueError, KeyError):
+        free = ""
+    first = f"`{open_again(args, free)}` opens a free name now" if free else \
+        f"`{NAME} helpers 1 --open` opens a free name now"
+    if why:
+        raise ColonyError(f"{name} did not open: it is still live on {where} for {owner}, since {why}: {first}")
+    if ours:
+        raise ColonyError(f"{name} did not open: it is live on {where} for {owner}: {first}, or `{NAME} stop {name}` "
+                          f"stops it, and then `{open_again(args, name)}` waits for that stop and opens it")
+    raise ColonyError(f"{name} did not open: it is live on {where} for {owner}, whose name it is: {first}")
 
 
 LOCAL = "local.toml"  # this computer's own answers, such as the last helpers answer; git-ignored
@@ -2706,7 +2753,8 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("walked", help="give a batch round waiting on it the person's walk of its changed screens, which "
                                       "stands in for the walker's ([gate] walk_after_minutes)")
     p.add_argument("name", help="the batch name")
-    p.add_argument("result", choices=("pass", "fail"), help="whether the screens worked")
+    p.add_argument("result", choices=("pass", "fail", "walker"),
+                   help="whether the screens worked, or `walker` to stop waiting for the person and send the walker now")
     p.add_argument("what", nargs="*", help="on a fail, what failed, in the person's words")
     p.set_defaults(run=walked)
 

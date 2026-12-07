@@ -17,7 +17,7 @@ from datetime import UTC, datetime
 
 import pytest
 
-from colony import boot, capacity, cli, dashboard, decisions, presence, progress, watch
+from colony import board, boot, capacity, cli, dashboard, decisions, presence, progress, watch
 
 CONFIG = {"project": {"name": "demo", "repo": "acme/demo"}, "accounts": {}, "safety": {"merge_into": ["dev"]}}
 
@@ -670,6 +670,38 @@ def test_another_persons_gone_lead_with_cards_left_shows_under_others_grey_with_
     docs = others[others.index('<span class="name">computer unknown (Burak)</span>'):]
     assert "lead not seen" in docs and ">a docs index</a>" in docs  # a lead never seen, known by its cards alone
     assert "<button" not in others and 'data-focus="burak-mail-lead"' not in others  # read-only
+
+
+def test_a_closed_card_never_shows_in_review_and_a_lead_gone_a_day_reads_stale_with_when_it_was_seen(
+        home, monkeypatch):
+    now = noon()
+    mac = "Buraks-MacBook-Pro"
+    fixture_team(monkeypatch, now, extra=[
+        presence.Status("burak-mail-lead", "lead", person="burak", computer=mac, at=now - 3 * 24 * 3600,
+                        watch={"intent": "working", "why": "#60", "since": now - 4 * 24 * 3600}),
+        presence.Status("serdar-push-lead", "lead", person="serdar", computer="pc-2", at=now - 2 * 24 * 3600,
+                        watch={"intent": "working", "why": "#47", "since": now - 3 * 24 * 3600})])
+
+    def item(number, status, state="OPEN", reason=""):
+        return {"id": f"I{number}", "number": number, "title": f"mail card {number}", "state": state,
+                "stateReason": reason, "updatedAt": "2026-12-01T10:00:00Z",
+                "fields": {"status": status, "lead": "burak-mail-lead", "helper": "", "size": "S"}}
+    items = [item(60, "In review", "CLOSED", "COMPLETED"), item(61, "In progress"),
+             item(62, "In review", "CLOSED", "NOT_PLANNED")]
+    monkeypatch.setattr(board, "find_board", lambda config: {"id": "P1"})
+    monkeypatch.setattr(board, "items", lambda found: items)
+    monkeypatch.setattr(progress, "window_of", lambda config, number: {})
+    cards = progress.cards_or_note
+    monkeypatch.setattr(progress, "cards_or_note",
+                        lambda config: (cards(config)[0] + progress.survey(config), None))
+    page = built(dashboard.Reader(CONFIG, clock=lambda: now, viewer="serdar"), now, 3)
+    others = part(page, "others")
+    mail = others[others.index(f'<span class="name">{mac} (Burak)</span>'):]
+    mail = mail[mail.index('<div class="lead gone"'):]
+    assert "stale · lead last seen 3 days ago · 1 of 2 done · 1 left" in mail  # #60 closed is done, #62 dropped
+    assert ">mail card 61</a>" in mail and "now: In progress, no one on it" in mail
+    assert "In review" not in mail and "mail card 62" not in page
+    assert "1 left · stale · lead last seen 2 days ago" in part(page, "now")  # the viewer's own gone lead's pill
 
 
 def with_canvas_cards(monkeypatch, now: float) -> None:

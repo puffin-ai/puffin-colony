@@ -852,8 +852,8 @@ def refuse_past_room(config: dict, args, name: str):
     if (host := hosting.choose(config, args, args.account)) is not None or free_slot:
         return host
     raise cli.ColonyError(f"{name} did not open: {room_reason({**room, 'why': []})}, and no live host has room: stop a "
-                          f"finished helper with `{cli.NAME} stop <name>`, or queue it with `{cli.NAME} helpers <n> "
-                          "--open`, which opens it when a slot frees")
+                          f"finished helper with `{cli.NAME} stop <name>`, or queue it with "
+                          f"`{cli.open_again(args, name, queue=True)}`, which opens it when a slot frees")
 
 
 def room_reason(room: dict) -> str:

@@ -86,8 +86,9 @@ def window_of(config: dict, number: int) -> dict:
 
 
 def survey(config: dict, lead: str | None = None, read=None) -> list[Card]:
-    """The board's cards for a lead, or for every lead with None: To do, In progress, In review and Done. An open
-    card's issue is read when it changed since the last reading (`read` is window_of; tests pass their own)."""
+    """The board's cards for a lead, or for every lead with None: To do, In progress, In review and Done. A card whose
+    issue is closed counts as Done whatever its Status says, and one closed as not planned is left out. An open card's
+    issue is read when it changed since the last reading (`read` is window_of; tests pass their own)."""
     from colony import board
 
     read = read or window_of
@@ -102,6 +103,12 @@ def survey(config: dict, lead: str | None = None, read=None) -> list[Card]:
         number, status = item.get("number"), board.field_value(item, "Status")
         if not isinstance(number, int) or status not in WATCHED:
             continue
+        if item.get("state") not in (None, "", "OPEN") and status != "Done":
+            # A card closed on GitHub is finished whatever its board Status still says, and one closed as not
+            # planned is no work at all.
+            if item.get("stateReason") == "NOT_PLANNED":
+                continue
+            status = "Done"
         owner = board.field_value(item, "Lead").lower()
         if lead and owner != lead.lower():
             continue
