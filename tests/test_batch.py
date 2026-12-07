@@ -2734,6 +2734,77 @@ def test_a_batch_with_a_fix_round_and_a_failed_walk_records_each_cards_quality(r
                        12: {"review_open": 3, "fix_rounds": 1, "walk_failed": True}}
 
 
+TASTE_PASS = ("taste: /form desktop — plain words — pass — reads well — shots/form-desktop.png — b.txt\n"
+              "taste: /form phone — plain words — pass — reads well — shots/form-phone.png — b.txt\n")
+TASTE_MISS = "taste: /form phone — no raw data — miss — shows the row's JSON — shots/form-phone.png — b.txt:1\n"
+
+
+def taste_batch(repo, config, monkeypatch, report: str, taste: str | None = "taste.md") -> tuple[dict, list]:
+    """Run a two-card batch whose round 1 walker writes `report`, with `[gate] taste` set to `taste`; return the
+    batch's state and the findings each fix round got."""
+    if taste:
+        config["gate"]["taste"] = taste
+    monkeypatch.setattr(batch, "walk_skip", lambda settings, rounds, changed, screens=None: "" if not rounds else
+                        "round 1 walked")
+    monkeypatch.setattr(batch, "walk_round", lambda b, r, head, changed: (b.reports / f"walk-{r}.md").write_text(report))
+    fixed, real_fix_round = [], batch.fix_round
+
+    def fix_round(b, r, findings):
+        fixed.append(findings)
+        real_fix_round(b, r, findings)
+
+    monkeypatch.setattr(batch, "fix_round", fix_round)
+    assert batch.run_batch(config, batch_args(repo, "11=card/a", "12=card/b")) == 0
+    reports = Path(config["project"]["worktrees"]) / "demo-batch-b1" / ".colony" / "reports" / "b1"
+    return json.loads((reports / "state.json").read_text()), fixed
+
+
+def test_a_taste_miss_fails_a_walk_that_says_pass_and_reaches_the_cards_fixer_with_its_screenshot(
+        repo, config, stubs, monkeypatch):
+    """Card 3858: raw data dumps and cramped frames passed both the reviewer and the walker. A `[gate] taste` miss
+    fails the walk like a blocker, even when the walker wrote `walk: pass`, and goes to the card's fixer."""
+    state, fixed = taste_batch(repo, config, monkeypatch, "walk: pass\nform: pass\n" + TASTE_PASS + TASTE_MISS)
+    assert state["rounds"][0]["walk"] == "fail"
+    [walked] = [[f for f in round_ if f.source == "walk"] for round_ in fixed[:1]]
+    assert walked == [batch.Finding("b.txt", 1, TASTE_MISS.strip(), "walk")]  # the miss alone, not the passes
+    assert "shots/form-phone.png" in walked[0].text
+    quality = {r["card"]: r["walk_failed"] for r in improve.read() if r["kind"] == "quality"}
+    assert quality == {11: False, 12: True}  # b.txt is #12's file
+
+
+@pytest.mark.parametrize("report, walk", [
+    ("walk: pass\nform: pass\n" + TASTE_PASS, "pass"),  # every item passes on both screenshots
+    ("walk: pass\nform: pass\n", "fail"),  # the walker skipped the scoring
+])
+def test_a_walk_with_a_taste_rubric_passes_only_when_every_screenshot_is_scored_and_passes(
+        repo, config, stubs, monkeypatch, report, walk):
+    state, fixed = taste_batch(repo, config, monkeypatch, report)
+    assert state["rounds"][0]["walk"] == walk
+    walked = [f for round_ in fixed for f in round_ if f.source == "walk"]
+    assert [f.text for f in walked] == ([] if walk == "pass" else
+                                        ["the walker scored no screenshot against the [gate] taste rubric"])
+
+
+def test_with_no_taste_rubric_the_walk_runs_as_before_and_with_one_the_walker_gets_its_items(repo, config, stubs,
+                                                                                               monkeypatch):
+    state, fixed = taste_batch(repo, config, monkeypatch, "walk: pass\nform: pass\n", taste=None)
+    assert state["rounds"][0]["walk"] == "pass" and [f for round_ in fixed for f in round_ if f.source == "walk"] == []
+    b = batch.Batch.from_args(config, batch_args(repo, "11=card/a"))
+    assert "taste rubric" not in batch.walker_prompt(b, 1, "abc123", ["web/page.tsx"])
+    config["gate"]["taste"] = "taste.md"
+    with pytest.raises(batch.Stop, match=r"\[gate\] taste names taste.md, which can't be read"):
+        batch.walker_prompt(b, 1, "abc123", ["web/page.tsx"])
+    b.walk_wt.mkdir(parents=True, exist_ok=True)
+    (b.walk_wt / "taste.md").write_text("# Taste\n\nNotes the walker skips.\n")
+    with pytest.raises(batch.Stop, match="lists no rubric item"):
+        batch.walker_prompt(b, 1, "abc123", ["web/page.tsx"])
+    (b.walk_wt / "taste.md").write_text("# Taste\n\n- No raw data.\n* Nothing cramped.\n")
+    prompt = batch.walker_prompt(b, 1, "abc123", ["web/page.tsx"])
+    assert "desktop 1280×800 and a phone 390×844 screenshot of each changed screen" in prompt
+    assert "- No raw data.\n- Nothing cramped." in prompt and "pass|miss" in prompt
+    assert re.search(r"\{\w+\}", prompt) is None
+
+
 def test_a_batch_that_carries_findings_over_records_each_cards_quality(repo, config, stubs, monkeypatch):
     """Regression (builder-8's review of #299): only the clean path's record_quality was tested, so a batch whose last
     round left findings open, now cards, could record no quality and fail no test."""

@@ -116,9 +116,26 @@ researcher = { model = "claude-opus-5-5", effort = "high" }
 | `walk` | yes | `true` | Whether to walk the changed screens in a browser. Set `false` for a repo with no web UI. |
 | `walk_paths` | no | `["web/", "app/"]` | The user-facing files, as path prefixes or globs. A round that changes none of them skips the walk, unless the last walk failed, and prints one line that says so and why. Empty walks every round. With the person's screen checks `once` (`colony checks`), only the first round that walks does; no later round walks, even after a failed walk. |
 | `walk_after_minutes` | no | `30` | With the person's screen checks `here` (`colony checks`, the default), how long the person has to walk a round's changed screens before the walker does. With `once` or `loop` the walker walks at once. A round that would walk first runs a guide agent: it opens the changed screen in a visible browser on this computer with `[walk] browser`, signs in with a test account the repo's walker settings or docs name, and stops on a real account's sign-in, leaving the browser there for the person. Its steps go to `guide-<round>.md` in the batch's reports. Then the round posts one `walk:` line for its lead, naming the screens and where the browser is, and the lead asks the person to try them. The person's answer, given with `colony walked <batch> pass` or `colony walked <batch> fail "<what>"`, becomes the round's walk report, and no walker runs. `colony walked <batch> walker` ends the wait at once and sends the walker, whose report is the round's, and later rounds still ask the person first. Either way the guide's stack and browser are closed. With no answer in time, the round falls back to `once`: the walker walks one time, and no later round walks. A guide that can't set the browser up leaves the line as it was, with no browser named. `0` walks at once, and so does a dry run or a batch with no lead. |
+| `taste` | no | `".colony/taste.md"` | The project's taste rubric: a Markdown file, from the repo's top, with one item per `- ` line ([Writing a taste rubric](#writing-a-taste-rubric)). With it, the walker takes a desktop 1280×800 and a phone 390×844 screenshot of each changed screen. It scores each one against every item and writes one line each in its walk report, as `taste: <screen> <desktop\|phone> — <item> — pass\|miss — <reason> — <screenshot> — <likely file>`. Any miss fails the walk like a blocker, even when the report says `walk: pass`. The miss goes with its screenshot to the card's fixer in the fix round. A walk that scores nothing fails too. A walk the person gave with `colony walked` is their own, so no rubric applies to it. A rubric that is missing or lists no item stops the batch. Unset, the walk runs with no taste check. |
 | `stop_cases` | no | `{ "tools/guards/secrets.py" = ["tests/test_secrets.py"] }` | Each check, as a path, a prefix or a glob, with the tests or test ids that hold the cases it exists to stop. A batch fix that changes the check runs those tests, as they stood before the fix, through `[checks] related` against the fixed check, and merges only when they pass: a loosened pattern, list or threshold that lets a stop case through is held, and its findings stay open. The reviewer of a round that changes the check gets its stop cases to judge against. Needs `[checks] related`. Empty by default. |
 | `paid_checks` | no | `"npm run eval"` | A command whose model calls cost money, such as your app's evals. A batch runs it once, in the round whose checks, review and walk pass, or in the last round when its checks pass, only while `[budget] provider_dollars` is above 0. It gets the dollars the batch has left as `COLONY_SPEND_CEILING`, must stop there, and must print `spent: $<dollars>`. The batch stops when it prints none or spends past the budget, and the PR lists what it spent. Empty by default. |
 | `merge_after_fast_check` | no | `true` | Hack only. `true` lets `colony merge <branch>` push the base after the fast check passes on the merged result. Otherwise `colony merge` opens a PR. Setup asks, with yes as the default. |
+
+### Writing a taste rubric
+
+A taste rubric says how a screen should read and look, so the walker can judge what a diff can't show, such as a raw data dump or a cramped frame. Write it as a Markdown file in your repo, and name it in `[gate] taste`. Each `- ` line is one item. Colony ignores the rest of the file, so you can add headings and notes. Make each item a plain yes-or-no question that a person could answer from one screenshot, at desktop or phone width:
+
+```markdown
+# Taste
+
+- Text speaks to the person in plain words, with no raw ids, JSON or field names.
+- No text says the same thing twice on one screen.
+- Each icon names its action, with no generic placeholder icon.
+- No box sits inside another box for no reason.
+- Nothing is cramped: content has room at phone width, and no text is cut off.
+```
+
+Keep it short: the walker scores every item for every screenshot, so each item adds time to each changed screen.
 
 ## `[checks]`
 
