@@ -86,6 +86,8 @@ LINE = re.compile(r"for\s+([\w.-]+)\s*:\s*(\S.*)", re.I)
 SIGNED = re.compile(r"\(from\s+([\w.-]+)\)\W*$", re.I)
 CANT_WAIT = re.compile(r"(urgent|blocked|question|need)\s*:", re.I)  # need: asks another lead (share.need)
 DONE = re.compile(r"done\b", re.I)
+# what a helper's done line says when its card couldn't be read from GitHub, so no UI card check ran on it (post)
+UI_UNCHECKED = " (the UI card check didn't run: GitHub didn't answer for the card)"
 START = re.compile(r"start\b", re.I)  # a lead's line that hands a helper its card
 JOINED = re.compile(r"joined\s*:", re.I)  # a helper's first line, from `colony join`, which the lead's wait wakes on
 PREFIX = re.compile(r"^\[[^\[\]\n]{1,80}'s [^\[\]\n]{1,40}\]\s*")  # a board post's `[<Name>'s <agent>]`
@@ -2072,26 +2074,34 @@ def post(config: dict, args) -> int:
         presence.check_unique(config, [to], f'{cli.NAME} post {"" if card is None else f"{card} "}<name> "…"', on,
                               known=True)
     about = f" (#{card})" if on_board and card is not None else ""
-    lines = [compose(to, sentence + about, sender) for sentence in said]
     from colony import cards
 
-    shown, shots = "", getattr(args, "shots", None) or []
+    shown, shots, unchecked = "", getattr(args, "shots", None) or [], ""
     helper_done = me != cli.LEAD and card is not None and not on_board and any(DONE.match(s) for s in said)
     if helper_done and (shots or cards.ui_paths(config)):
         # A UI card's done line carries its screenshots, checked before anything is sent. The card is read from
         # GitHub only here, so a project with no [gate] ui_paths sends a done line with no --shots as before.
-        found = gh("issue", "view", str(card), "--repo", config["project"]["repo"], "--json", "body")
-        shown = cards.ui_done(config, int(card), json.loads(found or "{}").get("body") or "", shots,
-                              save=not getattr(args, "dry_run", False))
+        try:
+            found = gh("issue", "view", str(card), "--repo", config["project"]["repo"], "--json", "body")
+        except GhError as e:
+            if shots:  # screenshots are checked against the card's body, so they wait until it can be read
+                raise
+            # With no --shots, a GitHub hiccup never stops a done line: it goes with a note that the check didn't run
+            print(f"warning: could not read #{card} from GitHub, so its done line goes without the UI card check: "
+                  f"{e}", file=sys.stderr)
+            found, unchecked = None, UI_UNCHECKED
+        if found is not None:
+            shown = cards.ui_done(config, int(card), json.loads(found or "{}").get("body") or "", shots,
+                                  save=not getattr(args, "dry_run", False))
     elif shots:
         raise cli.ColonyError("--shots goes on a helper's done line on its card")
+    lines = [compose(to, sentence + about + (unchecked if DONE.match(sentence) else ""), sender) for sentence in said]
     if getattr(args, "dry_run", False):
         where = f"#{board_number(config)}" if on_board else "the coordination issue" if cardless else f"#{card}"
         return person_warning(config, to, said, dry_post(lines, where))
     starts = me == cli.LEAD and not to.startswith("@") and any(START.match(sentence) for sentence in said)
     if starts and card is not None and not on_board:
-        from colony import cards  # a start hands the card out: one with no size is refused, before anything is sent
-
+        # a start hands the card out: one with no size is refused, before anything is sent
         found = gh("issue", "view", str(card), "--repo", config["project"]["repo"], "--json", "body")
         cards.refuse_unsized(config, int(card), json.loads(found or "{}").get("body") or "")
         warn_take(config, int(card), json.loads(found or "{}").get("body") or "", to, args)
@@ -2101,8 +2111,7 @@ def post(config: dict, args) -> int:
         hosting.check_start(config, int(card), to, lead_name(config, args))
     text = "\n".join(lines)
     if me != cli.LEAD and not on_board and any(DONE.match(sentence) for sentence in said):
-        from colony import cards  # a helper's done line carries its branch's changed files, read from its diff
-
+        # a helper's done line carries its branch's changed files, read from its diff
         text = cards.done_files(config, card, text)
     body = messages.body(config, args, text, sender, starts=starts, on=on, shown=shown)
     # One comment: every line goes out, or none does. A cardless line goes on the coordination issue (transport.send).
