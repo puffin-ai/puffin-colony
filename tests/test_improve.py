@@ -540,6 +540,22 @@ def test_a_done_card_no_batch_picks_up_is_a_bug_once_named_no_batch_started(done
     assert len(kinds("bug")) == 1
 
 
+def test_a_done_card_whose_branch_changed_nothing_here_waits_on_no_batch(running, monkeypatch, tmp_path):
+    """Card 4002: puffin-colony#383 counted `no batch started` for cards whose work lives in Colony's own repo, such as
+    a Colony fix or a review: their done line measured no change here, so no batch here ever merges them, and their
+    wait on another repo's merge is not this repo's bug. A card whose branch changed files here still counts."""
+    running["project"]["worktrees"] = str(tmp_path / "worktrees")
+    monkeypatch.setattr(improve, "in_review", lambda config, now: {7})
+    monkeypatch.setattr(predict, "changed", lambda base, cwd=None: ([], 0))  # the done line's branch: no change here
+    improve.task_done(running, 7, now=T0 + 60)
+    assert improve.running_check(running, T0 + 3600, everyone("lead-a")) == []
+    assert kinds("bug") == []
+    improve.task_open(running, 7, card_text(), now=T0 + 3700)  # opened again, and this time it changes a file here
+    monkeypatch.setattr(predict, "changed", lambda base, cwd=None: (["colony/improve.py"], 4))
+    improve.task_done(running, 7, now=T0 + 3760)
+    assert improve.running_check(running, T0 + 2 * 3600, everyone("lead-a"))[0].endswith("stuck on no batch started")
+
+
 @pytest.mark.parametrize("state, step", [
     ({"pid": os.getpid()}, "batch running"),
     ({"pid": os.getpid(), "result": "stopped: by SIGTERM"}, "batch failed"),

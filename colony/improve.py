@@ -657,16 +657,24 @@ def running_check(config: dict, now: float | None = None, alive: list | None = N
         return []
 
 
+def nothing_to_merge(task: dict) -> bool:
+    """Whether a done task's branch, measured at its done line, changed nothing in this repo: a review, a release, or
+    a fix whose work lives in another repo, such as Colony's own. No batch here merges it, so its wait is no step of
+    this repo's. A diff git couldn't read leaves the planned features, whose lines are unknown, so that is no proof."""
+    features = task.get("features") or {}
+    return features.get("files") == 0 and features.get("lines") == 0
+
+
 def waiting_check(config: dict, records: list[dict], now: float, factor: float) -> list[str]:
     """running_check's part for a card done-posted and not yet merged, still In review on the board, past `factor`
     times its prediction since its done line: logged as a Colony bug once per done line, named for where its batch
-    stands (batch_step), so a card no batch ever picks up is a bug too. Its lines. The board is read only when such a
-    card is due."""
+    stands (batch_step), so a card no batch ever picks up is a bug too. A card with nothing to merge here
+    (nothing_to_merge) waits on no batch, and is skipped. Its lines. The board is read only when such a card is due."""
     from colony import cycle
 
     logged = {(r.get("card"), r.get("done")) for r in records if r["kind"] == "bug" and r.get("done") is not None}
     due = [(task, opened, sum((task.get("expected") or {}).values())) for task, opened in done_tasks(records, now)
-           if (task.get("card"), task.get("at")) not in logged]
+           if (task.get("card"), task.get("at")) not in logged and not nothing_to_merge(task)]
     due = [(task, opened, total) for task, opened, total in due if (now - float(task["at"])) / 60 > factor * total]
     if not due or not (review := in_review(config, now)):
         return []
