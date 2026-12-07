@@ -674,6 +674,26 @@ def test_a_done_card_opened_again_runs_and_is_not_waiting(done_card):
     assert [b["cause"] for b in kinds("bug")] == ["slow task, running: edit past its prediction"] and len(lines) == 1
 
 
+def test_a_new_round_started_on_a_done_card_runs_again_and_waits_from_its_next_done_line(done_card, monkeypatch):
+    """Card 4028: puffin-colony#399 counted `no batch started` for a card whose lead sent its helper review rounds
+    after its done line. Only `colony take` opened a task, so the card stayed done-posted from its first done line on,
+    with no batch due. The lead's start line on it now opens it again: it runs, and waits from its next done line."""
+    assert improve.task_again(done_card, 8, "builder-1", now=T0 + 90) is None  # never taken: take opens it
+    monkeypatch.setenv(cli.SESSION_ENV, cli.LEAD)  # the lead posts the next round's start line
+    again = improve.task_again(done_card, 7, "Builder-1", now=T0 + 120)
+    assert (again["card"], again["session"], again["helper"], again["at"]) == (7, "lead-a", "builder-1", T0 + 120)
+    assert improve.task_again(done_card, 7, "builder-1", now=T0 + 180) is None  # running already
+    lines = improve.running_check(done_card, T0 + 3600, everyone("lead-a", "builder-1"))
+    assert [b["cause"] for b in kinds("bug")] == ["slow task, running: edit past its prediction"] and len(lines) == 1
+    monkeypatch.setenv(cli.SESSION_ENV, "builder-1")
+    improve.task_done(done_card, 7, now=T0 + 3660)
+    assert improve.running_check(done_card, T0 + 3720, everyone("lead-a", "builder-1")) == []  # under 1.5 times
+    lines = improve.running_check(done_card, T0 + 7260, everyone("lead-a", "builder-1"))
+    assert lines == ["#7 (builder-1) waits past 1.5 times its prediction since its done line, 60 min against 2 min: "
+                     "stuck on no batch started"]
+    assert [b.get("done") for b in kinds("bug")] == [None, T0 + 3660]
+
+
 def test_the_waiting_line_goes_to_the_orchestrator_and_the_status_page_until_the_merge(done_card, monkeypatch):
     told = []
     monkeypatch.setattr(improve, "orchestrator", lambda config: "ana-orchestrator")

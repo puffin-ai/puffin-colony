@@ -2146,6 +2146,10 @@ def post(config: dict, args) -> int:
             print(f"#{number} {line}")
         where = "the board" if on_board else "the coordination issue" if cardless else f"card #{number}"
         messages.after_post(config, args, number, to, where, body=body, cardless=cardless)
+    if starts and card is not None and not on_board and not kept:
+        from colony import improve
+
+        improve.task_again(config, int(card), to)  # a new round on a done card runs again, and waits on no batch
     if me != cli.LEAD and (card is not None or (cardless and not kept)):
         # a helper that posts on its card acted on that card's start line, and one that answers a cardless start on
         # the coordination issue acted on the starts shown to it from there

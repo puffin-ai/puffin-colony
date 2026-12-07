@@ -235,6 +235,21 @@ def task_open(config: dict, card: int, text: str = "", now: float | None = None)
                    "predicted_tokens": own.tokens if own else None, "at": time.time() if now is None else now})
 
 
+@quietly
+def task_again(config: dict, card: int, helper: str, now: float | None = None) -> dict | None:
+    """A lead's `start:` line on a card whose task a done line closed, such as a review's fixes: the card runs again
+    from now, so its wait since that done line is no batch's (waiting_check), and the helper's next done line closes
+    the round. It opens again as the card's last `open` said, for `helper`, the session the line goes to. A card that
+    runs already, or that no `colony take` opened, is left as it is."""
+    records = read()
+    newest = next((r for r in reversed(records) if r["kind"] in ("task", "open") and r.get("card") == card), None)
+    opened = next((r for r in reversed(records) if r["kind"] == "open" and r.get("card") == card), None)
+    if newest is None or newest["kind"] != "task" or opened is None:
+        return None
+    return append({**opened, "session": session() or opened.get("session"),
+                   "helper": helper.lower() or opened.get("helper"), "at": time.time() if now is None else now})
+
+
 def expected_total(opened: dict) -> float:
     """A task's expected minutes, from its open record: its prediction by step, else an agent's edit time for its
     tier."""
