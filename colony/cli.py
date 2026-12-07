@@ -1696,7 +1696,7 @@ def warm_prompt(name: str, config: dict, orders: str = "") -> str:
 
 def open_builder(config: dict, args) -> int:
     """Open a builder on this computer in a new cmux workspace (the lead runs this). A named lead's wait then expects
-    its status comment (wait.expect_status). A started task group's lead name opens that group's lead instead
+    its status comment (wait.expect_status). A task group's lead name opens that group's lead instead, or refuses
     (boot.open_plan_lead)."""
     from colony import wait
 
@@ -1706,7 +1706,7 @@ def open_builder(config: dict, args) -> int:
 
     from colony import boot
 
-    if (group := boot.plan_group_of(config, args.name)) is not None:  # a task group's lead, never a helper
+    if (group := boot.plan_group_of(config, args.name)) is not None:  # a task group's lead's name, never a helper
         return boot.open_plan_lead(config, args, group)
     lead = os.environ.get(wait.LEAD_ENV, "").lower()
     reserved = cards.reserved_now(config, lead)

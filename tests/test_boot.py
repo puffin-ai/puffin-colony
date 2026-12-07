@@ -464,7 +464,6 @@ def test_every_group_starts_with_the_plan_and_a_queued_one_opens_by_itself_when_
     assert "api (started, lead ana-api-lead)" in out and "docs (queued for room, place 1 of 1)" in out
 
 
-
 def started_plan(capsys, monkeypatch, alive: list[str]) -> None:
     """An orchestrator's plan with groups web and api started, their leads opened 20 minutes ago, and `alive` the
     live leads."""
@@ -528,6 +527,44 @@ def test_plan_start_reopens_no_lead_when_the_live_leads_cant_be_read(repo, capsy
     launched.clear()
     code, out = run(capsys, "plan", "start")
     assert launched == [] and "the live leads can't be read now, so none is taken for gone" in out
+    with pytest.raises(cli.ColonyError, match="ana-web-lead did not open: the live leads can't be read now"):
+        run(capsys, "open", "ana-web-lead")
+    assert launched == []
+
+
+def test_a_failed_reopen_says_so_and_leaves_the_group_for_the_next_try(repo, capsys, monkeypatch, launched):
+    """Review of #340: `cli.launch` returns 1 when a host answers "not opened" or never answers, and a failed reopen
+    printed `Reopened …` and stamped the group started now, so the next `plan start` skipped it for 10 minutes."""
+    started_plan(capsys, monkeypatch, alive=["ana-api-lead"])
+    before = boot.read_plan(CONFIG, "ana-main-lead")["groups"][0]["started"]
+    monkeypatch.setattr(cli, "launch", lambda config, args, session, role, prompt, title="": 1)
+    code, out = run(capsys, "plan", "start")
+    assert "Reopened" not in out and "Opened 0 leads" in out
+    assert "ana-web-lead, the lead of task group web, did not open again (exit 1): `colony open ana-web-lead`" in out
+    assert boot.read_plan(CONFIG, "ana-main-lead")["groups"][0]["started"] == before  # not stamped as just opened
+    code, out = run(capsys, "open", "ana-web-lead")
+    assert code == 1 and "did not open (exit 1)" in out and "Opened ana-web-lead" not in out
+
+
+def test_colony_open_on_a_queued_or_done_groups_lead_name_opens_no_helper_of_that_name(repo, capsys, launched):
+    """Review of #340: a group queued for room isn't started, so `colony open ana-api-lead` fell through to the helper
+    path and opened a builder named like a lead, the card's incident for a group not started yet."""
+    personal('mode = "orchestrator"\n[team]\nmax_leads = 1\n')
+    run(capsys, "plan", "new", "Ship the notes")
+    for name in ("web", "api"):
+        run(capsys, "plan", "group", name, "--folders", f"{name}/", "--done", "it works")
+    run(capsys, "plan", "start")
+    launched.clear()
+    with pytest.raises(cli.ColonyError, match="ana-api-lead did not open: task group api of ana-main-lead's plan "
+                                              "hasn't started yet: `colony plan` shows its place"):
+        run(capsys, "open", "ana-api-lead")
+    run(capsys, "plan", "done", "web")
+    launched.clear()
+    with pytest.raises(cli.ColonyError, match="ana-web-lead did not open: task group web of ana-main-lead's plan is "
+                                              "done"):
+        run(capsys, "open", "ana-web-lead")
+    assert launched == []
+
 
 def test_closing_a_finished_group_cancels_its_waves_and_stops_its_lead_and_every_helper_it_opened(repo, monkeypatch,
                                                                                                 capsys):

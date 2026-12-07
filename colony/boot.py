@@ -963,15 +963,16 @@ def queued_groups(held: dict) -> list[dict]:
 
 def open_groups(config: dict, args, held: dict, lead: str) -> int:
     """Open a lead for each queued group while a lead slot is free, `team.max_leads` less the groups running, in plan
-    order, and return how many opened. The caller writes the plan."""
+    order, and return how many opened. A group whose open failed stays queued, and the line says so. The caller
+    writes the plan."""
     running = len([g for g in held["groups"] if g.get("started") and not g.get("done_at")])
     room = max(0, profile.load(config=config).value("team.max_leads", 3) - running)
     opened = 0
     for group in queued_groups(held)[:room]:
-        title = f"{config['project']['name']}-{group['name']}-lead"
-        ns = argparse.Namespace(person=args.person, account=args.account, here=False, dry_run=args.dry_run,
-                                hosts=True)
-        open_group_lead(config, args, held, group, lead)
+        if code := open_group_lead(config, args, held, group, lead):
+            print(f"The lead of task group {group['name']} did not open (exit {code}): it stays queued, and "
+                  f"`{cli.NAME} plan start` tries it again.")
+            continue
         opened += 1
     return opened
 
@@ -986,12 +987,13 @@ def group_lead_name(held: dict, group: dict, lead: str) -> str:
 
 def open_group_lead(config: dict, args, held: dict, group: dict, lead: str) -> int:
     """Open a task group's lead, in a session named `<project>-<group>-lead`, with its folders and brief
-    (lead_brief), and mark the group started under that lead's name. The caller writes the plan."""
+    (lead_brief), and mark the group started under that lead's name only once it opened, launch's code 0, which
+    it returns: a host's "not opened", or no answer, leaves the group as it was. The caller writes the plan."""
     title = f"{config['project']['name']}-{group['name']}-lead"
     ns = argparse.Namespace(person=getattr(args, "person", None), account=getattr(args, "account", None),
                             here=False, dry_run=args.dry_run, hosts=True)
     code = cli.launch(config, ns, cli.LEAD, "lead", lead_brief(config, held, group), title=title)
-    if not args.dry_run:
+    if not args.dry_run and not code:
         group["started"] = time.time()
         group["lead"] = group_lead_name(held, group, lead)
     return code
@@ -1028,30 +1030,40 @@ def reopen_groups(config: dict, args, held: dict, lead: str) -> int:
             print(f"{name} opened under {LEAD_CLAIM_SECONDS // 60} minutes ago and may still be starting: "
                   f"`{cli.NAME} open {name}` opens it again now.")
             continue
-        open_group_lead(config, args, held, group, lead)
+        if code := open_group_lead(config, args, held, group, lead):
+            print(f"{name}, the lead of task group {group['name']}, did not open again (exit {code}): "
+                  f"`{cli.NAME} open {name}` tries it again.")
+            continue
         print(f"Reopened {name}, the lead of task group {group['name']}: it never claimed or is gone.")
         opened += 1
     return opened
 
 
 def plan_group_of(config: dict, name: str) -> tuple[str, dict, dict] | None:
-    """The orchestrator, plan and started group, not done, of the plans on this computer whose lead is `name`,
-    or None when `name` leads no such group."""
+    """The orchestrator, plan and group of the plans on this computer whose lead is `name`, started, queued or
+    done, or None when `name` leads no group."""
     folder = wait.state_path(config["project"]["name"], "plan-x").parent
     for path in sorted(folder.glob("plan-*.json")) if folder.is_dir() else []:
         owner = path.stem.removeprefix("plan-")
         held = read_plan(config, owner)
         for group in held["groups"] if held else []:
-            if isinstance(group, dict) and group.get("started") and not group.get("done_at") and \
+            if isinstance(group, dict) and \
                     (group.get("lead") or group_lead_name(held, group, owner)).lower() == name.lower():
                 return owner, held, group
     return None
 
 
 def open_plan_lead(config: dict, args, found: tuple[str, dict, dict]) -> int:
-    """`colony open <name>` on a started task group's lead name: open that group's lead, with its folders and
-    brief, never a helper of the caller. It refuses while that lead is live, so a group has one lead."""
+    """`colony open <name>` on a task group's lead name: open that started group's lead, with its folders and
+    brief, never a helper of the caller. It refuses while that lead is live, so a group has one lead, and for a
+    group that is done or not started yet, such as one queued for room."""
     owner, held, group = found
+    if group.get("done_at"):
+        raise cli.ColonyError(f"{args.name} did not open: task group {group['name']} of {owner}'s plan is done")
+    if not group.get("started"):
+        raise cli.ColonyError(f"{args.name} did not open: task group {group['name']} of {owner}'s plan hasn't "
+                              f"started yet: `{cli.NAME} plan` shows its place in the queue for room, and "
+                              f"`{cli.NAME} plan start` starts it")
     alive = live_leads(config)
     if alive is None:
         raise cli.ColonyError(f"{args.name} did not open: the live leads can't be read now, so it can't tell "
@@ -1059,11 +1071,13 @@ def open_plan_lead(config: dict, args, found: tuple[str, dict, dict]) -> int:
     if args.name.lower() in alive:
         raise cli.ColonyError(f"{args.name} did not open: it is live, leading task group {group['name']} of "
                               f"{owner}'s plan, and a group has one lead")
-    code = open_group_lead(config, args, held, group, owner)
+    if code := open_group_lead(config, args, held, group, owner):
+        print(f"{args.name}, the lead of task group {group['name']} of {owner}'s plan, did not open (exit {code}).")
+        return code
     if not args.dry_run:
         write_plan(config, owner, held)
     print(f"Opened {args.name}, the lead of task group {group['name']} of {owner}'s plan.")
-    return code
+    return 0
 
 
 def post_plan(config: dict, held: dict) -> None:
