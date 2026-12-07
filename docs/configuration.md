@@ -217,7 +217,7 @@ How lines travel between sessions. See [messages.md](messages.md).
 | --- | --- | --- | --- |
 | `board` | no | `12` | Hack only. The number of the pinned `Board: <project>` issue, which setup opens and pins. Every line goes there instead of to cards. |
 | `lead_digest_minutes` | no | `10` | How long the lead's wait gathers lines before it prints them as a digest. A line that can't wait prints at once: `urgent:`, `blocked:` and `question:` lines, your lines, and `done` for a card the batch waits on. |
-| `max_line` | no | `300` | The most characters a line's sentence holds. A longer note goes as a file, with `--attach`. Default 300. |
+| `max_line` | no | `300` | The most characters a line's sentence holds. `post` and `say` cut a longer sentence at its sentence ends into several lines; a longer note goes as a file, with `--attach`. Default 300. |
 | `start_ack_minutes` | no | `10` | How long a lead's `start:` line waits for the helper to acknowledge it, once its session acts on it, before it goes again. `0` asks for no acknowledgement. Default 10. |
 | `start_resends` | no | `1` | How many times an unacknowledged start line goes again, each with a warning to the lead, before the lead hears it at once, and again until the helper acts. Default 1. |
 | `nudge` | no | `"auto"` | When `colony post` and `colony say` nudge the recipient's cmux workspace on this computer: `"off"`, `"auto"` for a recipient whose wait isn't running here, or `"always"`. `--nudge` nudges once whatever it says. Default `"off"`. |

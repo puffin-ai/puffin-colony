@@ -1833,26 +1833,70 @@ def compose(to: str, sentence: str, sender: str) -> str:
     return f"{to} {sentence} (from {sender})" if to.startswith("@") else f"for {to}: {sentence} (from {sender})"
 
 
+def given_sentences(args) -> list[str]:
+    """The sentences the command was given, one or several, each with its spaces squeezed."""
+    given = [args.sentence] if isinstance(args.sentence, str) else list(args.sentence)
+    return [" ".join(sentence.split()) for sentence in given]
+
+
 def sentences(args, limit: int = MAX_LINE) -> list[str]:
     """The command's sentences, one or several (`post` and `say` take each as its own line), with their spaces
-    squeezed. A sentence is checked as the sender wrote it: the `for <to>: … (from <sender>)` around it, an
-    `urgent:` that --urgent adds and a `(#<card>)` don't count. `limit` is [messages] max_line (messages.max_line)."""
-    given = [args.sentence] if isinstance(args.sentence, str) else list(args.sentence)
-    found = [" ".join(sentence.split()) for sentence in given]
-    for sentence in found:
-        check_sentence(sentence, limit)
+    squeezed, and each over `limit` split at its sentence ends into lines (split_lines). A sentence is checked as the
+    sender wrote it: the `for <to>: … (from <sender>)` around it, an `urgent:` that --urgent adds and a `(#<card>)`
+    don't count. `limit` is [messages] max_line (messages.max_line)."""
+    return split_lines(given_sentences(args), limit)
+
+
+SENTENCE_END = re.compile(r"(?<=[.?!;])\s+")  # where split_lines may cut a long sentence: after . ? ! or ;
+# What opens every line split_lines cuts after a sentence's first: each comment line is read on its own (taken), so a
+# piece with no kind word says it carries on the line above it.
+CONTINUED = "… "
+
+
+def split_lines(given: list[str], limit: int = MAX_LINE) -> list[str]:
+    """Each sentence as one line, and one over `limit` cut at its sentence ends into several, each packed up to
+    `limit`, which go out together in the one comment, saying so on stderr: the refusal it replaced cost an agent a
+    retry each time (#266, #267). Every piece after the first opens with CONTINUED. One with a piece over `limit` between two sentence ends is refused
+    (check_sentence)."""
+    found = []
+    for sentence in given:
+        pieces = split_long(sentence, limit) if len(sentence) > limit else []
+        if pieces:
+            print(f"{cli.NAME}: a sentence of {len(sentence)} characters is over {limit}, so it goes as {len(pieces)} "
+                  "lines, cut at its sentence ends, in one comment", file=sys.stderr)
+        for piece in pieces or [sentence]:
+            check_sentence(piece, limit)
+        found += pieces or [sentence]
     return found
 
 
+def split_long(sentence: str, limit: int) -> list[str]:
+    """A sentence cut after its `.`, `?`, `!` and `;` into pieces of at most `limit`, packed greedily, each after the
+    first opening with CONTINUED, or [] when one piece alone is still over `limit`, or no cut is needed."""
+    pieces, current = [], ""
+    for part in SENTENCE_END.split(sentence):
+        joined = f"{current} {part}" if current else part
+        if len(joined) <= limit:
+            current = joined
+            continue
+        if len(CONTINUED + part) > limit:
+            return []
+        pieces.append(current)
+        current = CONTINUED + part
+    pieces.append(current)
+    return pieces if len(pieces) > 1 else []
+
+
 def check_sentence(sentence: str, limit: int = MAX_LINE) -> None:
-    """Refuse an empty sentence, or one over `limit` characters, saying how much to cut, and that a longer note
-    travels as an attached file."""
+    """Refuse an empty sentence, or one over `limit` characters, saying how much to cut, that a sentence end before
+    `limit` lets post and say split it themselves (split_lines), and that a longer note travels as an attached file."""
     if not sentence:
         raise cli.ColonyError("a line holds one sentence, and this one is empty")
     if len(sentence) > limit:
         raise cli.ColonyError(f"a line holds one sentence of at most {limit} characters, and this one has "
-                              f"{len(sentence)}, so cut {len(sentence) - limit}, or put the rest in a file and send it "
-                              f"with --attach <file>: {sentence[:40]}…")
+                              f"{len(sentence)}, so cut {len(sentence) - limit} or end a sentence (. ? ! ;) within "
+                              f"each {limit}, or put the rest in a file and send it with --attach <file>: "
+                              f"{sentence[:40]}…")  # within improve.LINE_MAX, quote aside, so its log keeps the end
 
 
 def checked(line: str, sentence: str) -> str:
@@ -1948,7 +1992,7 @@ def post(config: dict, args) -> int:
     on_board, card = hack(config), getattr(args, "card", None)
     # a named lead signs with its name, which its helpers take lines from; so does every lead on the hack board
     sender = lead_name(config, args) if me == cli.LEAD and (on_board or named()) else me
-    to, said = args.to.lower(), sentences(args, messages.max_line(config))
+    to, said = args.to.lower(), given_sentences(args)
     to = f"@{ALL}" if to == ALL else to  # `all` is everyone, as @all is
     own_lead = to == cli.LEAD  # `lead` is always the sender's own lead, whatever name it goes by
     if to.startswith("@"):
@@ -1966,8 +2010,11 @@ def post(config: dict, args) -> int:
                               f'"<sentence>", or a lead\'s {cli.NAME} say {to} "<sentence>"')
     if args.urgent:
         said = [sentence if CANT_WAIT.match(sentence) else f"urgent: {sentence}" for sentence in said]
-    for sentence in said:
+    said = [tidy.with_kind(me == cli.LEAD, to, sentence) for sentence in said]
+    lines = split_lines(said, messages.max_line(config))  # an empty or too long sentence is refused first
+    for sentence in said:  # each line of a comment is read on its own, so each sentence names its kind
         tidy.check_kind(me == cli.LEAD, to, sentence)
+    said = lines
     messages.check_lines(config, args, me, sender, to, said, own_lead=own_lead)
     on = getattr(args, "on", None)
     if not to.startswith("@"):  # two live helpers with one name: never guess which one the line is for
