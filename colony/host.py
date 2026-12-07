@@ -167,6 +167,7 @@ def status(config: dict, args, now: float | None = None) -> presence.Status:
                                "os": system(), "cores": room["cores"], "load": room["load"],
                                "free_memory_gb": room["free_memory_gb"], "max_helpers": room["helpers"],
                                "open_now": room["open_now"], "tests_free": max(0, remote_checks.free_slots(config)),
+                               "env_file": remote_checks.env_file_here(config),
                                "busy": room["busy"], "why": room["why"],
                                "helpers": sorted(helpers), "accounts": rows})
 

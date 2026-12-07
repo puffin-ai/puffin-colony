@@ -1944,6 +1944,22 @@ def person_warning(config: dict, to: str, said: list[str], code: int = 0) -> int
     return code
 
 
+def keep_for_later(config: dict, to: str, body: str, card: int | None, lines: list[str], error: RateLimited) -> bool:
+    """A comment GitHub's rate limit held up, kept in the outbox for issue `card`, or the coordination issue or board
+    when None (guards.keep_in_outbox), instead of refused: the next wait poll or hook run on this computer posts it,
+    so the sender has nothing to send again (#323). A kept stop still ends the starts it stops. Returns True."""
+    from colony import guards, messages
+
+    guards.keep_in_outbox(config, to, body, card)
+    if re.match(r"\s*(for \S+: )?stop:", without_note(body), re.IGNORECASE):
+        messages.forget_starts(config, to)
+    for line in lines:
+        print(f"kept {line}")
+    print(f"{cli.NAME}: {error}, so the comment waits in the outbox, and the next wait poll or hook run on this "
+          f"computer posts it; send nothing again", file=sys.stderr)
+    return True
+
+
 def say(config: dict, args) -> int:
     """`colony say <lead-name|@login|@all> "<sentence>"`: post a line for another lead, or for a person's lead, on the
     coordination issue, or on the board in hack mode (transport.send). Lead-to-lead talk is free text under MAX_LINE
@@ -1979,10 +1995,14 @@ def say(config: dict, args) -> int:
 
         code = private.send(config, to, lines, me, attached=messages.attached(config, args))
         return person_warning(config, to, said, code)
-    if not hack(config):
-        tidy.keep_short(config, coordination_issue(config["project"]["repo"], config["project"]["name"]))
     body = messages.body(config, args, "\n".join(lines), me, starts=False)
-    number = transport.send(config, to, body)  # one comment: every line goes out, or none does
+    try:
+        if not hack(config):
+            tidy.keep_short(config, coordination_issue(config["project"]["repo"], config["project"]["name"]))
+        number = transport.send(config, to, body)  # one comment: every line goes out, or none does
+    except RateLimited as e:
+        keep_for_later(config, to, body, None, lines, e)
+        return person_warning(config, to, said)
     for line in lines:
         print(f"#{number} {line}")
     messages.after_post(config, args, number, to, "the board" if hack(config) else "the coordination issue")
@@ -2086,17 +2106,23 @@ def post(config: dict, args) -> int:
         text = cards.done_files(config, card, text)
     body = messages.body(config, args, text, sender, starts=starts, on=on, shown=shown)
     # One comment: every line goes out, or none does. A cardless line goes on the coordination issue (transport.send).
-    number = transport.send(config, to, body, card=None if on_board else card)
-    for line in lines:
-        print(f"#{number} {line}")
-    where = "the board" if on_board else "the coordination issue" if cardless else f"card #{number}"
-    messages.after_post(config, args, number, to, where, body=body, cardless=cardless)
-    if me != cli.LEAD and (card is not None or cardless):
+    try:
+        number, kept = transport.send(config, to, body, card=None if on_board else card), False
+    except RateLimited as e:
+        if starts:  # a start's acknowledgement is tracked by its comment, which a kept start has none of yet
+            raise
+        number, kept = None, keep_for_later(config, to, body, None if on_board else card, lines, e)
+    if not kept:
+        for line in lines:
+            print(f"#{number} {line}")
+        where = "the board" if on_board else "the coordination issue" if cardless else f"card #{number}"
+        messages.after_post(config, args, number, to, where, body=body, cardless=cardless)
+    if me != cli.LEAD and (card is not None or (cardless and not kept)):
         # a helper that posts on its card acted on that card's start line, and one that answers a cardless start on
         # the coordination issue acted on the starts shown to it from there
         session_acted(config, int(number if cardless else card))
-    if me != cli.LEAD and card is not None and any(DONE.match(sentence) for sentence in said):
-        in_review(config, card)
+    if me != cli.LEAD and card is not None and not kept and any(DONE.match(sentence) for sentence in said):
+        in_review(config, card)  # a kept done skips it: the board would meet the same rate limit
     if me != cli.LEAD and any(DONE.match(sentence) for sentence in said):
         from colony import watch
 

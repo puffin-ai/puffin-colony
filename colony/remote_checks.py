@@ -13,7 +13,10 @@ worktree of its own and runs the command there under its own locks, with the pro
 with pass or fail, the exit code, the duration and the first failing lines, never an environment value (scrub). The
 batch takes that reply as the round's result. A host that cannot run the command replies "can't run here: <why>",
 and a host that does not take the request within hosting.PATIENCE is passed over: the batch tries the next host, and
-with none left it waits in this computer's queue, in arrival order and with no time-out (capacity.hold).
+with none left it waits in this computer's queue, in arrival order and with no time-out (capacity.hold). A host is never
+asked a round it can't run (unfit): one whose status says it has no `check_env_file` gets no round of an area
+`check_env_areas` names, and one that replied "can't run here" for an area gets no round of it again in that batch, until a --resume. When
+every picked host is unfit, the batch says so at once, with each host's reason, and the round runs here.
 """
 from __future__ import annotations
 
@@ -118,10 +121,72 @@ def fitting_hosts(config: dict, alive: list) -> list[str]:
                    if str((status.host or {}).get("os") or "") in systems})
 
 
-def placed(b) -> tuple[list, list, str]:
-    """For a batch round: the live statuses, and the hosts its checks go to with why (place), from `colony batch`'s
-    --on and --here; nothing but here when the statuses can't be read or the batch's lead is not live, since a host
-    runs only a live lead's checks."""
+def env_file_here(config: dict) -> bool:
+    """Whether this computer can run a check that needs [project] check_env_file: none is set, or the file is here
+    (batch.env_file, strict, as run_here asks). A host's status says it (host.status), so a batch never asks it a round
+    it would decline for want of the file (unfit)."""
+    from colony import batch
+
+    try:
+        batch.env_file(config, Path(cli.repo_root()), strict=True)
+    except (cli.ColonyError, OSError):
+        return False
+    return True
+
+
+def refusals(b) -> dict:
+    """The batch's "can't run here" replies so far, kept in its state until a `--resume` (batch.resume) clears them:
+    computer -> {area, or "*" for a round of every area: the host's reason}."""
+    state = getattr(b, "state", None)
+    if state is None:
+        b.state = state = {}
+    return state.setdefault("cant_run", {})
+
+
+def refused(b, computer: str, areas, why: str) -> None:
+    """Note a host's "can't run here" for `areas`, so no later round of them in this batch asks it again."""
+    with getattr(b, "lock", None) or contextlib.nullcontext():
+        found = refusals(b).setdefault(computer, {})
+        for area in (list(areas) if areas else ["*"]):
+            found[area] = why
+        if callable(save := getattr(b, "save", None)):
+            save()
+
+
+def unfit(b, status, areas) -> str:
+    """Why `status`'s host can't run a round of `areas` (none: every area), or "" when nothing says so: its status says
+    it has no check_env_file and the round needs it (batch.env_needed_by), or it replied "can't run here" earlier in
+    this batch for one of the areas, or for any area when the round checks them all. A refused round of every area
+    keeps the host off later rounds of every area only: which area it failed on is unknown, so a narrower round asks
+    it again, and its reply, when it can't, is noted for those areas. A host whose status doesn't say whether it has
+    the file, from before that field, gets the round, as before."""
+    from colony import batch
+
+    if (status.host or {}).get("env_file") is False and (needs := batch.env_needed_by(b.config, areas)):
+        return f"it has no check_env_file, which {needs} needs"
+    earlier = refusals(b).get(status.computer) or {}
+    hit = next((area for area in (areas or list(earlier)) if area in earlier), None)
+    if hit is not None:
+        return f"it replied can't run here earlier in this batch: {earlier[hit]}"
+    return ""
+
+
+def fit(b, hosts: list, areas) -> tuple[list, str]:
+    """The hosts that may run a round of `areas`, in order, and, when every one was left out, each one's reason."""
+    kept, why = [], []
+    for status in hosts:
+        if reason := unfit(b, status, areas):
+            why.append(f"{status.computer}: {reason}")
+        else:
+            kept.append(status)
+    return kept, "" if kept or not why else "no host can run them (" + "; ".join(why) + ")"
+
+
+def placed(b, areas=None, r: int | None = None) -> tuple[list, list, str]:
+    """For batch round `r` of `areas` (none: every area): the live statuses, and the hosts its checks go to with why
+    (place), from `colony batch`'s --on and --here, less the hosts that can't run it (fit). When none of them can, the
+    batch says so at once and why names each host's reason. Nothing but here when the statuses can't be read or the
+    batch's lead is not live, since a host runs only a live lead's checks."""
     from colony import presence
 
     lead = (b.lead or "").lower()
@@ -133,7 +198,12 @@ def placed(b) -> tuple[list, list, str]:
         return [], [], ""
     if lead not in {status.name for status in alive if status.kind == "lead"}:
         return alive, [], ""
-    return alive, *place(b.config, alive, getattr(b, "on", ""), getattr(b, "here", False))
+    hosts, why = place(b.config, alive, getattr(b, "on", ""), getattr(b, "here", False))
+    kept, none = fit(b, hosts, areas)
+    if none and not getattr(b, "away", ""):  # a batch that runs only away stops, naming why
+        which = f"round {r}'s" if r is not None else "a round's"  # a fixer's check names no round
+        print(f"colony batch {b.name}: {which} checks: {none}, so they run here", flush=True)
+    return alive, kept, none or why
 
 
 def run_round(b, r: int, cmd: str, areas, head: str, *, alive: list | None = None, comments=None,
@@ -155,7 +225,9 @@ def run_round(b, r: int, cmd: str, areas, head: str, *, alive: list | None = Non
         return None  # only a live lead's batch asks a host
     read = comments or (lambda: presence.read_comments(b.config))
     branch, sent = f"{b.tag}/check-{b.name}-r{r}-{head[:9]}", []
-    hosts = pick(alive, set()) if hosts is None else hosts
+    hosts, none = fit(b, pick(alive, set()) if hosts is None else hosts, areas)
+    if none:
+        print(f"colony batch {b.name}: round {r}'s checks: {none}, so they run here", flush=True)
     try:
         return ask_hosts(b, r, cmd, areas, head, hosts, read, branch, lead, sent, sleep, now, why, ref)
     finally:
@@ -177,6 +249,9 @@ def ask_hosts(b, r, cmd, areas, head, hosts, read, branch, lead, sent, sleep, no
 
     config, pushed = b.config, False
     for host in hosts:
+        if why_not := unfit(b, host, areas):  # it replied can't run here to another round since the batch picked it
+            print(f"colony batch {b.name}: round {r}'s checks skip {host.computer}: {why_not}", flush=True)
+            continue
         if not pushed:
             b.git("push", "-u", "origin", f"{ref}:refs/heads/{branch}")
             pushed = True
@@ -193,6 +268,7 @@ def ask_hosts(b, r, cmd, areas, head, hosts, read, branch, lead, sent, sleep, no
             continue
         if reply.get("cant"):
             print(f"colony batch {b.name}: {host.computer} can't run round {r}'s checks: {reply['cant']}", flush=True)
+            refused(b, host.computer, areas, str(reply["cant"]))
             continue
         return {**reply, "computer": host.computer}
     return None

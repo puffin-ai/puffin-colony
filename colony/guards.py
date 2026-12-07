@@ -11,7 +11,8 @@ each turn, which tells a session when one of its background tasks stopped. The l
 keep the session ledger that `colony crash-report` and `colony resume` read (recover.py). Every mode installs them all.
 
 A hook's line that can't post, because gh fails, waits in the outbox, ~/.colony/<project>/outbox.json, and the next
-hook run or wait poll on the computer posts it, oldest first (flush_outbox), so it is never lost. The prompt hook also
+hook run or wait poll on the computer posts it, oldest first (flush_outbox), so it is never lost. So does a `colony
+post` or `colony say` comment that GitHub's rate limit holds up, on its card (wait.keep_for_later). The prompt hook also
 says, at most once a day, when the session runs without CLAUDE_CODE_RETRY_WATCHDOG, which Colony sets for its
 sessions so a usage limit or a dropped connection never ends a turn for good.
 """
@@ -593,7 +594,8 @@ def outbox_lock(config: dict, block: bool = True):
 
 
 def read_outbox(config: dict) -> list[dict]:
-    """The outbox's lines, each `{to, line, at}`, oldest first; an unreadable entry is left out."""
+    """The outbox's lines, each `{to, line, at}` and the `card` it goes on, if any, oldest first; an unreadable entry is
+    left out."""
     from colony import wait
 
     items = wait.read_json(outbox_path(config), [])
@@ -630,7 +632,9 @@ def flush_outbox(config: dict) -> int:
             items, sent = read_outbox(config), 0
             for item in items:
                 try:
-                    transport.send(config, item["to"], item["line"])
+                    card = item.get("card")
+                    transport.send(config, item["to"], item["line"],
+                                   card=card if isinstance(card, int) and not isinstance(card, bool) else None)
                 except (wait.GhError, *POST_FAILURES) as e:
                     print(f"{cli.NAME}: {len(items) - sent} lines wait in the outbox, {outbox_path(config)}: {e}",
                           file=sys.stderr)
@@ -645,10 +649,12 @@ def flush_outbox(config: dict) -> int:
         return 0
 
 
-def keep_in_outbox(config: dict, to: str, line: str) -> None:
-    """Add a line to the end of the outbox."""
+def keep_in_outbox(config: dict, to: str, line: str, card: int | None = None) -> None:
+    """Add a line to the end of the outbox, for issue `card`, or for the coordination issue or board when None
+    (transport.send)."""
+    item = {"to": to, "line": line, "at": time.time(), **({"card": int(card)} if card is not None else {})}
     with outbox_lock(config):
-        write_outbox(config, [*read_outbox(config), {"to": to, "line": line, "at": time.time()}])
+        write_outbox(config, [*read_outbox(config), item])
 
 
 def post(config: dict, to: str, sentence: str, sender: str) -> int:
