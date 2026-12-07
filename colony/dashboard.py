@@ -37,9 +37,9 @@ The page shows rather than tells, top to bottom, on Puffin's glass look:
    A lane Colony can't place is left out, never guessed.
 8. The plan as stacked bars of each group's cards, and the decisions of the last DECIDED_HOURS.
 9. Speed, only when `[bench] results` names a folder of bench results (speed): each case of the latest full run in
-   words beside the baseline and the full run before, with its card's tokens, measured or predicted (card_cost), a
-   click opening its steps as one bar, and each newer run with an untimed case marked "failed run, not timed" with
-   why, never shown as a time. Each bench card is read on GitHub once, at most one per GITHUB_EVERY (bench_costs).
+   words beside the baseline and the full run before, with its card's quality from the self-improving agent's
+   history (quality_text) and its tokens, measured or predicted (card_cost), a click opening its steps as one bar,
+   and each newer run with an untimed case marked "failed run, not timed" with why, never shown as a time. Each bench card is read on GitHub once, at most one per GITHUB_EVERY (bench_costs).
 
 Every card, pull request, issue, decision, branch and commit links to GitHub and opens in a new tab. Each session's
 Open button, and a click on a lead or a helper whose session saved its cmux ids (watch.cmux_of), brings its terminal
@@ -1152,6 +1152,7 @@ class Case:
     steps: list[tuple[str, float]] = field(default_factory=list)
     cards: list[str] = field(default_factory=list)  # the card numbers its result names as its sources
     cost: str = ""  # its cards' tokens in words, and where they come from (cost_words)
+    quality: str = ""  # its cards' quality in words, from the self-improving agent's history (quality_text)
 
 
 @dataclass(frozen=True)
@@ -1232,6 +1233,20 @@ def day(made_at) -> str:
     return f"{when.day} {when:%b %Y}"
 
 
+def quality_text(cards: list[str], records: list[dict]) -> str:
+    """A case's quality in words from the history's records (improve.card_quality): one card's alone, several each
+    after its number, "" for a case with no card, and "no quality recorded on this computer" for a card the history
+    holds no finished task for."""
+    from colony import improve
+
+    def words(number: str) -> str:
+        found = improve.card_quality(records, int(number))
+        return "no quality recorded on this computer" if found is None else improve.quality_words(found)
+    if len(cards) == 1:
+        return words(cards[0])
+    return "; ".join(f"#{n} {words(n)}" for n in cards)
+
+
 def speed(config: dict) -> Speed | None:
     """Speed, from the bench results `[bench] results` names, or None when it names none. A run is full when every
     case in it was timed; a newer run that isn't is listed as failed, never shown as a time."""
@@ -1256,6 +1271,9 @@ def speed(config: dict) -> Speed | None:
     before = full[-2]["cases"] if len(full) > 1 else {}
     shown.run, shown.at = str(latest.get("run") or ""), day(latest.get("made_at"))
     shown.version = str(latest.get("colony_version") or "")
+    from colony import improve
+
+    records = improve.read() if improve.enabled(config) else []
     for name, case in latest["cases"].items():
         steps = case.get("steps") if isinstance(case.get("steps"), dict) else {}
         timed = [(STEP_WORDS.get(step, step.replace("_", " ")), m) for step, part in steps.items()
@@ -1263,7 +1281,8 @@ def speed(config: dict) -> Speed | None:
         sources = (case.get("total") or {}).get("sources") or []
         cards = [found[1] for s in sources if str(s).startswith("card ") and (found := CARD.search(str(s)))]
         shown.cases.append(Case(name, median(case.get("total")), median((base.get(name) or {}).get("total")),
-                                median((before.get(name) or {}).get("total")), timed, cards))
+                                median((before.get(name) or {}).get("total")), timed, cards,
+                                quality=quality_text(cards, records)))
     return shown
 
 
@@ -1936,7 +1955,7 @@ details.case .stack{margin-top:8px}
 .s0{background:var(--work)}.s1{background:var(--success)}.s2{background:var(--waiting)}.s3{background:var(--info)}
 .s4{background:var(--grey)}
 .row.failed b{color:var(--danger)}
-#speed .cost{flex:none;margin-left:10px;font-size:12px;color:var(--ink-muted);white-space:nowrap;
+#speed .cost,#speed .quality{flex:none;margin-left:10px;font-size:12px;color:var(--ink-muted);white-space:nowrap;
 font-variant-numeric:tabular-nums}
 footer{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;margin-top:28px;font-size:12px;
 color:var(--ink-faint)}
@@ -2428,11 +2447,13 @@ def case_words(case: Case) -> str:
 
 
 def speed_html(shown: Speed) -> str:
-    """Speed: each case of the latest full bench run beside the baseline and the full run before, a click opening its
-    steps as one bar; then each newer run that failed, marked "failed run, not timed" with why."""
+    """Speed: each case of the latest full bench run beside the baseline and the full run before, with its quality and
+    cost, a click opening its steps as one bar; then each newer run that failed, marked "failed run, not timed" with
+    why."""
     def case_html(case: Case) -> str:
         words = e(case_words(case))
         cost = f'<span class="cost">{e(case.cost)}</span>' if case.cost else ""
+        cost = (f'<span class="quality">{e(case.quality)}</span>' if case.quality else "") + cost
         total = sum(m for _, m in case.steps)
         if not total:
             return f'<div class="row"><span class="x" title="{words}">{words}</span>{cost}</div>'
@@ -2448,6 +2469,8 @@ def speed_html(shown: Speed) -> str:
             f" · Colony {e(shown.version)}" if shown.version else "") + "</h3>"
     body = "".join(case_html(c) for c in shown.cases)
     if shown.cases:
+        body += ('<div class="legend">Quality: the review\'s open count, the fix rounds, a failed walk and a reopen '
+                 "after merge of each case's card, from the self-improving agent's history on this computer.</div>")
         body += ('<div class="legend">Cost: the tokens of each case\'s card, measured in its helper\'s Claude Code '
                  "transcripts on this computer as colony stats counts them, else the tokens its prediction line "
                  "names. Colony records no dollars per card.</div>")

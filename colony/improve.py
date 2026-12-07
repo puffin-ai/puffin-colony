@@ -11,7 +11,14 @@ repo for the top causes, so a slow or refused path gets fixed instead of repeate
 - **The history.** One file per clone, `.colony/improve/history.jsonl` in the main checkout, which the clone's exclude
   file keeps out of commits. Each line is one JSON record: `open` when a helper takes a card, with its prediction,
   `step` for a step Colony timed or an agent logged, `task` when the card is done, with its features, its minutes by
-  step and its prediction's, `bug`, and `round`.
+  step and its prediction's, `quality` for what happened to a card after its `done` line, `bug`, and `round`.
+- **Quality.** A finished task's quality joins its time: the review's open count, its fix rounds and a failed walk,
+  which `colony batch` adds once its pull request opens (batch.record_quality), and each reopen after its pull
+  request merged, and each merged revert of its pull request, which `colony tidy` adds when it finds one
+  (tidy.finished_steps, tidy.revert_steps). Each comes later than the task, as a `quality` record for the same card,
+  and quality_of joins them to the task they follow; a reopen is recorded at its own time, and a revert at the time
+  the pull request it reverts merged. `colony improve`, the
+  status page and the dashboard's Speed panel show it beside the task's time (quality_words).
 - **The steps.** open, startup reading, edit, tests, lock waits, review, merge, release and upgrade. `colony lock`
   times its wait as `lock waits`, and a command under a lock named for tests as `tests`; `colony improve step` logs any
   other. What no step accounts for counts as `edit`.
@@ -47,6 +54,8 @@ DEFAULTS = {"similar": 10, "bug_factor": 1.5, "every_minutes": 60, "top": 3, "re
 HISTORY = Path(cli.DIR) / "improve" / "history.jsonl"
 TITLE = "improve: "  # each issue's title: `improve: <cause>`
 TINY = re.compile(r"\bTINY\b")
+QUALITY = ("review_open", "fix_rounds", "walk_failed", "reopened_at", "reverted_at")  # the fields a `quality` record may carry
+AFTER_MERGE = {"reopened_at": "reopened", "reverted_at": "reverted"}  # what happened after merge, by its count
 
 
 def settings(config: dict) -> dict:
@@ -287,6 +296,74 @@ def bug(config: dict, cause: str, what: str = "", card: int | None = None, slowe
     return append({"kind": "bug", "cause": cause, "what": what, "slowest": slowest_step,
                    "card": card if card is not None else (opened or {}).get("card"), **more,
                    "at": time.time() if now is None else now})
+
+
+@quietly
+def quality(config: dict, card: int, now: float | None = None, **fields) -> dict | None:
+    """Add to a card's quality as it happens, in one `quality` record: `review_open`, the review's open count,
+    `fix_rounds`, `walk_failed`, `reopened_at`, the time of a reopen after its pull request merged, or `reverted_at`,
+    the time a revert of that pull request merged. A reopen is recorded at its own time, not at the time tidy found
+    it, and a revert at `now`, which tidy.revert_steps sets to the time the reverted pull request merged, so each joins
+    the task done before it (quality_of). One already recorded at that time is not recorded again, so every tidy can
+    look for it."""
+    from colony import cycle
+
+    unknown = sorted(set(fields) - set(QUALITY))
+    if unknown:
+        raise cli.ColonyError(f"{', '.join(unknown)} is no quality field: they are {', '.join(QUALITY)}")
+    key = next((name for name in AFTER_MERGE if fields.get(name)), "")
+    if key and any(r["kind"] == "quality" and r.get("card") == int(card) and r.get(key) == fields[key]
+                   for r in read()):
+        return None
+    if now is None:
+        now = cycle.moment(fields[key]).timestamp() if key else time.time()
+    return append({"kind": "quality", "card": int(card), **fields, "at": now})
+
+
+def quality_of(records: list[dict], task: dict) -> dict:
+    """A finished task's quality: the `quality` records for its card from its `done` line up to the card's next
+    task, the newest review_open, fix_rounds and walk_failed, `reopened`, how many distinct reopens, and `reverted`,
+    how many distinct reverts."""
+    card, start = task.get("card"), float(task.get("at", 0))
+    later = [float(r.get("at", 0)) for r in records if r["kind"] == "task" and r.get("card") == card
+             and float(r.get("at", 0)) > start]
+    end = min(later, default=float("inf"))
+    found: dict = {}
+    after: dict[str, set] = {name: set() for name in AFTER_MERGE}
+    for record in records:
+        if record["kind"] != "quality" or record.get("card") != card or not start <= float(record.get("at", 0)) < end:
+            continue
+        found.update({key: record[key] for key in ("review_open", "fix_rounds", "walk_failed") if key in record})
+        for name, seen in after.items():
+            if record.get(name):
+                seen.add(record[name])
+    found.update({AFTER_MERGE[name]: len(seen) for name, seen in after.items() if seen})
+    return found
+
+
+def card_quality(records: list[dict], card: int) -> dict | None:
+    """The quality of the card's newest finished task, or None when the history holds no finished task for it."""
+    tasks = [r for r in records if r["kind"] == "task" and r.get("card") == card]
+    return quality_of(records, tasks[-1]) if tasks else None
+
+
+def quality_words(found: dict | None) -> str:
+    """A task's quality in words, such as "2 open in review, 1 fix round, walk failed, reopened, reverted", or "not
+    batched yet" when nothing is recorded for it."""
+    if not found:
+        return "not batched yet"
+    words = []
+    if "review_open" in found:
+        words.append(f"{found['review_open']} open in review")
+    if "fix_rounds" in found:
+        n = int(found["fix_rounds"])
+        words.append("no fix round" if not n else f"{n} fix round{'s' if n != 1 else ''}")
+    if found.get("walk_failed"):
+        words.append("walk failed")
+    for word in AFTER_MERGE.values():
+        if n := int(found.get(word) or 0):
+            words.append(word if n == 1 else f"{word} {n} times")
+    return ", ".join(words) or "not batched yet"
 
 
 TESTS_LOCK = re.compile(r"test", re.IGNORECASE)
@@ -737,8 +814,8 @@ def after_batch(config: dict, name: str) -> list[str]:
 
 
 def page_lines(config: dict, now: float, shown: int = 10) -> list[str]:
-    """The status page's section: the last finished tasks with their steps, and the bugs since the last round by
-    cause. [] with improve off or nothing logged."""
+    """The status page's section: the last finished tasks with their quality and steps, and the bugs since the last
+    round by cause. [] with improve off or nothing logged."""
     if not enabled(config):
         return []
     records = read()
@@ -755,9 +832,10 @@ def page_lines(config: dict, now: float, shown: int = 10) -> list[str]:
         return []
     from colony import cycle
 
-    lines = ["## Colony's own speed", "", "Self-improve is on: each finished task's time against the one expected "
-             "from similar past tasks and the ideal at frontier speed; past "
-             f"{settings(config)['bug_factor']:g} times the expected it is a Colony bug, while it runs too.", ""]
+    lines = ["## Colony's own speed", "", "Self-improve is on: each finished task's time and quality against the time "
+             "expected from similar past tasks and the ideal at frontier speed; past "
+             f"{settings(config)['bug_factor']:g} times the expected it is a Colony bug, while it runs too. Quality is "
+             "the review's open count, the fix rounds, a failed walk and a reopen or revert after merge.", ""]
     if late:
         lines += ["Running past it now: " + "; ".join(f"#{b.get('card')} stuck on {b.get('slowest')}" for b in late)
                   + ".", ""]
@@ -765,12 +843,13 @@ def page_lines(config: dict, now: float, shown: int = 10) -> list[str]:
         lines += ["Waiting past it since done: " + "; ".join(f"#{b.get('card')} stuck on {b.get('slowest')}"
                                                              for b in waiting) + ".", ""]
     if tasks:
-        lines += ["| Card | Tier | Time | Expected | Ideal | Slowest step | Steps |",
-                  "| --- | --- | --- | --- | --- | --- | --- |"]
+        lines += ["| Card | Tier | Time | Quality | Expected | Ideal | Slowest step | Steps |",
+                  "| --- | --- | --- | --- | --- | --- | --- | --- |"]
         for task in reversed(tasks):
             held = task.get("steps") or {}
             steps = ", ".join(f"{name} {cycle.duration_text(held[name])}" for name in STEPS if name in held)
             lines.append(f"| #{task.get('card')} | {task.get('tier')} | {cycle.duration_text(task.get('minutes', 0))} "
+                         f"| {quality_words(quality_of(records, task))} "
                          f"| {cycle.duration_text(sum((task.get('expected') or {}).values()))} | "
                          f"{cycle.duration_text(sum((task.get('ideal') or {}).values()))} | "
                          f"{task.get('slowest') or '-'} | {steps or '-'} |")
@@ -796,7 +875,8 @@ def status_lines(config: dict, now: float) -> list[str]:
 
 
 def show(config: dict, args) -> int:
-    """`colony improve`: whether it is on, the last tasks with their steps, and the bugs since the last round."""
+    """`colony improve`: whether it is on, the last tasks with their quality and steps, and the bugs since the last
+    round."""
     if not enabled(config):
         print(f"Self-improve is off (improve.enabled): `{cli.NAME} profile set improve.enabled on` turns it on.")
         return 0

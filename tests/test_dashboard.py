@@ -826,6 +826,31 @@ def test_speed_shows_the_latest_full_bench_run_against_the_baseline_and_marks_a_
         dashboard.View("demo", "acme/demo", noon()))
 
 
+def test_speed_shows_each_cases_quality_from_the_history_beside_its_time(home, monkeypatch):
+    from colony import improve
+
+    root = home / "repo"
+    results = root / "bench" / "results"
+    results.mkdir(parents=True)
+    monkeypatch.setattr(cli, "repo_root", lambda: root)
+    config = {**CONFIG, "bench": {"results": "bench/results"}}
+    improve.append({"kind": "task", "card": 2835, "minutes": 14.3, "at": 100.0})
+    improve.append({"kind": "quality", "card": 2835, "review_open": 2, "fix_rounds": 1, "walk_failed": False,
+                    "at": 200.0})
+    improve.append({"kind": "quality", "card": 2835, "reopened_at": "2026-12-06T13:47:00Z", "at": 300.0})
+    bench_result(results, "2026-12-02-6", "2026-12-02T21:00:00Z", {
+        "one-line-fix": bench_case(14.3, sources=["card #2835"]), "small-fix": bench_case(5.0, sources=["card #2836"]),
+        "two-cards": bench_case(9.0, sources=["card #2835", "card #2836"]), "simple-question": bench_case(2.4)})
+    shown = dashboard.speed(config)
+    assert [c.quality for c in shown.cases] == [
+        "2 open in review, 1 fix round, reopened", "no quality recorded on this computer",
+        "#2835 2 open in review, 1 fix round, reopened; #2836 no quality recorded on this computer", ""]
+    speed = html.unescape(dashboard.speed_html(shown))
+    assert ('One line fix: 14 min</span><span class="quality">2 open in review, 1 fix round, reopened</span>'
+            in speed)
+    assert "Quality: the review's open count, the fix rounds, a failed walk and a reopen after merge" in speed
+
+
 def test_speeds_cost_is_each_cards_measured_or_predicted_tokens_named_as_such_and_never_invented(home, monkeypatch):
     from colony import cycle
 

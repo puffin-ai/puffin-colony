@@ -5,11 +5,14 @@ one issue per top cause and sends the orchestrator one line."""
 import json
 import os
 import subprocess
+import time
+from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
-from colony import cli, folders, improve, predict, profile, statuspage, tidy, watch
+from colony import batch, cli, cycle, folders, improve, predict, profile, statuspage, tidy, watch
 
 T0 = 1_800_000_000.0
 CONFIG = """[project]
@@ -188,9 +191,160 @@ def test_a_finished_tasks_steps_land_in_the_history_and_on_the_status_page(repo)
     assert [r["kind"] for r in improve.read()] == ["open", "step", "step", "step", "task"]
     page = statuspage.render(config, {}, watch.settings(config), T0 + 600)
     assert "## Colony's own speed" in page
-    assert ("| #7 | S | 3 min | 2 min | 1 min | lock waits | startup reading 30 s, edit 45 s, tests 45 s, "
-            "lock waits 1 min |") in page
+    assert ("| #7 | S | 3 min | not batched yet | 2 min | 1 min | lock waits | startup reading 30 s, edit 45 s, "
+            "tests 45 s, lock waits 1 min |") in page
     assert "Colony's overhead, expected above ideal a task: edit 1 min." in page
+
+
+# Quality per card: the review's open count, fix rounds, a failed walk and a reopen after merge
+
+
+REOPEN = "2026-12-06T13:47:00Z"
+
+
+def test_each_quality_field_joins_the_finished_task_it_follows_and_shows_beside_its_time(repo, capsys):
+    config = config_with(repo)
+    finish(config, 7, 3)
+    improve.quality(config, 7, review_open=2, fix_rounds=1, walk_failed=True, now=T0 + 400)
+    task = improve.tasks_of(improve.read())[-1]
+    assert improve.quality_of(improve.read(), task) == {"review_open": 2, "fix_rounds": 1, "walk_failed": True}
+    assert improve.quality_words(improve.card_quality(improve.read(), 7)) == \
+        "2 open in review, 1 fix round, walk failed"
+    assert improve.quality_words({"review_open": 0, "fix_rounds": 0, "walk_failed": False}) == \
+        "0 open in review, no fix round"
+    assert improve.card_quality(improve.read(), 8) is None
+    assert improve.quality(config, 7, speed=1) is None  # no such field: it says so on stderr, and logs nothing
+    assert len(kinds("quality")) == 1
+    out = run(capsys, "improve")[1]
+    assert "| Card | Tier | Time | Quality | Expected |" in out
+    assert "| #7 | S | 3 min | 2 open in review, 1 fix round, walk failed |" in out
+
+
+def test_a_reopen_after_merge_is_added_later_to_the_same_cards_record_once(repo):
+    config = config_with(repo)
+    finish(config, 7, 3)
+    improve.quality(config, 7, review_open=0, fix_rounds=0, walk_failed=False, now=T0 + 400)
+    improve.quality(config, 7, reopened_at=REOPEN, now=T0 + 9000)
+    assert improve.quality(config, 7, reopened_at=REOPEN, now=T0 + 9600) is None  # the same reopen, seen again
+    assert improve.card_quality(improve.read(), 7) == {"review_open": 0, "fix_rounds": 0, "walk_failed": False,
+                                                       "reopened": 1}
+    improve.quality(config, 7, reopened_at="2026-12-07T09:00:00Z", now=T0 + 20000)
+    assert improve.quality_words(improve.card_quality(improve.read(), 7)) == \
+        "0 open in review, no fix round, reopened 2 times"
+    finish(config, 7, 2, start=T0 + 30000)  # the card's next part: its own record starts clean
+    assert improve.card_quality(improve.read(), 7) == {}
+    assert improve.quality_of(improve.read(), improve.tasks_of(improve.read())[0])["reopened"] == 2
+
+
+def at(stamp: str) -> float:
+    return cycle.moment(stamp).timestamp()
+
+
+def iso(moment: float) -> str:
+    return datetime.fromtimestamp(moment, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def test_tidy_adds_a_reopen_after_merge_to_the_cards_quality_once(repo, monkeypatch):
+    config = config_with(repo)
+    finish(config, 30, 3, start=at("2026-12-06T13:00:00Z"))  # done before its pull request merged and the reopen
+    monkeypatch.setattr(tidy, "reopened", lambda repo_name, numbers: {30: REOPEN})
+    items = [{"number": 30, "title": "builder-1: card 30", "state": "OPEN", "fields": {}, "on_board": False}]
+    pull = {"number": 95, "headRefName": "builder-1/30", "baseRefName": "dev", "state": "MERGED", "body": "",
+            "mergedAt": "2026-12-06T13:30:00Z"}
+    steps, closing = tidy.finished_steps(config, items, lambda: [pull])
+    assert closing == set() and [s.says for s in steps] == [
+        f"#30: reopened at {REOPEN} after #95 merged: added to its quality"]
+    steps[0].do()
+    assert improve.card_quality(improve.read(), 30) == {"reopened": 1}
+    assert tidy.finished_steps(config, items, lambda: [pull])[0] == []  # recorded already: no step again
+
+
+def test_a_reopen_joins_the_task_done_before_it_not_the_next_part_done_before_tidy_ran(repo, monkeypatch):
+    """Regression (builder-6's review of #3761): tidy recorded a reopen at the time it ran, so a card reopened for its
+    next part, whose part 2 was done before that tidy, had the reopen counted on part 2 and none on part 1."""
+    config = config_with(repo)
+    now, hour = time.time(), 3600
+    finish(config, 31, 3, start=now - 5 * hour)  # part 1, done 5 h ago
+    finish(config, 31, 3, start=now - hour - 600)  # part 2, done before tidy runs
+    monkeypatch.setattr(tidy, "reopened", lambda repo_name, numbers: {31: iso(now - 2 * hour)})
+    items = [{"number": 31, "title": "builder-1: card 31", "state": "OPEN", "fields": {}, "on_board": False}]
+    pull = {"number": 96, "headRefName": "builder-1/31", "baseRefName": "dev", "state": "MERGED", "body": "",
+            "mergedAt": iso(now - 4 * hour)}  # part 1's pull request; part 2's hasn't merged, so the reopen holds
+    steps, closing = tidy.finished_steps(config, items, lambda: [pull])
+    assert closing == set() and len(steps) == 1
+    steps[0].do()
+    records = improve.read()
+    part1, part2 = [t for t in improve.tasks_of(records) if t["card"] == 31]
+    assert (improve.quality_of(records, part1).get("reopened"), improve.quality_of(records, part2).get("reopened")) \
+        == (1, None)
+
+
+def test_tidy_adds_a_merged_revert_of_a_cards_pull_request_to_its_quality_once(repo):
+    config = config_with(repo)
+    finish(config, 32, 3, start=at("2026-12-06T12:00:00Z"))
+    merged = {"number": 96, "headRefName": "builder-1/32", "state": "MERGED", "body": "",
+              "mergedAt": "2026-12-06T12:30:00Z"}
+    revert = {"number": 97, "headRefName": "revert-96-builder-1/32", "state": "MERGED", "body": "Reverts ana/demo#96",
+              "mergedAt": "2026-12-06T14:00:00Z"}
+    open_revert = {"number": 98, "headRefName": "x", "state": "OPEN", "body": "Reverts ana/demo#96", "mergedAt": None}
+    untracked = {"number": 99, "headRefName": "builder-1/40", "state": "MERGED", "body": "Closes #41",
+                 "mergedAt": "2026-12-06T12:40:00Z"}
+    reverts_untracked = {"number": 100, "headRefName": "revert-99-builder-1/40", "state": "MERGED", "body": "",
+                         "mergedAt": "2026-12-06T14:10:00Z"}  # GitHub's branch names it, but no task for #40 or #41
+    pulls = [merged, revert, open_revert, untracked, reverts_untracked]
+    steps = tidy.revert_steps(config, pulls)
+    assert [s.says for s in steps] == [
+        "#32: #96 was reverted by #97, merged at 2026-12-06T14:00:00Z: added to its quality"]
+    steps[0].do()
+    assert improve.card_quality(improve.read(), 32) == {"reverted": 1}
+    assert improve.quality_words(improve.card_quality(improve.read(), 32)) == "reverted"
+    assert [r["at"] for r in kinds("quality")] == [at("2026-12-06T12:30:00Z")]  # at the time #96 merged
+    assert tidy.revert_steps(config, pulls) == []  # recorded already: no step again
+    again = dict(revert, number=101, body="", mergedAt="2026-12-06T15:00:00Z")  # GitHub's branch alone names it too
+    assert [s.says for s in tidy.revert_steps(config, [merged, again])] == [
+        "#32: #96 was reverted by #101, merged at 2026-12-06T15:00:00Z: added to its quality"]
+
+
+def test_a_revert_joins_the_part_it_reverts_not_the_next_part_done_before_it_merged(repo):
+    """Regression (builder-8's review of #299): a revert was recorded at the time it merged, so a revert of part 1
+    merged after part 2 was done counted on part 2 and none on part 1."""
+    config = config_with(repo)
+    finish(config, 33, 3, start=at("2026-12-06T10:00:00Z"))  # part 1
+    finish(config, 33, 3, start=at("2026-12-06T13:00:00Z"))  # part 2, done before part 1's revert merges
+    merged = {"number": 96, "headRefName": "builder-1/33", "state": "MERGED", "body": "",
+              "mergedAt": "2026-12-06T11:00:00Z"}  # part 1's pull request
+    revert = {"number": 97, "headRefName": "revert-96-builder-1/33", "state": "MERGED", "body": "Reverts ana/demo#96",
+              "mergedAt": "2026-12-06T14:00:00Z"}
+    [step] = tidy.revert_steps(config, [merged, revert])
+    step.do()
+    records = improve.read()
+    part1, part2 = [t for t in improve.tasks_of(records) if t["card"] == 33]
+    assert (improve.quality_of(records, part1).get("reverted"), improve.quality_of(records, part2).get("reverted")) \
+        == (1, None)
+    assert tidy.revert_steps(config, [merged, revert]) == []  # once: reverted_at keeps the revert's own time
+
+
+def round_record(r: int, open_count, walk: str = "skipped", by_card=None, fixed=None) -> dict:
+    return {"round": r, "open": open_count, "walk": walk, "checks": "pass", **({"by_card": by_card} if by_card else {}),
+            **({"fixed": fixed} if fixed else {})}
+
+
+def test_a_batch_records_each_cards_review_open_count_fix_rounds_and_failed_walk(repo):
+    config = config_with(repo)
+    one = {"rounds": [round_record(1, 3, "fail", {"12": {"review": 2, "walk": 1}}, ["12"]), round_record(2, 0, "pass")]}
+    assert batch.card_quality(one, ["12"]) == {"12": {"review_open": 3, "fix_rounds": 1, "walk_failed": True}}
+    two = {"rounds": [round_record(1, 3, "fail", {"12": {"review": 2}, "13": {"review": 1, "walk": 1}}, ["12", "13"]),
+                      round_record(2, 1, "pass", {"13": {"review": 1}}, ["13"]), round_record(3, 0, "pass")]}
+    assert batch.card_quality(two, ["12", "13"]) == {
+        "12": {"review_open": 2, "fix_rounds": 1, "walk_failed": False},
+        "13": {"review_open": 1, "fix_rounds": 2, "walk_failed": True}}
+    assert batch.card_quality({"rounds": [round_record(1, "skipped")]}, ["12"]) == \
+        {"12": {"fix_rounds": 0, "walk_failed": False}}  # no reviewer ran: no open count
+    finish(config, 12, 3, start=time.time() - 600)  # done before the batch, which records at the real time
+    batch.record_quality(SimpleNamespace(config=config, cards={"12": "builder-1/12", "demo": "x"}, state=one))
+    # two cards in the batch: #12's open count is the review findings routed to it
+    assert improve.card_quality(improve.read(), 12) == {"review_open": 2, "fix_rounds": 1, "walk_failed": True}
+    assert all(r.get("card") != "demo" for r in improve.read())
 
 
 def test_colony_lock_times_its_wait_and_a_test_run_as_steps(repo, monkeypatch):

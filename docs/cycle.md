@@ -251,6 +251,18 @@ Colony watches its own speed and files issues against itself. It runs while the 
 
 **The history.** Each clone keeps one file, `.colony/improve/history.jsonl` in its main checkout, which the clone's exclude file keeps out of commits. A task opens at `colony take` and ends at its helper's `done` line. Then its minutes by step land in the history and in a "Colony's own speed" section on the status page. The steps are open, startup reading, edit, tests, lock waits, review, merge, release and upgrade. `colony lock` times its wait as `lock waits`, and a run under a lock named for tests as `tests`. `colony improve step <step> <minutes>` logs any other step. Time that no step accounts for counts as `edit`.
 
+**Quality.** Each finished task's record also carries its quality, which happens after its `done` line and joins the record later. Each part arrives as a `quality` line in the history for the same card:
+
+- `review_open`: the review's open count in the batch's first round. For a batch of one card it is the whole count. For several cards, it is the review findings routed to this card, by the card whose branch last changed each file. With no reviewer, the field is left out.
+- `fix_rounds`: how many rounds a fixer worked on the card.
+- `walk_failed`: whether a walk failed on the card. For a batch of one card, any failed walk counts. For several, only a failed walk whose findings were routed to it.
+- `reopened_at`: when the card was reopened after its pull request merged. `colony tidy` adds it when it finds a reopen, and adds each reopen once.
+- `reverted_at`: when a revert of the card's merged pull request merged. `colony tidy` reads it from the merged pull requests: one whose body says `Reverts <repo>#<n>`, or whose branch is GitHub's `revert-<n>-…`, reverts pull request <n>, and so each card <n> closes or whose branch <n> is. It adds each revert once, for a card the history holds a finished task for.
+
+A reopen is recorded at its own time, not at the time tidy found it. A revert is recorded at the time the pull request it reverts merged, not at the time the revert merged. So each joins the part it happened to, even when the card's next part was done before tidy ran or before the revert merged.
+
+`colony batch` adds the first three once its pull request opens. A record's quality is the newest of each field from its `done` line up to the card's next task, `reopened` counts its reopens, and `reverted` its reverts. `colony improve`, the status page and the dashboard's Speed panel show it in words beside the task's time, such as "2 open in review, 1 fix round, walk failed, reopened, reverted". A task with none of it yet reads "not batched yet".
+
 **Predictions.** Each task's time is predicted per step, with no model call and no network:
 
 - **Similar tasks.** A task is described by a few plain features: its tier (TINY, S, M or L), its area, how many files and lines it changes, and whether it touches tests or a screen. At `colony take`, these come from the card's `Folders:` and `Files:` lines. At the done line, they come from the branch's diff. Each step's prediction is the median of the nearest `similar` past tasks, weighted toward the recent ones. The task's prediction is the sum of its steps.
@@ -292,7 +304,7 @@ A refused command's bug has the cause `refused: colony <command>: <reason>`, so 
 
 `colony improve bug <cause>` logs another bug by hand.
 
-**Rounds.** A round runs after each batch, and in the lead's wait once every `every_minutes` while bugs come in. It groups the bugs since the last round by cause. For each of the `top` causes, it files one issue in `[improve] repo`, titled `improve: <cause>`, or adds a comment to the open issue with that title. An issue holds causes, counts, tiers, minutes and steps, and never a card title, a path, a command's output or the project's name. The orchestrator gets one line, such as "3 Colony bugs this hour: top cause slow task: lock waits (2), fix #251 for a lead's helper; overhead lock waits 4 min a task". With no orchestrator alive, the line goes to the lead that ran the round. A lead's helper builds each fix, opened through `colony helpers`. `colony improve round [--dry-run]` runs a round at once, and `colony improve` shows the last tasks and the bugs since the last round.
+**Rounds.** A round runs after each batch, and in the lead's wait once every `every_minutes` while bugs come in. It groups the bugs since the last round by cause. For each of the `top` causes, it files one issue in `[improve] repo`, titled `improve: <cause>`, or adds a comment to the open issue with that title. An issue holds causes, counts, tiers, minutes and steps, and never a card title, a path, a command's output or the project's name. The orchestrator gets one line, such as "3 Colony bugs this hour: top cause slow task: lock waits (2), fix #251 for a lead's helper; overhead lock waits 4 min a task". With no orchestrator alive, the line goes to the lead that ran the round. A lead's helper builds each fix, opened through `colony helpers`. `colony improve round [--dry-run]` runs a round at once, and `colony improve` shows the last tasks with their quality and the bugs since the last round.
 
 ## Retro
 
