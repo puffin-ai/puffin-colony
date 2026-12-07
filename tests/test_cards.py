@@ -106,6 +106,11 @@ def test_take_refuses_a_card_until_what_it_waits_for_lands_on_any_branch(gh):  #
     with pytest.raises(cli.ColonyError, match=r"card #14 waits for #12, which has not landed: your lead starts it "
                                               r"once it lands, or clears the wait with `colony card waits 14 \"\"`"):
         cards.refuse_waiting(CONFIG, 14, body)
+    with pytest.raises(cli.ColonyError, match=r"Meanwhile run `colony intent waiting \"#14 waits for #12\"` and take "
+                                              r"your next start line"):
+        gh.answer("issue view 12", {"state": "OPEN", "stateReason": None}, once=True)
+        gh.answer("pr list", [], once=True)
+        cards.refuse_waiting(CONFIG, 14, body)
     # Closed as not planned is no landing either.
     gh.answer("issue view 12", {"state": "CLOSED", "stateReason": "NOT_PLANNED"}, once=True)
     with pytest.raises(cli.ColonyError, match="waits for #12"):
@@ -191,6 +196,54 @@ def test_a_card_with_no_size_is_never_handed_out_by_take_or_a_start_line(monkeyp
                      nudge=False, allow_unknown=False, public=False, private=False)
     with pytest.raises(cli.ColonyError, match="card #14 has no size"):
         wait.post(CONFIG, args)
+
+
+def test_a_start_line_runs_takes_folder_check_as_a_warning(monkeypatch):
+    """#276: the lead hears that its helper's take will refuse the card before the start line goes out."""
+    sized_board(monkeypatch, "S")
+    monkeypatch.setattr(wait, "gh", lambda *args: json.dumps({"body": "Folders: src/\npredicted: S, 20 min"}))
+    warned = []
+    monkeypatch.setattr(wait, "warn_take", lambda *args: warned.append(args[1:]))
+
+    class Sent(Exception):
+        pass
+
+    def send(*args, **kwargs):
+        raise Sent()
+    monkeypatch.setattr(transport, "send", send)
+    monkeypatch.setenv(cli.SESSION_ENV, cli.LEAD)
+    monkeypatch.setenv(wait.LEAD_ENV, "ana-lead")
+    args = Namespace(card=14, to="builder-2", sentence="start: this card", urgent=False, person=None, attach=None,
+                     nudge=False, allow_unknown=False, public=False, private=False)
+    with pytest.raises(Sent):
+        wait.post(CONFIG, args)
+    assert [call[:3] for call in warned] == [(14, "Folders: src/\npredicted: S, 20 min", "builder-2")]
+
+
+@pytest.mark.parametrize("listed, paths, prose", [
+    ("apps/web/, tools/", ["apps/web/", "tools/"], []),
+    ("docs tests", ["docs", "tests"], []),  # bare words alone are folders
+    ("apps/web/ (asked of sam-lead, near the line)", ["apps/web/"], ["asked", "of", "sam-lead", "near", "the", "line"]),
+    ("colony/cli.py (take, path_words), colony/cards.py.", ["colony/cli.py", "colony/cards.py"], ["take", "path_words"]),
+    ("`.colony/bin/` and (the API) apps/api/.", [".colony/bin/", "apps/api/"], ["and", "the", "API"]),
+])
+def test_a_folders_or_files_line_reads_its_paths_and_never_its_prose(listed, paths, prose, tmp_path, monkeypatch):
+    monkeypatch.setattr(cli, "repo_root", lambda: tmp_path)
+    assert cli.listed_words(listed) == (paths, prose)
+
+
+def test_a_bare_word_naming_a_top_level_file_or_folder_stays_a_path(tmp_path, monkeypatch):
+    (tmp_path / "Makefile").write_text("")
+    monkeypatch.setattr(cli, "repo_root", lambda: tmp_path)
+    assert cli.listed_words("src/ and Makefile") == (["src/", "Makefile"], ["and"])
+
+
+def test_card_new_warns_about_a_word_it_cannot_read_as_a_path(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli, "repo_root", lambda: tmp_path)
+    assert cards.prose_lines("Folders: apps/web/ and infra\nFiles: apps/web/a.ts") == [
+        "warning: the Folders: line's 'and', 'infra' read as no path, so `colony take` skips them: give a folder a "
+        "trailing `/`, such as `infra/`, if one was meant"]
+    assert cards.prose_lines("Folders: apps/web/, infra/") == []
 
 
 @pytest.mark.parametrize("medians, line", [

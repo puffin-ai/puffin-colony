@@ -89,10 +89,23 @@ def line_paths(text: str, pattern: re.Pattern, file: bool = False) -> list[str]:
     """The paths on the first line of a card's text that the pattern matches, such as its `Files:` line."""
     for line in (text or "").splitlines():
         found = pattern.match(line.strip())
-        if found:
-            parts = re.split(r"[,\s]+", found[1].replace("`", " "))
-            return [path for path in (norm(part, file) for part in parts) if path]
+        if found:  # the paths alone, without the prose beside them (cli.path_words)
+            return [path for path in (norm(part, file) for part in cli.path_words(found[1])) if path]
     return []
+
+
+def prose_lines(text: str) -> list[str]:
+    """A warning for each `Folders:` or `Files:` line of a card's text that holds words no path reads as, which take
+    skips (cli.listed_words), for `colony card new`: the lead fixes the line when a word was meant as a path."""
+    found = []
+    for name, pattern in (("Folders", FOLDERS), ("Files", FILES)):
+        line = next((m for m in map(pattern.match, (raw.strip() for raw in (text or "").splitlines())) if m), None)
+        prose = cli.listed_words(line[1])[1] if line else []
+        if prose:
+            found.append(f"warning: the {name}: line's {', '.join(repr(word) for word in prose)} read as no path, so "
+                         f"`{cli.NAME} take` skips {'it' if len(prose) == 1 else 'them'}: give a folder a trailing "
+                         "`/`, such as `infra/`, if one was meant")
+    return found
 
 
 def planned_paths(body: str) -> list[str]:
@@ -468,7 +481,9 @@ def refuse_waiting(config: dict, number: int, body: str) -> None:
     if still:
         raise cli.ColonyError(f"card #{number} waits for {refs(still)}, which {'has' if len(still) == 1 else 'have'} "
                               f"not landed: your lead starts it once {'it lands' if len(still) == 1 else 'they land'}, "
-                              f"or clears the wait with `{cli.NAME} card waits {number} \"\"`")
+                              f"or clears the wait with `{cli.NAME} card waits {number} \"\"`. Meanwhile run "
+                              f"`{cli.NAME} intent waiting \"#{number} waits for {refs(still)}\"` and take your "
+                              "next start line")
 
 
 # The lead's queue

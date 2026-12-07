@@ -920,15 +920,16 @@ def test_speeds_cost_is_each_cards_measured_or_predicted_tokens_named_as_such_an
     reader.bench_costs(shown, start)
     reader.bench_costs(shown, start + 30)  # within the minute: no second read
     assert asked == ["11"] and [c.cost for c in shown.cases] == [
-        "1.5M tokens measured", "cost not read yet", "cost not read yet", "no card, no cost recorded"]
+        "1.5M tokens measured", "tokens not read yet", "tokens not read yet", "no card, no tokens recorded"]
     reader.bench_costs(shown, start + 60)
     reader.bench_costs(shown, start + 120)
     reader.bench_costs(shown, start + 180)  # every card read: nothing more
     assert asked == ["11", "12", "13"]
     assert [c.cost for c in shown.cases] == ["1.5M tokens measured", "2.0M tokens predicted",
-                                             "no tokens recorded on this computer", "no card, no cost recorded"]
+                                             "no tokens recorded on this computer", "no card, no tokens recorded"]
     speed = html.unescape(dashboard.speed_html(shown))
     assert '<span class="cost">1.5M tokens measured</span>' in speed and "Colony records no dollars per card" in speed
+    assert "it has no real per-token price, so it shows no cost" in speed and "Cost:" not in speed
 
 
 def test_commits_come_from_the_local_branch_work_merges_into_and_link_to_github(home, monkeypatch):

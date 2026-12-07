@@ -61,6 +61,19 @@ commits straight onto a protected branch name is refused unless `merge_into` all
 the integration branch while a bundle, a pull request from it into the release branch, is open goes through at
 once, and the guard comments on the bundle, naming what joined it, so its author and the person see it.
 
+The person can also give a yes of their own that runs out: `colony approve merge <branch> [--for HOURS] [--lead
+<lead>]`, at their own terminal, lets their leads and orchestrators, or the one named, merge pull requests in this
+repo, origin's, into that branch, while `merge_into` stays as it is for everyone else (merge_yes). The guard reads it
+from this repo's approvals on this computer, ~/.colony/<project>/approvals.json, and the session's person and lead
+from $COLONY_PERSON and $COLONY_LEAD, or the identity Colony saved for its Claude Code session; a helper, and every
+other person's session, stays refused. Even then a merge passes only once every required check on the pull request
+passed, or when its base requires none, every check on it, at least one, a pending or skipped one never counting
+(yes_refusal), and a freeze or red hold still makes it wait. It never carries `gh pr merge --admin`, which merges
+past the branch's protection. The guard then posts on the pull request who is merging it under whose yes, until when
+(tell_yes). The file guard keeps a session's file tools off both files the yes is read from, but they are on this
+computer, so this yes holds back an agent's honest mistake, as the rest of the guard does; the code host's branch
+protection is the lock.
+
 What the person allows comes from the code host, never from a file or a ref on this computer, which an agent can
 edit: a merge_into pattern counts only when the working copy names it and so does the colony.toml on the default
 branch of the pull request's repo, read with `gh api`, and only when that repo is origin's, as git reads origin's
@@ -82,7 +95,9 @@ since the pull request checked may not be the one merged.
 The file guard refuses Claude Code's Write, Edit, MultiEdit and NotebookEdit on the files that decide which code runs
 for the repo (file_refusal): any colony.local.toml, anything under a .git folder or a worktree's .git file, the
 pinned releases under ~/.cache/puffin-colony, and the files of the checkout [colony] source names, outside its
-worktrees. A Bash line that writes one is not refused: no
+worktrees. It refuses them too on the two files the merge guard reads the person's merge yes from: a project's
+~/.colony/<project>/approvals.json and a session's saved identity under ~/.colony/sessions/. A Bash line that writes
+one is not refused: no
 reading of a line can find every way a program writes a file.
 
 A hook stops an agent's honest mistakes, never a determined one: an agent that can edit .claude/settings.json, this
@@ -100,6 +115,7 @@ import stat
 import subprocess
 import sys
 import time
+from datetime import datetime, timezone
 from pathlib import Path, PurePath
 from typing import NamedTuple
 from urllib.parse import quote
@@ -178,6 +194,12 @@ REMOTE_NAME = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]*$")  # a remote's plain n
 # this one form alone (sibling_refusal), and never reaches these branches, whatever that repository protects.
 LOCAL_TOML = "colony.local.toml"
 SESSION_ENV = "COLONY_SESSION"  # set in every session Colony opens; a helper sends only its own <name>/<card>
+# A session's lead and person, as cli.session_env sets them, and Claude Code's id for it, which names the identity
+# Colony saved for a session it didn't open (cli.remember_identity): the merge guard reads whose yes covers a merge.
+LEAD_ENV, PERSON_ENV, CLAUDE_SESSION_ENV = "COLONY_LEAD", "COLONY_PERSON", "CLAUDE_CODE_SESSION_ID"
+CLAUDE_SESSION_ID = re.compile(r"[A-Za-z0-9-]{1,100}")
+STATE_FOLDER = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.@-]*")  # a project's state folder in ~/.colony
+NO_CHECKS = re.compile(r"no (?:required )?checks reported", re.I)  # gh pr checks, when a pull request has none
 SIBLING_FORM = "`git -C <path> push -u origin HEAD:refs/heads/<branch>`"
 ALWAYS_PROTECTED = ("dev", "main")
 # Claude Code's tools that write a file, which the file guard reads (file_refusal), and the input naming the file.
@@ -313,6 +335,8 @@ def limit_line(refusals: list[str]) -> list[str]:
     return [*refusals, f"guard: rate-limited, retry after {round(LIMITED['seconds'])} s: GitHub refused one of the "
                        "guard's lookups for its rate limit, so a reason above may come from that, not from this call."]
 HOLDS_REF = "refs/colony/holds"  # origin's merge freeze and red holds, which `colony freeze` and `colony health` keep
+ADMIN = "--admin"  # gh pr merge's flag that merges past the branch's protection
+APPROVALS = "approvals.json"  # the person's approvals in a project's state folder, as decisions keeps them
 PR_MERGE_VALUE_OPTIONS = {"-t", "--subject", "-b", "--body", "-F", "--body-file", "--match-head-commit", "-A",
                           "--author-email"}
 GH_API_VALUE_OPTIONS = {"-X", "--method", "-H", "--header", "-f", "--raw-field", "-F", "--field", "--input", "-q",
@@ -363,7 +387,8 @@ SCRIPT_REFUSAL = ("script guard: refused, {reason}. The script guard reads each 
 MERGE_REFUSAL = ("merge guard: refused, {reason}. No agent merges or pushes into a branch without the person's yes: "
                  "push your own branch and open a pull request for the person to merge (in Hack, `colony merge "
                  "<branch>`). The person allows merges into a branch with `merge_into` under [safety] in "
-                 ".colony/colony.toml, on the repo's default branch on GitHub."
+                 ".colony/colony.toml, on the repo's default branch on GitHub, or for their own leads, for a few "
+                 "hours, with `colony approve merge <branch>` at their own terminal."
                  + TEXT_ADVICE)
 
 
@@ -1499,6 +1524,17 @@ def file_refusal(path: str, cwd: str) -> str:
     if ".git" in parts:
         return (f"{target.as_posix()} is git's own, and a worktree's .git file names the repo whose "
                 f"{LOCAL_TOML} the launcher reads, so only git and the person change it")
+    colony = Path.home() / ".colony"
+    try:
+        colony = colony.resolve()
+    except (OSError, RuntimeError):
+        pass
+    if inside_folder(target, colony / "sessions"):
+        return (f"{target.as_posix()} is the identity Colony saved for a session, which the merge guard reads its "
+                "person and lead from, so only Colony writes it")
+    if parts and parts[-1] == APPROVALS and same_place(target.parent.parent, colony):
+        return (f"{target.as_posix()} holds the person's approvals, which the merge guard and the permission hook "
+                "read, so only `colony approve` at the person's own terminal writes it")
     cache = Path(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache")) / "puffin-colony"
     try:
         cache = cache.resolve()
@@ -1785,10 +1821,163 @@ def holds_refusal(base: str, head: str, cwd: str, which: str, home: str, local: 
     return ""
 
 
-def pr_allowed(base: str, home: str, cwd: str, which: str = "this pull request", head: str = "") -> str:
+def colony_identity() -> tuple[str, str, str]:
+    """This session's Colony name, lead and person, lowercase: $COLONY_SESSION, $COLONY_LEAD and $COLONY_PERSON, each
+    one the environment lacks from the identity Colony saved for its Claude Code session,
+    ~/.colony/sessions/<$CLAUDE_CODE_SESSION_ID>.json, as cli.load_identity fills them in; "" for one neither gives."""
+    names = (SESSION_ENV, LEAD_ENV, PERSON_ENV)
+    found = {name: os.environ.get(name, "") for name in names}
+    claude = os.environ.get(CLAUDE_SESSION_ENV, "")
+    if not all(found.values()) and CLAUDE_SESSION_ID.fullmatch(claude):
+        try:
+            held = json.loads((Path.home() / ".colony" / "sessions" / f"{claude}.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            held = {}
+        for name in names:
+            if not found[name] and isinstance(held, dict) and isinstance(held.get(name), str):
+                found[name] = held[name]
+    session, lead, person = (found[name].strip().lower() for name in names)
+    return session, lead, person
+
+
+def lead_name(session: str, lead: str) -> str:
+    """The lead or orchestrator a session is, by its Colony name, or "" for a helper or no session: a lead opened as
+    `lead` goes by $COLONY_LEAD, as cli.lead_named reads a lead's name."""
+    if session == "lead":
+        return lead or session
+    return session if session.endswith(("-lead", "-orchestrator")) else ""
+
+
+def state_folder(cwd: str) -> Path | None:
+    """This repo's state folder on this computer, as wait.claim_folder chose it: ~/.colony/<[project] name>, unless
+    its repo.json names another repo, then ~/.colony/<name>@<owner>-<repo>. None when colony.toml names no project."""
+    text = colony_toml(cwd)
+    name, repo = project_value(text, "name"), project_value(text, "repo")
+    if not STATE_FOLDER.fullmatch(name) or ".." in name:
+        return None
+    top = Path.home() / ".colony"
+    plain, other = top / name, top / f"{name}@{re.sub(r'[^A-Za-z0-9_.-]', '-', repo)}"
+
+    def owner(folder: Path) -> str | None:
+        try:
+            held = json.loads((folder / "repo.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        return str(held.get("repo")) if isinstance(held, dict) else None
+
+    if repo and (owner(other) == repo or owner(plain) not in (None, repo)):
+        return other
+    return plain
+
+
+def merge_yes(cwd: str, base: str = "") -> dict | None:
+    """The person's own yes that lets this session merge into `base`, any branch when "", or None: a `colony approve
+    merge <branch>` the person gave at their own terminal (decisions.approve_merge), in this repo's approvals on this
+    computer, live, not revoked, of this session's person, and naming this lead or none, while this session is a lead
+    or an orchestrator. The yes comes back with `session`, the lead's name, and `until` as a number."""
+    session, lead, person = colony_identity()
+    name, folder = lead_name(session, lead), state_folder(cwd)
+    if not name or not person or folder is None:
+        return None
+    try:
+        held = json.loads((folder / APPROVALS).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    now = time.time()
+    for item in held if isinstance(held, list) else []:
+        if not isinstance(item, dict) or not isinstance(item.get("merge"), str) or item.get("revoked"):
+            continue
+        try:
+            until = float(item.get("until") or 0)
+        except (TypeError, ValueError):
+            continue
+        if until <= now or str(item.get("person") or "").lower() != person:
+            continue
+        if (item.get("lead") and str(item["lead"]).lower() != name) or (base and item["merge"] != base):
+            continue
+        return {**item, "session": name, "until": until}
+    return None
+
+
+def pr_checks(target: str, repo: str, cwd: str, required: bool) -> list | None:
+    """A pull request's checks from `gh pr checks`, the required ones alone when `required`, each with its name and
+    bucket (pass, fail, pending, skipping or cancel); [] when gh says it has none; None when gh can't say."""
+    argv = ["gh", "pr", "checks", *([target] if target else []), *(["--repo", repo] if repo else []),
+            *(["--required"] if required else []), "--json", "name,bucket"]
+    try:
+        run = gh_read(argv, cwd)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    try:
+        found = json.loads(run.stdout) if run.stdout.strip() else None
+    except ValueError:
+        found = None
+    if isinstance(found, list):  # gh exits non-zero while a check fails or waits, and prints them all the same
+        return found
+    return [] if NO_CHECKS.search(run.stderr or "") else None
+
+
+def person_title(person: str) -> str:
+    """A person's name as a title shows it, such as Ana, as cycle.person_title writes it."""
+    return person[:1].upper() + person[1:]
+
+
+def until_text(until: float) -> str:
+    """When a yes ends: `09:00 UTC` on today's UTC date, else with its date, as decisions.until_text writes it."""
+    end = datetime.fromtimestamp(until, timezone.utc)
+    return end.strftime("%H:%M UTC" if end.date() == datetime.now(timezone.utc).date() else "%Y-%m-%d %H:%M UTC")
+
+
+def yes_refusal(yes: dict, base: str, target: str, repo: str, cwd: str, which: str) -> tuple[str, str]:
+    """Why the person's merge yes doesn't cover this pull request yet, or "", and which checks count: the base's
+    required checks when it has any, else every check on the pull request. At least one must count and each must
+    have passed: a pending, skipped, cancelled or failed one never does."""
+    kind, found = "required check", pr_checks(target, repo, cwd, True)
+    if found == []:
+        kind, found = "check", pr_checks(target, repo, cwd, False)
+    if found is None:
+        return limited_reason(which) or (f"`gh pr checks` could not say whether {which}'s checks passed, so the "
+                                         "person's yes can't cover it yet"), kind
+    if not found:
+        return f"{which} has no check, and the person's yes covers a merge only once its checks passed", kind
+    waiting = [check if isinstance(check, dict) else {} for check in found
+               if not (isinstance(check, dict) and check.get("bucket") == "pass")]
+    if waiting:
+        names = ", ".join(f"{check.get('name') or 'a check'} ({check.get('bucket') or 'unknown'})" for check in waiting)
+        return (f"{which} merges into {base} under {person_title(str(yes.get('person')))}'s yes ({yes.get('id')}) "
+                f"only once every {kind} passed, and {names} {'has' if len(waiting) == 1 else 'have'} not"), kind
+    return "", kind
+
+
+def tell_yes(home: str, number: str, yes: dict, base: str, kind: str) -> None:
+    """Post on the pull request who is merging it under whose yes, until when, and which checks passed. The guard runs
+    before the merge, which can still fail, so the comment says it is merging, never that it merged. A comment that
+    fails is let go, as tell_bundle's is."""
+    host, repo = repo_of(home)
+    who = person_title(str(yes.get("person")))
+    passed = "every required check passed" if kind == "required check" else \
+        "every check on this pull request passed"
+    body = (f"{yes['session']} is merging this pull request into `{base}` under {who}'s yes ({yes.get('id')}): {who} "
+            f"lets "
+            f"{yes.get('lead') or 'their leads and orchestrators'} merge into {base} until {until_text(yes['until'])}, "
+            f"and {passed}.")
+    try:
+        subprocess.run(["gh", "pr", "comment", *([number] if number else []), "--repo",
+                        repo if host in ("", "github.com") else f"{host}/{repo}", "--body", body],
+                       capture_output=True, text=True, timeout=time_left(GH_TIMEOUT))
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
+def pr_allowed(base: str, home: str, cwd: str, which: str = "this pull request", head: str = "", target: str = "",
+               repo: str = "", admin: bool = False) -> str:
     """Why merging a pull request, from the branch `head`, into `base`, in the repo at the URL `home`, isn't allowed,
     or "". The yes comes from that repo's own default branch, and only when it is origin's repo; then a live freeze
-    or red hold on the base still makes it wait (holds_refusal)."""
+    or red hold on the base still makes it wait (holds_refusal). In origin's repo, a base merge_into doesn't name may
+    still take the person's own merge yes for this session (merge_yes), once the pull request's checks passed
+    (yes_refusal), and never with `admin`, gh's --admin, which merges past the branch's protection; the guard then
+    says so on the pull request (tell_yes). `target` and `repo` name the pull request as the merge did, its number,
+    URL or branch and its --repo."""
     if not base:
         return limited_reason(which) or f"`gh pr view` could not say which branch and repo {which} merges into"
     there, mine = repo_of(home), origin_repo(cwd)
@@ -1802,6 +1991,18 @@ def pr_allowed(base: str, home: str, cwd: str, which: str = "this pull request",
         refusal = holds_refusal(base, head, cwd, which, home)
         if not refusal:
             note_bundle(base, head, cwd, home)
+        return refusal
+    yes = merge_yes(cwd, base)
+    if yes:
+        if admin:
+            return (f"{which} merges into {base} under {person_title(str(yes.get('person')))}'s yes "
+                    f"({yes.get('id')}) only through its checks and the branch's protection, never with {ADMIN}, "
+                    "which merges past the branch's protection")
+        refusal, kind = yes_refusal(yes, base, target, repo, cwd, which)
+        refusal = refusal or holds_refusal(base, head, cwd, which, home)
+        if not refusal:
+            note_bundle(base, head, cwd, home)
+            tell_yes(home, target or head, yes, base, kind)
         return refusal
     return limited_reason(which) or \
         f"{which} merges into {base}, which [safety] merge_into on the repo's default branch doesn't name"
@@ -1870,18 +2071,20 @@ def tell_bundle(home: str, bundle: dict, base: str, head: str) -> None:
 def pr_merge(arguments: list[str], repo: str, cwd: str) -> str:
     """Why a `gh pr merge` with these arguments, the words after `merge`, merges into a branch the person hasn't
     allowed, or ""."""
-    target, skip = "", False
+    target, skip, admin = "", False, False
     for word in arguments:
         if skip:
             skip = False
         elif word in PR_MERGE_VALUE_OPTIONS:
             skip = True
+        elif word == ADMIN or word.startswith(f"{ADMIN}="):
+            admin = True
         elif not word.startswith("-") and not target:
             target = word
-    if not Allowance(cwd).named and not others_named(cwd):
+    if not Allowance(cwd).named and not others_named(cwd) and not merge_yes(cwd):
         return "`gh pr merge` merges a pull request, and [safety] merge_into allows no branch"
     base, home, head = pr_target(target, repo, cwd)
-    return pr_allowed(base, home, cwd, head=head)
+    return pr_allowed(base, home, cwd, head=head, target=target, repo=repo, admin=admin)
 
 
 def file_bytes(name: str, cwd: str) -> bytes | None:
@@ -3034,7 +3237,7 @@ def tool_merges(tool: str, tool_input: dict, cwd: str) -> list[str]:
     runs where origin can't be worked out, is refused."""
     action = tool.rsplit("__", 1)[-1]
     if action in MCP_PR_MERGES:
-        if not Allowance(cwd).named and not others_named(cwd):
+        if not Allowance(cwd).named and not others_named(cwd) and not merge_yes(cwd):
             return [f"`{action}` merges a pull request, and [safety] merge_into allows no branch"]
         number = next((str(tool_input[key]) for key in ("pullNumber", "pull_number", "number", "pr_number")
                        if tool_input.get(key)), "")
@@ -3042,7 +3245,7 @@ def tool_merges(tool: str, tool_input: dict, cwd: str) -> list[str]:
         if not (number and owner and name):
             return [f"`{action}` names no pull request number, owner and repo for the guard to check"]
         base, home, head = pr_target(number, f"{owner}/{name}", cwd)
-        reason = pr_allowed(base, home, cwd, f"pull request {number}", head)
+        reason = pr_allowed(base, home, cwd, f"pull request {number}", head, target=number, repo=f"{owner}/{name}")
         return [reason] if reason else []
     if action in MCP_COMMITS:
         owner, name, branch = tool_input.get("owner"), tool_input.get("repo"), str(tool_input.get("branch") or "")

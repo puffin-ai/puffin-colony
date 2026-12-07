@@ -80,7 +80,6 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer
-from pathlib import Path
 
 from colony import __version__, cli, wait
 
@@ -404,6 +403,7 @@ class View:
     older_progress: list[Item] = field(default_factory=list)  # cards in progress with no live helper on them
     older_todo: list[Item] = field(default_factory=list)  # To do cards of leads no longer live
     speed: Speed | None = None  # the bench results, when [bench] results names a folder
+    merge_yes: list[str] = field(default_factory=list)  # each person's time-limited yes to merge (decisions)
 
 
 def issue_url(repo: str, number) -> str:
@@ -1306,7 +1306,7 @@ def speed(config: dict) -> Speed | None:
 
 
 def card_cost(config: dict, number: str) -> Cost:
-    """A card's tokens as `colony stats` counts them (cycle.card_window, transcripts, measure): the tokens its
+    """A card's tokens as `colony stats` counts them (cycle.card_window, card_tokens): the tokens its
     helper's Claude Code transcripts in this computer's account folders spent between its start and done lines, else
     the tokens its prediction line names. One `gh issue view`; it raises cli.ColonyError when gh fails."""
     from colony import cycle
@@ -1314,16 +1314,8 @@ def card_cost(config: dict, number: str) -> Cost:
     card = json.loads(wait.gh("issue", "view", number, "--repo", config["project"]["repo"], "--json",
                               "title,body,comments"))
     window = cycle.card_window(card)
-    if window.start is not None and window.end is not None:
-        homes = [Path(a["config_dir"]).expanduser() for a in (config.get("accounts") or {}).values()
-                 if isinstance(a, dict) and a.get("config_dir")]
-        used = cycle.measure(cycle.transcripts(window.builder, homes, cycle.main_root(), window.start), window.start,
-                             window.end)
-        if used.calls:
-            return Cost(float(used.tokens), "measured")
-    if window.prediction is not None and window.prediction.tokens:
-        return Cost(window.prediction.tokens, "predicted")
-    return Cost(None, "none")
+    return Cost(*cycle.card_tokens(config, window.builder, window.start, window.end,
+                                   window.prediction.tokens if window.prediction else None))
 
 
 def cost_words(cards: list[str], costs: dict[str, Cost]) -> str:
@@ -1332,9 +1324,9 @@ def cost_words(cards: list[str], costs: dict[str, Cost]) -> str:
     from colony import cycle
 
     if not cards:
-        return "no card, no cost recorded"
+        return "no card, no tokens recorded"
     if any(n not in costs for n in cards):
-        return "cost not read yet"
+        return "tokens not read yet"
     found = [costs[n] for n in cards]
     if any(c.tokens is None for c in found):
         return "no tokens recorded on this computer"
@@ -1500,7 +1492,7 @@ class Reader:
             try:
                 self.costs[wanted[0]] = card_cost(self.config, wanted[0])
             except (cli.ColonyError, OSError, ValueError, KeyError):
-                pass  # no cost yet: the case says "cost not read yet", and the next minute tries again
+                pass  # no cost yet: the case says "tokens not read yet", and the next minute tries again
         for case in shown.cases:
             case.cost = cost_words(case.cards, self.costs)
 
@@ -1547,7 +1539,7 @@ class Reader:
             self.failed[source] = now  # why stays off the page: an error's text can hold a command's output
 
     def view(self, now: float) -> View:
-        from colony import watch
+        from colony import decisions, watch
 
         self.github(now)
         s = watch.settings(self.config)
@@ -1576,7 +1568,7 @@ class Reader:
                     decided(self.config, now, owners), notes, self.token, accounts_of(self.config, self.statuses, now),
                     done, commits(self.config), progress, todo, found_ideas, ideas_link, self.good_at, others,
                     asked(self.config, held_plans, cards, team, self.statuses, words_of(team, s, now), now, owners),
-                    old_progress, old_todo, shown_speed)
+                    old_progress, old_todo, shown_speed, decisions.merge_yes_lines(self.config, now))
 
     def html(self) -> str:
         now = self.clock()
@@ -1772,6 +1764,7 @@ background:conic-gradient(var(--c) calc(var(--p)*1%),var(--line) 0)}
 .ring::after{content:"";width:14px;height:14px;border-radius:50%;background:var(--surface)}
 .ring.warn{--c:var(--waiting)}.ring.full{--c:var(--danger)}.ring.stale,.ring.none{--c:var(--grey)}
 .notes{color:var(--ink-faint);font-size:12px;margin:-8px 0 14px}
+.notes.yes{color:var(--ink-muted)}
 .banner{display:flex;align-items:center;gap:8px;margin:0 0 16px;padding:10px 14px;border-radius:var(--radius-lg);
 background:var(--waiting-wash);box-shadow:inset 0 0 0 1px color-mix(in oklch,var(--waiting) 40%,transparent);
 font-weight:600}
@@ -2490,9 +2483,10 @@ def speed_html(shown: Speed) -> str:
     if shown.cases:
         body += ('<div class="legend">Quality: the review\'s open count, the fix rounds, a failed walk and a reopen '
                  "after merge of each case's card, from the self-improving agent's history on this computer.</div>")
-        body += ('<div class="legend">Cost: the tokens of each case\'s card, measured in its helper\'s Claude Code '
+        body += ('<div class="legend">Tokens: each case\'s card\'s, measured in its helper\'s Claude Code '
                  "transcripts on this computer as colony stats counts them, else the tokens its prediction line "
-                 "names. Colony records no dollars per card.</div>")
+                 "names. Colony records no dollars per card: it has no real per-token price, so it shows no cost."
+                 "</div>")
     if not shown.run:
         body = f'<div class="empty">No full bench run is in {e(shown.where)} yet.</div>'
     rows = [f'<div class="row failed"><span class="tag">{e(f.at)}</span><span class="x" title="{e(f.why)}"><b>'
@@ -2531,6 +2525,9 @@ def render(view: View) -> str:
              + '<button class="mini" id="again" type="button" title="Read GitHub now">Refresh</button></header>']
     if view.notes:
         parts.append(f'<div class="notes">{e(". ".join(view.notes))}.</div>')
+    if view.merge_yes:
+        parts.append(f'<div class="notes yes" title="Given with colony approve merge; colony approve --revoke ends it">'
+                     f'{e(". ".join(view.merge_yes))}.</div>')
     if view.needs:
         stuck = len([n for n in view.needs if n.stuck])
         count = len(view.needs)
