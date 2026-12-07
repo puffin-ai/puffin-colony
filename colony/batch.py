@@ -1660,6 +1660,32 @@ def close_guide(b: Batch, r: int) -> None:
             print(f"colony batch {b.name}: round {r}'s guide left something running: {step}: {e}", flush=True)
 
 
+WALK_SCREENS_LEAST = 20  # the characters of screen names a walk line keeps before it words its ask shorter
+
+
+def walk_line(name: str, r: int, screens: list[str], where: str, minutes: float, most: int) -> str:
+    """The walk line for round r, at most `most` characters: the screens, the guide's note `where` on the browser,
+    and the ask naming `colony walked <name> pass`, `fail` and `walker`. To fit, the screens are cut first, down to
+    WALK_SCREENS_LEAST, then the ask is worded shorter. The note stays whole, since the person acts on it, such as
+    signing in at its URL; it is cut only when even the shorter ask and the least screens leave it no room, where a
+    line over `most` would never be posted."""
+    head, least = f"walk: round {r} changed ", WALK_SCREENS_LEAST
+    note = f"; {where}" if where else ""
+    asks = (f"; ask the person to try them, then run `{cli.NAME} walked {name} pass` or `fail \"<what>\"`, or "
+            f"`walker` to send the walker now, else it walks in {minutes:g} min",
+            f"; ask the person, then `{cli.NAME} walked {name} pass`, `fail \"<what>\"` or `walker` now, else it walks "
+            f"in {minutes:g} min")
+    ask = next((a for a in asks if len(head) + least + len(note) + len(a) <= most), asks[-1])
+    if len(head) + least + len(note) + len(ask) > most:
+        note = note[:most - len(head) - least - len(ask) - 1] + "…"
+    tail = note + ask
+    room = max(least, min(100, most - len(head) - len(tail)))
+    what = ", ".join(screens[:3]) + (f" and {len(screens) - 3} more" if len(screens) > 3 else "")
+    what = what or "no screen, so the flows the last walk failed"
+    what = what if len(what) <= room else what[:room - 1] + "…"
+    return f"{head}{what}{tail}"
+
+
 def person_walk(b: Batch, r: int, changed: list[str], where: str = "") -> str:
     """Give the person `[gate] walk_after_minutes` to walk round r's changed screens first: post one line for the
     lead, who asks them, naming `where` the guide left the browser when it did, and wait for the answer `colony walked`
@@ -1667,7 +1693,9 @@ def person_walk(b: Batch, r: int, changed: list[str], where: str = "") -> str:
     none came in time, which marks the batch's screen checks as fallen back to `once` from round r (`once_from` in
     state.json); when `colony walked <name> walker` handed the walk to the walker, at the next WALK_POLL, with the
     screen checks left as they were; or when there is no wait: 0 minutes, a dry run, or a batch with no lead to ask.
-    The walk line names all three answers, its screens cut to fit the line."""
+    The walk line names all three answers. To fit MAX_LINE it cuts the screens to their least, then words the ask
+    shorter, and keeps the guide's note on the browser whole, since the person acts on it, such as signing in at its
+    URL; only a note too long for any line is cut (walk_line)."""
     minutes = walk_after(b.config)
     if not person_waits(b):
         return ""
@@ -1676,17 +1704,7 @@ def person_walk(b: Batch, r: int, changed: list[str], where: str = "") -> str:
     (b.reports / WALKED).unlink(missing_ok=True)  # an answer left before this round asked is not this round's
     fed, loose = walk_screens(b.config, changed)
     screens = fed or loose
-    ask = (f"; ask the person to try them, then run `{cli.NAME} walked {b.name} pass` or `fail \"<what>\"`, or "
-           f"`walker` to send the walker now, else it walks in {minutes:g} min")
-    head, least = f"walk: round {r} changed ", 20  # the screens keep at least `least` characters
-    if where and len(head) + least + len(f"; {where}") + len(ask) > wait.MAX_LINE:
-        where = where[:wait.MAX_LINE - len(head) - least - len(ask) - 3] + "…"
-    tail = (f"; {where}" if where else "") + ask
-    room = max(least, min(100, wait.MAX_LINE - len(head) - len(tail)))
-    what = ", ".join(screens[:3]) + (f" and {len(screens) - 3} more" if len(screens) > 3 else "")
-    what = what or "no screen, so the flows the last walk failed"
-    what = what if len(what) <= room else what[:room - 1] + "…"
-    sentence = f"{head}{what}{tail}"
+    sentence = walk_line(b.name, r, screens, where, minutes, wait.MAX_LINE)
     try:
         transport.send(b.config, b.lead, wait.checked(wait.compose(b.lead, sentence, f"batch-{b.name}"), sentence))
     except (cli.ColonyError, OSError) as e:

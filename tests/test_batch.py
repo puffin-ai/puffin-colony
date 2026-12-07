@@ -1295,11 +1295,15 @@ def test_colony_walked_walker_takes_no_words(config, monkeypatch, tmp_path, caps
     assert (tmp_path / batch.WALKED).read_text().startswith("walk: walker\n")
 
 
-@pytest.mark.parametrize("computer", ["zerzar", "a-computer-with-a-very-long-name-" * 3])
+@pytest.mark.parametrize("computer, full_ask, note_whole", [
+    ("zerzar", True, True),
+    ("a-build-runner-named-runnervm5g69j", False, True),  # CI's runner name cut the sign-in note before review
+    ("a-computer-with-a-very-long-name-" * 3, False, False),  # no line could hold it whole
+])
 def test_a_walk_line_with_many_long_screens_and_a_browser_note_still_fits_one_line(repo, config, monkeypatch,
-                                                                                   computer):
-    """Card 3777: the walk line's third answer made it longer, and one over MAX_LINE is never posted, so the screens,
-    then the browser note, are cut to fit."""
+                                                                                   computer, full_ask, note_whole):
+    """Card 3777: the walk line's third answer made it longer, and one over MAX_LINE is never posted. The screens are
+    cut first, then the ask is worded shorter, and the guide's sign-in note stays whole unless no line could hold it."""
     b, sent, walkers = waiting_batch(repo, config, monkeypatch, minutes=1)
     monkeypatch.setattr(batch, "time", Clock())
     where = f"the browser on {computer} waits on a sign-in at http://localhost:3000/login for the person to sign in " \
@@ -1309,9 +1313,10 @@ def test_a_walk_line_with_many_long_screens_and_a_browser_note_still_fits_one_li
     [(to, line)] = sent
     start = line.index("walk: round 1 changed web/src/app/sett")
     end = line.index("else it walks in 1 min") + len("else it walks in 1 min")
-    assert len(line[start:end]) <= wait.MAX_LINE and "`walker` to send the walker now" in line
-    assert line[start:end].count("…") == (1 if computer == "zerzar" else 2)
-    assert (where in line) == (computer == "zerzar")
+    assert len(line[start:end]) <= wait.MAX_LINE and "`walker`" in line and "pass" in line and "fail" in line
+    assert ("`walker` to send the walker now" in line) == full_ask
+    assert (where in line) == note_whole
+    assert line.index("…", start) < line.index("the browser on")  # the screens are cut first
 
 
 def test_with_no_answer_in_walk_after_minutes_the_walker_walks(repo, config, monkeypatch, capsys):
