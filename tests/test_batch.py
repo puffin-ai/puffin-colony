@@ -1261,6 +1261,64 @@ def test_the_person_walks_first_and_their_answer_in_time_stands_in_for_the_walke
     assert (b.reports / "walked-1.md").exists() and not (b.reports / batch.WALKED).exists()
 
 
+def test_colony_walked_walker_ends_the_wait_and_sends_the_walker_within_one_poll(repo, config, monkeypatch, capsys):
+    """Card 3777: with the person away, a lead could only wait out [gate] walk_after_minutes. `colony walked <name>
+    walker` ends the wait at once: the walker walks, its report is the round's, and no pass or fail is made up."""
+    b, sent, walkers = waiting_batch(repo, config, monkeypatch)
+    handed = Namespace(name="b1", result="walker", what=[], repo=str(repo))
+    monkeypatch.setattr(batch, "_find_reports", lambda config, name, args=None: b.reports)
+    asked = []
+
+    def lead_hands_it_over():
+        if clock.now >= 1000 + 5 * 60 and not asked:
+            asked.append(clock.now)
+            assert batch.walked(config, handed) == 0
+
+    clock = Clock(lead_hands_it_over)
+    monkeypatch.setattr(batch, "time", clock)
+    assert batch.walk_round(b, 1, "abc", ["web/panel.tsx"]) == {"role": "walker"}
+    assert walkers == ["walker"] and clock.now <= asked[0] + batch.WALK_POLL
+    [(to, line)] = sent
+    assert "or `walker` to send the walker now, else it walks in 30 min" in line
+    assert not (b.reports / "walk-1.md").exists()  # the walker writes the round's report, not the person's answer
+    assert batch.parse_walk((b.reports / "walked-1.md").read_text()) is None
+    assert "once_from" not in b.state and batch.round_screens(b) == "here"  # later rounds still ask the person
+    assert "round 1's walk goes to the walker now" in capsys.readouterr().out
+
+
+def test_colony_walked_walker_takes_no_words(config, monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(batch, "_find_reports", lambda config, name, args=None: tmp_path)
+    assert batch.walked(config, Namespace(name="b1", result="walker", what=["looks", "fine"])) == 1
+    assert not (tmp_path / batch.WALKED).exists() and "takes no words" in capsys.readouterr().out
+    args = cli.build_parser().parse_args(["walked", "b1", "walker"])
+    assert batch.walked(config, args) == 0
+    assert (tmp_path / batch.WALKED).read_text().startswith("walk: walker\n")
+
+
+@pytest.mark.parametrize("computer, full_ask, note_whole", [
+    ("zerzar", True, True),
+    ("a-build-runner-named-runnervm5g69j", False, True),  # CI's runner name cut the sign-in note before review
+    ("a-computer-with-a-very-long-name-" * 3, False, False),  # no line could hold it whole
+])
+def test_a_walk_line_with_many_long_screens_and_a_browser_note_still_fits_one_line(repo, config, monkeypatch,
+                                                                                   computer, full_ask, note_whole):
+    """Card 3777: the walk line's third answer made it longer, and one over MAX_LINE is never posted. The screens are
+    cut first, then the ask is worded shorter, and the guide's sign-in note stays whole unless no line could hold it."""
+    b, sent, walkers = waiting_batch(repo, config, monkeypatch, minutes=1)
+    monkeypatch.setattr(batch, "time", Clock())
+    where = f"the browser on {computer} waits on a sign-in at http://localhost:3000/login for the person to sign in " \
+            "themselves"
+    changed = [f"web/src/app/settings/notifications/very-long-screen-name-{n}/page.tsx" for n in range(5)]
+    assert batch.person_walk(b, 1, changed, where) == ""
+    [(to, line)] = sent
+    start = line.index("walk: round 1 changed web/src/app/sett")
+    end = line.index("else it walks in 1 min") + len("else it walks in 1 min")
+    assert len(line[start:end]) <= wait.MAX_LINE and "`walker`" in line and "pass" in line and "fail" in line
+    assert ("`walker` to send the walker now" in line) == full_ask
+    assert (where in line) == note_whole
+    assert line.index("…", start) < line.index("the browser on")  # the screens are cut first
+
+
 def test_with_no_answer_in_walk_after_minutes_the_walker_walks(repo, config, monkeypatch, capsys):
     b, sent, walkers = waiting_batch(repo, config, monkeypatch, minutes=2)
     (b.reports / batch.WALKED).write_text("walk: pass\n")  # left before this round asked, so not its answer
