@@ -1403,6 +1403,27 @@ def test_a_ticket_whose_note_could_not_be_deleted_keeps_its_lock_file_so_the_nex
     assert left == [] and not (where / note).exists()
 
 
+@pytest.mark.parametrize("queue", ["load", "lock"])
+def test_a_stale_ticket_whose_note_could_not_be_deleted_keeps_its_lock_file_for_the_next_look(host, tmp_path,
+                                                                                               monkeypatch, queue):
+    """builder-70's re-check of #373: tickets() itself deleted a stale ticket's lock file when the delete of its note
+    was refused, so the next look read the note as a live ticket, first in line for good. The lock file now stays,
+    and the next look clears both."""
+    where = capacity.queue_dir() if queue == "load" else capacity.lock_queue_dir("test-db", tmp_path / "locks")
+    where.mkdir(parents=True)
+    wait.write_json(where / "0000000001.000000-9.json", {"session": "gone", "since": 1})
+    (where / "0000000001.000000-9.lock").write_text("")  # free: its waiter died
+    look = (lambda: capacity.load_queue()) if queue == "load" else (lambda: capacity.lock_queue("test-db",
+                                                                                                tmp_path / "locks"))
+    remove = wait.remove_json
+    monkeypatch.setattr(wait, "remove_json", lambda path: False)  # refused, as while another reader has it open
+    assert look() == []
+    assert (where / "0000000001.000000-9.json").exists() and (where / "0000000001.000000-9.lock").exists()
+    assert look() == []  # still stale, never a live ticket
+    monkeypatch.setattr(wait, "remove_json", remove)
+    assert look() == [] and list(where.iterdir()) == []
+
+
 def test_a_lock_that_times_out_exits_non_zero_with_one_line_and_never_runs_its_command(host, monkeypatch, capfd):
     load()
     monkeypatch.setattr(capacity, "SLEEP", lambda seconds: None)
