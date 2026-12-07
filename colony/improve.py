@@ -239,15 +239,16 @@ def task_open(config: dict, card: int, text: str = "", now: float | None = None)
 def task_again(config: dict, card: int, helper: str, now: float | None = None) -> dict | None:
     """A lead's `start:` line on a card whose task a done line closed, such as a review's fixes: the card runs again
     from now, so its wait since that done line is no batch's (waiting_check), and the helper's next done line closes
-    the round. It opens again as the card's last `open` said, for `helper`, the session the line goes to. A card that
-    runs already, or that no `colony take` opened, is left as it is."""
+    the round. It opens again as the card's last `open` said, only when the line goes to `helper`, the helper that
+    record names: a start line to another session on the card, such as a reviewer's, leaves the card's wait as it was
+    (pr402-review.md). A card that runs already, or that no `colony take` opened, is left as it is too."""
     records = read()
     newest = next((r for r in reversed(records) if r["kind"] in ("task", "open") and r.get("card") == card), None)
     opened = next((r for r in reversed(records) if r["kind"] == "open" and r.get("card") == card), None)
-    if newest is None or newest["kind"] != "task" or opened is None:
+    if newest is None or newest["kind"] != "task" or opened is None or \
+            not helper or helper.lower() != str(opened.get("helper") or "").lower():
         return None
-    return append({**opened, "session": session() or opened.get("session"),
-                   "helper": helper.lower() or opened.get("helper"), "at": time.time() if now is None else now})
+    return append({**opened, "at": time.time() if now is None else now})
 
 
 def expected_total(opened: dict) -> float:

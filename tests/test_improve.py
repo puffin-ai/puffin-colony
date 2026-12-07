@@ -694,6 +694,23 @@ def test_a_new_round_started_on_a_done_card_runs_again_and_waits_from_its_next_d
     assert [b.get("done") for b in kinds("bug")] == [None, T0 + 3660]
 
 
+def test_a_start_line_to_another_helper_on_a_done_card_leaves_its_wait_as_it_was(done_card, monkeypatch):
+    """pr402-review.md's open, from builder-71's probe: the lead posts a reviewer's start line on the card it reviews.
+    Reopening the card for the reviewer let the reviewer's done line close it with no branch of its own here, so the
+    builder's pushed branch never raised its waiting line again. Only the card's own helper reopens it."""
+    monkeypatch.setattr(improve, "card_branch", lambda opened: {"builder-1": "origin/builder-1/7"}.get(
+        str(opened.get("helper")), ""))
+    monkeypatch.setenv(cli.SESSION_ENV, cli.LEAD)
+    assert improve.task_again(done_card, 7, "builder-2", now=T0 + 120) is None
+    assert improve.task_again(done_card, 7, "", now=T0 + 120) is None
+    monkeypatch.setenv(cli.SESSION_ENV, "builder-2")
+    assert improve.task_done(done_card, 7, now=T0 + 3660) is None  # the reviewer's done line closes nothing
+    lines = improve.running_check(done_card, T0 + 7260, everyone("lead-a", "builder-1", "builder-2"))
+    assert lines == ["#7 (builder-1) waits past 1.5 times its prediction since its done line, 120 min against 2 min: "
+                     "stuck on no batch started"]
+    assert [r["session"] for r in kinds("open")] == ["lead-a"]
+
+
 def test_the_waiting_line_goes_to_the_orchestrator_and_the_status_page_until_the_merge(done_card, monkeypatch):
     told = []
     monkeypatch.setattr(improve, "orchestrator", lambda config: "ana-orchestrator")
