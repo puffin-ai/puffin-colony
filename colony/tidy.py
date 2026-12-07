@@ -672,11 +672,13 @@ REVERT_BRANCH = re.compile(r"revert-(\d+)-")  # and its branch: revert-<n>-<the 
 
 
 def revert_steps(config: dict, pulls: list[dict]) -> list[Step]:
-    """The steps that add each merged revert of a card's merged pull request to the card's quality, at the revert's
-    merge time (improve.quality): a pull request whose body says `Reverts <repo>#<n>`, or whose branch is GitHub's
-    `revert-<n>-…`, reverts pull request <n>, and the cards <n> finishes are the ones its body closes and its own card
-    branch, `<helper>/<card>`. Only a card the history holds a finished task for gets one, and each revert once."""
-    from colony import cards, improve
+    """The steps that add each merged revert of a card's merged pull request to the card's quality (improve.quality):
+    a pull request whose body says `Reverts <repo>#<n>`, or whose branch is GitHub's `revert-<n>-…`, reverts pull
+    request <n>, and the cards <n> finishes are the ones its body closes and its own card branch, `<helper>/<card>`.
+    The record is written at the time <n> merged, so it joins the part <n> finished, even when the card's next part
+    was done before the revert merged; `reverted_at` keeps the revert's own merge time. Only a card the history holds a
+    finished task for gets one, and each revert once."""
+    from colony import cards, cycle, improve
 
     by_number = {pull["number"]: pull for pull in pulls if pull.get("number") is not None}
     history, steps = None, []
@@ -696,7 +698,8 @@ def revert_steps(config: dict, pulls: list[dict]) -> list[Step]:
                 continue
             steps.append(Step(f"#{number}: #{reverted['number']} was reverted by #{pull['number']}, merged at {at}: "
                               "added to its quality",
-                              lambda number=number, at=at: improve.quality(config, number, reverted_at=at),
+                              lambda number=number, at=at, when=cycle.moment(reverted["mergedAt"]).timestamp():
+                              improve.quality(config, number, now=when, reverted_at=at),
                               lambda t: None))
     return steps
 

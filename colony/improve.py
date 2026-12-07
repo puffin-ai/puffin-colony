@@ -16,7 +16,8 @@ repo for the top causes, so a slow or refused path gets fixed instead of repeate
   which `colony batch` adds once its pull request opens (batch.record_quality), and each reopen after its pull
   request merged, and each merged revert of its pull request, which `colony tidy` adds when it finds one
   (tidy.finished_steps, tidy.revert_steps). Each comes later than the task, as a `quality` record for the same card,
-  and quality_of joins them to the task they follow; a reopen or a revert is recorded at its own time. `colony improve`, the
+  and quality_of joins them to the task they follow; a reopen is recorded at its own time, and a revert at the time
+  the pull request it reverts merged. `colony improve`, the
   status page and the dashboard's Speed panel show it beside the task's time (quality_words).
 - **The steps.** open, startup reading, edit, tests, lock waits, review, merge, release and upgrade. `colony lock`
   times its wait as `lock waits`, and a command under a lock named for tests as `tests`; `colony improve step` logs any
@@ -301,9 +302,10 @@ def bug(config: dict, cause: str, what: str = "", card: int | None = None, slowe
 def quality(config: dict, card: int, now: float | None = None, **fields) -> dict | None:
     """Add to a card's quality as it happens, in one `quality` record: `review_open`, the review's open count,
     `fix_rounds`, `walk_failed`, `reopened_at`, the time of a reopen after its pull request merged, or `reverted_at`,
-    the time a revert of that pull request merged. A reopen or a revert is recorded at its own time, not at the time
-    tidy found it, so it joins the task done before it (quality_of), and one already recorded at that time is not
-    recorded again, so every tidy can look for it."""
+    the time a revert of that pull request merged. A reopen is recorded at its own time, not at the time tidy found
+    it, and a revert at `now`, which tidy.revert_steps sets to the time the reverted pull request merged, so each joins
+    the task done before it (quality_of). One already recorded at that time is not recorded again, so every tidy can
+    look for it."""
     from colony import cycle
 
     unknown = sorted(set(fields) - set(QUALITY))

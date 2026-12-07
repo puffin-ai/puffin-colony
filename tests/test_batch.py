@@ -2660,6 +2660,21 @@ def test_a_batch_with_a_fix_round_and_a_failed_walk_records_each_cards_quality(r
                        12: {"review_open": 3, "fix_rounds": 1, "walk_failed": True}}
 
 
+def test_a_batch_that_carries_findings_over_records_each_cards_quality(repo, config, stubs, monkeypatch):
+    """Regression (builder-8's review of #299): only the clean path's record_quality was tested, so a batch whose last
+    round left findings open, now cards, could record no quality and fail no test."""
+    from colony import tidy
+
+    monkeypatch.setattr(tidy, "make_card", lambda config, title, body, size, lead, capped=True: 101)
+    monkeypatch.setenv("COLONY_STUB_MODE", "stubborn")
+    assert batch.run_batch(config, batch_args(repo, "11=card/a", "12=card/b")) == 0
+    quality = {r["card"]: {key: r[key] for key in improve.QUALITY if key in r}
+               for r in improve.read() if r["kind"] == "quality"}
+    # the 3 findings stay open on b.txt, #12's file, through rounds 1 and 2's fixers, and round 3 carries them over
+    assert quality == {11: {"review_open": 0, "fix_rounds": 0, "walk_failed": False},
+                       12: {"review_open": 3, "fix_rounds": 2, "walk_failed": False}}
+
+
 def test_the_check_scripts_default_to_the_repo_files_the_check_commands_name(repo, config, stubs):
     config["project"].update(checks="python3 tools/check.py {areas} --keep-going", fast_check="sh 'tools/fast.sh'")
     b = batch.Batch(config, "b1", {}, "main", repo, ("one", ""))

@@ -297,11 +297,30 @@ def test_tidy_adds_a_merged_revert_of_a_cards_pull_request_to_its_quality_once(r
     steps[0].do()
     assert improve.card_quality(improve.read(), 32) == {"reverted": 1}
     assert improve.quality_words(improve.card_quality(improve.read(), 32)) == "reverted"
-    assert [r["at"] for r in kinds("quality")] == [at("2026-12-06T14:00:00Z")]  # at the revert's own time
+    assert [r["at"] for r in kinds("quality")] == [at("2026-12-06T12:30:00Z")]  # at the time #96 merged
     assert tidy.revert_steps(config, pulls) == []  # recorded already: no step again
     again = dict(revert, number=101, body="", mergedAt="2026-12-06T15:00:00Z")  # GitHub's branch alone names it too
     assert [s.says for s in tidy.revert_steps(config, [merged, again])] == [
         "#32: #96 was reverted by #101, merged at 2026-12-06T15:00:00Z: added to its quality"]
+
+
+def test_a_revert_joins_the_part_it_reverts_not_the_next_part_done_before_it_merged(repo):
+    """Regression (builder-8's review of #299): a revert was recorded at the time it merged, so a revert of part 1
+    merged after part 2 was done counted on part 2 and none on part 1."""
+    config = config_with(repo)
+    finish(config, 33, 3, start=at("2026-12-06T10:00:00Z"))  # part 1
+    finish(config, 33, 3, start=at("2026-12-06T13:00:00Z"))  # part 2, done before part 1's revert merges
+    merged = {"number": 96, "headRefName": "builder-1/33", "state": "MERGED", "body": "",
+              "mergedAt": "2026-12-06T11:00:00Z"}  # part 1's pull request
+    revert = {"number": 97, "headRefName": "revert-96-builder-1/33", "state": "MERGED", "body": "Reverts ana/demo#96",
+              "mergedAt": "2026-12-06T14:00:00Z"}
+    [step] = tidy.revert_steps(config, [merged, revert])
+    step.do()
+    records = improve.read()
+    part1, part2 = [t for t in improve.tasks_of(records) if t["card"] == 33]
+    assert (improve.quality_of(records, part1).get("reverted"), improve.quality_of(records, part2).get("reverted")) \
+        == (1, None)
+    assert tidy.revert_steps(config, [merged, revert]) == []  # once: reverted_at keeps the revert's own time
 
 
 def round_record(r: int, open_count, walk: str = "skipped", by_card=None, fixed=None) -> dict:
