@@ -104,8 +104,8 @@ def sized_card(monkeypatch):
 
     real = wait.gh
 
-    def gh(*args):
-        return json.dumps({"body": SIZED_CARD}) if args[:2] == ("issue", "view") else real(*args)
+    def gh(*args, **kwargs):
+        return json.dumps({"body": SIZED_CARD}) if args[:2] == ("issue", "view") else real(*args, **kwargs)
     monkeypatch.setattr(wait, "gh", gh)
 
 

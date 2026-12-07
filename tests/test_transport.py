@@ -16,7 +16,8 @@ STUB = """#!{python}
 import json, pathlib, sys
 here = pathlib.Path(__file__).resolve().parent
 with open(here / "calls.jsonl", "a") as log:
-    log.write(json.dumps(sys.argv[1:]) + "\\n")
+    body = [sys.stdin.buffer.read().decode("utf-8")] if "--body-file" in sys.argv else []  # a long body comes on stdin
+    log.write(json.dumps(sys.argv[1:] + body) + "\\n")
 sys.stdout.write("https://github.com/acme/demo/issues/12#issuecomment-1\\n")
 """
 GITHUB = {"project": {"repo": "acme/demo", "name": "demo"}}
@@ -157,6 +158,60 @@ def test_post_needs_a_session_another_name_and_one_short_sentence(gh, monkeypatc
     with pytest.raises(cli.ColonyError, match=why):
         wait.post(GITHUB, Namespace(card=41, to=to, sentence=sentence, urgent=False))
     assert gh() == []
+
+
+def test_a_long_sentence_goes_as_lines_cut_at_its_sentence_ends_in_one_comment(gh, sized_card, monkeypatch, capsys):
+    monkeypatch.setenv("COLONY_SESSION", "lead")
+    first, second, third = "start: " + "a" * 180 + ".", "b" * 200 + ";", "c" * 100 + "?"
+    sentence = f"{first} {second} {third}"  # 492 characters: refused before #266, and each piece fits 300
+    assert wait.post(GITHUB, Namespace(card=41, to="builder-2", sentence=sentence, urgent=False)) == 0
+    body = gh()[0][-1]
+    assert body == (f"for builder-2: {first} (from lead)\nfor builder-2: … {second} (from lead)\n"
+                    f"for builder-2: … {third} (from lead)")
+    helper = wait.Session("builder-2", frozenset({"builder-2"}), leads=frozenset({"lead"}))
+    assert len(wait.taken(body, helper, "41")) == 3  # the wait reads each piece as a line of its own
+    assert "a sentence of 492 characters is over 300, so it goes as 3 lines" in capsys.readouterr().err
+
+
+def test_a_long_sentence_with_no_sentence_end_within_the_limit_is_still_refused(gh, sized_card, monkeypatch):
+    monkeypatch.setenv("COLONY_SESSION", "lead")
+    with pytest.raises(cli.ColonyError, match=r"so cut 14 or end a sentence \(\. \? ! ;\) within each 300"):
+        wait.post(GITHUB, Namespace(card=41, to="builder-2", sentence="start: short. " + "x" * 300, urgent=False))
+    assert gh() == []
+
+
+@pytest.mark.parametrize("session, to, sentence, line", [
+    ("builder-2", "lead", "done builder-2/41 pushed", "for lead: done, builder-2/41 pushed (from builder-2)"),
+    ("builder-2", "lead", "Question - keep the old table?", "for lead: question: keep the old table? (from builder-2)"),
+    ("builder-2", "lead", "blocked — main is red", "for lead: blocked: main is red (from builder-2)"),
+    ("lead", "builder-2", "answer use one table", "for builder-2: answer: use one table (from lead)"),
+])
+def test_a_kind_word_with_no_colon_is_given_one_not_refused(gh, monkeypatch, session, to, sentence, line):
+    from colony import board
+
+    monkeypatch.setattr(board, "set_fields", lambda config, card, pairs: pairs)  # a done's board move
+    monkeypatch.setenv("COLONY_SESSION", session)
+    assert wait.post(GITHUB, Namespace(card=41, to=to, sentence=sentence, urgent=False)) == 0
+    assert gh()[0] == ["issue", "comment", "41", "--repo", "acme/demo", "--body", line]
+
+
+@pytest.mark.parametrize("sentence, why", [
+    (["done, b/41 pushed", "and the docs too"], "this one starts 'and'"),  # each line is read alone, so names its kind
+    (["", "no kind here"], "a line holds one sentence, and this one is empty"),  # the empty one is named first
+    ("progress builder-2/41", "this one starts 'progress'"),  # a word that is no kind stays refused
+])
+def test_post_still_refuses_a_sentence_with_no_kind_and_names_an_empty_one_first(gh, monkeypatch, sentence, why):
+    monkeypatch.setenv("COLONY_SESSION", "builder-2")
+    with pytest.raises(cli.ColonyError, match=why):
+        wait.post(GITHUB, Namespace(card=41, to="lead", sentence=sentence, urgent=False))
+    assert gh() == []
+
+
+def test_a_body_too_long_for_a_command_line_goes_to_gh_on_stdin(gh):
+    line = "for lead: done, b/1 pushed (from builder-1)\n" + "a note line ✓\n" * 700  # over ARGUMENT_MAX
+    assert len(line) > transport.ARGUMENT_MAX
+    assert transport.send(GITHUB, "lead", line, card=12) == 12
+    assert gh() == [["issue", "comment", "12", "--repo", "acme/demo", "--body-file", "-", line]]
 
 
 @pytest.mark.parametrize("session, sentence, features, moved", [

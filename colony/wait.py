@@ -1848,12 +1848,15 @@ def sentences(args, limit: int = MAX_LINE) -> list[str]:
 
 
 SENTENCE_END = re.compile(r"(?<=[.?!;])\s+")  # where split_lines may cut a long sentence: after . ? ! or ;
+# What opens every line split_lines cuts after a sentence's first: each comment line is read on its own (taken), so a
+# piece with no kind word says it carries on the line above it.
+CONTINUED = "… "
 
 
 def split_lines(given: list[str], limit: int = MAX_LINE) -> list[str]:
     """Each sentence as one line, and one over `limit` cut at its sentence ends into several, each packed up to
     `limit`, which go out together in the one comment, saying so on stderr: the refusal it replaced cost an agent a
-    retry each time (#266, #267). One with a piece over `limit` between two sentence ends is refused
+    retry each time (#266, #267). Every piece after the first opens with CONTINUED. One with a piece over `limit` between two sentence ends is refused
     (check_sentence)."""
     found = []
     for sentence in given:
@@ -1868,18 +1871,18 @@ def split_lines(given: list[str], limit: int = MAX_LINE) -> list[str]:
 
 
 def split_long(sentence: str, limit: int) -> list[str]:
-    """A sentence cut after its `.`, `?`, `!` and `;` into pieces of at most `limit`, packed greedily, or [] when one
-    piece alone is still over `limit`, or no cut is needed."""
+    """A sentence cut after its `.`, `?`, `!` and `;` into pieces of at most `limit`, packed greedily, each after the
+    first opening with CONTINUED, or [] when one piece alone is still over `limit`, or no cut is needed."""
     pieces, current = [], ""
     for part in SENTENCE_END.split(sentence):
         joined = f"{current} {part}" if current else part
         if len(joined) <= limit:
             current = joined
             continue
-        if len(part) > limit:
+        if len(CONTINUED + part) > limit:
             return []
         pieces.append(current)
-        current = part
+        current = CONTINUED + part
     pieces.append(current)
     return pieces if len(pieces) > 1 else []
 
@@ -1891,9 +1894,9 @@ def check_sentence(sentence: str, limit: int = MAX_LINE) -> None:
         raise cli.ColonyError("a line holds one sentence, and this one is empty")
     if len(sentence) > limit:
         raise cli.ColonyError(f"a line holds one sentence of at most {limit} characters, and this one has "
-                              f"{len(sentence)}, so cut {len(sentence) - limit}, end a sentence (. ? ! or ;) within "
-                              f"every {limit} characters, which post and say split into lines themselves, or put the "
-                              f"rest in a file and send it with --attach <file>: {sentence[:40]}…")
+                              f"{len(sentence)}, so cut {len(sentence) - limit} or end a sentence (. ? ! ;) within "
+                              f"each {limit}, or put the rest in a file and send it with --attach <file>: "
+                              f"{sentence[:40]}…")  # within improve.LINE_MAX, quote aside, so its log keeps the end
 
 
 def checked(line: str, sentence: str) -> str:
@@ -1990,9 +1993,6 @@ def post(config: dict, args) -> int:
     # a named lead signs with its name, which its helpers take lines from; so does every lead on the hack board
     sender = lead_name(config, args) if me == cli.LEAD and (on_board or named()) else me
     to, said = args.to.lower(), given_sentences(args)
-    for sentence in said or [""]:
-        if not sentence:
-            check_sentence(sentence)  # an empty one is refused before its kind is read
     to = f"@{ALL}" if to == ALL else to  # `all` is everyone, as @all is
     own_lead = to == cli.LEAD  # `lead` is always the sender's own lead, whatever name it goes by
     if to.startswith("@"):
@@ -2011,10 +2011,10 @@ def post(config: dict, args) -> int:
     if args.urgent:
         said = [sentence if CANT_WAIT.match(sentence) else f"urgent: {sentence}" for sentence in said]
     said = [tidy.with_kind(me == cli.LEAD, to, sentence) for sentence in said]
-    # The kind is the comment's, read from its first sentence: the sentences after it, and the lines split_lines cuts
-    # from a long one, go out in the same comment and carry on what the first began (#266).
-    tidy.check_kind(me == cli.LEAD, to, said[0])
-    said = split_lines(said, messages.max_line(config))
+    lines = split_lines(said, messages.max_line(config))  # an empty or too long sentence is refused first
+    for sentence in said:  # each line of a comment is read on its own, so each sentence names its kind
+        tidy.check_kind(me == cli.LEAD, to, sentence)
+    said = lines
     messages.check_lines(config, args, me, sender, to, said, own_lead=own_lead)
     on = getattr(args, "on", None)
     if not to.startswith("@"):  # two live helpers with one name: never guess which one the line is for

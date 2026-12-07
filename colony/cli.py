@@ -2274,42 +2274,15 @@ def join(config: dict, args) -> int:
     return launch(config, args, name, "builder", builder_prompt(name, config, orders))
 
 
-def path_words(listed: str) -> list[str]:
-    """The paths a card's `Folders:` or `Files:` line lists, without the prose a lead writes beside them: each word
-    loses the brackets and the stops around it, as in `(asked of sam-lead).`, and a word that holds no `/` and no `.`,
-    such as `and` or `the`, which take read as folders `and/` and `the/` and refused (#276), goes, unless it names a
-    file or folder at the repo's top, such as `Makefile`. A path-shaped word always stays, inside brackets too, so no
-    path a card names escapes take's check. A line of bare words alone, such as `Folders: docs tests`, keeps them, as
-    folders."""
-    words = []
-    for part in re.split(r"[,\s]+", listed.replace("`", " ")):
-        word = part.strip("'\"[]{};")
-        word = word if word.endswith("/") else word.rstrip(".,:;")
-        if word.startswith("(") and word.count("(") > word.count(")"):
-            word = word[1:]
-        if word.endswith(")") and word.count(")") > word.count("("):
-            word = word[:-1]
-            word = word if word.endswith("/") else word.rstrip(".,:;")
-        if word.strip(" ./"):
-            words.append(word)
-    shaped = [word for word in words if "/" in word or "." in word.strip(".")]
-    if not shaped or len(shaped) == len(words):
-        return words
-    try:
-        top = repo_root()
-    except ColonyError:
-        top = Path.cwd()
-    return [word for word in words if word in shaped or (top / word).exists()]
-
-
 def card_folders(text: str) -> list[str]:
-    """The folders a card's body names on its `Folders:` line, such as `Folders: apps/web/, tools/` (path_words)."""
+    """The folders a card's body names on its `Folders:` line, such as `Folders: apps/web/, tools/`."""
     from colony import presence
 
     for line in text.splitlines():
         found = re.match(r"^\W*folders?\W*:\s*(.+)$", line.strip(), re.I)
         if found:
-            return [presence.folder(part) for part in path_words(found[1])]
+            parts = re.split(r"[,\s]+", found[1].replace("`", " "))
+            return [presence.folder(part) for part in parts if part.strip(" ./")]
     return []
 
 
