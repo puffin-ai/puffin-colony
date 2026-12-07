@@ -46,6 +46,8 @@ from colony import board, cli, wait
 FOLDERS = re.compile(r"^\W*folders?\W*:\s*(.+)$", re.I)
 FILES = re.compile(r"^\W*files?\W*:\s*(.+)$", re.I)
 WAITS = re.compile(r"^\W*waits?\s+(?:for|on)\W*:(.*)$", re.I)
+# A card's `Repo: <owner>/<name>` line: the repo its work lives in, when that isn't this one, such as a Colony fix's.
+REPO = re.compile(r"^\W*repo\W*:\s*`?([\w.-]+/[\w.-]+)`?\W*$", re.I)
 # GitHub's closing keywords in a pull request's body, such as `Closes #12`, which batch.pr_body writes for each card.
 CLOSING = re.compile(r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s*:?\s+#(\d+)\b", re.I)
 CARD_BRANCH = re.compile(r"([a-z0-9][a-z0-9.-]*)/(\d+)")  # a helper's card branch, <name>/<n>
@@ -106,6 +108,16 @@ def prose_lines(text: str) -> list[str]:
                          f"`{cli.NAME} take` skips {'it' if len(prose) == 1 else 'them'}: give a folder a trailing "
                          "`/`, such as `infra/`, if one was meant")
     return found
+
+
+def elsewhere(config: dict, body: str) -> str:
+    """The repo a card's `Repo:` line names when it isn't this project's repo, else "": its `Files:` line then names
+    that repo's paths, never this one's."""
+    for line in (body or "").splitlines():
+        found = REPO.match(line.strip())
+        if found:
+            return found[1] if found[1].lower() != config["project"]["repo"].lower() else ""
+    return ""
 
 
 def planned_paths(body: str) -> list[str]:
