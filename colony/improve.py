@@ -688,12 +688,13 @@ def waiting_check(config: dict, records: list[dict], now: float, factor: float) 
 
 def live_sessions(config: dict) -> list | None:
     """The live leads and helpers on every computer, or None when they can't be read, so no step is guessed from
-    them."""
+    them. GitHub unread counts as unread: presence.everyone then lists only this computer's leads, with a note, and
+    every helper would look gone."""
     from colony import presence
 
     try:
-        alive, _, _ = presence.everyone(config)
-        return list(alive)
+        alive, _, note = presence.everyone(config)
+        return None if note else list(alive)
     except (cli.ColonyError, OSError, ValueError, KeyError):
         return None
 
