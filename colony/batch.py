@@ -88,6 +88,9 @@ ITEM_COUNT = re.compile(r"^\s*(?:\d+[.)]|[-*])?\s*[A-Za-z][^:]{0,60}:\s*\**(\d+)
 # since no item of its rubric held them, and the batch ended with them still untrue.
 DOCS_ITEM = "docs"
 WALK = re.compile(r"walk:\s*(pass|fail)\b", re.I)
+# A walk report's score of one screenshot against one `[gate] taste` rubric item (taste_scores):
+# `taste: <screen> <desktop|phone> — <item> — pass|miss — <reason> — <screenshot> — <likely file>`.
+TASTE = re.compile(r"^\W*taste:.*?\s[—–]\s+.*?\s[—–]\s+\W*(pass|miss)\b", re.I)
 WALK_AFTER = 30  # [gate] walk_after_minutes: how long the person has to walk a changed screen before the walker does
 WALK_POLL = 10  # seconds between looks for the person's answer (colony walked)
 WALKED = "walked.md"  # where `colony walked` leaves the person's answer for the round waiting on it (person_walk)
@@ -223,10 +226,96 @@ def parse_findings(text: str) -> list[Finding]:
     return found
 
 
+def taste_scores(text: str) -> list[str]:
+    """The verdict of each `taste:` line of a walk report, "pass" or "miss", in order (TASTE)."""
+    return [match[1].lower() for raw in text.splitlines() if (match := TASTE.match(raw))]
+
+
+def taste_key(item: str) -> str:
+    """A rubric item as a `taste:` line is matched to it: its words, in lower case, without punctuation."""
+    return " ".join(re.findall(r"\w+", item.lower()))
+
+
+def taste_scored(text: str) -> set[tuple[str, str, str]]:
+    """The (screen, width, item) each `taste:` line of a walk report scores, pass or miss, with the item as taste_key
+    reads it: the line's text from its screen and width up to its pass or miss part, so an item that holds a spaced
+    dash of its own, such as `No raw data — show words`, is read whole."""
+    scored = set()
+    for raw in text.splitlines():
+        if not TASTE.match(raw):
+            continue
+        parts = [part.strip(" `*") for part in re.split(r"\s+[—–]\s+", raw.strip())]
+        verdict = next(at for at in range(2, len(parts)) if re.match(r"\W*(pass|miss)\b", parts[at], re.I))
+        screen, _, width = re.sub(r"^\W*taste:\s*", "", parts[0], flags=re.I).rpartition(" ")
+        scored.add((screen.strip(), width.lower(), taste_key(" ".join(parts[1:verdict]))))
+    return scored
+
+
+def taste_result(walk: str, text: str, items: list[str] | None) -> tuple[str, list[Finding]]:
+    """A walk's result with the taste rubric applied: a `taste:` miss fails the walk like a blocker, even one whose
+    report says `walk: pass`. With `items`, the `[gate] taste` rubric's items the walker had to score, a passing walk
+    fails too unless each screen its `taste:` lines name has every item scored at both desktop and phone width, and
+    one with no `taste:` line at all fails, since it skipped the scoring. Returns the result and, for a walk the
+    rubric failed, the findings that stand in when no miss line parses (parse_walk_failures): one for each score the
+    walker left out."""
+    scores = taste_scores(text)
+    if walk == "pass" and "miss" in scores:
+        return "fail", []
+    if walk != "pass" or not items:
+        return walk, []
+    if not scores:
+        return "fail", [Finding("", 0, "the walker scored no screenshot against the [gate] taste rubric")]
+    scored = taste_scored(text)
+    missing = [Finding("", 0, f'the walker didn\'t score "{item}" on {width} for {screen}')
+               for screen in dict.fromkeys(screen for screen, _, _ in sorted(scored))
+               for width in ("desktop", "phone") for item in items
+               if (screen, width, taste_key(item)) not in scored]
+    return ("fail", missing) if missing else ("pass", [])
+
+
+def taste_rubric(b: Batch) -> tuple[str, list[str]] | None:
+    """`[gate] taste`, the project's taste rubric, as its path and its items, the `- ` or `* ` lines of the file,
+    read in the walk checkout at the round's head; None when unset. A rubric that is missing or has no item stops the
+    batch, since a walk scored against nothing would pass every screen."""
+    path = str(b.config["gate"].get("taste") or "").strip()
+    if not path:
+        return None
+    file = Path(path).expanduser()
+    file = file if file.is_absolute() else (b.walk_wt if b.walk_wt.exists() else b.root) / file  # a dry run has none
+    try:
+        text = file.read_text(encoding="utf-8")
+    except OSError as e:
+        raise Stop(f"[gate] taste names {path}, which can't be read in the walk checkout: {e}") from e
+    items = [m[1].strip() for m in re.finditer(r"^\s*[-*]\s+(\S.*)$", text, re.M)]
+    if not items:
+        raise Stop(f"[gate] taste names {path}, which lists no rubric item: write one `- <item>` line for each")
+    return path, items
+
+
+def taste_text(b: Batch) -> str:
+    """The walker prompt's taste section: a desktop and a phone screenshot of each changed screen, each scored
+    against every `[gate] taste` rubric item, one `taste:` line each (taste_scores); empty with no rubric."""
+    found = taste_rubric(b)
+    if found is None:
+        return ""
+    path, items = found
+    listed = "\n".join(f"- {item}" for item in items)
+    return (f"Taste: score how each changed screen reads and looks against the project's taste rubric, {path}. Take a "
+            f"desktop 1280×800 and a phone 390×844 screenshot of each changed screen, in light, and save them in "
+            f"{b.reports}. For each screenshot, write one line per rubric item in your report, after the failures, as "
+            f"`taste: <screen> <desktop|phone> — <item> — pass|miss — <reason> — <screenshot path> — <likely file>`, "
+            f"with the item in the rubric's own words. A miss fails the walk like a blocker: the first line is then "
+            f"`walk: fail`. So does an item left unscored on either screenshot of a screen. The rubric's items:\n{listed}")
+
+
 def parse_walk_failures(text: str) -> list[Finding]:
-    """Read each `flow — what happened — screenshot — likely file` line of a walk report, using the likely file as the path."""
+    """Read each `flow — what happened — screenshot — likely file` line of a walk report, using the likely file as the
+    path. A `taste:` line is a failure only when it scores a miss (taste_scores)."""
     found = []
     for raw in text.splitlines()[1:]:
+        scored = TASTE.match(raw)
+        if scored and scored[1].lower() != "miss":
+            continue
         parts = [part.strip(" `*-") for part in re.split(r"\s+[—–]\s+", raw.strip())]
         if len(parts) < 3 or not any(IMAGE.search(part) for part in parts):
             continue
@@ -1214,12 +1303,14 @@ def parse_guide(text: str) -> tuple[str, str] | None:
 
 def walker_prompt(b: Batch, r: int, head: str, changed: list[str]) -> str:
     """Fill the walker template for round r: the screens the round's `changed` files feed (screens_text), the
-    browser to drive (browser_text), and the previous walk report when there is one."""
+    browser to drive (browser_text), the previous walk report when there is one, and the `[gate] taste` rubric to
+    score each changed screen's screenshots against (taste_text)."""
     earlier = b.reports / f"walk-{r - 1}.md"
     previous = f"The previous walk report is {earlier}: walk its failed flows first." if r > 1 and earlier.exists() else ""
     return fill(cli.package_file("prompts", "walker.md"), walk_checkout=b.walk_wt, head=head, busy=b.wt,
                 cards=_cards_text(b), screens=screens_text(b.config, changed), previous=previous,
-                browser=browser_text(b.config, b.reports, b.name), report=b.reports / f"walk-{r}.md")
+                browser=browser_text(b.config, b.reports, b.name), taste=taste_text(b),
+                report=b.reports / f"walk-{r}.md")
 
 
 def fixer_check(b: Batch, items: list[Finding]) -> str:
@@ -2329,6 +2420,9 @@ def gate(b: Batch, r: int, last: bool = False) -> list[Finding]:
     open_count = parse_open(review_text) if b.review else 0
     walk_text = walk_report.read_text() if walk else ""
     walk_result = parse_walk(walk_text) if walk else "skipped"
+    person = parse_walk((b.reports / f"walked-{r}.md").read_text()) if (b.reports / f"walked-{r}.md").exists() else None
+    rubric = taste_rubric(b) if walk and person is None else None  # a person's walk is their own
+    walk_result, unscored = taste_result(walk_result, walk_text, rubric[1] if rubric else None)
     signature = sorted(DURATION.sub("", f.text) for f in check_findings)
     ran = proc is not None or reply is not None or bool(reused)
     checks = "skipped" if not ran else "fail" if not passed else "not run" if line.startswith(ONLY_NOT_RUN) \
@@ -2355,7 +2449,7 @@ def gate(b: Batch, r: int, last: bool = False) -> list[Finding]:
         missing = Finding("", 0, f"the review counts {open_count} open problems; read {review_report}")
         findings += [f._replace(source="review") for f in parse_findings(review_text) or [missing]]
     if walk_result not in ("pass", "skipped"):
-        failed = parse_walk_failures(walk_text) or [Finding("", 0, f"the walk failed; read {walk_report}")]
+        failed = parse_walk_failures(walk_text) or unscored or [Finding("", 0, f"the walk failed; read {walk_report}")]
         findings += [f._replace(source="walk") for f in failed]
     if passed and (not findings or last):
         findings += [f._replace(source="checks") for f in paid_checks(b, r)]
