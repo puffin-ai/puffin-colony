@@ -2378,8 +2378,8 @@ def save_files(config: dict, root: Path, branch: str, files: dict[str, bytes], m
     """Commit `files` (a repo path -> its bytes) on `branch` and push it, on top of origin/<branch>, or the base
     branch while there is none, and return the branch's commit. It works in a throwaway worktree, `slug` naming it,
     so the checkout at `root` is untouched; when the files are already there, it commits and pushes nothing. Images
-    go on such a side branch, never into the base's history: a pasted image (image), a batch's taste screenshots
-    (batch.save_shots)."""
+    go on such a side branch, never into the base's history: a card's images (save_images), a batch's taste
+    screenshots (batch.save_shots)."""
     from colony import folders
 
     def git(*parts: str, cwd: Path = root) -> subprocess.CompletedProcess:
@@ -2408,22 +2408,44 @@ def save_files(config: dict, root: Path, branch: str, files: dict[str, bytes], m
         git("worktree", "remove", "--force", str(folder))
 
 
+def image_targets(card: int, files: list[str]) -> dict[str, Path]:
+    """Where save_images saves each image file for a card, .colony/images/<card>/<name>, mapped to the file, after
+    checking every one: refuse a file that is no image or is too large, and two whose saved names would be the same,
+    as the second would replace the first, on any system: their names are compared without case."""
+    targets: dict[str, Path] = {}
+    given: dict[str, str] = {}  # each target's name, without case, -> the file the caller gave for it
+    for file in files:
+        source = Path(file).expanduser()
+        if not source.is_file() or source.suffix.lower() not in IMAGE_TYPES:
+            raise ColonyError(f"{file} is not an image file ({', '.join(IMAGE_TYPES)})")
+        if source.stat().st_size > IMAGE_LIMIT:
+            raise ColonyError(f"{file} is over {IMAGE_LIMIT // 1_000_000} MB: save a smaller copy")
+        target = (Path(DIR) / "images" / str(card) / re.sub(r"[^\w.-]", "-", source.name)).as_posix()
+        if target.lower() in given:
+            raise ColonyError(f"{given[target.lower()]} and {file} would both be saved as {target}: rename one")
+        given[target.lower()], targets[target] = file, source
+    return targets
+
+
+def save_images(config: dict, card: int, files: list[str]) -> list[str]:
+    """Save image files under .colony/images/<card>/ on the card's branch, card/<n>, in one commit, and push it
+    (save_files), so anyone on any computer sees them; returns their paths there. Every file is checked first
+    (image_targets), so a bad one saves none."""
+    targets = image_targets(card, files)
+    names = ", ".join(Path(target).name for target in targets)
+    save_files(config, repo_root(), card_branch(card), {target: source.read_bytes() for target, source in
+                                                         targets.items()}, f"card #{card}: add {names}", f"image-{card}")
+    return list(targets)
+
+
 def image(config: dict, args) -> int:
     """`colony image <n> <file>`: the lead saves an image the person pasted for card n under .colony/images/<n>/ on
-    the card's branch, card/<n>, and pushes it, so a helper on any computer sees it. It works in a throwaway worktree,
-    so the lead's own checkout is untouched, and comments on the card where the image is."""
+    the card's branch, card/<n>, and pushes it, so a helper on any computer sees it (save_images), and comments on
+    the card where the image is."""
     from colony import wait
 
-    source = Path(args.file).expanduser()
-    if not source.is_file() or source.suffix.lower() not in IMAGE_TYPES:
-        raise ColonyError(f"{args.file} is not an image file ({', '.join(IMAGE_TYPES)})")
-    if source.stat().st_size > IMAGE_LIMIT:
-        raise ColonyError(f"{args.file} is over {IMAGE_LIMIT // 1_000_000} MB: save a smaller copy")
+    target = save_images(config, args.card, [args.file])[0]
     branch = card_branch(args.card)
-    name = re.sub(r"[^\w.-]", "-", source.name)
-    target = (Path(DIR) / "images" / str(args.card) / name).as_posix()
-    save_files(config, repo_root(), branch, {target: source.read_bytes()}, f"card #{args.card}: add {name}",
-               f"image-{args.card}")
     wait.gh("issue", "comment", str(args.card), "--repo", config["project"]["repo"], "--body",
             f"Image for this card: `{target}` on the branch `{branch}`. Start the card's branch from origin/{branch}.")
     print(f"Saved {target} on {branch}, and said so on #{args.card}.")

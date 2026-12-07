@@ -207,6 +207,72 @@ def test_card_new_refuses_a_duplicate_of_an_open_card_by_its_number(gh, title): 
     assert changes(gh) == []
 
 
+# A UI card's Experience brief (card 3860): builders built screens blind from a functional spec
+
+
+UI = {**CONFIG, "gate": {"ui_paths": ["apps/web/", "packages/glass"]}}
+BRIEF = ("Experience:\n- First: the week, with today's lessons on top\n- Words: \"Your week\", and each lesson's name\n"
+         "- Main action: Add a lesson\n- Hidden: past weeks, behind a menu\n- Layout: one column on a phone, the week "
+         "beside the list at desktop width")
+
+
+def made_body(gh) -> str:  # noqa: F811
+    [call] = gh.called("issue", "create")
+    return call[call.index("--body") + 1]
+
+
+def ready_to_make(gh) -> None:  # noqa: F811
+    quiet(gh, items=[card(1, "In progress")])
+    gh.answer("issue create", "https://github.com/acme/demo/issues/41\n")
+    gh.answer("fields(first", fields_answer(*FULL))
+    gh.answer("project item-add", {"id": "PVTI_41"})
+
+
+@pytest.mark.parametrize("body, missing", [
+    ("Folders: apps/web/src/week/\npredicted: M, 60 min", "the Experience: line"),
+    ("Folders: src/\nFiles: packages/glass/button.tsx\npredicted: M, 60 min", "the Experience: line"),
+    ("Folders: apps/web/\n" + BRIEF.replace("- Hidden: past weeks, behind a menu\n", "").replace("- Words:", "Words"),
+     "the words (Words:), what is hidden (Hidden:)"),
+])
+def test_card_new_refuses_a_ui_card_with_no_experience_brief_and_names_what_it_lacks(gh, body, missing):  # noqa: F811
+    args = parse("card", "new", "builder-2: the week", "--body", body, "--size", "M")
+    with pytest.raises(cli.ColonyError, match=re.escape(f"touches [gate] ui_paths, so its body needs an Experience: "
+                                                        f"brief, and it lacks {missing}")):
+        args.run(UI, args)
+    assert changes(gh) == []
+
+
+def test_card_new_makes_a_ui_card_with_its_brief_and_leaves_a_card_outside_ui_paths_as_before(gh):  # noqa: F811
+    ready_to_make(gh)
+    args = parse("card", "new", "builder-2: the week", "--body", f"Folders: apps/web/\n\n{BRIEF}", "--size", "M")
+    assert args.run(UI, args) == 0
+    assert made_body(gh).startswith(f"Folders: apps/web/\n\n{BRIEF}") and "Directions:" not in made_body(gh)
+    # a card outside ui_paths needs no brief, and with no [gate] ui_paths no card does
+    for config, body in ((UI, "Folders: src/, apps/api/"), (CONFIG, "Folders: apps/web/")):
+        args = parse("card", "new", "builder-3: the export", "--body", body, "--size", "S")
+        assert args.run(config, args) == 0
+    assert len(gh.called("issue", "create")) == 3
+
+
+@pytest.mark.parametrize("config, directions", [(UI, 1), ({**UI, "gate": {**UI["gate"], "redesign_directions": 3}}, 3)])
+def test_a_redesign_card_starts_from_a_blank_page_with_the_projects_number_of_directions(gh, config,  # noqa: F811
+                                                                                         directions):
+    ready_to_make(gh)
+    body = f"Redesign: the settings screen\nFolders: src/settings/\n\n{BRIEF}"
+    args = parse("card", "new", "builder-2: settings", "--body", body, "--size", "M")
+    assert args.run(config, args) == 0
+    made = made_body(gh)
+    assert (f"Directions: {directions}. A redesign starts from a blank page, never from the old component: build "
+            f"{directions} direction{'s' if directions > 1 else ''}, each against the Experience brief") in made
+    # a redesign is a UI card wherever its folders are, so it needs its brief
+    args = parse("card", "new", "builder-3: settings", "--body", "Redesign: settings\nFolders: src/", "--size", "M")
+    with pytest.raises(cli.ColonyError, match="is a redesign, so its body needs an Experience: brief"):
+        args.run(config, args)
+    args = parse("card", "new", "builder-4: settings", "--body", body, "--size", "M")
+    with pytest.raises(cli.ColonyError, match=r"\[gate\] redesign_directions must be a whole number of at least 1"):
+        args.run({**UI, "gate": {**UI["gate"], "redesign_directions": 0}}, args)
+
+
 def test_titles_that_share_a_word_or_two_are_not_duplicates():
     issues = [{"number": 12, "title": "builder-2: fix the login button"}]
     assert tidy.duplicate("builder-1: fix the logout page", issues) is None
