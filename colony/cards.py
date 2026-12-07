@@ -113,6 +113,121 @@ def planned_paths(body: str) -> list[str]:
     return list(dict.fromkeys(line_paths(body, FOLDERS) + line_paths(body, FILES, file=True)))
 
 
+# A UI card's Experience brief and its screenshots. Builders built screens to a functional spec, "offers connecting
+# Canvas", and never looked at what they drew (card 3860): a UI card states the screen's experience, and its builder's
+# done line shows it at each width and theme.
+
+
+EXPERIENCE = re.compile(r"^[^\w\n]*experience[^\w\n]*:", re.I | re.M)  # the brief's first line, `Experience:`
+BRIEF_PARTS = (("First", "what the person sees first"), ("Words", "the words"),
+               ("Main action", "the one main action"), ("Hidden", "what is hidden"), ("Layout", "the layout"))
+REDESIGN = re.compile(r"^[^\w\n]*redesign[^\w\n]*:", re.I | re.M)  # a card that redraws a screen, `Redesign: <which>`
+SHOTS = tuple((width, theme) for width in ("desktop", "phone") for theme in ("light", "dark"))
+
+
+def ui_paths(config: dict) -> list[str]:
+    """`[gate] ui_paths`, the folders and files that hold UI code, as planned paths (norm); empty when unset."""
+    return [path for path in (norm(str(entry)) for entry in config.get("gate", {}).get("ui_paths") or []) if path]
+
+
+def redesign_directions(config: dict) -> int:
+    """`[gate] redesign_directions`, how many directions a redesign card builds before the person picks one: 1 when
+    unset."""
+    n = config.get("gate", {}).get("redesign_directions", 1)
+    if isinstance(n, bool) or not isinstance(n, int) or n < 1:
+        raise cli.ColonyError(f"[gate] redesign_directions must be a whole number of at least 1, not {n!r}")
+    return n
+
+
+def ui_reason(config: dict, body: str) -> str:
+    """Why a card is a UI card, in words for a refusal, or "" when it isn't: it is marked `Redesign:`, or its
+    `Folders:` or `Files:` line names a path inside or around `[gate] ui_paths`."""
+    if REDESIGN.search(body or ""):
+        return "is a redesign"
+    ui = ui_paths(config)
+    return "touches [gate] ui_paths" if any(overlap(p, u) for p in planned_paths(body or "") for u in ui) else ""
+
+
+def brief_of(body: str) -> str:
+    """A card's Experience brief: its `Experience:` line and the lines after it, up to a blank line followed by a line
+    that starts no part of the brief, such as `Done when:`; "" with none."""
+    found = EXPERIENCE.search(body or "")
+    if not found:
+        return ""
+    start = body.rfind("\n", 0, found.start()) + 1
+    lines = body[start:].splitlines()
+    part = re.compile(r"^\s*[-*]?\s*(?:" + "|".join(label for label, _ in BRIEF_PARTS) + r")\s*:", re.I)
+    kept = [lines[0]]
+    for line in lines[1:]:
+        if line.strip() and not kept[-1].strip() and not part.match(line):
+            break  # a blank line, then something else: the brief is over
+        kept.append(line)
+    return "\n".join(kept).strip()
+
+
+def brief_missing(body: str) -> list[str]:
+    """What a card's Experience brief lacks, in words: the `Experience:` line itself, or each part with no words
+    after its label, such as `- Words: …`."""
+    brief = brief_of(body)
+    if not brief:
+        return ["the Experience: line"]
+    return [f"{what} ({label}:)" for label, what in BRIEF_PARTS
+            if not re.search(rf"^\s*[-*]?\s*{label}\s*:\s*\S", brief, re.I | re.M)]
+
+
+def refuse_unbriefed(config: dict, body: str) -> None:
+    """Refuse a UI card (ui_reason) whose body has no full Experience brief, naming what it lacks."""
+    why = ui_reason(config, body)
+    missing = brief_missing(body) if why else []
+    if missing:
+        parts = "; ".join(f"`{label}:` {what}" for label, what in BRIEF_PARTS)
+        raise cli.ColonyError(f"this card {why}, so its body needs an Experience: brief, and it lacks "
+                              f"{', '.join(missing)}. Write an `Experience:` line, then one line for each part: "
+                              f"{parts}")
+
+
+def with_directions(config: dict, body: str) -> str:
+    """A redesign card's body with its `Directions:` line, from `[gate] redesign_directions`: it starts from a blank
+    page, never from the old component. Any other card's body as it is."""
+    if not REDESIGN.search(body or "") or re.search(r"^[^\w\n]*directions[^\w\n]*:", body, re.I | re.M):
+        return body
+    n = redesign_directions(config)
+    return (f"{body.rstrip()}\n\nDirections: {n}. A redesign starts from a blank page, never from the old component: "
+            f"build {n} direction{'s' if n > 1 else ''}, each against the Experience brief and the taste rubric, "
+            "screenshotted at desktop and phone width in light and dark"
+            + (", and the person picks one." if n > 1 else "."))
+
+
+def shots_missing(files: list[str]) -> list[str]:
+    """Each width and theme (SHOTS) that no screenshot's file name names, such as "phone dark"."""
+    names = [re.split(r"[\\/]", f)[-1].lower() for f in files]
+    return [f"{width} {theme}" for width, theme in SHOTS
+            if not any(re.search(rf"\b{width}\b", re.sub(r"[_\W]", " ", n)) and
+                       re.search(rf"\b{theme}\b", re.sub(r"[_\W]", " ", n)) for n in names)]
+
+
+def ui_done(config: dict, card: int, body: str, files: list[str], save: bool = True) -> str:
+    """A helper's done line on card `card`, whose body is `body`, needs screenshots when it is a UI card: refuse one
+    with none at a width and theme (shots_missing), else return the attachment's text: the screenshots, saved on the
+    card's branch as `colony image` saves one (cli.save_images), and the card's Experience brief quoted. "" for any
+    other card, and with `save` false, as in a dry run, which checks and saves nothing."""
+    why = ui_reason(config, body)
+    if not why and not files:
+        return ""
+    missing = shots_missing(files) if why else []
+    if missing:
+        each, example = ("direction", "a-desktop-light.png") if REDESIGN.search(body) else \
+            ("changed screen", "list-desktop-light.png")
+        raise cli.ColonyError(f"#{card} {why}, so its done line carries --shots, a screenshot of each {each} at each "
+                              f"width and theme, named by them, such as {example}: none for {', '.join(missing)}")
+    if not save:
+        return ""
+    saved = cli.save_images(config, card, files)
+    brief = brief_of(body)
+    return (f"screenshots on {cli.card_branch(card)}: " + ", ".join(saved)
+            + (f"\n\nThe card's brief:\n\n{brief}" if brief else ""))
+
+
 def inside(path: str, planned: list[str]) -> bool:
     """Whether a changed file sits in one of a card's planned paths: in a folder, or the very file."""
     return any(path == entry or (entry.endswith("/") and path.startswith(entry)) for entry in planned)

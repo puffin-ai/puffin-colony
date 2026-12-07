@@ -98,8 +98,9 @@ SIZED_CARD = "Folders: src/\npredicted: S, 20 min"
 
 @pytest.fixture
 def sized_card(monkeypatch):
-    """A lead's start line reads its card first, and refuses one with no size (cards.refuse_unsized): every card
-    `gh issue view` reads is SIZED_CARD, and each other gh call goes on as before."""
+    """A lead's start line reads its card first, and refuses one with no size (cards.refuse_unsized), and a helper's
+    done line reads it for its UI checks (cards.ui_done): every card `gh issue view` reads is SIZED_CARD, and each
+    other gh call goes on as before."""
     from colony import wait
 
     real = wait.gh

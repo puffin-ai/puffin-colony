@@ -643,6 +643,59 @@ def test_a_helpers_done_line_carries_its_changed_files_and_other_lines_carry_non
     assert "changed files" not in sent[1]
 
 
+UI_CARD = ("Folders: src/\n\nExperience:\n- First: the new list\n- Words: \"Your files\"\n- Main action: Add a file\n"
+           "- Hidden: old files\n- Layout: one column")
+
+
+def shots(folder, *names):
+    """Screenshot files in `folder`, as a builder saves them, and their paths."""
+    folder.mkdir(exist_ok=True)
+    for name in names:
+        (folder / name).write_bytes(b"\x89PNG " + name.encode())
+    return [str(folder / name) for name in names]
+
+
+def test_a_ui_cards_done_line_is_refused_without_a_screenshot_at_each_width_and_theme(gh, clone, monkeypatch,  # noqa: F811
+                                                                                      tmp_path):
+    """Card 3860: a builder handed over screens it never looked at. On a card that touches [gate] ui_paths, the done
+    line carries a desktop and a phone screenshot in light and dark, each named by its width and theme, saved on the
+    card's branch as `colony image` saves one, with the card's Experience brief quoted under it."""
+    sent = []
+    monkeypatch.setattr(transport, "send", lambda config, to, body, card=None: sent.append(body) or 41)
+    monkeypatch.setattr(wait, "in_review", lambda config, card: None)
+    monkeypatch.chdir(clone)
+    monkeypatch.setenv(cli.SESSION_ENV, "builder-2")
+    gh.answer("issue view 41", {"body": UI_CARD})
+    config = {**MAIN, "project": {**MAIN["project"], "worktrees": str(tmp_path / "trees")},
+              "gate": {"ui_paths": ["src/"]}}
+    done = "done, builder-2/41 pushed, fast check: passed"
+    with pytest.raises(cli.ColonyError, match=re.escape(
+            "#41 touches [gate] ui_paths, so its done line carries --shots, a screenshot of each changed screen at "
+            "each width and theme, named by them, such as list-desktop-light.png: none for desktop light, desktop "
+            "dark, phone light, phone dark")):
+        wait.post(config, Namespace(card=41, to="lead", sentence=done, urgent=False))
+    partial = shots(tmp_path / "shots", "list-desktop-light.png", "list-phone-light.png")
+    with pytest.raises(cli.ColonyError, match="none for desktop dark, phone dark$"):
+        wait.post(config, Namespace(card=41, to="lead", sentence=done, urgent=False, shots=partial))
+    assert sent == []
+    full = partial + shots(tmp_path / "shots", "list-desktop-dark.png", "list-phone-dark.png")
+    wait.post(config, Namespace(card=41, to="lead", sentence=done, urgent=False, shots=full))
+    body = sent[0]
+    assert wait.strip_extras(body).strip() == f"for lead: {done} (from builder-2)"
+    assert "screenshots on card/41: .colony/images/41/list-desktop-light.png" in body
+    assert "Experience:\n- First: the new list" in body  # the brief, quoted under the line
+    origin = tmp_path / "acme" / "demo"
+    saved = subprocess.run(["git", "show", "card/41:.colony/images/41/list-phone-dark.png"], cwd=origin,
+                           capture_output=True, check=True).stdout
+    assert saved == b"\x89PNG list-phone-dark.png"
+    # a question needs no screenshots, and a card outside ui_paths takes a done line as before
+    wait.post(config, Namespace(card=41, to="lead", sentence="question: keep it? I'm going with yes", urgent=False))
+    gh.answer("issue view 42", {"body": "Folders: docs/"})
+    wait.post(config, Namespace(card=42, to="lead", sentence="done, builder-2/42 pushed, fast check: passed",
+                                urgent=False))
+    assert len(sent) == 3 and "screenshots" not in sent[2]
+
+
 def test_a_done_line_posted_from_another_folder_reads_the_pushed_card_branch(gh, clone, monkeypatch):  # noqa: F811
     # The helper posts from the main checkout, whose HEAD is main: the list comes from origin/builder-2/41.
     git(clone, "checkout", "-q", "main")

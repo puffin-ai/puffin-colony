@@ -2377,12 +2377,25 @@ def image(config: dict, args) -> int:
     so the lead's own checkout is untouched, and comments on the card where the image is."""
     from colony import wait
 
-    source = Path(args.file).expanduser()
-    if not source.is_file() or source.suffix.lower() not in IMAGE_TYPES:
-        raise ColonyError(f"{args.file} is not an image file ({', '.join(IMAGE_TYPES)})")
-    if source.stat().st_size > IMAGE_LIMIT:
-        raise ColonyError(f"{args.file} is over {IMAGE_LIMIT // 1_000_000} MB: save a smaller copy")
-    root, branch = repo_root(), card_branch(args.card)
+    target = save_images(config, args.card, [args.file])[0]
+    branch = card_branch(args.card)
+    wait.gh("issue", "comment", str(args.card), "--repo", config["project"]["repo"], "--body",
+            f"Image for this card: `{target}` on the branch `{branch}`. Start the card's branch from origin/{branch}.")
+    print(f"Saved {target} on {branch}, and said so on #{args.card}.")
+    return 0
+
+
+def save_images(config: dict, card: int, files: list[str]) -> list[str]:
+    """Save image files under .colony/images/<card>/ on the card's branch, card/<n>, in one commit, and push it, so
+    anyone on any computer sees them; returns their paths there. Every file is checked first, so a bad one saves none.
+    It works in a throwaway worktree, so the caller's own checkout is untouched."""
+    sources = [Path(file).expanduser() for file in files]
+    for file, source in zip(files, sources):
+        if not source.is_file() or source.suffix.lower() not in IMAGE_TYPES:
+            raise ColonyError(f"{file} is not an image file ({', '.join(IMAGE_TYPES)})")
+        if source.stat().st_size > IMAGE_LIMIT:
+            raise ColonyError(f"{file} is over {IMAGE_LIMIT // 1_000_000} MB: save a smaller copy")
+    root, branch = repo_root(), card_branch(card)
 
     def git(*parts: str, cwd: Path = root) -> subprocess.CompletedProcess:
         return subprocess.run(["git", *parts], cwd=cwd, capture_output=True, text=True)
@@ -2393,26 +2406,26 @@ def image(config: dict, args) -> int:
     from colony import folders
 
     folders.ready(config, root)
-    folder = folders.worktree_path(config, f"image-{args.card}")
+    folder = folders.worktree_path(config, f"image-{card}")
     made = git("worktree", "add", "--detach", str(folder), start)
     if made.returncode:
         raise ColonyError(f"git worktree add failed: {made.stderr.strip()[:300]}")
+    targets = []
     try:
-        name = re.sub(r"[^\w.-]", "-", source.name)
-        target = Path(DIR) / "images" / str(args.card) / name
-        (folder / target).parent.mkdir(parents=True, exist_ok=True)
-        (folder / target).write_bytes(source.read_bytes())
-        for step in (("add", str(target)), ("commit", "-m", f"card #{args.card}: add {name}"),
+        for source in sources:
+            target = (Path(DIR) / "images" / str(card) / re.sub(r"[^\w.-]", "-", source.name)).as_posix()
+            (folder / target).parent.mkdir(parents=True, exist_ok=True)
+            (folder / target).write_bytes(source.read_bytes())
+            targets.append(target)
+        names = ", ".join(Path(target).name for target in targets)
+        for step in (("add", *targets), ("commit", "-m", f"card #{card}: add {names}"),
                      ("push", "origin", f"HEAD:refs/heads/{branch}")):
             done = git(*step, cwd=folder)
             if done.returncode:
                 raise ColonyError(f"git {step[0]} failed: {(done.stderr or done.stdout).strip()[:300]}")
     finally:
         git("worktree", "remove", "--force", str(folder))
-    wait.gh("issue", "comment", str(args.card), "--repo", config["project"]["repo"], "--body",
-            f"Image for this card: `{target}` on the branch `{branch}`. Start the card's branch from origin/{branch}.")
-    print(f"Saved {target} on {branch}, and said so on #{args.card}.")
-    return 0
+    return targets
 
 
 def take(config: dict, args) -> int:

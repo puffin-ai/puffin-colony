@@ -119,6 +119,8 @@ researcher = { model = "claude-opus-5-5", effort = "high" }
 | `taste` | no | `".colony/taste.md"` | The project's taste rubric: a Markdown file, from the repo's top, with one item per `- ` line ([Writing a taste rubric](#writing-a-taste-rubric)). With it, the walker takes a desktop 1280×800 and a phone 390×844 screenshot of each changed screen. It scores each one against every item and writes one line each in its walk report, as `taste: <screen> <desktop\|phone> — <item> — pass\|miss — <reason> — <screenshot> — <likely file>`. Any miss fails the walk like a blocker, even when the report says `walk: pass`. The miss goes with its screenshot to the card's fixer in the fix round. A walk that scores nothing fails too, and so does one that leaves any item unscored on either screenshot of a screen it scored. A walk the person gave with `colony walked` is their own, so no rubric applies to it. A rubric that is missing or lists no item stops the batch. Unset, the walk runs with no taste check. |
 | `stop_cases` | no | `{ "tools/guards/secrets.py" = ["tests/test_secrets.py"] }` | Each check, as a path, a prefix or a glob, with the tests or test ids that hold the cases it exists to stop. A batch fix that changes the check runs those tests, as they stood before the fix, through `[checks] related` against the fixed check, and merges only when they pass: a loosened pattern, list or threshold that lets a stop case through is held, and its findings stay open. The reviewer of a round that changes the check gets its stop cases to judge against. Needs `[checks] related`. Empty by default. |
 | `paid_checks` | no | `"npm run eval"` | A command whose model calls cost money, such as your app's evals. A batch runs it once, in the round whose checks, review and walk pass, or in the last round when its checks pass, only while `[budget] provider_dollars` is above 0. It gets the dollars the batch has left as `COLONY_SPEND_CEILING`, must stop there, and must print `spent: $<dollars>`. The batch stops when it prints none or spends past the budget, and the PR lists what it spent. Empty by default. |
+| `ui_paths` | no | `["apps/web/", "packages/ui/"]` | The folders that hold screens, as path prefixes. A card whose `Folders:` or `Files:` line names a path in one of them, or a folder that holds one, is a UI card. `colony card new` refuses one whose body has no full Experience brief ([Writing an Experience brief](#writing-an-experience-brief)). Its builder's done line needs `--shots`: one screenshot of each changed screen at desktop and phone width, in light and dark, each named by its width and theme, such as `list-phone-dark.png`. They are saved on the card's branch, `card/<n>`, as `colony image` saves a file, and they go under the line with the card's brief. A card with a `Redesign:` line is a UI card wherever its folders are. Empty by default, so only a redesign is a UI card. |
+| `redesign_directions` | no | `3` | How many directions a redesign card builds. `colony card new` adds a `Directions:` line to a card with a `Redesign:` line, which tells its builder to start from a blank page, never from the old component, and to build that many directions for the person to choose from. Its done line carries `--shots` for each direction. Default `1`. |
 | `merge_after_fast_check` | no | `true` | Hack only. `true` lets `colony merge <branch>` push the base after the fast check passes on the merged result. Otherwise `colony merge` opens a PR. Setup asks, with yes as the default. |
 
 ### Writing a taste rubric
@@ -136,6 +138,27 @@ A taste rubric says how a screen should read and look, so the walker can judge w
 ```
 
 Keep it short: the walker scores every item for every screenshot, so each item adds time to each changed screen. The walker names each item in the rubric's own words. Colony matches them without regard to case or punctuation, and an item it can't match counts as unscored, so the walk fails. The screenshots it scores are in light only, to keep the scoring short, while the walk itself still runs light and dark.
+
+### Writing an Experience brief
+
+A UI card's body says what the person should see and do, before its builder draws anything. Under an `Experience:` line, write one line for each of the five parts:
+
+```markdown
+Experience:
+- First: the week, with today's lessons on top
+- Words: "Your week", and each lesson's name
+- Main action: Add a lesson
+- Hidden: past weeks, behind a menu
+- Layout: one column on a phone, the week beside the list at desktop width
+```
+
+- **First** is what the person sees first, the screen's focal point.
+- **Words** are the words on the screen, such as its heading and buttons.
+- **Main action** is the one thing the screen asks the person to do.
+- **Hidden** is what stays out of sight, such as old items or rare settings.
+- **Layout** is how the screen is arranged at desktop and phone width.
+
+`colony card new` refuses a UI card with no `Experience:` line, or with a part missing or left empty, and names what it lacks. The brief ends at a blank line followed by a line that is no part of it, such as `Done when:`.
 
 ## `[checks]`
 
