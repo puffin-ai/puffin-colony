@@ -391,6 +391,8 @@ def test_needs_needs_a_session_and_one_short_line(gh, lead, monkeypatch):  # noq
     assert len(line) == 299 and line.endswith("… Default: yes (from ana-lead)")
     both = cycle.needs_line("ana-lead", "ana", "why " * 80, "no " * 80)
     assert 290 < len(both) < 300 and "why why" in both and "Default: no no" in both
+    # a brace in a name or the text is plain text, never a format field
+    assert cycle.needs_line("ana-lead", "a{b", "keep {x}?", "y}") == "for ana-lead: A{b decides: keep {x}? Default: y} (from ana-lead)"
     monkeypatch.delenv(cli.SESSION_ENV)
     args = parse("needs", "a question", "--default", "x")
     with pytest.raises(cli.ColonyError, match="set COLONY_SESSION to this session's name"):

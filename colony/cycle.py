@@ -488,11 +488,11 @@ def needs_line(lead: str, person: str, question: str, default: str, sender: str 
         raise cli.ColonyError("needs takes a question and its --default")
     if question[-1] not in "?.!":
         question += "?"
-    line = f"for {lead}: {person_title(person)} decides: {{}} Default: {{}} (from {sender or lead})"
-    room = wait.MAX_LINE - 1 - len(line.format("", ""))  # the line stays under MAX_LINE
+    head, middle, tail = f"for {lead}: {person_title(person)} decides: ", " Default: ", f" (from {sender or lead})"
+    room = wait.MAX_LINE - 1 - len(head + middle + tail)  # the line stays under MAX_LINE
     keep = min(len(default), max(room // 3, room - len(question)))  # the question keeps the most of the room
     default = wait.cut_line(default, keep, "the default")
-    return line.format(wait.cut_line(question, room - len(default), "the question"), default)
+    return head + wait.cut_line(question, room - len(default), "the question") + middle + default + tail
 
 
 def needs(config: dict, args) -> int:
