@@ -931,9 +931,46 @@ def test_the_persons_merge_yes_lets_their_own_leads_merge_into_main_once_every_c
     assert "pr checks 5 --required --json name,bucket" in log and "pr checks 5 --json name,bucket" in log
     notes = [line for line in log.splitlines() if line.startswith("pr comment 5 --repo acme/demo --body ")]
     assert len(notes) == 3 and notes[0].startswith(
-        "pr comment 5 --repo acme/demo --body ana-main-lead merges this pull request into `main` under Ana's yes "
-        "(A1): Ana lets their leads and orchestrators merge into main ") and UNTIL.search(notes[0])
+        "pr comment 5 --repo acme/demo --body ana-main-lead is merging this pull request into `main` under Ana's "
+        "yes (A1): Ana lets their leads and orchestrators merge into main ") and UNTIL.search(notes[0])
     assert notes[0].endswith(", and every check on this pull request passed.")
+
+
+@pytest.mark.parametrize("command", ["gh pr merge 5 --admin", "gh pr merge 5 --squash --admin=true",
+                                     "gh pr merge --admin 5"])
+def test_a_merge_yes_never_bypasses_branch_protection_with_admin(named, tmp_path, command):
+    """Review of #321: `--admin` merges past the code host's branch protection, which the docs name as the real lock,
+    so the person's merge yes never carries one, even with every check passed."""
+    clone, home = named
+    stub = github(tmp_path / "gh", default=NAMED, pr=PR_MAIN, checks=PASSED)
+    merge_yes(home, {})
+    run = yes_guard(command, clone, stub, home)
+    assert merge_refused(run) and "never with --admin, which merges past the branch's protection" in run.stderr, \
+        run.stderr
+    log = tmp_path / "gh" / "gh.log"
+    assert not log.exists() or "pr comment" not in log.read_text()
+
+
+def test_no_file_tool_writes_the_merge_yes_or_a_sessions_saved_identity(named, tmp_path):
+    """Review of #321: the merge guard reads the person's yes from ~/.colony/<project>/approvals.json and a session's
+    person from ~/.colony/sessions/<id>.json, so no session's Write or Edit changes either: only `colony approve` at
+    the person's terminal, and Colony itself, write them. The rest of ~/.colony stays open."""
+    clone, home = named
+
+    def write(tool: str, path: Path) -> subprocess.CompletedProcess:
+        env = {**os.environ, "CLAUDE_PROJECT_DIR": str(clone), "HOME": str(home), "USERPROFILE": str(home)}
+        return subprocess.run([sys.executable, str(GUARD)], input=json.dumps({"cwd": str(clone), "tool_name": tool,
+                              "tool_input": {"file_path": str(path), "content": "x"}}), capture_output=True,
+                              text=True, env=env)
+
+    for tool in ("Write", "Edit", "MultiEdit"):
+        assert file_refused(write(tool, home / ".colony" / "demo" / "approvals.json"), "the person's approvals"), tool
+        assert file_refused(write(tool, home / ".colony" / "demo@acme-demo" / "approvals.json"),
+                            "the person's approvals"), tool
+        assert file_refused(write(tool, home / ".colony" / "sessions" / "abc-123.json"), "the identity Colony saved"), \
+            tool
+    assert write("Write", home / ".colony" / "demo" / "notes.md").returncode == 0
+    assert write("Write", clone / "approvals.json").returncode == 0  # a file of that name elsewhere stays open
 
 
 def test_a_merge_yes_refuses_another_persons_session_a_helper_and_a_lead_it_doesnt_name(named, tmp_path):

@@ -68,9 +68,11 @@ from this repo's approvals on this computer, ~/.colony/<project>/approvals.json,
 from $COLONY_PERSON and $COLONY_LEAD, or the identity Colony saved for its Claude Code session; a helper, and every
 other person's session, stays refused. Even then a merge passes only once every required check on the pull request
 passed, or when its base requires none, every check on it, at least one, a pending or skipped one never counting
-(yes_refusal), and a freeze or red hold still makes it wait. The guard then posts on the pull request who merges it
-under whose yes, until when (tell_yes). That file is on this computer, so this yes holds back an agent's honest
-mistake, as the rest of the guard does; the code host's branch protection is the lock.
+(yes_refusal), and a freeze or red hold still makes it wait. It never carries `gh pr merge --admin`, which merges
+past the branch's protection. The guard then posts on the pull request who is merging it under whose yes, until when
+(tell_yes). The file guard keeps a session's file tools off both files the yes is read from, but they are on this
+computer, so this yes holds back an agent's honest mistake, as the rest of the guard does; the code host's branch
+protection is the lock.
 
 What the person allows comes from the code host, never from a file or a ref on this computer, which an agent can
 edit: a merge_into pattern counts only when the working copy names it and so does the colony.toml on the default
@@ -93,7 +95,9 @@ since the pull request checked may not be the one merged.
 The file guard refuses Claude Code's Write, Edit, MultiEdit and NotebookEdit on the files that decide which code runs
 for the repo (file_refusal): any colony.local.toml, anything under a .git folder or a worktree's .git file, the
 pinned releases under ~/.cache/puffin-colony, and the files of the checkout [colony] source names, outside its
-worktrees. A Bash line that writes one is not refused: no
+worktrees. It refuses them too on the two files the merge guard reads the person's merge yes from: a project's
+~/.colony/<project>/approvals.json and a session's saved identity under ~/.colony/sessions/. A Bash line that writes
+one is not refused: no
 reading of a line can find every way a program writes a file.
 
 A hook stops an agent's honest mistakes, never a determined one: an agent that can edit .claude/settings.json, this
@@ -331,6 +335,8 @@ def limit_line(refusals: list[str]) -> list[str]:
     return [*refusals, f"guard: rate-limited, retry after {round(LIMITED['seconds'])} s: GitHub refused one of the "
                        "guard's lookups for its rate limit, so a reason above may come from that, not from this call."]
 HOLDS_REF = "refs/colony/holds"  # origin's merge freeze and red holds, which `colony freeze` and `colony health` keep
+ADMIN = "--admin"  # gh pr merge's flag that merges past the branch's protection
+APPROVALS = "approvals.json"  # the person's approvals in a project's state folder, as decisions keeps them
 PR_MERGE_VALUE_OPTIONS = {"-t", "--subject", "-b", "--body", "-F", "--body-file", "--match-head-commit", "-A",
                           "--author-email"}
 GH_API_VALUE_OPTIONS = {"-X", "--method", "-H", "--header", "-f", "--raw-field", "-F", "--field", "--input", "-q",
@@ -1518,6 +1524,17 @@ def file_refusal(path: str, cwd: str) -> str:
     if ".git" in parts:
         return (f"{target.as_posix()} is git's own, and a worktree's .git file names the repo whose "
                 f"{LOCAL_TOML} the launcher reads, so only git and the person change it")
+    colony = Path.home() / ".colony"
+    try:
+        colony = colony.resolve()
+    except (OSError, RuntimeError):
+        pass
+    if inside_folder(target, colony / "sessions"):
+        return (f"{target.as_posix()} is the identity Colony saved for a session, which the merge guard reads its "
+                "person and lead from, so only Colony writes it")
+    if parts and parts[-1] == APPROVALS and same_place(target.parent.parent, colony):
+        return (f"{target.as_posix()} holds the person's approvals, which the merge guard and the permission hook "
+                "read, so only `colony approve` at the person's own terminal writes it")
     cache = Path(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache")) / "puffin-colony"
     try:
         cache = cache.resolve()
@@ -1863,7 +1880,7 @@ def merge_yes(cwd: str, base: str = "") -> dict | None:
     if not name or not person or folder is None:
         return None
     try:
-        held = json.loads((folder / "approvals.json").read_text(encoding="utf-8"))
+        held = json.loads((folder / APPROVALS).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
     now = time.time()
@@ -1933,13 +1950,15 @@ def yes_refusal(yes: dict, base: str, target: str, repo: str, cwd: str, which: s
 
 
 def tell_yes(home: str, number: str, yes: dict, base: str, kind: str) -> None:
-    """Post on the pull request who merges it under whose yes, until when, and which checks passed. A comment that
+    """Post on the pull request who is merging it under whose yes, until when, and which checks passed. The guard runs
+    before the merge, which can still fail, so the comment says it is merging, never that it merged. A comment that
     fails is let go, as tell_bundle's is."""
     host, repo = repo_of(home)
     who = person_title(str(yes.get("person")))
     passed = "every required check passed" if kind == "required check" else \
         "every check on this pull request passed"
-    body = (f"{yes['session']} merges this pull request into `{base}` under {who}'s yes ({yes.get('id')}): {who} lets "
+    body = (f"{yes['session']} is merging this pull request into `{base}` under {who}'s yes ({yes.get('id')}): {who} "
+            f"lets "
             f"{yes.get('lead') or 'their leads and orchestrators'} merge into {base} until {until_text(yes['until'])}, "
             f"and {passed}.")
     try:
@@ -1951,13 +1970,14 @@ def tell_yes(home: str, number: str, yes: dict, base: str, kind: str) -> None:
 
 
 def pr_allowed(base: str, home: str, cwd: str, which: str = "this pull request", head: str = "", target: str = "",
-               repo: str = "") -> str:
+               repo: str = "", admin: bool = False) -> str:
     """Why merging a pull request, from the branch `head`, into `base`, in the repo at the URL `home`, isn't allowed,
     or "". The yes comes from that repo's own default branch, and only when it is origin's repo; then a live freeze
     or red hold on the base still makes it wait (holds_refusal). In origin's repo, a base merge_into doesn't name may
     still take the person's own merge yes for this session (merge_yes), once the pull request's checks passed
-    (yes_refusal), and the guard then says so on the pull request (tell_yes). `target` and `repo` name the pull
-    request as the merge did, its number, URL or branch and its --repo."""
+    (yes_refusal), and never with `admin`, gh's --admin, which merges past the branch's protection; the guard then
+    says so on the pull request (tell_yes). `target` and `repo` name the pull request as the merge did, its number,
+    URL or branch and its --repo."""
     if not base:
         return limited_reason(which) or f"`gh pr view` could not say which branch and repo {which} merges into"
     there, mine = repo_of(home), origin_repo(cwd)
@@ -1974,6 +1994,10 @@ def pr_allowed(base: str, home: str, cwd: str, which: str = "this pull request",
         return refusal
     yes = merge_yes(cwd, base)
     if yes:
+        if admin:
+            return (f"{which} merges into {base} under {person_title(str(yes.get('person')))}'s yes "
+                    f"({yes.get('id')}) only through its checks and the branch's protection, never with {ADMIN}, "
+                    "which merges past the branch's protection")
         refusal, kind = yes_refusal(yes, base, target, repo, cwd, which)
         refusal = refusal or holds_refusal(base, head, cwd, which, home)
         if not refusal:
@@ -2047,18 +2071,20 @@ def tell_bundle(home: str, bundle: dict, base: str, head: str) -> None:
 def pr_merge(arguments: list[str], repo: str, cwd: str) -> str:
     """Why a `gh pr merge` with these arguments, the words after `merge`, merges into a branch the person hasn't
     allowed, or ""."""
-    target, skip = "", False
+    target, skip, admin = "", False, False
     for word in arguments:
         if skip:
             skip = False
         elif word in PR_MERGE_VALUE_OPTIONS:
             skip = True
+        elif word == ADMIN or word.startswith(f"{ADMIN}="):
+            admin = True
         elif not word.startswith("-") and not target:
             target = word
     if not Allowance(cwd).named and not others_named(cwd) and not merge_yes(cwd):
         return "`gh pr merge` merges a pull request, and [safety] merge_into allows no branch"
     base, home, head = pr_target(target, repo, cwd)
-    return pr_allowed(base, home, cwd, head=head, target=target, repo=repo)
+    return pr_allowed(base, home, cwd, head=head, target=target, repo=repo, admin=admin)
 
 
 def file_bytes(name: str, cwd: str) -> bytes | None:
