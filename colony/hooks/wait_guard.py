@@ -124,7 +124,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path, PurePath
 from typing import NamedTuple
-from urllib.parse import quote
+from urllib.parse import quote, unquote, urlsplit
 
 MAX_SLEEP_SECONDS = 10  # a short pause, such as the seconds a server takes to start, stays allowed
 LOOPS = {"while", "until", "for", "select"}
@@ -174,7 +174,7 @@ RAW_GIT = re.compile(r"git")  # in a line shlex can't read, any git with a push 
 RAW_PUSH = re.compile(r"(?<![\w.-])git\b[^\n;&|]*?\spush(?=\s|$|[;&|)'\"])")
 RAW_MERGE = re.compile(r"(?<![\w.-])gh\b[^\n;&|]*?\s(?:pr\s+merge(?=\s|$|[;&|)'\"])|api\s[^\n;&|]*?"
                        r"(?:/merges?\b|/pending_deployments\b|mergePullRequest|enablePullRequestAutoMerge"
-                       r"|mergeBranch))")
+                       r"|mergeBranch|approveDeployments))")
 NOT_PLAIN = ("\n", "$(", "`", "<<", "<(", ">(")  # raw text a plain command never holds
 # Raw characters a plain command never holds either: each separates commands, or starts quoting ($'...', $"...", a
 # backslash) that the guard's reader may read otherwise than the shell, and so hide a separator.
@@ -353,6 +353,7 @@ GH_API_VALUE_OPTIONS = {"-X", "--method", "-H", "--header", "-f", "--raw-field",
                         "--jq", "-t", "--template", "--hostname", "-p", "--preview", "--cache"}
 GH_API_FIELDS = {"-f", "--raw-field", "-F", "--field", "--input"}
 GRAPHQL_MERGE = re.compile(r"\b(?:mergePullRequest|enablePullRequestAutoMerge|mergeBranch)\b")
+GRAPHQL_APPROVE = re.compile(r"\bapproveDeployments\b")  # the guard checks an approval on the REST call alone
 MCP_PR_MERGES = {"merge_pull_request", "merge_merge_request", "merge_pr"}  # a GitHub tool's name after its server's
 MCP_COMMITS = {"push_files", "create_or_update_file", "delete_file"}  # tools that commit straight onto a branch
 TOML_ITEM = re.compile(r"\s+|#[^\n]*|,|\"((?:[^\"\\\n]|\\.)*)\"|'([^'\n]*)'|\]")
@@ -2306,6 +2307,24 @@ def graphql_source(option: str, value: str) -> str | None:
     return None
 
 
+def api_endpoint(path: str, host: str) -> tuple[str, str]:
+    """A `gh api` endpoint as the API path and host it reaches. gh takes a full URL too, which reaches the URL's own
+    host whatever --hostname says: https://api.github.com/<path> is github.com's <path>, and a GitHub Enterprise
+    https://<host>/api/v3/<path> or /api/graphql is <host>'s. The path comes without slashes at its ends, its query
+    and percent escapes, as GitHub reads it."""
+    if "://" in path:
+        url = urlsplit(path)
+        host, path = (url.hostname or "").lower(), url.path
+        path = path.strip("/")
+        if host == "api.github.com":
+            host = "github.com"
+        elif path.startswith("api/v3/"):
+            path = path[len("api/v3/"):]
+        elif path == "api/graphql":
+            path = "graphql"
+    return unquote(path.partition("?")[0]).strip("/"), host
+
+
 def api_merge(arguments: list[str], cwd: str = "", context: str = "") -> str:
     """Why a `gh api` call with these arguments, the words after `api`, merges through the API, or "". A GraphQL
     query read from a file is read from the call's folder; one from standard input, or from a file the guard can't
@@ -2333,15 +2352,21 @@ def api_merge(arguments: list[str], cwd: str = "", context: str = "") -> str:
             values.append((word[:2], word[2:]))
         elif not word.startswith("-") and not path:
             path = word.strip("/")
-    path = path.partition("?")[0]
+    path, host = api_endpoint(path, host)
+    writes = method == "POST" or (not method and values)
     if re.search(r"(?:^|/)pulls/[^/]+/merge$", path) and method == "PUT":
         return "`gh api` merges a pull request, which only `gh pr merge` may do, so the guard can check its base"
-    if re.search(r"(?:^|/)merges$", path) and (method == "POST" or (not method and values)):
+    if re.search(r"(?:^|/)merges$", path) and writes:
         return "`gh api` merges a branch, which only `gh pr merge` may do, so the guard can check its base"
-    if (deployments := DEPLOYMENTS.match(path)) and (method == "POST" or (not method and values)):
+    if (deployments := DEPLOYMENTS.match(path)) and writes:
         return deployment_refusal(deployments[1], deployments[2], values, cwd, host, context)
-    if path != "graphql":
+    if "pending_deployments" in path.lower() and writes:
+        return (f"`gh api` writes to {path}, where the guard can't tell which run's waiting deployments it approves: "
+                "name it as repos/<owner>/<repo>/actions/runs/<run>/pending_deployments")
+    if path.lower() != "graphql":
         return ""
+    approves = ("`gh api graphql` approves a run's waiting deployments, which the guard checks only on the REST call: "
+                "run `gh api -X POST repos/<owner>/<repo>/actions/runs/<run>/pending_deployments` on a line of its own")
     merges = ("`gh api graphql` merges a pull request, which only `gh pr merge` may do, so the guard can check its "
               "base")
     for given, value in values:
@@ -2349,6 +2374,8 @@ def api_merge(arguments: list[str], cwd: str = "", context: str = "") -> str:
         if source is None:
             if GRAPHQL_MERGE.search(value):
                 return merges
+            if GRAPHQL_APPROVE.search(value):
+                return approves
             continue
         if source in ("", "-"):
             return ("`gh api graphql` reads its query from standard input, which the guard can't read: write the "
@@ -2366,6 +2393,8 @@ def api_merge(arguments: list[str], cwd: str = "", context: str = "") -> str:
                         "can't check that the query merges nothing")
         if GRAPHQL_MERGE.search(text):
             return f"{merges}: {source} holds a merge mutation"
+        if GRAPHQL_APPROVE.search(text):
+            return f"{approves}: {source} holds approveDeployments"
     return ""
 
 

@@ -1085,6 +1085,50 @@ def test_approving_a_deployment_needs_the_named_environment_on_both_copies_and_f
     assert merge_refused(run) and "not this repo's origin" in run.stderr, run.stderr
 
 
+def test_an_approval_by_full_url_is_checked_as_the_path_is(released, tmp_path):
+    """Review of #328, finding 1: gh takes a full URL as its endpoint, which skipped the check. The URL's path and host
+    are read as the path and --hostname are, and a pending_deployments endpoint the guard can't read is refused."""
+    clone, home = released
+    url = APPROVE.replace(" repos/", " https://api.github.com/repos/")
+    failed = {"repos__acme__demo__actions__runs__77__jobs": {"jobs": [{**JOBS["jobs"][1], "conclusion": "failure"}]}}
+    for line in (url, APPROVE.replace("pending_deployments", "pending%5Fdeployments")):  # escapes read as GitHub does
+        run = yes_guard(line, clone, release_gh(tmp_path, "failed", **failed), home)
+        assert merge_refused(run) and "run 77's Release to staging has not passed (failure)" in run.stderr, \
+            (line, run.stderr)
+    for line, reason in ((url.replace("acme/demo", "someone/else"), "not this repo's origin"),
+                         (APPROVE.replace(" repos/", " https://ghe.example.com/api/v3/repos/"),
+                          "not this repo's origin"),
+                         (APPROVE.replace("repos/", "REPOS/"), "can't tell which run")):
+        run = yes_guard(line, clone, release_gh(tmp_path, "other"), home)
+        assert merge_refused(run) and reason in run.stderr, (line, run.stderr)
+    run = yes_guard(url, clone, release_gh(tmp_path, "gh"), home)
+    assert (run.returncode, run.stderr) == (0, "")  # the same approval the path form passes, checked the same way
+    assert "pr comment 5 --repo acme/demo --body ana-main-lead is approving" in (tmp_path / "gh" / "gh.log").read_text()
+
+
+def test_graphql_approves_no_deployment_and_merges_nothing_by_full_url(released, tmp_path):
+    """Review of #328, finding 2: GraphQL's approveDeployments mutation went past the guard, which checks an approval
+    only on the REST call; and a full graphql URL skipped the merge-mutation check too. A rejection still passes."""
+    clone, home = released
+    stub = release_gh(tmp_path, "gh")
+    approve = ('mutation { approveDeployments(input: {workflowRunId: "X", environmentIds: ["Y"], comment: "ok"}) '
+               '{ deployments { id } } }')
+    (clone / "q.graphql").write_text(approve)
+    for line in (f"gh api graphql -f query='{approve}'", "gh api graphql -F query=@q.graphql",
+                 f"gh api https://api.github.com/graphql -f query='{approve}'",
+                 f"gh api https://ghe.example.com/api/graphql -f query='{approve}'",
+                 f"gh api GRAPHQL -f query='{approve}'"):
+        run = yes_guard(line, clone, stub, home)
+        assert merge_refused(run) and "approves a run's waiting deployments" in run.stderr, (line, run.stderr)
+    merge = 'mutation { mergePullRequest(input: {pullRequestId: "X"}) { clientMutationId } }'
+    run = yes_guard(f"gh api https://api.github.com/graphql -f query='{merge}'", clone, stub, home)
+    assert merge_refused(run) and "merges a pull request" in run.stderr, run.stderr
+    reject = approve.replace("approveDeployments", "rejectDeployments")
+    assert yes_guard(f"gh api graphql -f query='{reject}'", clone, stub, home).returncode == 0
+    log = tmp_path / "gh" / "gh.log"
+    assert not log.exists() or "pr comment" not in log.read_text()
+
+
 def test_a_rejection_or_a_read_of_pending_deployments_passes_as_before(named, tmp_path):
     """The guard holds back an approval alone: a session may still read a run's waiting deployments, or reject one."""
     clone, home = named
