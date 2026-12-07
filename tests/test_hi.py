@@ -647,7 +647,8 @@ def test_open_refuses_a_name_live_on_another_computer(home, config, github, monk
                                at=time.time()))
     monkeypatch.setenv(wait.LEAD_ENV, "ana-engine-lead")
     args = argparse.Namespace(name="builder-2", person="ana", account=None, on=None, here=True, dry_run=True)
-    with pytest.raises(cli.ColonyError, match="builder-2 is live on Zerzar for ana-web-lead"):
+    with pytest.raises(cli.ColonyError, match="builder-2 did not open: it is live on Zerzar for ana-web-lead, whose name "
+                                              "it is: `colony open builder-1 --person ana` opens a free name now"):
         cli.open_builder(config, args)
 
 

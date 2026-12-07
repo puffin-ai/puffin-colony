@@ -67,6 +67,16 @@ def test_the_estimate_counts_the_work_left_and_names_what_makes_it_low(cards):
     assert text.endswith("#41 is past the prediction; #44 has no prediction, so the estimate is low.")
 
 
+def test_a_closed_card_counts_as_done_whatever_its_status_and_one_not_planned_is_left_out(cards):
+    items, _, reads = cards
+    items[4].update(state="CLOSED", stateReason="COMPLETED")  # #45, still In review on the board
+    items[2].update(state="CLOSED", stateReason="NOT_PLANNED")  # #43, still To do
+    found = progress.survey(CONFIG, "ana-main-lead")
+    assert [(c.number, c.status) for c in found] == [(44, "To do"), (41, "In progress"), (42, "In progress"),
+                                                    (45, "Done"), (46, "Done")]
+    assert 45 not in reads and 43 not in reads  # neither is open work, so neither issue is read
+
+
 def test_an_issue_is_read_again_only_when_it_changed(cards):
     items, _, reads = cards
     progress.survey(CONFIG, "ana-main-lead")

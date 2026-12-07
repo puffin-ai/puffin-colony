@@ -585,14 +585,23 @@ def test_a_git_alias_in_config_is_read_as_what_it_runs(on_feature):
 
 def github(folder: Path, default: str | None = None, branches: dict[str, str] | None = None, pr: str = "",
            aliases: str = "", holds: list[dict] | str | None = None, bundle: list[dict] | None = None,
-           compares: dict[str, str] | None = None) -> str:
+           compares: dict[str, str] | None = None, checks: list[dict] | None = None,
+           required: list[dict] | None = None, apis: dict[str, object] | None = None) -> str:
     """A folder with a stub gh that stands in for GitHub, and logs each call: `gh api .../contents/.colony/colony.toml`
     prints `default`, or the copy on `branches[ref]` with ?ref=, and fails when there is none; `gh pr view` prints `pr`,
     "<base> <url> [<head>]", and fails when it is empty; `gh alias list` prints `aliases`. The repo's holds ref, as
     freeze.py writes it: `holds`, a list, or none (HTTP 404) for None, or "down" for a host that can't be read.
     `gh pr list` prints `bundle`, the open pull requests from the integration branch, as JSON, or nothing. A compare of
-    a branch with a commit, `.../compare/<branch>...<sha>`, prints `compares[sha]` as its status, or 404s."""
+    a branch with a commit, `.../compare/<branch>...<sha>`, prints `compares[sha]` as its status, or 404s. `gh pr checks
+    --required` prints `required` as JSON, or says the branch has no required checks, as gh does, when it is None; `gh
+    pr checks` prints `checks`, or says there are none. Any other `gh api <path>` prints `apis[path]` as JSON, its
+    query left off, when it names one."""
     folder.mkdir(parents=True, exist_ok=True)
+    for path, found in (apis or {}).items():
+        (folder / f"api-{path.replace('/', '_')}.json").write_text(json.dumps(found))
+    for name, found in (("required", required), ("checks", checks)):
+        if found is not None:
+            (folder / f"{name}.json").write_text(json.dumps(found))
     for sha, status in (compares or {}).items():
         (folder / f"compare-{sha}.json").write_text(json.dumps({"status": status}))
     for name, text in {"default": default, **(branches or {})}.items():
@@ -612,6 +621,8 @@ D="{folder}"
 echo "$@" >> "$D/gh.log"
 for last; do :; done
 if [ "$1" = api ]; then
+  f="$D/api-$(printf %s "${{last%%\\?*}}" | tr / _).json"
+  [ -f "$f" ] && exec cat "$f"
   case "$last" in
     */git/ref/colony/holds)
       [ -f "$D/holds-down" ] && {{ echo "gh: could not connect" >&2; exit 1; }}
@@ -631,6 +642,14 @@ fi
 if [ "$1 $2" = "pr view" ]; then [ -s "$D/pr" ] && exec cat "$D/pr"; exit 1; fi
 if [ "$1 $2" = "alias list" ]; then exec cat "$D/aliases"; fi
 if [ "$1 $2" = "pr list" ]; then exec cat "$D/bundle"; fi
+if [ "$1 $2" = "pr checks" ]; then
+  case " $* " in
+    *" --required "*) [ -f "$D/required.json" ] && exec cat "$D/required.json"
+                      echo "no required checks reported on the 'ana/login' branch" >&2; exit 1 ;;
+  esac
+  [ -f "$D/checks.json" ] && exec cat "$D/checks.json"
+  echo "no checks reported on the 'ana/login' branch" >&2; exit 1
+fi
 exit 0
 ''')
     gh.chmod(0o755)
@@ -859,6 +878,361 @@ def test_a_pr_merge_runs_only_into_a_branch_merge_into_names_in_this_repo(hosted
         assert merge_refused(push_guard("gh pr merge 5", hosted, path=stub), reason), pr
     stub = github(tmp_path / "off", default=ALLOW_DEV, pr="main https://github.com/acme/demo/pull/5")
     assert push_guard("gh pr merge 5 --disable-auto", hosted, path=stub).returncode == 0
+
+
+# The person's own yes to merge, `colony approve merge <branch>` (decisions.approve_cmd), which they give at their own
+# terminal and which the guard reads from their approvals on this computer.
+NAMED = '[project]\nname = "demo"\nrepo = "acme/demo"\nbase = "main"\nintegration = "dev"\n'
+PASSED = [{"name": "test (ubuntu)", "bucket": "pass"}, {"name": "test (windows)", "bucket": "pass"}]
+PR_MAIN = "main https://github.com/acme/demo/pull/5 ana/login"
+UNTIL = re.compile(r"until (\d{4}-\d\d-\d\d )?\d\d:\d\d UTC")
+
+
+def merge_yes(home: Path, *items: dict, folder: str = "demo") -> None:
+    """The person's approvals on this computer, ~/.colony/<folder>/approvals.json, as decisions.write_approvals keeps
+    them, each a yes to merge into main for ana for an hour unless it says otherwise."""
+    path = home / ".colony" / folder / "approvals.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps([{"id": f"A{i}", "merge": "main", "person": "ana", "lead": "", "rules": [],
+                                 "at": time.time(), "until": time.time() + 3600, **item}
+                                for i, item in enumerate(items, 1)]))
+
+
+def yes_guard(command: str, root: Path, path: str, home: Path, session: str = "ana-main-lead", lead: str = "",
+              person: str = "ana", claude: str = "") -> subprocess.CompletedProcess:
+    """Run the guard as push_guard does, with HOME at `home` and as the Colony session `session` of `person`, with
+    $COLONY_LEAD `lead` when given, or with none of those and only Claude Code's session id `claude`."""
+    env = {**os.environ, "CLAUDE_PROJECT_DIR": str(root), "HOME": str(home), "USERPROFILE": str(home),
+           "PATH": os.pathsep.join([path, os.environ["PATH"]])}
+    for name in ("COLONY_SESSION", "COLONY_LEAD", "COLONY_PERSON", "CLAUDE_CODE_SESSION_ID"):
+        env.pop(name, None)
+    env.update({key: value for key, value in (("COLONY_SESSION", session), ("COLONY_LEAD", lead),
+                                              ("COLONY_PERSON", person), ("CLAUDE_CODE_SESSION_ID", claude)) if value})
+    return subprocess.run([sys.executable, str(GUARD)], input=json.dumps({"cwd": str(root), "tool_input": {
+        "command": command}}), capture_output=True, text=True, env=env)
+
+
+@pytest.fixture
+def named(hosted, tmp_path):
+    """The hosted clone with a named project, demo of acme/demo, whose colony.toml lets no branch be merged into, and
+    an empty home for the person's approvals."""
+    (hosted / ".colony" / "colony.toml").write_text(NAMED)
+    (tmp_path / "home").mkdir()
+    return hosted, tmp_path / "home"
+
+
+def test_the_persons_merge_yes_lets_their_own_leads_merge_into_main_once_every_check_passed(named, tmp_path):
+    """Card #3825: Serdar's own yes, which runs out, in place of [safety] merge_into, which lets every person's agents
+    merge. Their leads and orchestrators merge into main while it lasts, and the guard posts on the pull request who
+    merged under whose yes, until when. The base has no required checks, so every check on the pull request counts."""
+    clone, home = named
+    stub = github(tmp_path / "gh", default=NAMED, pr=PR_MAIN, checks=PASSED)
+    assert merge_refused(yes_guard("gh pr merge 5 --squash", clone, stub, home))  # no yes yet
+    merge_yes(home, {})
+    for session, lead in (("ana-main-lead", ""), ("lead", "ana-main-lead"), ("ana-web-orchestrator", "")):
+        run = yes_guard("gh pr merge 5 --squash", clone, stub, home, session, lead)
+        assert (run.returncode, run.stderr) == (0, ""), session
+    log = (tmp_path / "gh" / "gh.log").read_text()
+    assert "pr checks 5 --required --json name,bucket" in log and "pr checks 5 --json name,bucket" in log
+    notes = [line for line in log.splitlines() if line.startswith("pr comment 5 --repo acme/demo --body ")]
+    assert len(notes) == 3 and notes[0].startswith(
+        "pr comment 5 --repo acme/demo --body ana-main-lead is merging this pull request into `main` under Ana's "
+        "yes (A1): Ana lets their leads and orchestrators merge into main ") and UNTIL.search(notes[0])
+    assert notes[0].endswith(", and every check on this pull request passed.")
+
+
+@pytest.mark.parametrize("command", ["gh pr merge 5 --admin", "gh pr merge 5 --squash --admin=true",
+                                     "gh pr merge --admin 5"])
+def test_a_merge_yes_never_bypasses_branch_protection_with_admin(named, tmp_path, command):
+    """Review of #321: `--admin` merges past the code host's branch protection, which the docs name as the real lock,
+    so the person's merge yes never carries one, even with every check passed."""
+    clone, home = named
+    stub = github(tmp_path / "gh", default=NAMED, pr=PR_MAIN, checks=PASSED)
+    merge_yes(home, {})
+    run = yes_guard(command, clone, stub, home)
+    assert merge_refused(run) and "never with --admin, which merges past the branch's protection" in run.stderr, \
+        run.stderr
+    log = tmp_path / "gh" / "gh.log"
+    assert not log.exists() or "pr comment" not in log.read_text()
+
+
+def test_no_file_tool_writes_the_merge_yes_or_a_sessions_saved_identity(named, tmp_path):
+    """Review of #321: the merge guard reads the person's yes from ~/.colony/<project>/approvals.json and a session's
+    person from ~/.colony/sessions/<id>.json, so no session's Write or Edit changes either: only `colony approve` at
+    the person's terminal, and Colony itself, write them. The rest of ~/.colony stays open."""
+    clone, home = named
+
+    def write(tool: str, path: Path) -> subprocess.CompletedProcess:
+        env = {**os.environ, "CLAUDE_PROJECT_DIR": str(clone), "HOME": str(home), "USERPROFILE": str(home)}
+        return subprocess.run([sys.executable, str(GUARD)], input=json.dumps({"cwd": str(clone), "tool_name": tool,
+                              "tool_input": {"file_path": str(path), "content": "x"}}), capture_output=True,
+                              text=True, env=env)
+
+    for tool in ("Write", "Edit", "MultiEdit"):
+        assert file_refused(write(tool, home / ".colony" / "demo" / "approvals.json"), "the person's approvals"), tool
+        assert file_refused(write(tool, home / ".colony" / "demo@acme-demo" / "approvals.json"),
+                            "the person's approvals"), tool
+        assert file_refused(write(tool, home / ".colony" / "sessions" / "abc-123.json"), "the identity Colony saved"), \
+            tool
+    assert write("Write", home / ".colony" / "demo" / "notes.md").returncode == 0
+    assert write("Write", clone / "approvals.json").returncode == 0  # a file of that name elsewhere stays open
+    assert file_refused(write("Write", home / ".colony" / "demo" / "yes-log.json"), "what the person's yes did")
+
+
+# Card #3843: under the same yes, the lead that merged a release into main approves its run's production environment,
+# only once that run's staging job passed.
+RELEASED = NAMED + '\n[safety]\napprove_environments = ["production"]\napprove_after = ["Release to staging"]\n'
+SHA = "d" * 40
+RUN = {"id": 77, "event": "push", "head_branch": "main", "head_sha": SHA}
+JOBS = {"jobs": [{"name": "Images", "status": "completed", "conclusion": "success"},
+                 {"name": "Release to staging", "status": "completed", "conclusion": "success"},
+                 {"name": "Release to production", "status": "waiting", "conclusion": None}]}
+RUN_APIS = {"repos/acme/demo/actions/runs/77": RUN, "repos/acme/demo/actions/runs/77/jobs": JOBS,
+            f"repos/acme/demo/commits/{SHA}/pulls": [{"number": 5, "merged_at": "2026-12-07T08:00:00Z",
+                                                      "merge_commit_sha": SHA, "base": {"ref": "main"}}],
+            "repos/acme/demo/actions/runs/77/pending_deployments": [{"environment": {"id": 11, "name": "production"}}]}
+APPROVE = ('gh api -X POST repos/acme/demo/actions/runs/77/pending_deployments -F "environment_ids[]=11" '
+           '-f state=approved -f comment=staging-passed')
+
+
+def release_gh(tmp_path: Path, name: str, default: str = RELEASED, **apis) -> str:
+    """A stub gh for one release run, 77 of acme/demo, whose apis are RUN_APIS with `apis` in place of some."""
+    return github(tmp_path / name, default=default, pr=PR_MAIN, checks=PASSED,
+                  apis={**RUN_APIS, **{path.replace("__", "/"): found for path, found in apis.items()}})
+
+
+@pytest.fixture
+def released(named, tmp_path):
+    """Ana's yes to merge into main, and ana-main-lead's merge of pull request 5 under it, whose merge commit SHA run
+    77 of the release workflow releases; [safety] names production and the staging job on both copies."""
+    clone, home = named
+    (clone / ".colony" / "colony.toml").write_text(RELEASED)
+    merge_yes(home, {})
+    assert yes_guard("gh pr merge 5 --squash", clone, release_gh(tmp_path, "merge"), home).returncode == 0
+    return clone, home
+
+
+def test_under_the_merge_yes_its_lead_approves_production_for_its_own_merge_once_staging_passed(released, tmp_path):
+    clone, home = released
+    stub = release_gh(tmp_path, "gh")
+    run = yes_guard(APPROVE, clone, stub, home)
+    assert (run.returncode, run.stderr) == (0, "")
+    log = (tmp_path / "gh" / "gh.log").read_text()
+    notes = [line for line in log.splitlines() if line.startswith("pr comment 5 --repo acme/demo --body ")]
+    assert len(notes) == 1 and notes[0].startswith(
+        "pr comment 5 --repo acme/demo --body ana-main-lead is approving the `production` deployment of release run 77 "
+        "for this pull request under Ana's yes (A1), ") and UNTIL.search(notes[0])
+    assert notes[0].endswith(", after Release to staging passed.")
+    held = json.loads((home / ".colony" / "demo" / "yes-log.json").read_text())
+    assert [(item["kind"], item["number"], item["session"], item["id"]) for item in held] == [
+        ("merge", 5, "ana-main-lead", "A1"), ("approve", 5, "ana-main-lead", "A1")]
+    assert held[1]["run"] == 77 and held[1]["environments"] == ["production"]
+
+
+@pytest.mark.parametrize("apis, reason", [
+    ({"repos__acme__demo__actions__runs__77": {**RUN, "head_branch": "dev"}}, "run 77 releases dev, which Ana's yes"),
+    ({"repos__acme__demo__actions__runs__77": {**RUN, "event": "workflow_dispatch"}},
+     "run 77 started from workflow_dispatch, not from a merge's push"),
+    ({"repos__acme__demo__actions__runs__77__jobs": {"jobs": [{**JOBS["jobs"][1], "conclusion": "failure"}]}},
+     "run 77's Release to staging has not passed (failure)"),
+    ({"repos__acme__demo__actions__runs__77__jobs": {"jobs": [{"name": "Release to staging", "status": "in_progress",
+                                                                "conclusion": None}]}},
+     "run 77's Release to staging has not passed (in_progress)"),
+    ({"repos__acme__demo__actions__runs__77__jobs": {"jobs": [JOBS["jobs"][0]]}},
+     "run 77's Release to staging has not passed (not run)"),
+    ({f"repos__acme__demo__commits__{SHA}__pulls": [{"number": 6, "merge_commit_sha": SHA, "base": {"ref": "main"}}]},
+     "run 77 releases no pull request ana-main-lead merged under Ana's yes (A1)"),
+    ({f"repos__acme__demo__commits__{SHA}__pulls": [{"number": 5, "merge_commit_sha": "e" * 40,
+                                                     "base": {"ref": "main"}}]},
+     "run 77 releases no pull request ana-main-lead merged under Ana's yes (A1)"),
+    ({"repos__acme__demo__actions__runs__77__pending_deployments": [{"environment": {"id": 12, "name": "production"}}]},
+     "environment 11 is not waiting on run 77"),
+    ({"repos__acme__demo__actions__runs__77__pending_deployments": [{"environment": {"id": 11, "name": "staging-db"}}]},
+     "run 77's environment staging-db is not one [safety] approve_environments names"),
+])
+def test_the_merge_yes_approves_no_other_run_environment_or_run_before_staging_passed(released, tmp_path, apis, reason):
+    """Any other run, a run that isn't the release of the lead's own merge under the yes, a staging job that failed,
+    still runs or never ran, and an environment the person didn't name or that isn't waiting, stays refused."""
+    clone, home = released
+    run = yes_guard(APPROVE, clone, release_gh(tmp_path, "gh", **apis), home)
+    assert merge_refused(run) and reason in run.stderr, run.stderr
+    assert "pr comment" not in (tmp_path / "gh" / "gh.log").read_text()
+
+
+def test_the_merge_yes_approves_production_only_for_its_own_persons_lead_while_it_lasts(released, tmp_path):
+    clone, home = released
+    stub = release_gh(tmp_path, "gh")
+    for session, lead, person in (("ben-main-lead", "", "ben"), ("builder-1", "ana-main-lead", "ana"),
+                                  ("ana-web-orchestrator", "", "ana")):  # the last merged nothing under the yes
+        assert merge_refused(yes_guard(APPROVE, clone, stub, home, session, lead, person)), session
+    held = json.loads((home / ".colony" / "demo" / "approvals.json").read_text())
+    for change in ({"until": time.time() - 1}, {"revoked": time.time()}):
+        (home / ".colony" / "demo" / "approvals.json").write_text(json.dumps([{**held[0], **change}]))
+        assert merge_refused(yes_guard(APPROVE, clone, stub, home)), change
+    log = tmp_path / "gh" / "gh.log"
+    assert not log.exists() or "pr comment" not in log.read_text()
+
+
+def test_approving_a_deployment_needs_the_named_environment_on_both_copies_and_fields_it_can_read(released, tmp_path):
+    clone, home = released
+    assert merge_refused(yes_guard(APPROVE, clone, release_gh(tmp_path, "unnamed", default=NAMED), home),
+                         ), "the copy on GitHub's default branch names no environment"
+    stdin = "gh api -X POST repos/acme/demo/actions/runs/77/pending_deployments --input -"
+    run = yes_guard(stdin, clone, release_gh(tmp_path, "stdin"), home)
+    assert merge_refused(run) and "standard input" in run.stderr, run.stderr
+    other = APPROVE.replace("acme/demo", "someone/else")
+    run = yes_guard(other, clone, release_gh(tmp_path, "other"), home)
+    assert merge_refused(run) and "not this repo's origin" in run.stderr, run.stderr
+
+
+def test_an_approval_by_full_url_is_checked_as_the_path_is(released, tmp_path):
+    """Review of #328, finding 1: gh takes a full URL as its endpoint, which skipped the check. The URL's path and host
+    are read as the path and --hostname are, and a pending_deployments endpoint the guard can't read is refused."""
+    clone, home = released
+    url = APPROVE.replace(" repos/", " https://api.github.com/repos/")
+    failed = {"repos__acme__demo__actions__runs__77__jobs": {"jobs": [{**JOBS["jobs"][1], "conclusion": "failure"}]}}
+    for line in (url, APPROVE.replace("pending_deployments", "pending%5Fdeployments")):  # escapes read as GitHub does
+        run = yes_guard(line, clone, release_gh(tmp_path, "failed", **failed), home)
+        assert merge_refused(run) and "run 77's Release to staging has not passed (failure)" in run.stderr, \
+            (line, run.stderr)
+    for line, reason in ((url.replace("acme/demo", "someone/else"), "not this repo's origin"),
+                         (APPROVE.replace(" repos/", " https://ghe.example.com/api/v3/repos/"),
+                          "not this repo's origin"),
+                         (APPROVE.replace("repos/", "REPOS/"), "can't tell which run")):
+        run = yes_guard(line, clone, release_gh(tmp_path, "other"), home)
+        assert merge_refused(run) and reason in run.stderr, (line, run.stderr)
+    run = yes_guard(url, clone, release_gh(tmp_path, "gh"), home)
+    assert (run.returncode, run.stderr) == (0, "")  # the same approval the path form passes, checked the same way
+    assert "pr comment 5 --repo acme/demo --body ana-main-lead is approving" in (tmp_path / "gh" / "gh.log").read_text()
+
+
+def test_graphql_approves_no_deployment_and_merges_nothing_by_full_url(released, tmp_path):
+    """Review of #328, finding 2: GraphQL's approveDeployments mutation went past the guard, which checks an approval
+    only on the REST call; and a full graphql URL skipped the merge-mutation check too. A rejection still passes."""
+    clone, home = released
+    stub = release_gh(tmp_path, "gh")
+    approve = ('mutation { approveDeployments(input: {workflowRunId: "X", environmentIds: ["Y"], comment: "ok"}) '
+               '{ deployments { id } } }')
+    (clone / "q.graphql").write_text(approve)
+    for line in (f"gh api graphql -f query='{approve}'", "gh api graphql -F query=@q.graphql",
+                 f"gh api https://api.github.com/graphql -f query='{approve}'",
+                 f"gh api https://ghe.example.com/api/graphql -f query='{approve}'",
+                 f"gh api GRAPHQL -f query='{approve}'"):
+        run = yes_guard(line, clone, stub, home)
+        assert merge_refused(run) and "approves a run's waiting deployments" in run.stderr, (line, run.stderr)
+    merge = 'mutation { mergePullRequest(input: {pullRequestId: "X"}) { clientMutationId } }'
+    run = yes_guard(f"gh api https://api.github.com/graphql -f query='{merge}'", clone, stub, home)
+    assert merge_refused(run) and "merges a pull request" in run.stderr, run.stderr
+    reject = approve.replace("approveDeployments", "rejectDeployments")
+    assert yes_guard(f"gh api graphql -f query='{reject}'", clone, stub, home).returncode == 0
+    log = tmp_path / "gh" / "gh.log"
+    assert not log.exists() or "pr comment" not in log.read_text()
+
+
+def test_a_rejection_or_a_read_of_pending_deployments_passes_as_before(named, tmp_path):
+    """The guard holds back an approval alone: a session may still read a run's waiting deployments, or reject one."""
+    clone, home = named
+    stub = release_gh(tmp_path, "gh")
+    assert yes_guard("gh api repos/acme/demo/actions/runs/77/pending_deployments", clone, stub, home).returncode == 0
+    reject = APPROVE.replace("state=approved", "state=rejected")
+    assert yes_guard(reject, clone, stub, home).returncode == 0
+    assert merge_refused(yes_guard(APPROVE, clone, stub, home))  # no yes: an approval is refused
+
+
+def test_a_merge_yes_refuses_another_persons_session_a_helper_and_a_lead_it_doesnt_name(named, tmp_path):
+    clone, home = named
+    stub = github(tmp_path / "gh", default=NAMED, pr=PR_MAIN, checks=PASSED)
+    merge_yes(home, {})
+    for session, lead, person in (("ben-main-lead", "", "ben"), ("lead", "ben-main-lead", "ben"),
+                                  ("builder-1", "ana-main-lead", "ana"), ("ana-main-lead", "", "")):
+        assert merge_refused(yes_guard("gh pr merge 5", clone, stub, home, session, lead, person)), (session, person)
+    merge_yes(home, {"lead": "ana-web-orchestrator"})  # only the lead it names
+    assert merge_refused(yes_guard("gh pr merge 5", clone, stub, home, "ana-main-lead"))
+    assert yes_guard("gh pr merge 5", clone, stub, home, "ana-web-orchestrator").returncode == 0
+    assert "pr comment" in (tmp_path / "gh" / "gh.log").read_text()
+    merge_yes(home, {"merge": "dev"})  # a yes for dev says nothing of main
+    assert merge_refused(yes_guard("gh pr merge 5", clone, stub, home))
+
+
+def test_a_merge_yes_refuses_once_it_expires_or_is_revoked(named, tmp_path):
+    clone, home = named
+    stub = github(tmp_path / "gh", default=NAMED, pr=PR_MAIN, checks=PASSED)
+    merge_yes(home, {"until": time.time() - 1})
+    assert merge_refused(yes_guard("gh pr merge 5", clone, stub, home))
+    merge_yes(home, {"revoked": time.time()})
+    assert merge_refused(yes_guard("gh pr merge 5", clone, stub, home))
+    log = tmp_path / "gh" / "gh.log"
+    assert not log.exists() or "pr comment" not in log.read_text()
+
+
+@pytest.mark.parametrize("required, checks, reason", [
+    ([{"name": "test", "bucket": "fail"}], PASSED, "every required check passed, and test (fail) has not"),
+    ([{"name": "test", "bucket": "pass"}, {"name": "e2e", "bucket": "skipping"}], PASSED,
+     "every required check passed, and e2e (skipping) has not"),
+    ([{"name": "test", "bucket": "pending"}], PASSED, "every required check passed, and test (pending) has not"),
+    (None, [*PASSED, {"name": "lint", "bucket": "fail"}], "every check passed, and lint (fail) has not"),
+    (None, [{"name": "lint", "bucket": "skipping"}], "every check passed, and lint (skipping) has not"),
+    (None, None, "this pull request has no check, and the person's yes covers a merge only once its checks passed"),
+])
+def test_a_merge_yes_refuses_a_pull_request_with_a_check_not_passed(named, tmp_path, required, checks, reason):
+    """Even under the yes, a merge into main needs every required check passed, or with none required, every check on
+    the pull request: a skipped or pending one never counts, and one with no check at all is refused."""
+    clone, home = named
+    stub = github(tmp_path / "gh", default=NAMED, pr=PR_MAIN, checks=checks, required=required)
+    merge_yes(home, {})
+    run = yes_guard("gh pr merge 5", clone, stub, home)
+    assert merge_refused(run) and reason in run.stderr, run.stderr
+    assert "pr comment" not in (tmp_path / "gh" / "gh.log").read_text()
+
+
+def test_a_merge_yes_counts_the_required_checks_when_the_base_has_some(named, tmp_path):
+    clone, home = named
+    stub = github(tmp_path / "gh", default=NAMED, pr=PR_MAIN, required=[{"name": "test", "bucket": "pass"}],
+                  checks=[{"name": "test", "bucket": "pass"}, {"name": "preview", "bucket": "fail"}])
+    merge_yes(home, {})
+    assert yes_guard("gh pr merge 5", clone, stub, home).returncode == 0
+    assert "every required check passed." in (tmp_path / "gh" / "gh.log").read_text()
+
+
+def test_a_merge_yes_reads_the_identity_colony_saved_for_a_claude_code_session(named, tmp_path):
+    """A lead the person opened by hand and claimed has no $COLONY_SESSION: its identity is in the file Colony saved
+    for its Claude Code session, as cli.load_identity reads it."""
+    clone, home = named
+    stub = github(tmp_path / "gh", default=NAMED, pr=PR_MAIN, checks=PASSED)
+    merge_yes(home, {})
+    saved = home / ".colony" / "sessions" / "abc-123.json"
+    saved.parent.mkdir(parents=True)
+    saved.write_text(json.dumps({"COLONY_SESSION": "lead", "COLONY_LEAD": "ana-main-lead", "COLONY_PERSON": "ana"}))
+    assert yes_guard("gh pr merge 5", clone, stub, home, "", "", "", claude="abc-123").returncode == 0
+    saved.write_text(json.dumps({"COLONY_SESSION": "lead", "COLONY_LEAD": "ben-main-lead", "COLONY_PERSON": "ben"}))
+    assert merge_refused(yes_guard("gh pr merge 5", clone, stub, home, "", "", "", claude="abc-123"))
+
+
+def test_a_merge_yes_is_read_from_the_folder_colony_claimed_for_this_repo(named, tmp_path):
+    """Two repos can share a project name, and the second keeps its state in ~/.colony/<name>@<owner>-<repo>
+    (wait.claim_folder): a yes in the other repo's folder says nothing here."""
+    clone, home = named
+    stub = github(tmp_path / "gh", default=NAMED, pr=PR_MAIN, checks=PASSED)
+    merge_yes(home, {})
+    (home / ".colony" / "demo" / "repo.json").write_text(json.dumps({"repo": "someone/demo"}))
+    assert merge_refused(yes_guard("gh pr merge 5", clone, stub, home))
+    merge_yes(home, {}, folder="demo@acme-demo")
+    (home / ".colony" / "demo@acme-demo" / "repo.json").write_text(json.dumps({"repo": "acme/demo"}))
+    assert yes_guard("gh pr merge 5", clone, stub, home).returncode == 0
+
+
+def test_a_github_tools_merge_under_the_yes_is_checked_the_same_way(named, tmp_path):
+    clone, home = named
+    merge_yes(home, {})
+    call = {"pullNumber": 5, "owner": "acme", "repo": "demo"}
+    env = {**os.environ, "CLAUDE_PROJECT_DIR": str(clone), "HOME": str(home), "USERPROFILE": str(home),
+           "COLONY_SESSION": "ana-main-lead", "COLONY_PERSON": "ana"}
+    for checks, code in ((PASSED, 0), ([{"name": "test", "bucket": "fail"}], 2)):
+        stub = github(tmp_path / f"gh-{code}", default=NAMED, pr=PR_MAIN, checks=checks)
+        run = subprocess.run([sys.executable, str(GUARD)], input=json.dumps({
+            "cwd": str(clone), "tool_name": "mcp__github__merge_pull_request", "tool_input": call}),
+            capture_output=True, text=True, env={**env, "PATH": os.pathsep.join([stub, os.environ["PATH"]])})
+        assert run.returncode == code, run.stderr
 
 
 def test_a_merge_whose_lookups_github_rate_limits_says_retry_after_n_s_not_a_wrong_reason(hosted, tmp_path):
