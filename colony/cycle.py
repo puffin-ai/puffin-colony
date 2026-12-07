@@ -481,17 +481,18 @@ def find_issue(repo: str, title: str, body: str) -> int:
 
 def needs_line(lead: str, person: str, question: str, default: str, sender: str | None = None) -> str:
     """The line posted on a Needs issue for the person's lead, signed by `sender` (the lead by default), such as
-    `for ana-lead: Ana decides: keep 30 s? Default: yes (from ana-lead)`."""
+    `for ana-lead: Ana decides: keep 30 s? Default: yes (from ana-lead)`. A line that would reach wait.MAX_LINE keeps
+    the question and the default cut to fit, with a note, instead of being refused (#334)."""
     question, default = " ".join(question.split()), " ".join(default.split()).rstrip(".")
     if not question or not default:
         raise cli.ColonyError("needs takes a question and its --default")
     if question[-1] not in "?.!":
         question += "?"
-    line = f"for {lead}: {person_title(person)} decides: {question} Default: {default} (from {sender or lead})"
-    if len(line) >= wait.MAX_LINE:
-        raise cli.ColonyError(f"a line stays under {wait.MAX_LINE} characters, and this one has {len(line)}: put the "
-                              "detail in a committed file and link it")
-    return line
+    head, middle, tail = f"for {lead}: {person_title(person)} decides: ", " Default: ", f" (from {sender or lead})"
+    room = wait.MAX_LINE - 1 - len(head + middle + tail)  # the line stays under MAX_LINE
+    keep = min(len(default), max(room // 3, room - len(question)))  # the question keeps the most of the room
+    default = wait.cut_line(default, keep, "the default")
+    return head + wait.cut_line(question, room - len(default), "the question") + middle + default + tail
 
 
 def needs(config: dict, args) -> int:

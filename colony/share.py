@@ -130,7 +130,8 @@ def need(config: dict, args) -> int:
             print(f"N{item['n']} from {item['to']}, open {int((time.time() - item['at']) // 60)} min: {item['what']}")
         return 0
     what = " ".join(" ".join(args.what).split())
-    wait.check_sentence(what)
+    wait.check_sentence(what, whole=False)
+    what = wait.cut_line(what, wait.MAX_LINE, "the need")
     to = args.to.strip().lower()
     to = to if to.startswith("@") else f"@{to.split('-', 1)[0]}"  # ben-main-lead is ben's
     number = int(held.get("next", 1))

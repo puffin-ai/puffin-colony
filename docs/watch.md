@@ -19,7 +19,7 @@ Each session says what it is doing with `colony intent`:
 
 Colony sets the intent by itself at two moments: `colony take <n>` sets `working` on the card, and a helper's `done` line sets `waiting` for its next card, from its lead. A session stopped on its usage limit counts as waiting for the reset, and a lead whose helpers work counts as waiting on them.
 
-The intent lives in `~/.colony/<project>/<session>-intent.json`, and goes out in the session's status comment at the wait's next poll, so a lead on another computer sees it. A reason is one line of at most 120 characters, and Colony refuses one that names a path on your computer, since the status comment is on GitHub.
+The intent lives in `~/.colony/<project>/<session>-intent.json`, and goes out in the session's status comment at the wait's next poll, so a lead on another computer sees it. A reason is one line of at most 120 characters: a longer one is kept cut at 120, ending in `…`, with a note saying so. Colony refuses one that names a path on your computer, since the status comment is on GitHub.
 
 ## What the watch flags
 

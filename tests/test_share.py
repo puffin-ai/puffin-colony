@@ -83,6 +83,19 @@ def test_a_need_is_asked_tracked_and_closed(lead, board, capsys):
     assert wait.taken("@ben need: the route [N2] (from ana-main-lead)", lead_session, "")[0][1]  # at once
 
 
+def test_a_long_need_is_sent_and_kept_cut_at_the_limit_and_an_empty_one_is_refused(lead, board, capsys):
+    long = "the route " * 32  # 320 characters, squeezed to 319: refused before #3931
+    assert share.need(CONFIG, Namespace(to="@ben", what=[long], done=None)) == 0
+    what = board[0].removeprefix("@ben need: ").removesuffix(" [N1] (from ana-main-lead)")
+    assert len(what) == 300 and what.endswith("…") and long.startswith(what[:-1])
+    assert "the need has 319 characters, over its 300, so it is kept cut at 300" in capsys.readouterr().err
+    share.need(CONFIG, Namespace(to=None, what=[], done=None))
+    assert f"N1 from @ben, open 0 min: {what}" in capsys.readouterr().out  # stored cut, as it was sent
+    with pytest.raises(cli.ColonyError, match="this one is empty"):
+        share.need(CONFIG, Namespace(to="@ben", what=["  "], done=None))
+    assert len(board) == 1
+
+
 def test_a_public_repo_gets_a_shared_file_only_with_public_and_nothing_is_pushed_before(clone, tmp_path, board):
     notes = tmp_path / "notes.md"
     notes.write_text("notes\n")

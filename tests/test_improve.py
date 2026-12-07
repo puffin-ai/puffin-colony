@@ -644,7 +644,7 @@ def test_a_too_long_line_is_logged_as_too_long_and_never_with_the_sentence_it_qu
     assert (logged["cause"], logged["command"], logged["reason"]) == ("refused: colony post: too-long", "colony post",
                                                                      "too-long")
     assert logged["line"].startswith("a line holds one sentence of at most 300 characters, and this one has 396")
-    assert logged["line"].endswith("--attach <file>:<text>…") and "board" not in logged["line"]
+    assert logged["line"].endswith("--attach <file>; cut at 300:<text>…") and "board" not in logged["line"]
 
 
 @pytest.mark.parametrize("gap", ["  ", "\t", "\n", " \r\n "])
@@ -657,7 +657,7 @@ def test_a_too_long_sentence_with_odd_whitespace_is_never_logged_in_any_shape(re
         improve.wait.check_sentence(sentence)
     improve.refused(config, "post", str(refusal.value), ["post", "7", "lead", sentence])
     [logged] = kinds("bug")
-    assert logged["reason"] == "too-long" and logged["line"].endswith("--attach <file>:<text>…")
+    assert logged["reason"] == "too-long" and logged["line"].endswith("--attach <file>; cut at 300:<text>…")
     assert not any(word in logged["line"] for word in ("board", "reads", "cards", "shared"))
 
 
@@ -778,16 +778,16 @@ def test_a_round_files_refusals_by_command_and_reason_with_a_count_and_never_the
     config = config_with(repo, "top = 3")
     monkeypatch.setattr(improve, "orchestrator", lambda config: "")
     monkeypatch.setenv(cli.SESSION_ENV, "builder-1")
-    sentence = "done: the calendar keeps its draft between visits on every device " * 5
-    for words in (["report", sentence], ["report", sentence[:150]], ["report", ""]):
+    sentence = "done: the calendar keeps its draft in /Users/ana/draft.md"  # a too-long report is kept cut (#332)
+    for words in (["report", sentence], ["report", sentence + " too"], ["report", ""]):
         assert run(capsys, *words)[0] == 2
-    assert [(b["cause"], b["reason"]) for b in kinds("bug")] == [("refused: colony report: too-long", "too-long")] * 2 \
-        + [("refused: colony report: empty", "empty")]
+    assert [(b["cause"], b["reason"]) for b in kinds("bug")] == \
+        [("refused: colony report: local-path", "local-path")] * 2 + [("refused: colony report: empty", "empty")]
     assert "calendar keeps" not in improve.history_path().read_text(encoding="utf-8")
     improve.run_round(config, "this hour")
     created = {c[c.index("--title") + 1]: c[c.index("--body") + 1] for c in github if c[:2] == ("issue", "create")}
-    assert sorted(created) == ["improve: refused: colony report: empty", "improve: refused: colony report: too-long"]
-    assert "Refused because: too-long (2)." in created["improve: refused: colony report: too-long"]
+    assert sorted(created) == ["improve: refused: colony report: empty", "improve: refused: colony report: local-path"]
+    assert "Refused because: local-path (2)." in created["improve: refused: colony report: local-path"]
     assert "Refused because: empty (1)." in created["improve: refused: colony report: empty"]
     assert not any("calendar keeps" in body for body in created.values())
 

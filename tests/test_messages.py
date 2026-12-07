@@ -933,7 +933,7 @@ def test_an_attached_file_can_never_pass_for_a_line_or_a_note(home, monkeypatch,
 def test_max_line_sets_how_long_a_sentence_may_be(home, monkeypatch):
     monkeypatch.setenv(cli.SESSION_ENV, "lead")
     sentence = "answer: " + "x" * 392
-    with pytest.raises(cli.ColonyError, match="so cut 100 or end a sentence .* or put the rest in a file and send it with --attach"):
+    with pytest.raises(cli.ColonyError, match="so cut 100 or end a sentence .* --attach.*cut at 300: "):
         wait.post(CONFIG, Namespace(card=41, to="builder-2", sentence=sentence, urgent=False))
     assert wait.post({**CONFIG, "messages": {"max_line": 400}},
                      Namespace(card=41, to="builder-2", sentence=sentence, urgent=False)) == 0

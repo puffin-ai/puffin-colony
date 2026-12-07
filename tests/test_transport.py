@@ -175,9 +175,13 @@ def test_a_long_sentence_goes_as_lines_cut_at_its_sentence_ends_in_one_comment(g
 
 def test_a_long_sentence_with_no_sentence_end_within_the_limit_is_still_refused(gh, sized_card, monkeypatch):
     monkeypatch.setenv("COLONY_SESSION", "lead")
-    with pytest.raises(cli.ColonyError, match=r"so cut 14 or end a sentence \(\. \? ! ;\) within each 300"):
-        wait.post(GITHUB, Namespace(card=41, to="builder-2", sentence="start: short. " + "x" * 300, urgent=False))
+    with pytest.raises(cli.ColonyError, match=r"so cut 14 or end a sentence \(\. \? ! ;\) within each 300") as refused:
+        wait.post(GITHUB, Namespace(card=41, to="builder-2", sentence="start: short. " + "x" * 312, urgent=False))
     assert gh() == []
+    # The refusal names the one sentence over the limit, as it would go out, and shows it cut at the limit (#313).
+    message = str(refused.value)
+    assert "at most 300 characters, and this one has 314" in message and "short" not in message
+    assert message.endswith(f"cut at 300: … {'x' * 298}…")
 
 
 @pytest.mark.parametrize("session, to, sentence, line", [
@@ -262,3 +266,12 @@ def test_a_dry_run_of_post_or_say_prints_the_lines_and_posts_nothing(gh, monkeyp
                                        dry_run=True)) == 0
     assert capsys.readouterr().out == "dry run, nothing posted: #41 for builder-2: start: the form (from lead)\n"
     assert gh() == []
+
+
+def test_several_sentences_over_the_limit_go_out_as_their_sentences_with_no_refusal(gh, sized_card, monkeypatch):
+    monkeypatch.setenv("COLONY_SESSION", "builder-2")
+    sentence = "question: " + " ".join(f"part {n} says {'y' * 60}." for n in range(6))  # #313: over 300
+    assert len(sentence) > 300
+    assert wait.post(GITHUB, Namespace(card=41, to="lead", sentence=sentence, urgent=False)) == 0
+    lines = gh()[0][-1].split("\n")
+    assert len(lines) == 2 and all(len(line) <= 300 + len("for lead:  (from builder-2)") for line in lines)

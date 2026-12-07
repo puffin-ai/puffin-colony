@@ -254,8 +254,10 @@ def test_an_idea_goes_into_the_vaults_one_committed_register_inside_its_ideas_se
     assert tidy.future_work_path(config, repo) == path
     tidy.add_idea(path, "two", "2026-11-05")
     assert path.read_text() == "# Future work\n\n## Ideas\n\n- 2026-11-01: one\n- 2026-11-05: two\n\n## Items\n\n| Item |\n"
-    with pytest.raises(cli.ColonyError, match="one line under 300 characters"):
-        tidy.add_idea(path, "word " * 70, "2026-11-05")
+    long = tidy.add_idea(path, "word " * 70, "2026-11-05")  # kept cut to fit, never refused
+    assert len(long) == 299 and long.startswith("- 2026-11-05: word word") and long.endswith("…")
+    with pytest.raises(cli.ColonyError, match="this one is empty"):
+        tidy.add_idea(path, "  ", "2026-11-05")
 
 
 
