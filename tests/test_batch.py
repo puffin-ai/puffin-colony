@@ -2812,6 +2812,16 @@ def test_taste_result_scores_every_item_at_both_widths_on_each_screen_the_walker
     assert batch.taste_result("pass", "walk: pass\n", None) == ("pass", [])  # no rubric, no scoring
 
 
+def test_a_rubric_item_that_holds_a_spaced_dash_of_its_own_is_scored_whole():
+    """builder-9's probe on #336: the item is the line's text up to its pass or miss part, so a dash in it is no cut."""
+    items = ["No raw data — show words", "Nothing cramped – at phone width"]
+    lines = "".join(f"taste: home {width} — {item} — {verdict} — fine — shots/home-{width}.png — web/page.tsx\n"
+                    for width in ("desktop", "phone") for item, verdict in zip(items, ("pass", "pass")))
+    assert batch.taste_result("pass", "walk: pass\n" + lines, items) == ("pass", [])
+    missed = lines.replace("phone — Nothing cramped – at phone width — pass", "phone — Nothing cramped – at phone width — miss")
+    assert batch.taste_result("pass", "walk: pass\n" + missed, items) == ("fail", [])
+
+
 def test_with_no_taste_rubric_the_walk_runs_as_before_and_with_one_the_walker_gets_its_items(repo, config, stubs,
                                                                                                monkeypatch):
     state, fixed = taste_batch(repo, config, monkeypatch, "walk: pass\nform: pass\n", rubric=None)
