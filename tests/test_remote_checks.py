@@ -349,6 +349,20 @@ def test_a_host_that_said_cant_run_here_for_an_area_is_not_asked_it_again_in_the
     assert asked(setting)[0] == "zerzar"  # another area it may still run: it is asked first again
 
 
+def test_a_refused_round_of_every_area_keeps_the_host_off_only_rounds_of_every_area(setting, monkeypatch, tmp_path,
+                                                                                    capsys):
+    """Which area a refused round of every area failed on is unknown, so a narrower round asks the host again."""
+    b = batch(tmp_path)
+    remote_checks.refused(b, "box", None, "the install exited 2")
+    alive = [lead(), host("box", 1)]
+    monkeypatch.setattr(presence, "everyone", lambda config, now=None: (list(alive), [], ""))
+    monkeypatch.setattr(remote_checks, "local_room", lambda config: (0, False, 0.0))
+    assert [status.computer for status in remote_checks.placed(b, ["web"], 3)[1]] == ["box"]
+    _, hosts, why = remote_checks.placed(b, None, 3)
+    assert hosts == [] and "box: it replied can't run here earlier in this batch: the install exited 2" in why
+    assert f"colony batch b1: round 3's checks: {why}, so they run here" in capsys.readouterr().out
+
+
 def test_when_no_host_can_run_a_round_the_batch_says_so_at_once_with_each_hosts_reason(setting, monkeypatch,
                                                                                         tmp_path, capsys):
     b, (now, sleep) = batch(tmp_path), clock()

@@ -1611,6 +1611,8 @@ def resume(b: Batch) -> None:
     started, clock = time.time(), time.strftime("%H:%M")
     b.state = {**b.state, **saved, "running": {}, "pid": os.getpid()}
     b.state.pop("result", None)
+    b.state.pop("cant_run", None)  # a resume follows a fix, so a host that replied "can't run here" is asked again
+
     if not b.on and not b.here and b.state.get("on"):
         b.on = str(b.state["on"])  # the host an earlier run moved to (Batch.move_away)
         live_host(b.config, b.on)
@@ -2351,7 +2353,7 @@ def gate(b: Batch, r: int, last: bool = False) -> list[Finding]:
     remote, remote_reply = None, None  # the live host with the most room may run them (remote_checks.place)
     if planned.cmd is not None and not reused:
         b.running(f"checks-r{r}", True)
-        alive, hosts, why = ([], [], "") if b.dry or (light and not b.away) else remote_checks.placed(b, areas)
+        alive, hosts, why = ([], [], "") if b.dry or (light and not b.away) else remote_checks.placed(b, areas, r)
         if b.away and not hosts:
             raise Stop(f"round {r}'s checks run only on {b.away}, which --on names, and it can't take them: {why}")
         if hosts:
