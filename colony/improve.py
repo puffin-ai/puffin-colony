@@ -722,7 +722,11 @@ def waiting_check(config: dict, records: list[dict], now: float, factor: float) 
 
     The playbook has a lead batch every 3 to 5 done cards, so a done card no batch holds yet waits for its lead's
     other cards, not stuck: while the lead that opened it has a card still running (open_tasks) it is no bug, and
-    after that its wait counts from that lead's newest done line, the moment its batch could start (#411)."""
+    after that its wait counts from that lead's newest done line, the moment its batch could start (#411).
+
+    A card whose batch still runs is no bug yet: a batch takes its rounds, reviews and walks, which a card's own
+    build time says nothing of. The card is judged once the batch ends, by how it ended
+    (#351)."""
     from colony import cycle
 
     logged = {(r.get("card"), r.get("done")) for r in records if r["kind"] == "bug" and r.get("done") is not None}
@@ -742,6 +746,8 @@ def waiting_check(config: dict, records: list[dict], now: float, factor: float) 
             continue
         minutes = (now - float(task["at"])) / 60
         stuck = batch_step(config, task.get("card"))
+        if stuck == "batch running":
+            continue  # judged once its batch ends
         if stuck == "no batch started" and (lead := lead_of(opened)):
             if lead in building or (now - last_done.get(lead, 0.0)) / 60 <= factor * total:
                 continue  # its batch waits for the lead's other cards, as the playbook says
