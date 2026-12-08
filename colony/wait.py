@@ -54,6 +54,7 @@ import re
 import shutil
 import subprocess
 import sys
+import textwrap
 import time
 import uuid
 import hashlib
@@ -1875,17 +1876,17 @@ CONTINUED = "… "
 
 def split_lines(given: list[str], limit: int = MAX_LINE) -> list[str]:
     """Each sentence as one line, and one over `limit` cut at its sentence ends, else at its commas, colons and
-    dashes too (split_long), into several, each packed up to `limit`, which go out together in the one comment, saying
-    so on stderr: the refusal it replaced cost an agent a retry each time (#266, #267, #313, #314, #365). Every piece
-    after the first opens with CONTINUED. Only a stretch over `limit` with none of those in it is refused, and the
-    refusal quotes the single sentence over it alone (check_sentence)."""
+    dashes too, else between its words (split_long), into several, each packed up to `limit`, which go out together in
+    the one comment, saying so on stderr: the refusal it replaced cost an agent a retry each time (#266, #267, #313,
+    #314, #365, #406). Every piece after the first opens with CONTINUED. Only a single word over `limit` is refused,
+    and the refusal quotes the single sentence over it alone (check_sentence)."""
     found = []
     for sentence in given:
         check_sentence(sentence, limit, whole=False)  # an empty one is refused before any cut
         pieces = split_long(sentence, limit) if len(sentence) > limit else []
         if pieces:
             print(f"{cli.NAME}: a sentence of {len(sentence)} characters is over {limit}, so it goes as {len(pieces)} "
-                  "lines, cut at its sentence ends or commas, in one comment", file=sys.stderr)
+                  "lines, cut at its sentence ends, commas or spaces, in one comment", file=sys.stderr)
         for piece in pieces or [sentence]:
             check_sentence(piece, limit)
         found += pieces or [sentence]
@@ -1896,8 +1897,9 @@ def split_long(sentence: str, limit: int) -> list[str]:
     """A sentence cut after its `.`, `?`, `!` and `;` into pieces of at most `limit`, packed greedily, each after the
     first opening with CONTINUED, or [] when no cut is needed. When a piece between two of those is still over
     `limit`, the sentence is cut at its commas, colons and dashes too (SOFT_END): a sentence a few characters over with
-    none of them was refused, a retry each time (#365). Only when no cut fits is it refused, by the first refusal, as
-    it would go out (check_sentence)."""
+    none of them was refused, a retry each time (#365). When a piece is over `limit` still, it is cut between its
+    words. Only when no cut fits, for a single word over `limit`, is it refused, by the first refusal, as it would go
+    out (check_sentence)."""
     try:
         return pack(SENTENCE_END.split(sentence), limit)
     except cli.ColonyError as refused:
@@ -1906,6 +1908,18 @@ def split_long(sentence: str, limit: int) -> list[str]:
             soft[:2] = [f"{soft[0]} {soft[1]}"]
         try:
             return pack(soft, limit)
+        except cli.ColonyError:
+            pass
+        # Last, a stretch still over the limit is cut between its words: one with no punctuation at all was refused,
+        # a retry each time (#406). Only a single word over the limit, such as a long link, is refused still.
+        width = limit - len(CONTINUED)
+        words = [chunk for piece in soft
+                 for chunk in (textwrap.wrap(piece, width, break_long_words=False, break_on_hyphens=False)
+                               if len(CONTINUED + piece) > limit else [piece])]
+        if len(words) > 1 and " " not in words[0]:  # the kind word stays with what follows it, as above
+            words[:2] = [f"{words[0]} {words[1]}"]
+        try:
+            return pack(words, limit)
         except cli.ColonyError:
             raise refused from None
 
