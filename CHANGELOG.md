@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `colony release`'s `@all` line stays under the 300-character line limit with any number of carried pull requests and a freeze note. It lists the first three pull requests and how many more, then cuts the auto-merge detail to a short note, and last counts the pull requests. Before, a release carrying many pull requests stopped on the line limit (card #4261).
+
 ## 0.16.0, 2026-12-08
 
 A batch takes a card whose helper can't install on a fast-check pass recorded at its commit on the batch's computer. A stale card no longer reserves a builder name. A host answers a request that came before its lead's status reached a new coordination issue. `colony stop` finds a helper whose own name starts with the project's, and `colony who` names each helper that holds a slot for a lead that is gone. Self-improve files more refusals by their kind, counts a declared wait as a task's own step, and waits for a running batch before it judges a done card. New: `[watch] stray_minutes`. One change can stop someone's work:
