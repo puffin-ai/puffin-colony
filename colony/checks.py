@@ -807,7 +807,8 @@ def start(config: dict, root: Path, *, kind: str, label: str, command: str, key:
              "untested": list(untested), "pre": pre, "outside": outside,
              "cleanup": cleanup, "status": "starting", "created": time.time(), "cap": caps.get(kind, 0),
              "failure_pattern": settings(config)["failure"], "ledger": str(colony_home(config)), "failures": [],
-             "locks": run_locks(config), "locks_dir": str(capacity.locks_dir())}
+             "locks": run_locks(config), "locks_dir": str(capacity.locks_dir()),
+             "helper": os.environ.get(cli.SESSION_ENV, "").lower()}  # whose task it times (improve.check_ran)
     limit = capacity.load_limit(config)
     if capacity.must_wait(limit):  # past the load limit, or others wait: the runner waits its turn (wait_for_room)
         state["load_limit"] = limit
@@ -953,6 +954,14 @@ def runner(state_path: str) -> int:
             "result": status, "kind": state["kind"], "label": state["label"], "commit": state["commit"],
             "tree": state["tree"], "command": state["command"], "line": last[:300],
             "seconds": round(state["ended"] - state["started"], 1), "failures": keys})
+    if status in ("pass", "fail") and state.get("helper"):  # the run's wait and minutes, as its helper's task's steps
+        from colony import improve
+
+        try:
+            config = cli.load_config()
+        except (cli.ColonyError, OSError, ValueError):
+            config = {}
+        improve.check_ran(config, state["helper"], state["created"], state["started"], state["ended"])
     if state.get("cleanup"):  # before the result shows, so a watch that sees it finds the worktree gone
         subprocess.run(["git", "worktree", "remove", "--force", state["cleanup"]["path"]], cwd=state["cleanup"]["root"],
                        capture_output=True)

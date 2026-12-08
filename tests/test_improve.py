@@ -213,6 +213,31 @@ def test_a_declared_wait_is_the_tasks_waiting_step_never_edit(repo, monkeypatch)
     assert [b["cause"] for b in kinds("bug")] == ["slow task: waiting"]
 
 
+def test_a_fast_checks_background_run_is_its_tasks_tests_and_lock_waits_never_edit(repo, monkeypatch):
+    """puffin-colony#439: a builder's fast check runs in the background (checks.runner), and its minutes, waiting for a
+    slot and then running, went on no step, so task_done counted them as edit and filed `slow task: edit`."""
+    from colony import checks
+
+    monkeypatch.setenv(cli.SESSION_ENV, "builder-1")
+    config = config_with(repo)
+    now = time.time()
+    improve.task_open(config, 7, card_text("S"), now=now - 10 * 60)
+    folder = checks.runs_dir(config)
+    folder.mkdir(parents=True, exist_ok=True)
+    for run_id, helper in (("fast-mine", "builder-1"), ("fast-other", "builder-9")):  # another's run logs nothing
+        path, _, _ = checks.run_files(folder, run_id)
+        path.write_text(json.dumps({
+            "id": run_id, "kind": "fast", "label": "fast check", "root": str(repo), "key": run_id, "commit": "c",
+            "tree": "t", "command": "sleep 1.2", "pre": "", "cap": 0, "failure_pattern": "",
+            "ledger": str(checks.colony_home(config)), "failures": [], "status": "starting",
+            "created": now - 3 * 60, "helper": helper}))
+        assert checks.runner(str(path)) == 0
+    steps = {r["step"]: r["minutes"] for r in kinds("step")}
+    assert len(kinds("step")) == 2 and 2.9 < steps["lock waits"] < 3.2 and 0.02 <= steps["tests"] < 0.1
+    task = improve.task_done(config, 7, now=time.time())
+    assert set(task["steps"]) == {"lock waits", "tests", "edit"} and task["steps"]["edit"] < 7.1
+
+
 # Tokens per card, by the one count colony stats uses
 
 
