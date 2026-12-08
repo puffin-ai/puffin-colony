@@ -361,6 +361,24 @@ def test_stop_reaches_a_session_a_host_runs(monkeypatch, setting):
     assert closed == ["builder-3"]
 
 
+def test_stop_force_on_another_host_carries_force_to_that_hosts_stop(monkeypatch, setting):
+    """Regression (#446): `colony stop <name> --on Zerzar --force` reached Zerzar without force, so its host replied
+    "not stopped, its folder holds uncommitted work". The request now carries force, and the host honors it."""
+    assert stop.stop(CONFIG, argparse.Namespace(names=["builder-3"], force=True, on="box")) == 0
+    assert stop.stop(CONFIG, argparse.Namespace(names=["builder-4"], force=False, on="box")) == 0
+    sent = [hosting.parse(text)[1] for text in setting]
+    assert [data.get("force") for data in sent] == [True, None] and "with --force" in setting[0]
+    forced = []
+    monkeypatch.setattr(stop, "close", lambda config, names, force=False: forced.append(force) or
+                        ((names, []) if force else ([], names)))
+    monkeypatch.setattr(stop, "tell_stopped", lambda config, stopped, kept: None)
+    requests = [comment("ana-gh", "stop", id="s1", to=HERE, name="builder-3", at=1000.0, force=True),
+                comment("ana-gh", "stop", id="s2", to=HERE, name="builder-4", at=1000.0)]
+    assert hosting.serve(CONFIG, "ana", requests, [], now=1001.0) == [
+        f"stopped builder-3 on {HERE}", f"not stopped builder-4 on {HERE}: its folder holds uncommitted work"]
+    assert forced == [True, False]
+
+
 def test_two_live_helpers_with_one_name_are_found_from_statuses_hosts_and_this_computers_waits(monkeypatch, setting):
     """A status comment holds one session per name, so two live builder-2s show as one status and the other's host
     status or wait. Each of those counts; one computer's own status and host listing are one helper."""
