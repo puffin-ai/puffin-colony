@@ -274,11 +274,17 @@ def read_intent(project: str, name: str) -> dict:
 
 
 def set_intent(project: str, name: str, intent: str, why: str = "", until: float = 0.0, on: str = "",
-               now: float | None = None) -> dict:
+               now: float | None = None, config: dict | None = None) -> dict:
     """Write a session's intent, keeping its last report, and have its wait edit its status comment at its next poll
-    (poke_status). `intent` "" clears it."""
+    (poke_status). `intent` "" clears it. With `config`, a wait it ends (WAITS), up to its --for end, goes to the
+    session's running task as its `waiting` step (improve.waited), never as edit."""
     now = time.time() if now is None else now
     held = read_intent(project, name)
+    if config is not None and held.get("intent") in WAITS and held.get("since"):
+        from colony import improve
+
+        until = float(held.get("until") or 0)
+        improve.waited(config, name, float(held["since"]), min(now, until) if until else now)
     mine = {key: held[key] for key in ("report", "reported_at") if key in held}
     if intent:
         mine.update(intent=intent, why=short_text(why), since=now, until=until, on=on)
@@ -308,7 +314,7 @@ def session_name() -> str:
 def note_take(config: dict, card: int) -> None:
     """`colony take`'s part: the helper now works on the card. It never raises."""
     try:
-        set_intent(config["project"]["name"], session_name(), "working", f"#{card}")
+        set_intent(config["project"]["name"], session_name(), "working", f"#{card}", config=config)
     except (cli.ColonyError, OSError) as e:
         print(f"{cli.NAME}: the intent was not noted: {e}", file=sys.stderr)
 
@@ -317,7 +323,8 @@ def note_done(config: dict, card: int | None, lead: str) -> None:
     """A helper's `done` line's part: it now waits for its next card, from its lead. It never raises."""
     try:
         what = f"its next card, after #{card}" if card is not None else "its next card"
-        set_intent(config["project"]["name"], session_name(), "waiting", what, on=lead if lead != cli.LEAD else "")
+        set_intent(config["project"]["name"], session_name(), "waiting", what, on=lead if lead != cli.LEAD else "",
+                   config=config)
     except (cli.ColonyError, OSError) as e:
         print(f"{cli.NAME}: the intent was not noted: {e}", file=sys.stderr)
     from colony import improve
@@ -832,7 +839,7 @@ def intent_command(config: dict, args) -> int:
         return 0
     what = " ".join(" ".join(args.what or []).split())
     if args.state == "clear":
-        set_intent(project, name, "", now=now)
+        set_intent(project, name, "", now=now, config=config)
         print(f"{name}: no intent set; the watch flags you when you sit idle past "
               f"{settings(config).idle_minutes:g} minutes")
         return 0
@@ -843,7 +850,7 @@ def intent_command(config: dict, args) -> int:
     if on and not cli.SESSION_NAME.fullmatch(on):
         raise cli.ColonyError(f"--on takes a session's name, such as ana-main-lead, not {args.on!r}")
     until = now + args.minutes * 60 if args.minutes else 0.0
-    held = set_intent(project, name, args.state, what, until, on, now)
+    held = set_intent(project, name, args.state, what, until, on, now, config)
     print(f"{name}: {describe_intent(held, now)}")
     return 0
 
@@ -871,7 +878,7 @@ def report_command(config: dict, args) -> int:
     text = check_text(text, "the report")
     held = read_intent(project, name)
     if held.get("intent") != "working":
-        held = set_intent(project, name, "working", f"#{args.card}" if args.card else "", now=now)
+        held = set_intent(project, name, "working", f"#{args.card}" if args.card else "", now=now, config=config)
     held.update(report=text, reported_at=now)
     wait.write_json(intent_path(project, name), clean(held))
     poke_status(project, name)
