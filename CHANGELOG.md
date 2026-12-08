@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- A lead or helper whose account is out of room moves itself to an account with room. While its usage limit waits for a reset, the wake copies its conversation to the person's best account with room and opens it there under its own name. With no account with room, it gives back a helper's card or a lead's claim once, in one `urgent:` line, and still wakes at the reset (card #4255).
+
 ## 0.16.0, 2026-12-08
 
 A batch takes a card whose helper can't install on a fast-check pass recorded at its commit on the batch's computer. A stale card no longer reserves a builder name. A host answers a request that came before its lead's status reached a new coordination issue. `colony stop` finds a helper whose own name starts with the project's, and `colony who` names each helper that holds a slot for a lead that is gone. Self-improve files more refusals by their kind, counts a declared wait as a task's own step, and waits for a running batch before it judges a done card. New: `[watch] stray_minutes`. One change can stop someone's work:

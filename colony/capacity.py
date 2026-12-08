@@ -54,6 +54,7 @@ SEEN_EVERY = 5 * 60  # seconds between the lead's notes of which helpers run her
 LIMIT_GRACE = 60  # seconds after a reset before a limited session is woken, so the provider has reset too
 UNKNOWN_RESET_RETRY = 30 * 60  # with no known reset time, a limited session is tried again this long after its limit
 LIMITED_KEPT = 8 * 24 * 3600  # a limit noted longer ago than a week and a day is dropped: every window has reset
+MOVE_RETRY = 10 * 60  # a limited session whose move to another account failed is tried again this long after
 WAVE_PATIENCE = 60 * 60  # the later waves give up after this long with no room to open a helper
 SERVICE_TIMEOUT = 20  # seconds a service check runs by default
 SERVICE_EVERY = 30  # minutes between a service's checks by default
@@ -64,6 +65,12 @@ LIMIT_PROMPT = ("Your account {account}'s usage limit has reset. Start `colony w
                 "carry on from where you stopped.")
 SLEPT_PROMPT = ("This computer slept or restarted, and your wait stopped. Start `colony wait` in the background again, "
                 "and carry on from where you stopped.")
+MOVED_PROMPT = ("Your account {old} has no room left {when}, so Colony moved this session to account {new}, "
+                "with your conversation as it was. Start `colony wait` in the background again, and carry on from where "
+                "you stopped.")
+RELEASED_PROMPT = (" While no account had room, Colony gave your work back: a helper's card went to its lead, so take "
+                   "no card until a start line gives you one, and a lead's claim was dropped, so claim its folders again "
+                   "with `colony claim`.")
 STOPPED_PROMPT = "Your `colony wait` had stopped. Start it in the background again, and carry on from where you stopped."
 
 
@@ -1491,15 +1498,149 @@ def wake_due(config: dict, now: float | None = None, dry_run: bool = False) -> l
                 continue
             if record.get("resets_at") is None and record.get("account") in accounts:
                 record["resets_at"] = reset_time(config, record["account"])  # a fresh reading may know it now
-            if not is_due(config, record, now):
-                left[name] = record
-                continue
             agent = by_id.get(record.get("session")) or here.get(name)  # a lead's title differs from its name
-            how = wake(config, name, agent, LIMIT_PROMPT.replace("{account}", str(record.get("account"))), dry_run)
+            if not is_due(config, record, now):
+                line, moved = move_or_release(config, name, record, agent, now, dry_run)
+                lines += [line] if line else []
+                if not moved:
+                    left[name] = record
+                continue
+            prompt = LIMIT_PROMPT.replace("{account}", str(record.get("account")))
+            how = wake(config, name, agent, prompt + (RELEASED_PROMPT if record.get("released") else ""), dry_run)
             lines.append(f"{name}: account {record.get('account')}'s usage limit reset; {how}")
         if not dry_run and json.dumps(left, sort_keys=True) != before:
             write_limited(config, left)
     return lines
+
+
+def out_of_room(config: dict, account: str, now: float) -> bool:
+    """Whether an account's fresh reading shows it out of room, or near it with the reset far off (judge's tier 2)."""
+    return account in config.get("accounts", {}) and \
+        judge(config, account, datetime.fromtimestamp(now, timezone.utc))[0] == 2
+
+
+def until_reset(config: dict, account: str, now: float) -> str:
+    """How long an out-of-room account stays out, in words: "for 3 h", else "until its reset"."""
+    resets = reset_time(config, account)
+    return "for " + cli.in_hours(datetime.fromtimestamp(resets, timezone.utc),
+                                 datetime.fromtimestamp(now, timezone.utc)) if resets else "until its reset"
+
+
+def room_elsewhere(config: dict, name: str, account: str, now: float) -> tuple[str, str, str] | None:
+    """The account a session limited on `account` moves to, as (name, config_dir, why): the best one of its person's
+    with room by the pick's ranking, a live lead's own in its place (pick_keeping_lead_room), and never one that
+    shares `account`'s folder or whose room is unknown; else None."""
+    accounts = config["accounts"]
+    opened = read(config["project"]["name"], "opened").get(name, {})
+    person = str((opened.get("person") if isinstance(opened, dict) else "") or accounts[account].get("person") or "")
+    key = folder_key(accounts[account]["config_dir"])
+    skip = {other for other, data in accounts.items() if folder_key(data["config_dir"]) == key}
+    when = datetime.fromtimestamp(now, timezone.utc)
+    while (found := pick_keeping_lead_room(config, person, skip=skip)) is not None:
+        if judge(config, found[0], when)[0] == 0:
+            return found
+        skip.add(found[0])
+    return None
+
+
+def copy_conversation(source: str, target: str, session: str) -> bool:
+    """Copy a Claude Code conversation, <folder>/projects/<slug>/<id>.jsonl and its <id>/ folder when it has one, from
+    one account's settings folder to another's, so `claude --resume <id>` finds it there. False when `source` holds
+    no such conversation."""
+    found = next(Path(source).expanduser().glob(f"projects/*/{session}.jsonl"), None) if session else None
+    if found is None:
+        return False
+    into = Path(target).expanduser() / "projects" / found.parent.name
+    into.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(found, into / found.name)
+    if (extra := found.with_suffix("")).is_dir():
+        shutil.copytree(extra, into / extra.name, dirs_exist_ok=True)
+    return True
+
+
+def move_session(config: dict, name: str, record: dict, agent: dict | None, target: tuple[str, str, str],
+                 now: float) -> str:
+    """Move a session limited on its account to `target`: its conversation is copied there, opened again under its
+    own id on that account (reopen_session), and the old copy stopped, keeping its name and work. Says how, or why
+    not."""
+    from colony import stop
+
+    old, (new, folder, why) = str(record.get("account")), target
+    session = str(record.get("session") or (agent or {}).get("sessionId") or "")
+    state_ = str((agent or {}).get("state") or (agent or {}).get("status") or "idle").lower()
+    if state_ not in IDLE:
+        return f"it is {state_}, so it stays on {old}"
+    if not copy_conversation(config["accounts"][old]["config_dir"], folder, session):
+        return f"it was not moved: account {old}'s folder holds no conversation {session or 'id'} to carry"
+    entry = {**ledger_entry(config, name, {**(agent or {}), "sessionId": session}), "account": new, "config_dir": folder}
+    from colony import recover
+
+    prompt = MOVED_PROMPT.format(old=old, when=until_reset(config, old, now), new=new)
+    if recover.reopen(config, entry, prompt + (RELEASED_PROMPT if record.get("released") else "")):
+        return f"it was not moved to account {new}, for the reason above"
+    records = limited(config)  # dropped before the old copy stops, which may end the wait that runs this
+    records.pop(name, None)
+    write_limited(config, records)
+    if agent is not None and agent.get("kind") == "background" and agent.get("id"):
+        stop.stop_background(agent)
+    elif agent is not None and int(agent.get("pid") or 0) > 1:
+        stop.stop_interactive(agent)
+    opened = read(config["project"]["name"], "opened").get(name, {})
+    opened = opened if isinstance(opened, dict) else {}
+    remember_opened(config, name, opened.get("role") or recover.role_of(name), new,
+                    str(opened.get("person") or entry.get("person") or ""), str(opened.get("lead") or ""))
+    return f"moved it to account {new}, with its conversation ({why})"
+
+
+def release_work(config: dict, name: str, record: dict, now: float) -> str:
+    """For a session limited on its account while no account has room: a helper's card goes back to its lead, and a
+    lead's claim is dropped (folders.release), with one line to whoever opened it, so it holds no work it can't do
+    until its reset wakes it. Returns that line, or "" for a helper that held no card."""
+    from colony import folders, guards, watch
+
+    project = config["project"]["name"]
+    held = watch.read_intent(project, name)
+    card = held.get("why", "") if held.get("intent") == "working" and re.fullmatch(r"#\d+", held.get("why", "")) else ""
+    when = until_reset(config, str(record.get("account")), now)
+    watch.set_intent(project, name, "holding", f"no account has room {when}")
+    record["released"] = now
+    if is_lead(name):
+        folders.release(name)
+        what = "its claim on its folders"
+    elif card:
+        what = f"card {card} to its lead: hand it to a helper with room"
+    else:
+        return ""
+    opened = read(project, "opened").get(name, {})
+    lead = (opened.get("lead") if isinstance(opened, dict) else "") or ("" if is_lead(name) else lead_of(config, name))
+    text = f"urgent: {name} is out of room on every account {when}, so it gave back {what}"
+    if lead and lead != cli.NAME:
+        guards.post(config, lead, text, name)
+    return text.removeprefix("urgent: ")
+
+
+def move_or_release(config: dict, name: str, record: dict, agent: dict | None, now: float,
+                    dry_run: bool = False) -> tuple[str, bool]:
+    """wake_due's part for a limited session whose reset hasn't come: while its account is still out of room, move it
+    to an account with room (move_session); with none, give back its work once (release_work). Returns a line, or "",
+    and whether it moved, which drops its limit record."""
+    account = str(record.get("account"))
+    if not out_of_room(config, account, now):
+        return "", False
+    if now - float(record.get("move_tried") or 0) < MOVE_RETRY:
+        return "", False
+    target = room_elsewhere(config, name, account, now)
+    if target is None:
+        if record.get("released") or dry_run:
+            return ("", False) if not dry_run else (f"{name}: no account has room; would give back its work", False)
+        return (f"{name}: {line}" if (line := release_work(config, name, record, now)) else ""), False
+    if dry_run:
+        return f"{name}: account {account} has no room; would move it to account {target[0]}", False
+    how = move_session(config, name, record, agent, target, now)
+    if how.startswith("moved"):
+        return f"{name}: account {account} has no room; {how}", True
+    record["move_tried"] = now
+    return f"{name}: account {account} has no room; {how}", False
 
 
 def follower_running(config: dict) -> bool:

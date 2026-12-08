@@ -118,6 +118,11 @@ Once the reset time has passed and the account has room again, Colony wakes the 
 1. When the session's own `colony wait` still runs, it prints a line saying the limit reset, which wakes the session.
 2. Otherwise the lead's wait, or `colony wake --follow`, wakes it. A background session that sits idle is stopped with `claude stop` and opened again under its own id, the way `colony resume` opens one ([safety.md](safety.md#recovery)): `claude --resume` on the account that holds its conversation, in the folder it started in, in cmux or the background, with a prompt to carry on. An idle session in a cmux window gets the prompt typed in. A session that is busy, or waits on a person's answer, is left alone.
 
+Before its reset, while its account is still out of room, the session doesn't sit idle there:
+
+- **Another account has room.** Colony moves the session to the person's best account with room, by the pick's ranking, where a live lead's own account keeps its share. It copies the conversation to that account's folder and opens it again under its own name and id, the way a wake does, with a prompt that names the move. Then it stops the old copy. Later restarts open the session on the new account. A move that fails is tried again 10 minutes later.
+- **No account has room.** The session gives back what it can't work on, once: a helper's card goes to its lead with an `urgent:` line, and a lead's claim on its folders is dropped. Its intent becomes `holding`, and its limit still wakes it at the reset, with a prompt to take no card until a start line gives it one and, for a lead, to claim its folders again.
+
 `colony wake --follow` starts by itself when the hook notes a limit, or when a wait sees one noted, and stops once no session waits for a reset. Only one runs per project on each computer. It needs no lead and no wait, so a session still wakes when every wait on the computer ended during the limit.
 
 ## Service checks
