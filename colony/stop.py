@@ -249,7 +249,7 @@ def stop(config: dict, args) -> int:
     else:
         far = hosting.remote(config, names, person=person) if names else {}
     for name, computer in far.items():
-        hosting.request_stop(config, name, computer)
+        hosting.request_stop(config, name, computer, force=bool(getattr(args, "force", False)))
     names = [name for name in names if cli.session_meant(project, name, far) not in far]
     if far and not names:
         return 0

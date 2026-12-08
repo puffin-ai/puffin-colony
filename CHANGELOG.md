@@ -3,6 +3,7 @@
 ## Unreleased
 
 - `colony release`'s `@all` line stays under the 300-character line limit with any number of carried pull requests and a freeze note. It lists the first three pull requests and how many more, then cuts the auto-merge detail to a short note, and last counts the pull requests. Before, a release carrying many pull requests stopped on the line limit (card #4261).
+- `colony stop <name> --on <host> --force` carries force to that host, which now stops a session whose folder holds uncommitted work. Before, the host stopped without force and replied "not stopped, its folder holds uncommitted work" (#446, card #4257).
 
 ## 0.16.0, 2026-12-08
 
