@@ -758,7 +758,7 @@ def plan_cmd(config: dict, args) -> int:
         if me() and me() != cli.LEAD:
             raise cli.ColonyError(f"{me()} is a helper: only a lead makes and starts a plan")
     return {"new": plan_new, "group": plan_group, "show": plan_show, "start": plan_start, "done": plan_done,
-            "approve": plan_approve}[action](config, args, lead)
+            "approve": plan_approve, "move": plan_move}[action](config, args, lead)
 
 
 def plan_new(config: dict, args, lead: str) -> int:
@@ -1115,6 +1115,49 @@ def plan_done(config: dict, args, lead: str) -> int:
                                                      " Every group is done: tell the person, with the links."))
     if waiting:
         print(f"Start the next with `{cli.NAME} plan start`: {', '.join(waiting)} wait.")
+    return 0
+
+
+def plan_move(config: dict, args, lead: str) -> int:
+    """`colony plan move <group> --to <lead>`: move a started task group from its lead to another lead: its open
+    cards (their board Lead field, cards.move_cards), its claimed folders with its loans and borrows
+    (folders.move_claim), and its helpers, which hear their new lead in an urgent `moved:` line their own wait follows
+    (wait.follow_move_line), on any computer. Each lead hears one line."""
+    from colony import capacity, cards, folders, presence
+
+    held = read_plan(config, lead)
+    group = next((g for g in (held or {}).get("groups", []) if g["name"] == args.name.lower()), None)
+    if group is None:
+        raise cli.ColonyError(f"the plan has no task group {args.name!r}: `{cli.NAME} plan` shows them")
+    old = str(group.get("lead") or "").lower()
+    if group.get("done_at") or not old:
+        raise cli.ColonyError(f"task group {group['name']} is {'done' if group.get('done_at') else 'not started'}: "
+                              "only a started group has a lead to move it from")
+    new = cards.move_target(args.to, old)
+    helpers = group_helpers(config, old)
+    alive, _, _ = presence.everyone(config)  # a helper on another computer hears its new lead too
+    told = sorted({*helpers, *(s.name for s in alive if s.kind == "helper" and s.lead.lower() == old)})
+    board_on = config.get("features", {}).get("board", True) and not wait.hack(config)
+    moved = cards.move_cards(config, old, new) if board_on else []
+    paths = folders.move_claim(old, new)
+    project = config["project"]["name"]
+    opened = capacity.read(project, "opened")
+    for name in helpers:
+        if isinstance(opened.get(name), dict):
+            opened[name]["lead"] = new
+    wait.write_json(capacity.state(project, "opened"), opened)
+    group["lead"] = new
+    write_plan(config, lead, held)
+    for name in told:
+        folders.tell(config, name, f"urgent: moved: your lead is now {new}: post your lines to it, as "
+                                   f"`{cli.NAME} post <n> lead`", lead)
+    what = (f"{len(moved)} open card{'s' if len(moved) != 1 else ''}, folders {', '.join(paths) or 'none'}, and "
+            f"helpers {', '.join(told) or 'none'}")
+    folders.tell(config, old, f"moved: task group {group['name']} is {new}'s now, with {what}: start nothing more "
+                              "on it", lead)
+    folders.tell(config, new, f"moved: task group {group['name']} is yours now, from {old}, with {what}: "
+                              f"`{cli.NAME} plan show --of {lead} --group {group['name']}` shows it", lead)
+    print(f"Moved task group {group['name']} from {old} to {new}: {what}. Both leads and each helper heard.")
     return 0
 
 
@@ -1712,6 +1755,9 @@ def register(sub) -> None:
     a = actions.add_parser("done", help="mark a task group done, and close its lead and helpers")
     a.add_argument("name", help="the group")
     a.add_argument("--force", action="store_true", help="close a session of the group with uncommitted work too")
+    a = actions.add_parser("move", help="move a task group's open cards, folders and helpers to another lead")
+    a.add_argument("name", help="the group")
+    a.add_argument("--to", required=True, metavar="LEAD", help="the lead it moves to, by its name")
     a = actions.add_parser("approve", help="record the person's yes on a group's draft")
     a.add_argument("name", help="the group")
     a.add_argument("words", help="the person's yes, word for word")

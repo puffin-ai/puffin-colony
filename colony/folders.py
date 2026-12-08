@@ -242,6 +242,24 @@ def release(name: str) -> None:
         data["leads"].pop(name, None)
 
 
+def move_claim(old: str, new: str) -> list[str]:
+    """Move one lead's claim in this clone's registry to another lead, as when its task group moves (`colony plan
+    move`): its folders join the other lead's, with its rest of the repo, loans, borrows and asks, and the first lead's
+    claim goes. Returns the folders it moved."""
+    with changing() as data:
+        held = data["leads"].pop(old, None) or {}
+        moved = [str(f) for f in held.get("folders", [])]
+        mine = data["leads"].setdefault(new, {"person": str(held.get("person", "")), "folders": []})
+        mine["folders"] = list(dict.fromkeys([*mine.get("folders", []), *moved]))
+        now = time.time()
+        data["seen"].setdefault(new, now)
+        data["since"].setdefault(new, now)
+        data["rest"] = [new if name == old else name for name in data["rest"]]
+        for grant in [grant for key in GRANTS for grant in data[key]]:
+            grant.update({side: new for side in ("from", "to", "by") if grant.get(side) == old})
+    return moved
+
+
 def strip(grant: dict) -> dict:
     """A grant without the lead it belongs to, as its lead's status carries it."""
     return {key: value for key, value in grant.items() if key not in ("by",) and not (key == "from" and "to" in grant)}
@@ -456,12 +474,13 @@ def holders(config: dict, alive: list, me: str, paths: list[str], now: float | N
 # Telling another lead
 
 
-def tell(config: dict, to: str, sentence: str, sender: str) -> None:
-    """Post a line to another lead; a post that fails says so on stderr, since the registry changed either way."""
+def tell(config: dict, to: str, sentence: str, sender: str, card: int | None = None) -> None:
+    """Post a line to another lead, on `card` or the coordination issue; a post that fails says so on stderr, since
+    the registry changed either way."""
     from colony import transport
 
     try:
-        transport.send(config, to, wait.compose(to, sentence, sender))
+        transport.send(config, to, wait.compose(to, sentence, sender), card)
     except (cli.ColonyError, OSError, ValueError, KeyError) as e:
         print(f"{cli.NAME}: {to} didn't hear it: {e}", file=sys.stderr)
 

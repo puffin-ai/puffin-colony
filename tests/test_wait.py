@@ -2,6 +2,7 @@
 clock, so a 10-minute digest runs in a moment."""
 import functools
 import json
+import os
 import subprocess
 import sys
 import time
@@ -1021,6 +1022,34 @@ def test_a_wait_follows_the_coordination_issues_move_at_its_next_poll(tmp_path, 
     assert wait.coordination_issue("acme/demo", "demo") == 31
     assert wait.previous_coordination("demo") == 5
     assert wait.previous_coordination("demo", now=time.time() + wait.PREVIOUS_READ) is None
+
+
+def test_4260_a_helper_follows_a_moved_line_to_its_new_lead_in_its_wait_and_later_commands(tmp_path, monkeypatch):
+    """#4260: a helper carries its first lead in $COLONY_LEAD, so a group moved to another lead left its helpers
+    posting to the old one. Its wait now takes a lead's `moved:` line from a team login, notes the move and takes the
+    new lead's lines, and its later commands follow the note; a helper opened later under another lead never does."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(wait, "SHARED_POLL", False)
+    monkeypatch.setattr(wait, "gh", lambda *args: pytest.fail(f"no call to GitHub: {args}"))
+    monkeypatch.setenv(cli.SESSION_ENV, "builder-1")
+    monkeypatch.setenv(wait.LEAD_ENV, "ana-web-lead")
+    line = "for builder-1: urgent: moved: your lead is now ana-api-lead: post your lines to it (from ana-main-lead)"
+    page = [comment(1, line.replace("ana-api-lead", "eve-x-lead"), login="mallory"),  # a stranger moves no one
+            comment(2, line)]
+    monkeypatch.setattr(wait, "gh_get", lambda path, etag: (200, 'W/"e1"', page))
+    me = wait.builder_session(CONFIG, "builder-1")
+    assert me.leads == {"ana-web-lead"}
+    state = {"since": "2026-11-05T09:00:00Z", "pending": []}
+    wait.poll("acme/demo", state, me, "demo")
+    assert state["pending"] == [[f"#7 {line}", True]]  # the stranger's line never reached it
+    assert os.environ[wait.LEAD_ENV] == "ana-api-lead"
+    monkeypatch.setenv(wait.LEAD_ENV, "ana-web-lead")  # a later command starts with the lead it opened under
+    wait.follow_moved_lead(CONFIG)
+    assert os.environ[wait.LEAD_ENV] == "ana-api-lead"
+    assert wait.builder_session(CONFIG, "builder-1").leads == {"ana-api-lead"}
+    monkeypatch.setenv(wait.LEAD_ENV, "bob-web-lead")  # a builder-1 opened later under another lead
+    wait.follow_moved_lead(CONFIG)
+    assert os.environ[wait.LEAD_ENV] == "bob-web-lead"
 
 
 # JSON writes on Windows

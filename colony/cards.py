@@ -1185,6 +1185,47 @@ def waits_command(config: dict, args) -> int:
     return 0
 
 
+def move_target(new: str, old: str = "") -> str:
+    """The lead a move goes to, `--to`, by its name: refused when it is no lead's name, or the lead it moves from."""
+    new = new.lower()
+    if not cli.lead_named(new) or new == cli.LEAD:
+        raise cli.ColonyError(f"{new} is no lead's name: move to a lead by its name, such as ana-web-lead; "
+                              f"`{cli.NAME} leads` lists them")
+    if new == old:
+        raise cli.ColonyError(f"{new} leads it already")
+    return new
+
+
+def move_cards(config: dict, old: str, new: str, numbers: list[int] | None = None) -> list[int]:
+    """Set the board's Lead field to lead `new` on cards `numbers`, or on every open card `old` leads; return them."""
+    if numbers is None:
+        numbers = sorted(item["number"] for item in board.items(board.need_board(config)) if item.get("number")
+                         and board.is_open_card(item) and board.field_value(item, "Lead").lower() == old)
+    for number in numbers:
+        board.set_fields(config, number, [("Lead", new)])
+    return numbers
+
+
+def move_command(config: dict, args) -> int:
+    """`colony card move <n> --to <lead>`: move one card to another lead, by its board Lead field, with one line on
+    the card to the lead it leaves and one to the lead it joins. `colony plan move` moves a whole task group."""
+    from colony import folders
+
+    need_cards(config)
+    item = next((item for item in board.items(board.need_board(config)) if item.get("number") == args.card), None)
+    old = board.field_value(item, "Lead").lower() if item else ""
+    new = move_target(args.to, old)
+    me = wait.lead_name(config, args)
+    move_cards(config, old, new, [args.card])
+    if old and old != me:
+        folders.tell(config, old, f"moved: #{args.card} is {new}'s now, moved by {me}", me, card=args.card)
+    if new != me:
+        folders.tell(config, new, f"moved: #{args.card} is yours now{f', from {old}' if old else ''}: "
+                                  f"`{cli.NAME} card next` lists it when it is ready", me, card=args.card)
+    print(f"#{args.card} is {new}'s now" + (f", moved from {old}; both leads heard." if old else f"; {new} heard."))
+    return 0
+
+
 def next_command(config: dict, args) -> int:
     """`colony card next [--start] [--helper <name>]`: the lead's queue, its ready To do cards oldest first and the
     ones that still wait; --start hands the first ready one to a free helper."""
@@ -1255,7 +1296,7 @@ def files_command(config: dict, args) -> int:
 
 
 def add_card_commands(card_sub) -> None:
-    """tidy.add_commands' route to this module: `colony card overlaps`, `waits`, `next` and `files`."""
+    """tidy.add_commands' route to this module: `colony card overlaps`, `waits`, `move`, `next` and `files`."""
     q = card_sub.add_parser("overlaps", help="list every pair of open cards that plan to touch the same folders or "
                                              "files")
     q.set_defaults(run=overlaps_command)
@@ -1271,6 +1312,12 @@ def add_card_commands(card_sub) -> None:
     q.add_argument("--lead", help="whose queue, by the lead's name; yours by default")
     q.add_argument("--person", help="whose lead you are, when colony.toml names several people")
     q.set_defaults(run=next_command)
+    q = card_sub.add_parser("move", help="move one card to another lead, by its board Lead field; `plan move` "
+                                         "moves a whole task group")
+    q.add_argument("card", type=board.card_number, help="the card's issue number")
+    q.add_argument("--to", required=True, metavar="LEAD", help="the lead it moves to, by its name")
+    q.add_argument("--person", help="whose lead you are, when colony.toml names several people")
+    q.set_defaults(run=move_command)
     q = card_sub.add_parser("files", help="a branch's changed files from its diff against the base, and with a card, "
                                           "the ones outside its planned paths")
     q.add_argument("card", nargs="?", type=board.card_number, help="the card, whose planned paths it checks")
