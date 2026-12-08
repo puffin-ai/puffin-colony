@@ -355,6 +355,25 @@ def test_two_leads_asking_for_one_builder_name_the_first_cards_lead_keeps_it(mon
     assert cards.reserved([taken], "bo-lead", alive={"builder-2"}) == {}
 
 
+def test_a_card_nobody_updated_for_a_day_reserves_no_builder_name():
+    """#318: puffin-calendar's #2453 was last updated 2026-12-01 and named builder-3 with no Helper, and #2787's
+    builder-6 was still counted live five days after its last update, so `colony open` refused both names for days."""
+    def updated(card, at):
+        card["fields"]["lastupdate"] = at
+        return card
+
+    fresh = updated(item(14, "To do", "builder-3: the release", lead="ana-lead"), "2026-11-05 10:05 UTC")
+    held = updated(item(15, "In progress", "builder-6: the lockfile", lead="ana-lead", helper="builder-6"),
+                   "2026-11-04 14:04 UTC")
+    old = updated(item(16, "To do", "builder-7: the export", lead="ana-lead"), "2026-11-01 03:48 UTC")
+    assert cards.reserved([fresh, held, old], "bo-lead", alive={"builder-6"}, now=NOW) == {
+        "builder-3": (14, "ana-lead")}
+    assert cards.reserved([held], "bo-lead", alive={"builder-6"}, now=NOW - timedelta(hours=1)) == {
+        "builder-6": (15, "ana-lead")}  # 23 hours old, under a day
+    assert cards.reserved([item(17, "To do", "builder-8: no stamp", lead="ana-lead")], "bo-lead", now=NOW) == {
+        "builder-8": (17, "ana-lead")}  # a card with no Last update keeps its name, as before
+
+
 def test_a_new_helper_and_colony_open_skip_a_name_another_leads_card_reserves(monkeypatch, tmp_path):
     from colony import presence
 
