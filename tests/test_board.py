@@ -208,6 +208,30 @@ def test_set_still_refuses_a_status_word_it_doesnt_know(gh):
     assert not gh.called("project", "item-add") and not gh.called("project", "item-edit")
 
 
+def test_set_puts_a_to_do_word_in_progress_when_the_same_call_gives_the_card_a_helper(gh, capsys):
+    # A lead hands out a card with `Status=Ready Helper=builder-2`: the card is being built, so To do would be wrong.
+    gh.answer("project list", LISTED)
+    gh.answer("fields(first", fields_answer(*FULL))
+    gh.answer("project item-add", {"id": "PVTI_12"})
+    args = parse("board", "set", "12", "Status=Ready", "Helper=builder-2")
+    assert args.run(CONFIG, args) == 0
+    assert gh.called("project", "item-edit")[0][-3:] == ["F2", "--single-select-option-id", "F2-1"]
+    out, err = capsys.readouterr()
+    assert "Status=In progress" in out
+    assert "the board has no Status 'Ready', so it sets In progress, since the same call gives the card a helper" in err
+
+
+def test_set_prints_the_status_note_only_once_the_writes_went_through(gh, capsys):
+    gh.answer("project list", LISTED)
+    gh.answer("fields(first", fields_answer(*FULL))
+    gh.answer("project item-add", {"id": "PVTI_12"})
+    gh.answer("project item-edit", "", code=1)
+    args = parse("board", "set", "12", "Status=Blocked")
+    with pytest.raises(cli.ColonyError):
+        args.run(CONFIG, args)
+    assert "the board has no Status" not in capsys.readouterr().err
+
+
 @pytest.mark.parametrize("old", ["State=working", "Builder=builder-2", "Tier=SMALL", "Account=main", "Branch=b/12"])
 def test_set_refuses_a_field_the_five_field_board_dropped_even_on_an_old_board_that_has_it(gh, old):
     gh.answer("project list", LISTED)

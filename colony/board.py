@@ -227,17 +227,19 @@ def parse_pairs(pairs: list[str]) -> list[tuple[str, str]]:
     return parsed
 
 
-def status_option(value: str) -> str:
-    """The Status option a value names: the value itself, or the option STATUS_WORDS gives a word the board names
-    otherwise, with a note on stderr saying which it set."""
+def status_option(value: str, helper: bool = False) -> tuple[str, str]:
+    """The Status option a value names, and a note saying which it set, "" when the value is an option or a word
+    STATUS_WORDS doesn't know. A To do word, such as Ready, sets In progress when the same call gives the card a
+    helper, `helper`, since a card with a helper is being built."""
     word = squash(value)
     option = STATUS_WORDS.get(word)
     if option is None or any(squash(name) == word for name in STATUS):
-        return value
+        return value, ""
     why = ", and the card says why it waits with `colony intent holding` or a `blocked:` line" if word in STALLED \
         else ""
-    print(f"{cli.NAME}: the board has no Status {value!r}, so it sets {option}{why}", file=sys.stderr)
-    return option
+    if helper and option == STATUS[0]:
+        option, why = STATUS[1], ", since the same call gives the card a helper"
+    return option, f"the board has no Status {value!r}, so it sets {option}{why}"
 
 
 def edit_args(board: dict, item: str, field: dict, value: str) -> list[str]:
@@ -263,9 +265,16 @@ def set_fields(config: dict, card: int, pairs: list[tuple[str, str]]) -> list[tu
     Every name and value is checked before the first write, so a typo changes nothing.
     """
     now = utcnow()
-    pairs = [(field, stamp(now) if squash(field) == squash(LAST_UPDATE) and value == "now"
-              else status_option(value) if squash(field) == "status" and value else value)
-             for field, value in pairs]
+    helper = any(squash(field) == "helper" and value for field, value in pairs)
+    notes, stamped = [], []
+    for field, value in pairs:
+        if squash(field) == squash(LAST_UPDATE) and value == "now":
+            value = stamp(now)
+        elif squash(field) == "status" and value:
+            value, note = status_option(value, helper)
+            notes += [note] if note else []
+        stamped.append((field, value))
+    pairs = stamped
     if not any(squash(field) == squash(LAST_UPDATE) for field, _ in pairs):
         pairs.append((LAST_UPDATE, stamp(now)))
     known = {squash(field) for field in FIELDS}
@@ -285,6 +294,8 @@ def set_fields(config: dict, card: int, pairs: list[tuple[str, str]]) -> list[tu
                           "--format", "json"))["id"]
     for field, value in checked:
         _gh(*edit_args(board, item, field, value))
+    for note in notes:  # only once every write went through, so a refused call never claims to have set a Status
+        print(f"{cli.NAME}: {note}", file=sys.stderr)
     return [(field["name"], value) for field, value in checked]
 
 
