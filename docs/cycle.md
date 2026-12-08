@@ -267,7 +267,7 @@ A reopen is recorded at its own time, not at the time tidy found it. A revert is
 
 **Predictions.** Each task's time is predicted per step, with no model call and no network:
 
-- **Similar tasks.** A task is described by a few plain features: its tier (TINY, S, M or L), its area, how many files and lines it changes, and whether it touches tests or a screen. At `colony take`, these come from the card's `Folders:` and `Files:` lines. At the done line, they come from the card's own branch's diff, even when the line is posted from another folder; a card with no branch here keeps its planned ones. Each step's prediction is the median of the nearest `similar` past tasks, weighted toward the recent ones. The task's prediction is the sum of its steps.
+- **Similar tasks.** A task is described by a few plain features: its tier (TINY, S, M or L), its area, how many files and lines it changes, and whether it touches tests or a screen. At `colony take`, these come from the card's `Folders:` and `Files:` lines. At the done line, they come from the card's own branch's diff, even when the line is posted from another folder; a card with no branch here, or whose diff changed nothing, keeps its planned ones. Each step's prediction is the median of the nearest `similar` past tasks, weighted toward the recent ones. The task's prediction is the sum of its steps.
 - **Two numbers.** Each prediction gives two numbers. `expected` is the one learned from the history. `ideal` is what a frontier agent needs with no waiting: the tier's agent-pace edit time plus the similar tasks' own test run time.
 - **Overhead.** The gap between `expected` and `ideal`, step by step, is Colony's overhead. The improver attacks it first, so a slow history never becomes the normal.
 - **No history yet.** A task with no similar past task takes the card's own `predicted:` time.
@@ -281,7 +281,7 @@ Each finished task joins the history, so the next prediction counts it. Short ti
 - a check run again with `--again` on code it already passed on;
 - a stuck wait, which is a `stale:` line in the lead's wait. A card already logged as `slow task, running` since it opened is not logged again, because that bug already names the step the card is stuck in.
 
-**A card running late.** A card still in progress past `bug_factor` times its prediction is logged as a bug while it runs, so a card that never finishes is counted too. The watchdog checks on every pass, so the check runs even when every session has stopped. The lead's wait checks too. Each card is logged once, and its done line does not count it a second time. Its cause is `slow task, running: <step>`, naming the step the card is stuck in, first match first:
+**A card running late.** A card still in progress past `bug_factor` times its prediction is logged as a bug while it runs, so a card that never finishes is counted too. The watchdog checks on every pass, so the check runs even when every session has stopped. The lead's wait checks too. Each card is logged once, even when the watchdog and a lead's wait check it at the same moment, since the bug is written only when the history, read again under its lock, does not hold it yet. Its done line does not count it a second time. Its cause is `slow task, running: <step>`, naming the step the card is stuck in, first match first:
 
 1. `no lead alive`;
 2. `no helper alive`. This and `no lead alive` come from the live sessions, and only when GitHub could be read: unread, they are skipped, so no helper looks gone;

@@ -147,12 +147,17 @@ def read(path: Path | None = None) -> list[dict]:
     return records
 
 
-def append(record: dict, path: Path | None = None) -> dict:
-    """Add one record, stamped now unless it has a time, under the history's lock."""
+def append(record: dict, path: Path | None = None, unless=None) -> dict | None:
+    """Add one record, stamped now unless it has a time, under the history's lock. With `unless`, a check of the
+    records, the history is read again under the lock and nothing is added, None returned, when the check holds: the
+    watchdog and a lead's wait run the same checks, so each read before the other wrote, and card 3981's running bug
+    was logged twice 0.15 s apart."""
     path = path or history_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     record = {"at": time.time(), **record}
     with open(path.with_suffix(".lock"), "a") as handle, portable.lock(handle):
+        if unless is not None and unless(read(path)):
+            return None
         with open(path, "a", encoding="utf-8") as out:
             out.write(json.dumps(record, sort_keys=True) + "\n")
     return record
@@ -362,7 +367,10 @@ def task_done(config: dict, card: int | None, now: float | None = None) -> dict 
     tier, features = opened.get("tier", "S"), dict(opened.get("features") or {})
     branch = card_branch(opened)
     base = f"origin/{config['project'].get('base', 'main')}"
-    if branch != "" and (diff := predict.changed(base, head=branch or "HEAD")):  # what the branch really changed
+    # what the branch really changed; an empty diff, such as the posting folder's own HEAD for a fix whose work lives
+    # in another repo, keeps the card's planned features, else the task is filed with no area and no files, and a
+    # later card like it is predicted from unlike tasks (puffin-colony#310)
+    if branch != "" and (diff := predict.changed(base, head=branch or "HEAD")) and diff[0]:
         planned_screen = bool(features.get("screen"))
         features = predict.features(tier, *diff)
         features["screen"] = features["screen"] or planned_screen  # a card that said screen keeps it
@@ -697,10 +705,12 @@ def running_check(config: dict, now: float | None = None, alive: list | None = N
         for opened, total in late:
             minutes = (now - float(opened["at"])) / 60
             stuck = stuck_step(config, records, opened, now, alive)
-            append({"kind": "bug", "cause": f"slow task, running: {stuck}", "card": opened.get("card"),
-                    "slowest": stuck, "running": True, "opened": opened.get("at"),
-                    "what": f"a {opened.get('tier', 'S')} task still running at {cycle.duration_text(minutes)} "
-                            f"against its expected {cycle.duration_text(total)}, stuck on {stuck}", "at": now})
+            if append({"kind": "bug", "cause": f"slow task, running: {stuck}", "card": opened.get("card"),
+                       "slowest": stuck, "running": True, "opened": opened.get("at"),
+                       "what": f"a {opened.get('tier', 'S')} task still running at {cycle.duration_text(minutes)} "
+                               f"against its expected {cycle.duration_text(total)}, stuck on {stuck}", "at": now},
+                      unless=lambda fresh, opened=opened: late_while_running(fresh, opened)) is None:
+                continue  # another process logged it since this one read the history
             who = f" ({opened['helper']})" if opened.get("helper") else ""
             lines.append(f"#{opened.get('card')}{who} runs past {factor:g} times its prediction, "
                          f"{cycle.duration_text(minutes)} against {cycle.duration_text(total)}: stuck on {stuck}")
