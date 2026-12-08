@@ -196,6 +196,23 @@ def test_a_finished_tasks_steps_land_in_the_history_and_on_the_status_page(repo)
     assert "Colony's overhead, expected above ideal a task: edit 1 min." in page
 
 
+def test_a_declared_wait_is_the_tasks_waiting_step_never_edit(repo, monkeypatch):
+    """puffin-colony#278: a helper held on purpose for two hours, then worked five minutes, was logged as `slow task:
+    edit`, since task_done counted every minute no step accounted for as edit. Its declared wait is now a step."""
+    monkeypatch.setenv(cli.SESSION_ENV, "builder-1")
+    config = config_with(repo)
+    improve.task_open(config, 7, card_text("S"), now=T0)
+    watch.set_intent("demo", "builder-1", "working", "#7", now=T0, config=config)
+    watch.set_intent("demo", "builder-1", "holding", "the lead's word", now=T0 + 60, config=config)
+    watch.set_intent("demo", "builder-1", "working", "#7", now=T0 + 60 + 120 * 60, config=config)
+    # a wait with --for ends at its own end, whenever the next intent comes
+    watch.set_intent("demo", "builder-1", "waiting", "CI", until=T0 + 125 * 60, now=T0 + 121 * 60, config=config)
+    watch.set_intent("demo", "builder-1", "working", "#7", now=T0 + 200 * 60, config=config)
+    task = improve.task_done(config, 7, now=T0 + 205 * 60)
+    assert task["steps"] == {"waiting": 124.0, "edit": 81.0} and task["slowest"] == "waiting"
+    assert [b["cause"] for b in kinds("bug")] == ["slow task: waiting"]
+
+
 # Tokens per card, by the one count colony stats uses
 
 
