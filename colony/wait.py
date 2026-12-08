@@ -2219,13 +2219,14 @@ def post(config: dict, args) -> int:
         from colony import watch
 
         watch.note_done(config, card, to)  # it now waits for its next card, on purpose
-        if card is not None and not kept and own_lead:  # it takes its lead's next ready card itself (cards.take_next)
+        if card is not None and not kept and own_lead and cards.takes_next(config):  # it takes its lead's next card
             try:
                 took = cards.take_next(config, me, lead_name(config, args).lower(), int(card))
             except (cli.ColonyError, GhError, OSError, ValueError, KeyError) as e:
-                took = ""
+                took = None
                 print(f"no next card taken: {e}; your lead hands you one", file=sys.stderr)
-            print(took or "Nothing of your lead's is ready: wait for its next start line.")
+            if took is not None:
+                print(took or "Nothing of your lead's is ready: wait for its next start line.")
     return person_warning(config, to, said)
 
 

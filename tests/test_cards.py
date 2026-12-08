@@ -698,6 +698,9 @@ def test_a_helpers_done_line_carries_its_changed_files_and_other_lines_carry_non
 
 
 
+BOARD_ON = {**MAIN, "features": {"board": True}}  # a done line takes a next card only where the config has a board
+
+
 def test_4259_a_helpers_done_line_takes_its_leads_next_ready_card_with_no_start_line(gh, clone, monkeypatch,  # noqa: F811
                                                                                      capsys):
     """#4259: a helper that finished its card waited idle until its lead handed out the next one, or was closed, so a
@@ -713,21 +716,21 @@ def test_4259_a_helpers_done_line_takes_its_leads_next_ready_card_with_no_start_
     queue = [item(15, "To do", "builder-3: the export", body="Folders: web/"),  # builder-3's, which is live
              item(16, "To do", "the import", body="Folders: src/"),
              item(17, "To do", "the report", body="Folders: src/")]
-    monkeypatch.setattr(board, "need_board", lambda config: {"id": "B"})
+    monkeypatch.setattr(board, "find_board", lambda config: {"id": "B"})
     monkeypatch.setattr(board, "items", lambda found: list(queue))
     monkeypatch.setattr(cards, "alive_helpers", lambda config: {"builder-2", "builder-3"})
     monkeypatch.setattr(cards, "posted_since_start", lambda config, number, lead: [])
     monkeypatch.setattr(cli, "take", lambda config, args: taken.append(args.card) or print(f"#{args.card} is yours"))
-    wait.post(MAIN, Namespace(card=41, to="lead", sentence="done, builder-2/41 pushed, fast check: passed",
-                              urgent=False))
+    wait.post(BOARD_ON, Namespace(card=41, to="lead", sentence="done, builder-2/41 pushed, fast check: passed",
+                                  urgent=False))
     assert taken == [16]
     assert [card for card, _ in sent] == [41, 16]
     assert wait.strip_extras(sent[1][1]).strip() == \
         "for ana-lead: took: this card, my next after #41 (from builder-2)"
     assert "#16 is yours" in capsys.readouterr().out
     queue[1:] = []  # nothing of the lead's is ready for builder-2: it waits for a start line
-    wait.post(MAIN, Namespace(card=41, to="lead", sentence="done, builder-2/41 pushed, fast check: passed",
-                              urgent=False))
+    wait.post(BOARD_ON, Namespace(card=41, to="lead", sentence="done, builder-2/41 pushed, fast check: passed",
+                                  urgent=False))
     assert taken == [16] and len(sent) == 3
     assert "Nothing of your lead's is ready: wait for its next start line." in capsys.readouterr().out
 
