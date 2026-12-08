@@ -476,7 +476,7 @@ REASONS = (
     ("no-session", re.compile(r"is not set: this is not a|^set \w+ to this session's name")),
     ("unknown-name", re.compile(r"needs another session's name|takes a session's name|no session (named|called)|"
                                 r"unknown (name|session|helper)|no such (session|helper|lead)|names no login|"
-                                r"is not @<login>", re.I)),
+                                r"is not @<login>|no live or registered session is named|is the window title", re.I)),
     ("not-your-card", re.compile(r"outside (your|its|the) lead|outside [\w.-]+'s folders|, which [\w.-]+ holds:|"
                                  r"not your card|another lead's|names no folders", re.I)),
     ("wrong-kind", re.compile(r"starts with .*, and this one starts")),
