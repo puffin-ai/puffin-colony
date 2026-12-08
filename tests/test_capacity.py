@@ -17,7 +17,7 @@ from pathlib import Path
 import pytest
 
 from conftest import REAL_READ_LOAD, stub_path
-from colony import capacity, cli, guards, portable, presence, wait
+from colony import capacity, cli, guards, hosting, portable, presence, wait
 
 CONFIG = """
 [project]
@@ -660,6 +660,15 @@ def test_a_helper_name_a_live_host_on_another_computer_lists_is_never_named_agai
                             host={"helpers": ["builder-1", "builder-2"]})
     assert cli.free_helper(config, [], [], [stale]) == "builder-1"  # a gone host's list holds no name
 
+
+
+def test_4264_a_name_an_open_request_still_waits_on_a_host_for_is_never_named_again(host):
+    """#4264: this computer's open request for builder-1 waited on Zerzar, whose helper had no status and no place in
+    Zerzar's listing yet, and the next open here named builder-1 too: two live helpers held one name."""
+    config = load()
+    wait.write_json(hosting.pending_path(config), {"r1": {"id": "r1", "to": "Zerzar", "name": "builder-1",
+                                                          "at": time.time()}})
+    assert cli.free_helper(config, [], []) == "builder-2"
 
 def test_cancel_waves_counts_only_that_leads_queued_helpers_and_a_gone_lead_ends_its_wave(host, monkeypatch):
     config = load()
