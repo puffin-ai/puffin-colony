@@ -875,6 +875,24 @@ def test_each_stale_line_is_a_stuck_wait(repo, monkeypatch):
     assert [(b["cause"], b["card"]) for b in kinds("bug")] == [("stuck wait", 7)]
 
 
+def test_a_stale_card_already_logged_as_a_slow_running_task_is_no_second_bug(running, monkeypatch):
+    """#298: cards such as #3630 and #4012 waited on purpose, were logged as `slow task, running: waiting on purpose`,
+    and then again as `stuck wait` once stale_hours passed."""
+    monkeypatch.setattr(improve, "hourly", lambda config, now=None: [])
+    monkeypatch.setattr(watch, "read_intent", lambda project, name: {"intent": "waiting", "why": "the review"})
+    improve.running_check(running, T0 + 4 * 60, everyone("lead-a", "builder-1"))
+    monkeypatch.setattr(improve, "running_check", lambda config, now=None, alive=None: [])
+    improve.task_open(running, 9, card_text(), now=T0)
+    stale = ["#7 stale: builder-1 shows no update since 10:00; check its session",
+             "#9 stale: builder-1 shows no update since 10:00; check its session"]
+    improve.lead_check(running, stale, now=T0 + 3 * 3600)
+    assert [(b["cause"], b["card"]) for b in kinds("bug")] == [("slow task, running: waiting on purpose", 7),
+                                                               ("stuck wait", 9)]
+    improve.task_open(running, 7, card_text(), now=T0 + 4 * 3600)  # opened again: its old running bug is history
+    improve.lead_check(running, stale[:1], now=T0 + 7 * 3600)
+    assert [(b["cause"], b["card"]) for b in kinds("bug")][-1] == ("stuck wait", 7)
+
+
 # A round: one issue per top cause, one line for the orchestrator
 
 

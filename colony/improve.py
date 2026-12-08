@@ -1082,12 +1082,19 @@ STALE = re.compile(r"^#(\d+) stale: ")
 
 def lead_check(config: dict, stale: list[str], now: float | None = None) -> list[str]:
     """The lead's wait's part, after each stale check: each `stale:` line is a stuck wait, logged as a Colony bug, and
-    the hourly round runs when it is due. It never raises."""
+    the hourly round runs when it is due. It never raises.
+
+    A card running_check already logged as a slow task since it opened is no second bug: that bug names the step it
+    is stuck in, such as a wait its helper declared or no lead alive, and stale_hours runs past most predictions, so
+    nearly every stale card was counted twice (#298)."""
     try:
         if not enabled(config):
             return []
+        records = read() if stale else []
+        counted = {opened.get("card") for opened in open_tasks(records, time.time() if now is None else now)
+                   if late_while_running(records, opened)}
         for line in stale:
-            if found := STALE.match(line):
+            if (found := STALE.match(line)) and int(found[1]) not in counted:
                 bug(config, "stuck wait", "a card in progress showed no update past [cycle] stale_hours",
                     int(found[1]), now=now)
     except (cli.ColonyError, OSError, ValueError, KeyError, TypeError) as e:
