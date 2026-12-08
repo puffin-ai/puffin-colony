@@ -499,9 +499,15 @@ def show_now(config: dict, args, name: str) -> None:
 
 
 def my_lead() -> str:
-    """The lead this session holds, $COLONY_LEAD, or a ColonyError."""
+    """The lead this session holds, $COLONY_LEAD, or a ColonyError: a helper hears that its lead lends and borrows
+    for it, and a session that is no lead yet, that it claims one first."""
     name = os.environ.get(wait.LEAD_ENV, "").lower()
-    if not name or os.environ.get(cli.SESSION_ENV, "").lower() != cli.LEAD:
+    session = os.environ.get(cli.SESSION_ENV, "").lower()
+    if session and session != cli.LEAD:
+        raise cli.ColonyError(f"{session} is a helper, and only a lead lends and borrows folders: post `question:` "
+                              f"on your card to your lead, naming the `{cli.NAME} borrow <path> ... --card <n>` "
+                              f"that `{cli.NAME} take` printed, and take the card again once it has run it")
+    if not name or session != cli.LEAD:
         raise cli.ColonyError(f"a lead lends and borrows folders: first claim one, `{cli.NAME} claim <stream> "
                               "<path> ...`")
     return name
@@ -615,7 +621,7 @@ def claim_check(config: dict, alive: list, name: str, paths: list[str], now: flo
     while another lead that isn't silent holds it. Returns the silent leads whose folders or rest this claim takes,
     each with what, for the lines that tell them."""
     now = time.time() if now is None else now
-    taken, clash = [], []
+    taken, clash, held = [], [], []
     for lead, owned in presence.held_by_others(alive, name, config).items():
         status = next(s for s in alive if s.name == lead and s.kind == "lead")
         hits = [f"{path} overlaps {theirs} of {lead}" for path in paths for theirs in owned
@@ -625,9 +631,12 @@ def claim_check(config: dict, alive: list, name: str, paths: list[str], now: flo
                                                                            for theirs in owned)])))
         elif hits:
             clash += hits
+            held += [theirs for theirs in owned if any(presence.overlaps(path, theirs) for path in paths)]
     if clash:
+        # The exact borrow, with its paths and --card: a bare `colony borrow` is refused for naming neither.
         raise cli.ColonyError(f"another live lead holds those folders: {'; '.join(clash)}. Pick other folders, or "
-                              f"borrow them for a card with `{cli.NAME} borrow`")
+                              f"borrow them for a card with `{cli.NAME} borrow {' '.join(dict.fromkeys(held))} "
+                              "--card <n>`")
     if not paths:
         owner = rest_owner(config, alive, now, skip=name)
         if owner:
