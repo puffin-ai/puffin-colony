@@ -146,13 +146,13 @@ For each later release, raise the version in `colony/__init__.py`, `npm/package.
 
 A version reads MAJOR.MINOR.PATCH, such as 0.7.11. The release picks its number by what its merged pull requests change for a team that upgrades, going by the one that changes the most:
 
-- **Patch**, such as 0.7.11 to 0.7.12: fixes, and changes a team has nothing to do about, such as a clearer message, a faster check or a docs page. Every command, `colony.toml` key and step that worked before works the same way.
-- **Minor**, such as 0.7 to 0.8, with the patch back at 0: anything a team notices or has to act on. That is a new command or flag, a new `colony.toml` key, a new step to upgrade, a change in what a command does by default, or a guard that refuses something it allowed before. The release's summary line names each one, and for each that can stop someone's work, it says what to do, such as the command the person runs.
+- **Patch**, such as 0.7.11 to 0.7.12: fixes, changes a team has nothing to do about, such as a clearer message, a faster check or a docs page, and anything that only adds, such as a new command, flag or `colony.toml` key. Every command, `colony.toml` key and step that worked before still works the same way. The release's summary line names each addition.
+- **Minor**, such as 0.7 to 0.8, with the patch back at 0: a break, or a new refusal of work that passed before. A break is a removed or renamed command, flag or key, a new step to upgrade, or a change in what a command does by default. A new refusal is a guard or a command that now refuses something it allowed. The release's summary line names each one, and says what to do about it, such as the command the person runs.
 - **Major**, such as 1.4 to 2.0: from 1.0 on, a change that breaks what worked before, such as a removed or renamed command or key, or a `colony.toml` that no longer loads. Before 1.0, a minor carries these, and its summary line says what breaks.
 
-1.0 is a promise, not a size: from then on, commands, `colony.toml` keys and the pin-and-upgrade steps break only in a new major. It comes after a long stretch of stable daily use, in which releases raise only the patch, because nothing a team has to act on changed. The person decides when that stretch has been long enough. Teams outside Puffin relying on Colony are one more sign it's time.
+1.0 is a promise, not a size: from then on, commands, `colony.toml` keys and the pin-and-upgrade steps break only in a new major. It comes after a long stretch of stable daily use, in which releases raise only the patch, because nothing broke and nothing new was refused. The person decides when that stretch has been long enough. Teams outside Puffin relying on Colony are one more sign it's time.
 
-Before, every release from 0.7.1 to 0.7.11 raised only the patch, and so did ones that added commands, such as `colony dashboard` in 0.7.11 and `colony safety push-from` in 0.7.10, keys such as `[placement]` in 0.7.9, and refusals, such as the push guard's refusal of a push from a sibling repository in 0.7.10. So a team that upgraded couldn't tell from the number what to expect.
+From 0.8 to 0.14, a new command, flag or key raised the minor too. From 0.15.0 on, an addition raises only the patch, so a minor tells a team that upgrades that something it relied on breaks or is now refused, and the summary line says what. A release that adds a command and also adds a refusal raises the minor, since it goes by the change that does the most.
 
 ### Checking a build locally
 
