@@ -195,12 +195,14 @@ class Settings:
     watchdog: bool = True  # whether the lead's wait starts the watchdog when none runs on its computer
     escalate_minutes: float = 60.0  # a lead past due or idle this long: its person hears it (watchdog.silence)
     stray_minutes: float = 60.0  # a helper with no card whose lead is gone this long: `colony who` says to stop it
+    group_stall_minutes: float = 60.0  # a started plan group with no progress this long: its orchestrator hears it
     quit_hours: float = 24.0  # a watchdog the lead's wait started ends after this long with no session alive
 
 
 NUMBERS = {"idle_minutes": (1, None), "report_minutes": (5, None), "agent_minutes": (1, None),
            "intent_hours": (0.25, None), "late_after": (0.5, 10), "every_minutes": (0.5, 60), "page_minutes": (1, None),
-           "escalate_minutes": (5, None), "stray_minutes": (5, None), "quit_hours": (1, None)}
+           "escalate_minutes": (5, None), "stray_minutes": (5, None), "group_stall_minutes": (5, None),
+           "quit_hours": (1, None)}
 SWITCHES = ("page", "watchdog")
 
 
@@ -810,6 +812,38 @@ def lead_watch(config: dict, lead: str):
             print(f"{cli.NAME} wait: the watch failed: {e}", file=sys.stderr)
             return []
     return check
+
+
+def stalled_groups(config: dict, team: dict[str, Member], s: Settings, now: float) -> list[tuple[str, str, str]]:
+    """Each started task group of a plan on this computer, not done, with no progress for `group_stall_minutes`, as
+    (the key of this stretch, its orchestrator, what to say). Its progress is its start and each report or intent
+    change, such as a take or a done line, of its lead and the lead's helpers. A group whose lead declared it waits or
+    holds raises nothing."""
+    from colony import boot
+
+    found = []
+    for path in sorted(boot.plan_path(config, "x").parent.glob("plan-*.json")):
+        owner = path.stem.removeprefix("plan-")
+        for group in (boot.read_plan(config, owner) or {}).get("groups", []):
+            lead = str(group.get("lead") or "").lower()
+            if not lead or not group.get("started") or group.get("done_at"):
+                continue
+            if (own := team.get(lead)) is not None and own.intent in WAITS:
+                continue
+            last, what = number(group["started"]), "its start"
+            for member in team.values():
+                if member.name != lead and not (member.kind == "helper" and member.lead == lead):
+                    continue
+                if member.reported_at > last:
+                    last, what = member.reported_at, f"{member.name}'s report \"{member.report}\""
+                if member.since > last:
+                    last, what = member.since, f"{member.name}'s intent {member.intent or 'cleared'}"
+            if now - last < s.group_stall_minutes * 60:
+                continue
+            found.append((f"group:{owner}:{group.get('name')}:{last}", owner,
+                          f"plan group {group.get('name')} of {owner}, lead {lead}, has shown no progress for "
+                          f"{minutes(now - last)}: its last was {what} at {clock(last)}"))
+    return found
 
 
 def helper_of(member: Member, lead: str) -> bool:
