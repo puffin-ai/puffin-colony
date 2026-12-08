@@ -724,7 +724,7 @@ def test_say_is_for_a_lead_and_names_another_lead(gh, monkeypatch, session, to, 
         wait.say(CONFIG, Namespace(person=None, to=to, sentence="hello"))
     with pytest.raises(cli.ColonyError, match="at most 300 characters"):
         monkeypatch.setenv("COLONY_SESSION", "lead")
-        wait.say(CONFIG, Namespace(person=None, to="sam-lead", sentence="word " * 61))
+        wait.say(CONFIG, Namespace(person=None, to="sam-lead", sentence="w" * 305))  # one word over the limit; words with spaces are now cut (#406)
     assert gh.calls() == []
 
 

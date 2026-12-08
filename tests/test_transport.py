@@ -151,7 +151,7 @@ def test_post_reads_a_card_number_only_when_the_first_word_is_one():
     ("builder-2", "builder-2", "hello", "another session's name"),
     ("builder-2", "the lead", "hello", "another session's name"),
     ("builder-2", "lead", "  ", "a line holds one sentence, and this one is empty"),
-    ("builder-2", "lead", "word " * 61, "at most 300 characters"),
+    ("builder-2", "lead", "w" * 305, "at most 300 characters"),  # one word: words alone are cut between them (#406)
 ])
 def test_post_needs_a_session_another_name_and_one_short_sentence(gh, monkeypatch, session, to, sentence, why):
     monkeypatch.setenv("COLONY_SESSION", session)
@@ -184,8 +184,22 @@ def test_a_sentence_just_over_the_limit_with_no_sentence_end_is_cut_at_a_comma_c
     assert wait.post(GITHUB, Namespace(card=41, to="lead", sentence=sentence, urgent=False)) == 0
     assert gh()[0][-1] == (f"for lead: {head}{gap.rstrip() if not opens else ''} (from builder-2)\n"
                            f"for lead: … {opens}{tail} (from builder-2)")
-    assert f"a sentence of {len(sentence)} characters is over 300, so it goes as 2 lines, cut at its sentence ends " \
-           "or commas" in capsys.readouterr().err
+    assert f"a sentence of {len(sentence)} characters is over 300, so it goes as 2 lines, cut at its sentence ends, " \
+           "commas or spaces" in capsys.readouterr().err
+
+
+def test_a_long_sentence_with_no_punctuation_at_all_is_cut_between_its_words(gh, sized_card, monkeypatch, capsys):
+    """#406: a sentence over 300 with no `. ? ! ;`, comma, colon or dash was refused, the top refusal of a round, so
+    its agent wrote it again. It is cut between its words, the kind word kept on the first line, in one comment."""
+    monkeypatch.setenv("COLONY_SESSION", "builder-2")
+    sentence = "done builder-2/41 pushed and " + " ".join(["the walk passed"] * 30)  # 508 characters
+    assert wait.post(GITHUB, Namespace(card=41, to="lead", sentence=sentence, urgent=False)) == 0
+    lines = gh()[0][-1].split("\n")
+    assert len(lines) == 2 and lines[0].startswith("for lead: done, builder-2/41 pushed and the walk passed")
+    assert lines[1].startswith("for lead: … ") and all(line.endswith(" (from builder-2)") for line in lines)
+    sent = [line.removeprefix("for lead: ").removeprefix("… ").removesuffix(" (from builder-2)") for line in lines]
+    assert all(len(piece) <= 300 for piece in sent) and " ".join(sent) == "done, " + sentence.removeprefix("done ")
+    assert "so it goes as 2 lines, cut at its sentence ends, commas or spaces" in capsys.readouterr().err
 
 
 def test_a_long_sentence_with_no_sentence_end_within_the_limit_is_still_refused(gh, sized_card, monkeypatch):
