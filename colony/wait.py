@@ -90,6 +90,8 @@ DONE = re.compile(r"done\b", re.I)
 # what a helper's done line says when its card couldn't be read from GitHub, so no UI card check ran on it (post)
 UI_UNCHECKED = " (the UI card check didn't run: GitHub didn't answer for the card)"
 START = re.compile(r"start\b", re.I)  # a lead's line that hands a helper its card
+# the line `colony plan move` sends each helper of a moved group: its new lead (follow_move_line)
+MOVED = re.compile(r"(?:urgent:\s*)?moved: your lead is now ([\w.-]+)", re.I)
 JOINED = re.compile(r"joined\s*:", re.I)  # a helper's first line, from `colony join`, which the lead's wait wakes on
 PREFIX = re.compile(r"^\[[^\[\]\n]{1,80}'s [^\[\]\n]{1,40}\]\s*")  # a board post's `[<Name>'s <agent>]`
 MENTION = re.compile(r"(?<![\w@./+-])@([A-Za-z0-9][A-Za-z0-9-]*)")  # @<login>, never the middle of an email
@@ -470,7 +472,10 @@ def taken(body: str, me: Session, card: str, author: str = "") -> list[tuple[str
         if me.name != cli.LEAD:
             # The comment's author must be the person too: anyone can type a signature, and agents sign with names.
             own_person = bool(found) and author in me.logins and (not sender or sender in me.logins)
-            if sender in me.leads or own_person:
+            # The lead whose plan moved a task group to another lead, often an orchestrator, tells the group's helpers
+            # so (`colony plan move`): a team login's comment signed by a lead.
+            moved = cli.lead_named(sender) and author in me.people and MOVED.match(sentence) is not None
+            if sender in me.leads or own_person or moved:
                 lines.append((line, True))
         elif sender not in me.names and not (redirected and sender == cli.LEAD):
             done = DONE.match(sentence) is not None and (card in me.waiting or not me.waiting) and not redirected \
@@ -1034,6 +1039,8 @@ def poll(repo: str, state: dict, me: Session, project: str = "") -> bool:
                 if me.name == cli.LEAD and author in me.people and (found := REDIRECT.match(sentence_of(line))):
                     # A helper of another lead skipped this lead's line for it: its start goes again no more.
                     state.setdefault("unsent", []).append([found[1].lower(), found[2]])
+                if me.name != cli.LEAD and project and (found := MOVED.match(sentence_of(line))):
+                    follow_move_line(project, me, found[1].lower())
                 entry = unread_entry(repo, comment, card, line + hint)
                 text = unread_text(entry)
                 if me.name != cli.LEAD and note.get("ack") is True and START.match(sentence_of(line)):
@@ -1557,6 +1564,8 @@ def _wait(repo, project, me, digest, clock, stale, heartbeat, status, outbox, si
         listed = set(state["listed"])  # what the file's cache holds since the last write, unless the hook took it
         try:
             more = poll(repo, state, me, project)
+            if me.name != cli.LEAD and named() and os.environ[LEAD_ENV].lower() not in me.leads:
+                me = replace(me, leads=frozenset({os.environ[LEAD_ENV].lower()}))  # it read a `moved:` line
             settle_resent(path, state)
             failures = 0
             if lost:
@@ -1657,6 +1666,41 @@ def claim_listener(project: str, name: str, follow: bool = False) -> str:
         waits.replace(project, held.get("pid"), name)
     waits.register(project, name, token, follow)
     return token
+
+
+def moved_path(project: str, name: str) -> Path:
+    """Where a helper keeps the leads it moved from and to, {<old lead>: <new lead>}, which its wait writes when it
+    reads a `moved:` line (follow_move_line): <name>-moved.json."""
+    return state_path(project, f"{name}-moved")
+
+
+def moved_lead(project: str, name: str, lead: str) -> str:
+    """The lead helper `name` belongs to now: `lead`, the one it opened under, followed through each move it read, or
+    `lead` itself when it never moved. A helper later opened under another lead never follows these moves."""
+    moves, seen = read_json(moved_path(project, name), {}), {lead}
+    while isinstance(moves, dict) and isinstance(moves.get(lead), str) and moves[lead] not in seen:
+        lead = moves[lead]
+        seen.add(lead)
+    return lead
+
+
+def follow_move_line(project: str, me: Session, new: str) -> None:
+    """A helper's wait read a `moved:` line: note the move from each of its leads to `new`, and take `new`'s lines,
+    and post to it, from this process on. Its later commands follow the note (follow_moved_lead)."""
+    path = moved_path(project, me.name)
+    moves = read_json(path, {})
+    moves = moves if isinstance(moves, dict) else {}
+    write_json(path, {**moves, **{lead: new for lead in me.leads if lead != new}})
+    if named():
+        os.environ[LEAD_ENV] = new
+
+
+def follow_moved_lead(config: dict) -> None:
+    """A helper that moved to another lead (follow_move_line) carries its first lead in $COLONY_LEAD: put the lead it
+    belongs to now there, so each command posts to that lead and takes that lead's lines."""
+    me = os.environ.get(cli.SESSION_ENV, "").lower()
+    if me and me != cli.LEAD and named():
+        os.environ[LEAD_ENV] = moved_lead(config["project"]["name"], me, os.environ[LEAD_ENV].lower())
 
 
 def still_listening(project: str, name: str, token: str) -> bool:
@@ -2057,10 +2101,11 @@ def post(config: dict, args) -> int:
     In hack mode the line goes to the board, so the card is optional and named after the sentence as `(#<card>)`, the
     lead signs as `<person>-lead`, and a builder's `lead` means its own person's lead.
 
-    A line has a kind (tidy.check_kind): a helper sends done, question:, blocked: or urgent:, and the lead sends its
-    helpers start:, answer: or urgent:. The lead's line for another lead or a person is free text. A helper's `done`
+    A line has a kind (tidy.check_kind): a helper sends done, took:, question:, blocked: or urgent:, and the lead
+    sends its helpers start:, answer: or urgent:. The lead's line for another lead or a person is free text. A helper's `done`
     also moves its card to In review on the board (in_review), and carries the branch's changed files, from its diff
-    against the base (cards.done_files). `--withdraw <comment>` takes a line back instead (withdraw)."""
+    against the base (cards.done_files), and then the helper takes its lead's next ready card itself and posts one
+    `took:` line on it (cards.take_next). `--withdraw <comment>` takes a line back instead (withdraw)."""
     from colony import tidy, transport
 
     me = os.environ.get(cli.SESSION_ENV, "").lower()
@@ -2174,6 +2219,14 @@ def post(config: dict, args) -> int:
         from colony import watch
 
         watch.note_done(config, card, to)  # it now waits for its next card, on purpose
+        if card is not None and not kept and own_lead and cards.takes_next(config):  # it takes its lead's next card
+            try:
+                took = cards.take_next(config, me, lead_name(config, args).lower(), int(card))
+            except (cli.ColonyError, GhError, OSError, ValueError, KeyError) as e:
+                took = None
+                print(f"no next card taken: {e}; your lead hands you one", file=sys.stderr)
+            if took is not None:
+                print(took or "Nothing of your lead's is ready: wait for its next start line.")
     return person_warning(config, to, said)
 
 

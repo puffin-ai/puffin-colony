@@ -499,6 +499,19 @@ def test_the_leads_wait_names_a_live_helper_whose_card_is_done_with_no_next_card
     assert cards.done_lines(CONFIG, other, NOW) == []
 
 
+
+def test_4259_a_helper_is_not_named_for_closing_while_its_lead_has_a_ready_card_it_may_take(lead_env):
+    """#4259: the lead's wait named a helper that finished its card for `colony stop` while a ready card waited, so
+    the lead closed it and opened another for that card. Only a ready card titled for another live helper doesn't
+    count, since that card waits for its own helper."""
+    found = queue_items({20: item(20, "Done", "builder-3: the export", state="CLOSED", reason="COMPLETED"),
+                         15: item(15, "To do", "the import", body="Folders: web/")})
+    assert cards.done_lines(CONFIG, found, NOW) == []
+    named = queue_items({20: item(20, "Done", "builder-3: the export", state="CLOSED", reason="COMPLETED"),
+                         15: item(15, "To do", "builder-2: the import", body="Folders: web/")})
+    assert cards.done_lines(CONFIG, [entry for entry in named if entry["number"] != 14], NOW) == [
+        "#20 done: builder-3 finished it and has no next card: hand it one, or close it with `colony stop builder-3`"]
+
 def test_the_stale_check_carries_the_done_helper_reminder(monkeypatch):
     monkeypatch.setattr(board, "find_board", lambda config: {"id": "B"})
     monkeypatch.setattr(board, "items", lambda found: [])
@@ -683,6 +696,43 @@ def test_a_helpers_done_line_carries_its_changed_files_and_other_lines_carry_non
     wait.post(MAIN, Namespace(card=41, to="lead", sentence="question: keep it? I'm going with yes", urgent=False))
     assert "changed files" not in sent[1]
 
+
+
+BOARD_ON = {**MAIN, "features": {"board": True}}  # a done line takes a next card only where the config has a board
+
+
+def test_4259_a_helpers_done_line_takes_its_leads_next_ready_card_with_no_start_line(gh, clone, monkeypatch,  # noqa: F811
+                                                                                     capsys):
+    """#4259: a helper that finished its card waited idle until its lead handed out the next one, or was closed, so a
+    lead reopened helpers card after card. Its done line now takes the lead's next ready card, as `colony take` does,
+    and tells the lead in one `took:` line on that card."""
+    sent, taken = [], []
+    monkeypatch.setattr(transport, "send", lambda config, to, body, card=None: sent.append((card, body)) or card)
+    monkeypatch.setattr(wait, "in_review", lambda config, card: None)
+    monkeypatch.chdir(clone)
+    monkeypatch.setenv(cli.SESSION_ENV, "builder-2")
+    monkeypatch.setenv(wait.LEAD_ENV, "ana-lead")
+    gh.answer("issue view 41", {"body": "Folders: src/"})
+    queue = [item(15, "To do", "builder-3: the export", body="Folders: web/"),  # builder-3's, which is live
+             item(16, "To do", "the import", body="Folders: src/"),
+             item(17, "To do", "the report", body="Folders: src/")]
+    monkeypatch.setattr(board, "find_board", lambda config: {"id": "B"})
+    monkeypatch.setattr(board, "items", lambda found: list(queue))
+    monkeypatch.setattr(cards, "alive_helpers", lambda config: {"builder-2", "builder-3"})
+    monkeypatch.setattr(cards, "posted_since_start", lambda config, number, lead: [])
+    monkeypatch.setattr(cli, "take", lambda config, args: taken.append(args.card) or print(f"#{args.card} is yours"))
+    wait.post(BOARD_ON, Namespace(card=41, to="lead", sentence="done, builder-2/41 pushed, fast check: passed",
+                                  urgent=False))
+    assert taken == [16]
+    assert [card for card, _ in sent] == [41, 16]
+    assert wait.strip_extras(sent[1][1]).strip() == \
+        "for ana-lead: took: this card, my next after #41 (from builder-2)"
+    assert "#16 is yours" in capsys.readouterr().out
+    queue[1:] = []  # nothing of the lead's is ready for builder-2: it waits for a start line
+    wait.post(BOARD_ON, Namespace(card=41, to="lead", sentence="done, builder-2/41 pushed, fast check: passed",
+                                  urgent=False))
+    assert taken == [16] and len(sent) == 3
+    assert "Nothing of your lead's is ready: wait for its next start line." in capsys.readouterr().out
 
 UI_CARD = ("Folders: src/\n\nExperience:\n- First: the new list\n- Words: \"Your files\"\n- Main action: Add a file\n"
            "- Hidden: old files\n- Layout: one column")

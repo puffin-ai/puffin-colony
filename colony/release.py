@@ -332,12 +332,23 @@ def auto_merge_note(stopped: list[int], failed: list[str]) -> str:
     return note + (f"; turn auto-merge off by hand on {few(failed)}" if failed else "")
 
 
+AUTO_SHORT = "; auto-merge changed on some, as the release pull request says"
+
+
 def warning(source: str, target: str, theirs: list[dict], me: str, frozen: str = "", auto: str = "") -> str:
     """The @all line: the release, the freeze when there is one, with what it did to auto-merge (`auto`,
-    auto_merge_note), and the other leads' work it carries, with their leads while that fits in one line."""
-    held = f"; {source} is frozen until {frozen}, so only named fixes land{auto}" if frozen else ""
-    for named in (True, False):
-        listed = ", ".join(f"#{pr['number']}" + (f" ({', '.join(pr['leads'])})" if named else "") for pr in theirs)
+    auto_merge_note), and the other leads' work it carries, with their leads while that fits in one line. Past it,
+    the line drops the leads, then lists the first pull requests and how many more (few), then cuts the auto-merge
+    detail to a short note, and last counts the pull requests alone, so any number of them and a freeze still fit."""
+    numbers = [f"#{pr['number']}" for pr in theirs]
+    lists = [", ".join(f"#{pr['number']} ({', '.join(pr['leads'])})" for pr in theirs), ", ".join(numbers)]
+    if numbers:
+        lists.append(few(numbers))
+    notes = [auto, AUTO_SHORT if auto else ""]
+    tries = [(listed, note) for note in notes[:1] for listed in lists] + [(lists[-1], notes[1])]
+    tries.append((f"{len(numbers)} pull request{'s' if len(numbers) != 1 else ''}", notes[1]))
+    for listed, note in tries:
+        held = f"; {source} is frozen until {frozen}, so only named fixes land{note}" if frozen else ""
         carries = f", which carries your work {listed}: tell me at once if one must wait" if theirs else ""
         sentence = f"releasing {source} into {target} now{carries}{held}"
         line = wait.compose(f"@{wait.ALL}", sentence, me)

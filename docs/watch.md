@@ -30,7 +30,7 @@ The lead's wait looks at its helpers every `every_minutes` (2), and adds a line 
 - **overdue:** a wait or a hold past its end time.
 - **stalled:** a wait on a session that is gone, out of usage, idle or done.
 - **agent:** a helper's own helper agent that has run past twice `agent_minutes`.
-- **done:** a helper still running whose every card for this lead is Done or closed, so it has no next card: `#<n> done: <name> finished it and has no next card: hand it one, or close it with `colony stop <name>``. It shows once per helper and card, and a helper handed a new card raises a new one when that card is done too.
+- **done:** a helper still running whose every card for this lead is Done or closed, so it has no next card: `#<n> done: <name> finished it and has no next card: hand it one, or close it with `colony stop <name>``. It shows once per helper and card, and a helper handed a new card raises a new one when that card is done too. It doesn't show while the lead has a ready To do card the helper may take, one titled for no other live helper, since the helper's `done` line takes that card itself.
 
 A start line the helper never acted on has its own lines: a `warning:` in the digest when it goes again, then an `urgent:` until the helper runs `colony take`, `colony board set` on the card, posts any line of its own on the card, or runs `colony ack`, or until the lead stops the helper, moves the card, or the card closes ([messages.md](messages.md#start-lines-that-need-an-acknowledgement)). A wait that printed the line proves nothing, so a helper that never read it is raised, not counted as busy.
 
@@ -79,7 +79,7 @@ Each pass, every `every_minutes`, it:
 1. starts again a wait that stopped: a session on this computer whose wait stopped while the session sits idle is woken with a prompt to start its wait again, unless it said it is done or waits for its usage limit;
 2. tells an idle session about a background task of its that something stopped from outside, such as the agent tool or a crash, with what to start again. It reads the task files recovery keeps, and says what the session's own Stop hook would say at the end of its next turn, so the session hears it once ([safety.md](safety.md#recovery));
 3. when no lead's wait runs on this computer, does that wait's part: wakes the sessions whose usage limit reset, and after a sleep, a restart of the computer or a restart of Claude Code starts again every lead and helper that stopped, but one a person stopped on purpose, and names them in one line on the coordination issue ([capacity.md](capacity.md#sleep-and-wake));
-4. raises a lead or an orchestrator on this computer that has been silent too long to its person, as [who hears what](#who-hears-a-silent-lead) says;
+4. raises a lead or an orchestrator on this computer that has been silent too long to its person, as [who hears what](#who-hears-a-silent-lead) says, and a started plan group that has stalled to its orchestrator, as [a stalled group](#a-stalled-group) says;
 5. logs each card running past `[improve] bug_factor` times its prediction as a Colony bug, naming the step it is stuck in ([cycle.md](cycle.md#self-improve));
 6. keeps the status page current.
 
@@ -97,6 +97,12 @@ Who hears what, and when:
 3. **The status page** gets the same line, in an Urgent section at its top. The watchdog writes the page at once when that section changes, and keeps the line there until the session moves. A wait or hold past due moves when the session gives a new reason with `colony intent`, and an idle session moves when its transcript does. A new stretch brings a new mention. A restart of the watchdog, such as after a reboot, a login or a `quit_hours` exit, repeats no mention: it keeps what it raised in `~/.colony/<project>/watchdog-raised.json` and forgets each mark after two days.
 
 A session that said it is done, waits for its usage limit to reset, or has been quiet past `quit_hours` raises nothing.
+
+### A stalled group
+
+A task group of an orchestrator's plan on this computer stalls when it started, isn't done, and has shown no progress for `group_stall_minutes` (60). Its progress is its start, and each report or intent change of its lead and the lead's helpers, such as a `colony take`, a done line or a `colony report`. Before it raises one, the watchdog reads the status comments on GitHub, so a lead on another computer counts too.
+
+The orchestrator gets one `urgent:` line for each stretch, naming the group, its lead and its last progress, such as `urgent: plan group web of ana-orchestrator, lead ana-web-lead, has shown no progress for 1 h 30 min: its last was builder-2's intent working at 14:05 UTC: look at its lead's window, or stop the group`. The status page shows the same line in its Urgent section until the group moves. A group whose lead declared `colony intent waiting` or `holding` raises nothing.
 
 The lead's wait starts the watchdog by itself when `[watch] watchdog` is on (the default) and none runs on its computer. `colony watchdog start` starts it by hand, and `colony watchdog status` says whether it runs, its last pass and its log. Started so, it ends after `quit_hours` (24) with no session alive on the computer.
 

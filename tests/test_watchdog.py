@@ -448,3 +448,55 @@ def test_colony_watch_shows_each_session_and_what_is_worth_a_look(home, monkeypa
     assert "- builder-3 (helper of ana-main-lead): working, #41. Last report 2 min ago: tests | pass." in out
     assert "- idle: builder-2 (25 min) has done nothing" in out
     assert "Progress: 0 done, 0 in review, 1 in progress, 0 to do." in out
+
+
+def started_group(monkeypatch, **group) -> float:
+    """ana-orchestrator's plan on this computer with the group web, started three hours ago under ana-web-lead, whose
+    pulse is fresh; the team is this computer's pulses, as GitHub would show it. Returns now."""
+    from colony import boot
+
+    now = time.time()
+    boot.write_plan(CONFIG, "ana-orchestrator", {"groups": [{"name": "web", "folders": ["web/"], "done": ["it works"],
+                                                             "lead": "ana-web-lead", "started": now - 3 * 3600,
+                                                             **group}]})
+    pulse("ana-web-lead", ago=30, kind="lead", lead="", active_ago=60)
+    pulse("builder-2", ago=30, lead="ana-web-lead", active_ago=60)
+    monkeypatch.setattr(watch, "team_now", lambda config, now: (watch.local_members(config), ""))
+    return now
+
+
+def test_a_started_group_with_no_progress_for_an_hour_raises_one_urgent_line_naming_it_and_its_lead(
+        woken, posted, here, monkeypatch):
+    """Card #4258: an orchestrator's started group sat for hours with no card moving and no done line, and nobody was
+    woken. The watchdog tells its orchestrator once, and the status page shows it until the group moves."""
+    now = started_group(monkeypatch)
+    watch.set_intent("demo", "ana-web-lead", "working", "the web group", now=now - 90 * 60)
+    watch.set_intent("demo", "builder-2", "working", "#41", now=now - 100 * 60)
+    held: dict = {}
+    lines = watchdog.tick(CONFIG, S, held)
+    what = (f"plan group web of ana-orchestrator, lead ana-web-lead, has shown no progress for 1 h 30 min: its last "
+            f"was ana-web-lead's intent working at {watch.clock(now - 90 * 60)}")
+    assert posted == [("ana-orchestrator", f"urgent: {what}: look at its lead's window, or stop the group", "colony")]
+    assert lines == [f"ana-orchestrator: {what}; told"]
+    assert statuspage.urgent_lines(CONFIG) == [f"urgent: {what}"]
+    watchdog.tick(CONFIG, S, held)
+    assert len(posted) == 1  # one line for the stretch
+    watch.set_intent("demo", "builder-2", "waiting", "its next card, after #41")  # a done line: the group moved
+    watchdog.tick(CONFIG, S, held)
+    assert statuspage.urgent_lines(CONFIG) == [] and len(posted) == 1
+
+
+def test_a_group_with_progress_a_declared_wait_or_done_raises_nothing(woken, posted, here, monkeypatch):
+    now = started_group(monkeypatch)
+    watch.set_intent("demo", "builder-2", "working", "#41", now=now - 100 * 60)
+    path = watch.intent_path("demo", "builder-2")
+    wait.write_json(path, {**wait.read_json(path, {}), "report": "tests pass", "reported_at": now - 10 * 60})
+    assert watchdog.tick(CONFIG, S, {}) == [] and posted == []  # its helper reported ten minutes ago
+    wait.write_json(path, {})  # from here on, no progress since the group started
+    watch.set_intent("demo", "ana-web-lead", "waiting", "the person's yes on the design", until=now + 3600,
+                     now=now - 2 * 3600)
+    assert watchdog.tick(CONFIG, S, {}) == [] and posted == []  # its lead declared a wait
+    started_group(monkeypatch, done_at=now - 60)  # done, with the same silence
+    watch.set_intent("demo", "ana-web-lead", "working", "the web group", now=now - 2 * 3600)
+    assert watchdog.tick(CONFIG, S, {}) == [] and posted == []  # done
+    assert watch.settings({"watch": {"group_stall_minutes": 30}}).group_stall_minutes == 30

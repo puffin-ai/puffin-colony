@@ -315,6 +315,16 @@ def tick(config: dict, s, held: dict, now: float | None = None) -> list[str]:
             f"look at its window on {where}"
         guards.post(config, name, sentence, cli.NAME)
         lines.append(f"{name}: {what}; its person was told on GitHub")
+    stalls = watch.stalled_groups(config, team, s, now)  # 4b. a started plan group with no progress
+    if stalls:  # this computer's pulses alone may miss a lead elsewhere: its status comment settles it
+        stalls = watch.stalled_groups(config, watch.team_now(config, now)[0], s, now)
+    for key, owner, what in stalls:
+        urgent.append(f"urgent: {what}")
+        if key in raised:
+            continue  # one line for each stretch; the page keeps it until the group moves
+        raised[key] = now
+        guards.post(config, owner, f"urgent: {what}: look at its lead's window, or stop the group", cli.NAME)
+        lines.append(f"{owner}: {what}; told")
     from colony import improve
 
     lines += improve.running_check(config, now)  # 5. a card past its prediction is a bug while it runs

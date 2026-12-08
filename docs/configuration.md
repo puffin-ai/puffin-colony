@@ -613,6 +613,7 @@ Optional. How the team watch, the reporting rhythm, the watchdog and the status 
 | `watchdog` | `true` | Whether the lead's wait starts the watchdog when none runs on its computer. |
 | `escalate_minutes` | `60` | A lead or an orchestrator whose wait or hold is this long past due, or that has sat idle with no helper busy and no reason given this long past `idle_minutes`, has its person mentioned on GitHub and an urgent line on the status page. See [watch.md](watch.md#who-hears-a-silent-lead). |
 | `stray_minutes` | `60` | A live helper with no card, waiting or holding for this long while its lead shows no live status, because the lead was stopped or its group is done, is named in `colony who` as one to stop, with the `colony stop` command for it. |
+| `group_stall_minutes` | `60` | A started plan group, not done, whose lead and helpers have sent no report or intent change for this long, gets one urgent line to its orchestrator and on the status page, unless its lead declared a wait or a hold. See [watch.md](watch.md#a-stalled-group). |
 | `quit_hours` | `24` | A watchdog started without `--stay` ends after this long with no session alive on its computer. |
 
 ```toml

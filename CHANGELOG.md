@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- A lead or helper whose account is out of room moves itself to an account with room. While its usage limit waits for a reset, the wake copies its conversation to the person's best account with room and opens it there under its own name. With no account with room, it gives back a helper's card or a lead's claim once, in one `urgent:` line, and still wakes at the reset (card #4255).
+- The watchdog raises one `urgent:` line to the orchestrator, and on the status page, when a started plan group shows no progress for 60 minutes. The line names the group, its lead and its last progress. A group whose lead declared a wait or a hold raises nothing. New: `[watch] group_stall_minutes` (card #4258).
+- `colony open` and `colony join` give no name a live helper holds on another computer. A name a live host lists among its helpers refuses `colony open <name>`, and a name this computer's open request still waits on a host for is never picked again. `colony --here open` opens the helper in cmux or as a background session on this computer, so it outlives the command, never in the caller's process (card #4264).
+- `colony release`'s `@all` line stays under the 300-character line limit with any number of carried pull requests and a freeze note. It lists the first three pull requests and how many more, then cuts the auto-merge detail to a short note, and last counts the pull requests. Before, a release carrying many pull requests stopped on the line limit (card #4261).
+- A helper's `done` line takes its lead's next ready card itself, the one `colony card next --start` would hand it, as `colony take` does, and posts one `took:` line to its lead on that card. `took:` joins a helper's line kinds. The lead's wait no longer names a helper to close while the lead has a ready card it may take (card #4259).
+- `colony plan move <group> --to <lead>` moves a started task group to another lead: its open cards' board Lead field, its claimed folders with their loans and borrows, and its helpers, which hear an urgent `moved:` line their own wait follows on any computer, so their later lines go to the new lead. Each lead hears one line. `colony card move <n> --to <lead>` moves one card, with one line on it to each lead (card #4260).
 - `colony stop <name> --on <host> --force` carries force to that host, which now stops a session whose folder holds uncommitted work. Before, the host stopped without force and replied "not stopped, its folder holds uncommitted work" (#446, card #4257).
 
 ## 0.16.0, 2026-12-08
