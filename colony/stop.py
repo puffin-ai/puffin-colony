@@ -81,6 +81,16 @@ def short(project: str, agent: dict) -> str:
     return str(agent.get("name", "")).removeprefix(f"{project}-").lower()
 
 
+def choose(project: str, given: list[str], sessions: list[dict]) -> tuple[list[dict], list[str]]:
+    """The sessions the given names mean (cli.session_meant): a session of the name given, else the one whose window
+    title it is, so `colony stop puffin-builder-8` stops a helper of that name and else builder-8. Returns them, and
+    the names given that mean none of them."""
+    names = {short(project, session) for session in sessions}
+    wanted = {cli.session_meant(project, name, names) for name in given}
+    return ([session for session in sessions if short(project, session) in wanted],
+            [name for name in given if cli.session_meant(project, name, names) not in names])
+
+
 def workspace_sessions(config: dict, wanted: set[str], skip: str) -> list[dict]:
     """The cmux fallback, for a name `claude agents` lists on no account: each cmux workspace titled as Colony opens
     that session, `<project>-<name>`, other than the workspace `skip`, as a session closed by closing its workspace."""
@@ -158,13 +168,13 @@ def close(config: dict, names: list[str], force: bool = False, missing_ok: bool 
     project = config["project"]["name"]
     here = [agent for agent in cli.running_sessions(config) if not (me and agent.get("sessionId") == me)
             and not (own_space and agent.get("cmux_workspace") == own_space)]
-    wanted = {name.strip().lower().removeprefix(f"{project}-") for name in names if name.strip()}
-    if wanted:
-        chosen = [agent for agent in here if short(project, agent) in wanted]
-        missing = wanted - {short(project, agent) for agent in chosen}
+    given = [name.strip().lower() for name in names if name.strip()]
+    if given:
+        chosen, missing = choose(project, given, here)
         if missing:
-            chosen += workspace_sessions(config, missing, own_space)
-            missing = wanted - {short(project, agent) for agent in chosen}
+            more, missing = choose(project, missing, workspace_sessions(
+                config, {*missing, *(name.removeprefix(f"{project}-") for name in missing)}, own_space))
+            chosen += more
         if missing and not missing_ok:
             raise Missing(missing)
     else:
@@ -223,24 +233,24 @@ def stop(config: dict, args) -> int:
 
     on = getattr(args, "on", None)
     if names:  # two live helpers with one name: never guess which one to stop
-        presence.check_unique(config, [name.strip().lower().removeprefix(f"{project}-") for name in names],
+        presence.check_unique(config, [name.strip().lower() for name in names],
                               f"{cli.NAME} stop <name>", on)
     here = bool(on) and on.lower() == presence.computer().lower()  # `--on` this computer: its own stop below alone
     person = getattr(args, "person", None) or os.environ.get(cli.PERSON_ENV, "")  # with none, this gh login's
     # A session a host hasn't opened yet: its open request is cancelled, so neither the host nor the fallback opens it.
     cancelled = hosting.cancel_open(config, names, person=person) if names and not on else {}
-    names = [name for name in names if name.strip().lower().removeprefix(f"{project}-") not in cancelled]
+    names = [name for name in names if cli.session_meant(project, name, cancelled) not in cancelled]
     if cancelled and not names:
         return 0
     if here:
         far = {}
     elif on:  # `--on <computer>` names the host outright
-        far = {name.strip().lower().removeprefix(f"{project}-"): on for name in names}
+        far = {name.strip().lower(): on for name in names}
     else:
         far = hosting.remote(config, names, person=person) if names else {}
     for name, computer in far.items():
         hosting.request_stop(config, name, computer)
-    names = [name for name in names if name.strip().lower().removeprefix(f"{project}-") not in far]
+    names = [name for name in names if cli.session_meant(project, name, far) not in far]
     if far and not names:
         return 0
     try:
@@ -272,13 +282,15 @@ def leftovers(config: dict, names: list[str], person: str = "", alive: list | No
     computers = sorted(status.computer for status in hosting.hosts(alive))
     seen = hosting.last_seen(config, names, alive, gone, comments, person)
     opened = hosting.opened_on(comments, hosting.own_logins(config, person))
+    known = {status.name for status in [*alive, *gone]} | set(opened)
     lines = []
     for name in names:
-        status = (seen.get(name) or {}).get("status")
+        meant = cli.session_meant(config["project"]["name"], name, known)
+        status = (seen.get(meant) or {}).get("status")
         live = status is not None and any(status is item for item in alive)
         checked = ["this computer's sessions on every account and its cmux workspaces",
                    f"its status: {status_text(status, live, now)}",
-                   f"a host's opened reply: {opened[name][0] if name in opened else 'none'}",
+                   f"a host's opened reply: {opened[meant][0] if meant in opened else 'none'}",
                    f"live hosts: {', '.join(computers) or 'none'}"]
         line = f"{name}: checked {'; '.join(checked)}"
         if status is not None and status.computer != here and status.computer not in computers and live:

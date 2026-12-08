@@ -80,6 +80,29 @@ def test_stop_names_sessions_and_force_takes_one_with_uncommitted_work(sessions,
         stop.stop(CONFIG, Namespace(names=["nobody"], force=False))
 
 
+def test_stop_finds_a_helper_whose_own_name_starts_with_the_project_prefix(sessions, board, capsys):
+    # Puffin-Calendar/puffin-calendar#4159: `colony stop puffin-builder-8` dropped the prefix and looked for builder-8,
+    # so the helper named puffin-builder-8, listed under its window title puffin-puffin-builder-8, ran on.
+    listed = cli.running_sessions(CONFIG)
+    listed += [{"kind": "background", "name": "demo-demo-builder-8", "id": "bg8", "sessionId": "s8",
+                "cwd": listed[1]["cwd"], "config_dir": "~/.claude"},
+               {"kind": "background", "name": "demo-builder-9", "id": "bg9", "sessionId": "s9",
+                "cwd": listed[1]["cwd"], "config_dir": "~/.claude"}]
+    assert stop.stop(CONFIG, Namespace(names=["demo-builder-8"], force=False)) == 0
+    assert sessions == ["demo-demo-builder-8"]
+    assert stop.stop(CONFIG, Namespace(names=["builder-9"], force=False)) == 0  # a plain name, as before
+    assert stop.stop(CONFIG, Namespace(names=["demo-staff"], force=False)) == 0  # a window title, as before
+    assert sessions == ["demo-demo-builder-8", "demo-builder-9", "demo-staff"]
+    with pytest.raises(cli.ColonyError, match="no session named demo-builder-7 runs on this computer"):
+        stop.stop(CONFIG, Namespace(names=["demo-builder-7"], force=False))  # the name given, never builder-7
+
+
+def test_a_title_means_the_session_of_the_longer_name_only_when_one_has_it():
+    assert cli.session_meant("demo", "Demo-Builder-8", ["demo-builder-8", "builder-8"]) == "demo-builder-8"
+    assert cli.session_meant("demo", "demo-builder-8", ["builder-8"]) == "builder-8"
+    assert cli.session_meant("demo", " builder-8 ", []) == "builder-8"
+
+
 def test_stop_closes_an_interactive_sessions_cmux_workspace_and_a_stopped_leads_queued_waves(sessions, board,
                                                                                             monkeypatch, capsys):
     from colony import capacity

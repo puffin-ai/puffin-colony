@@ -473,6 +473,15 @@ def test_stop_goes_by_the_newest_record_so_an_older_failed_host_open_never_wins(
     assert hosting.remote(CONFIG, ["wbench-12"], [*alive, host("box", 1)], newer, "ana") == {"wbench-12": "box"}
 
 
+def test_a_stop_asks_the_host_of_the_helper_named_with_the_prefix_and_else_of_the_title_s_helper():
+    # Puffin-Calendar/puffin-calendar#4159: a helper's own name may start with the project's, as demo-builder-8 does.
+    alive = [host("mac", 1), host("box", 1), helper("demo-builder-8", "mac", at=1000.0),
+             helper("builder-8", "box", at=1000.0), helper("builder-3", "box", at=1000.0)]
+    assert hosting.remote(CONFIG, ["demo-builder-8"], alive, [], "ana") == {"demo-builder-8": "mac"}
+    assert hosting.remote(CONFIG, ["builder-8"], alive, [], "ana") == {"builder-8": "box"}
+    assert hosting.remote(CONFIG, ["demo-builder-3"], alive, [], "ana") == {"builder-3": "box"}  # a window title
+
+
 def test_stop_asks_the_host_a_quiet_helpers_last_status_names(monkeypatch, setting):
     """Regression: on 2026-12-02 `colony stop builder-24` on the Mac answered "no session named builder-24 runs on this
     computer" for a helper on Zerzar, whose host was live: the helper's status had gone quiet, and a host never opened

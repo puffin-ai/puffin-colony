@@ -259,12 +259,20 @@ def check_unique(config: dict, names: list[str], command: str, on: str | None, k
     """Refuse `command` for a helper name two live helpers share, when `on` names no computer: Colony never guesses
     which helper a line or a stop is for. With `on`, it must name one of their computers. `<name>` in `command`
     becomes the shared name. `known` takes what this computer found last (known_clashes) instead of reading the
-    statuses, so a line goes out with no extra call to GitHub."""
+    statuses, so a line goes out with no extra call to GitHub. Read from the statuses, a name means the session
+    cli.session_meant finds among the live ones, so a window title such as puffin-builder-8 means builder-8 only when
+    no live session has the longer name."""
     wanted = {name.strip().lower() for name in names}
     if all(cli.lead_named(name) for name in wanted):
         return
     try:
-        found = known_clashes(config) if known else clashes_now(config)
+        if known:
+            found = known_clashes(config)
+        else:
+            alive = everyone(config)[0]
+            found = clashes_now(config, alive)
+            live_names = {status.name.lower() for status in alive}
+            wanted = {cli.session_meant(config["project"]["name"], name, live_names) for name in wanted}
     except (cli.ColonyError, OSError, ValueError, KeyError):
         return  # the statuses can't be read: nothing to compare with, as before
     for name in sorted(wanted & set(found)):
@@ -759,6 +767,29 @@ def describe_host(status: Status, now: float) -> str:
             f"{room_line(status.host)}. Accounts: {accounts}.")
 
 
+def strays(config: dict, alive: list[Status], now: float) -> list[str]:
+    """`colony who`'s line for each live helper that holds a slot for no one: its lead shows no live status, since it
+    was stopped or its group is done, and the helper has had no card, waiting, holding or with no intent set, for
+    `[watch] stray_minutes` or longer by its intent's time, or else by when its session started. Each line gives the
+    stop that frees its slot, with --on for a helper on another computer."""
+    from colony import watch
+
+    limit = watch.settings(config).stray_minutes * 60
+    leads = {status.name.lower() for status in alive if status.kind == "lead"}
+    here, lines = computer(), []
+    for status in sorted(alive, key=lambda s: s.name):
+        held = status.watch
+        since = held.get("since") if held.get("intent") else held.get("started")
+        if status.kind != "helper" or not status.lead or status.lead.lower() in leads or \
+                held.get("intent") == "working" or not isinstance(since, (int, float)) or now - since < limit:
+            continue
+        on = f" --on {status.computer}" if status.computer and status.computer.lower() != here.lower() else ""
+        lines.append(f"- {status.name} on {status.computer or 'an unknown computer'} has held a helper slot with no "
+                     f"card for {watch.minutes(now - since)}, and its lead {status.lead} is gone: "
+                     f"`{cli.NAME} stop {status.name}{on}` frees it")
+    return lines
+
+
 def who(config: dict, args) -> int:
     """`colony who`: every live lead and helper, across people and computers, with their folders and their
     accounts' room, a warning for each helper name two live helpers share (clashes), and the gone ones."""
@@ -798,6 +829,9 @@ def who(config: dict, args) -> int:
     print(f"Helpers ({len(helpers)}):" if helpers else "Helpers: none alive.")
     for status in sorted(helpers, key=lambda s: (s.lead, s.name)):
         print(describe(status, now, config))
+    if lines := strays(config, alive, now):
+        print(f"To stop, holding a slot for a lead that is gone ({len(lines)}):")
+        print("\n".join(lines))
     for name, computers in clashes_now(config, alive).items():
         print(f"Warning: {clash_text(name, computers)}. Lines and stops for {name} need --on <computer>; keep one "
               f"and stop the other with `{cli.NAME} stop {name} --on <computer>`.")

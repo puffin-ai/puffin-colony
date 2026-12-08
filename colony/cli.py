@@ -138,6 +138,14 @@ def lead_named(name: str) -> bool:
     return name == LEAD or name.endswith((f"-{LEAD}", f"-{ORCHESTRATOR}"))
 
 
+def session_meant(project: str, given: str, names) -> str:
+    """The session a name given to a command means, in lower case: the session of that very name when `names` holds
+    it, such as a helper named puffin-builder-8, else the name without `<project>-`, the window title `colony open`
+    gives a session, so puffin-builder-8 means builder-8 when no session has the longer name."""
+    name = str(given or "").strip().lower()
+    return name if name in {str(one).lower() for one in names} else name.removeprefix(f"{project.lower()}-")
+
+
 def orchestrator_named(name: str) -> bool:
     """Whether a lead's name is an orchestrator's, `<person>-<area>-orchestrator`."""
     return name.endswith(f"-{ORCHESTRATOR}")

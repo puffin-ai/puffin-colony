@@ -399,7 +399,6 @@ def cancel_open(config: dict, names: list[str], alive: list | None = None, comme
 
     now = time.time() if now is None else now
     project = config["project"]["name"]
-    wanted = {name.strip().lower().removeprefix(f"{project}-") for name in names if name.strip()}
     held = wait.read_json(pending_path(config), {})
     if comments is None:
         if alive is None:
@@ -414,6 +413,8 @@ def cancel_open(config: dict, names: list[str], alive: list | None = None, comme
     found, answered = requests(config, comments, own_logins(config, person))
     waiting = {data["id"]: data for kind, data in found if kind == "open"}
     waiting |= {key: data for key, data in held.items() if isinstance(data, dict)}
+    asked = {str(data.get("name", "")).lower() for data in waiting.values()}
+    wanted = {cli.session_meant(project, name, asked) for name in names if name.strip()}
     cancelled = {}
     for key, data in waiting.items():
         name = str(data.get("name", "")).lower()
@@ -458,14 +459,16 @@ def last_seen(config: dict, names: list[str], alive: list, gone: list, comments:
     Each name found maps to {"computer", "at", "record", "status"}: the record is "status", "gone status" or "opened
     reply", and "status" holds the session's newest Status, or None when it never posted one."""
     project = config["project"]["name"]
-    wanted = {name.strip().lower().removeprefix(f"{project}-") for name in names if name.strip()}
+    opened = opened_on(comments, own_logins(config, person))
+    seen = {status.name for status in [*alive, *gone]} | set(opened)
+    wanted = {cli.session_meant(project, name, seen) for name in names if name.strip()}
     found: dict[str, dict] = {}
     for record, statuses in (("status", alive), ("gone status", gone)):
         for status in statuses:
             if status.kind in ("helper", "lead") and status.name in wanted and \
                     (status.name not in found or status.at > found[status.name]["at"]):
                 found[status.name] = {"computer": status.computer, "at": status.at, "record": record, "status": status}
-    for name, (computer, at) in opened_on(comments, own_logins(config, person)).items():
+    for name, (computer, at) in opened.items():
         if name in wanted and (name not in found or at > found[name]["at"]):
             found[name] = {"computer": computer, "at": at, "record": "opened reply",
                            "status": found.get(name, {}).get("status")}
