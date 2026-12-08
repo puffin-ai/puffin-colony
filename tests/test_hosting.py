@@ -964,6 +964,42 @@ def opening(**given):
                                  "on": HERE, **given})
 
 
+
+def test_4264_open_of_a_name_a_live_host_lists_on_another_computer_is_refused(monkeypatch):
+    """#4264: Zerzar's builder-4 ran there, listed in Zerzar's host status, while its own status wasn't in view, and
+    a lead opened a second builder-4 here, so `colony post builder-4` then refused to guess which one was meant."""
+    from colony import cli
+
+    launched, alive, comments = live_name_open(monkeypatch)
+    listing = host("win", 2)
+    listing.host["helpers"] = ["builder-5"]
+    alive[:] = [listing]
+    monkeypatch.setattr(hosting, "SLEEP", lambda seconds: pytest.fail("no stop was asked: nothing to wait for"))
+    with pytest.raises(cli.ColonyError, match="builder-5 did not open: it is live on win for another lead: "
+                                              "`colony open builder-4 "):
+        cli.open_builder(CONFIG, opening(name="builder-5", on=None))
+    assert launched == []
+    assert cli.holder(CONFIG, "builder-6", "ana-main-lead") is None  # a name the host doesn't list is free
+
+
+def test_4264_here_opens_a_helper_that_outlives_the_command_never_in_its_process(monkeypatch):
+    """#4264: `colony --here open` handed the lead's Bash task's process to the helper, which ended with that task.
+    --here keeps the helper on this computer, in cmux or as a background session, never in the caller's process."""
+    from colony import cli
+
+    launched, alive, comments = live_name_open(monkeypatch)
+    alive[:] = []
+    where = []
+    monkeypatch.setattr(cli, "launch", lambda config, given, name, role, prompt:
+                        where.append(cli.where_to_open(given)) or 0)
+    monkeypatch.setattr(cli, "cmux_usable", lambda: False)
+    monkeypatch.setattr(portable, "is_terminal", lambda stream: True)  # even from a person's terminal
+    assert cli.open_builder(CONFIG, opening(name="builder-5", on=None, here=True)) == 0
+    monkeypatch.setattr(cli, "cmux_usable", lambda: True)
+    assert cli.open_builder(CONFIG, opening(name="builder-5", on=None, here=True)) == 0
+    assert where == ["background", "cmux"]
+    assert hosting.choose(CONFIG, args(here=True, background=True), "a", [host("win", 3)]) is None  # never a host
+
 def test_open_right_after_a_stop_of_its_name_on_a_host_waits_for_that_stop_and_then_opens(monkeypatch, capsys):
     """Regression (#268, 7 of open's 13 refusals in the leads' transcripts): `colony stop builder-1` for a helper on
     the Mac only asks the Mac's host to stop it, so the lead's `colony open builder-1 --on Zerzar` right after was

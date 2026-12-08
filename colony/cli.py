@@ -1716,6 +1716,8 @@ def open_builder(config: dict, args) -> int:
 
     from colony import boot
 
+    if getattr(args, "here", False):  # this computer, never a host, and a session that outlives this command:
+        args.background = True  # a lead's Bash task ran `colony --here open` in this terminal, and the helper ended
     if (group := boot.plan_group_of(config, args.name)) is not None:  # a task group's lead's name, never a helper
         return boot.open_plan_lead(config, args, group)
     lead = os.environ.get(wait.LEAD_ENV, "").lower()
@@ -2185,8 +2187,10 @@ def free_helper(config: dict, alive: list, here: list[dict] | None = None, gone:
     on a computer, one of them lost every line its lead sent. `held` names the builders other leads' open cards
     reserve (cards.reserved_now), which are taken too: two leads' cards each once named a builder-8. And it is taken
     by a helper any live host's status lists as running on its computer, though that helper's own status isn't in
-    view: a live builder-2 on another computer is never named again here."""
-    from colony import capacity, presence, wait
+    view: a live builder-2 on another computer is never named again here. And by an open request this computer posted
+    to a host that has not settled yet (hosting.pending_path), whose helper has neither a status nor a host's listing
+    yet: a lead once opened builder-4 here while its open request for builder-4 waited on Zerzar."""
+    from colony import capacity, hosting, presence, wait
 
     project, now = config["project"]["name"], time.time()
     used = {s.name.lower() for s in alive if s.kind == "helper"} | {name.lower() for name in held}
@@ -2200,6 +2204,9 @@ def free_helper(config: dict, alive: list, here: list[dict] | None = None, gone:
     opened = capacity.read(project, "opened")
     used |= {name.lower() for name, entry in opened.items() if isinstance(entry, dict)
              and isinstance(entry.get("at"), (int, float)) and now - entry["at"] < presence.STATUS_STALE}
+    pending = wait.read_json(hosting.pending_path(config), {})
+    used |= {str(data.get("name", "")).lower() for data in (pending.values() if isinstance(pending, dict) else ())
+             if isinstance(data, dict)}
     n = 1
     while True:
         name = f"builder-{n}"
@@ -2230,13 +2237,20 @@ def claim_name(config: dict, args, name: str) -> None:
 
 def holder(config: dict, name: str, lead: str):
     """The live helper status holding `name` on another computer or for another lead, else None: one name is one
-    session across every computer, since each wait reads the lines sent to its name."""
+    session across every computer, since each wait reads the lines sent to its name. A live host on another computer
+    that lists `name` among its running helpers holds it too, as a helper status on that computer with no lead known,
+    though the helper's own status isn't in view: Zerzar's builder-4 once ran so while a lead opened builder-4 here."""
     from colony import presence
 
     alive, _, _ = presence.everyone(config)
     here = presence.computer()
-    return next((s for s in alive if s.kind == "helper" and s.name.lower() == name.lower()
-                 and (s.computer not in (here, "") or (lead and s.lead and s.lead != lead))), None)
+    found = next((s for s in alive if s.kind == "helper" and s.name.lower() == name.lower()
+                  and (s.computer not in (here, "") or (lead and s.lead and s.lead != lead))), None)
+    if found is not None:
+        return found
+    return next((presence.Status(name, "helper", s.person, computer=s.computer, at=s.at) for s in alive
+                 if s.kind == "host" and s.computer not in (here, "")
+                 and name.lower() in {str(listed).lower() for listed in (s.host or {}).get("helpers") or ()}), None)
 
 
 def away(config: dict, name: str) -> bool:
@@ -2664,7 +2678,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--version", action="version", version=f"{DISPLAY} {__version__}")
     parser.add_argument("--person", help=f"whose accounts to use (needed when {CONFIG_NAME} names several people)")
     parser.add_argument("--account", metavar="NAME", help=ACCOUNT_HELP)
-    parser.add_argument("--here", action="store_true", help="open in this terminal even when cmux is on PATH")
+    parser.add_argument("--here", action="store_true", help="open in this terminal even when cmux is on PATH; for "
+                        "`open`, on this computer, never a host, in cmux or the background")
     parser.add_argument("--dry-run", action="store_true", help="print the plan and the env names, and run nothing")
     parser.set_defaults(run=lead)
     sub = parser.add_subparsers(dest="command", metavar="command")

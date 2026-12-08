@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `colony open` and `colony join` give no name a live helper holds on another computer. A name a live host lists among its helpers refuses `colony open <name>`, and a name this computer's open request still waits on a host for is never picked again. `colony --here open` opens the helper in cmux or as a background session on this computer, so it outlives the command, never in the caller's process (card #4264).
+
 ## 0.16.0, 2026-12-08
 
 A batch takes a card whose helper can't install on a fast-check pass recorded at its commit on the batch's computer. A stale card no longer reserves a builder name. A host answers a request that came before its lead's status reached a new coordination issue. `colony stop` finds a helper whose own name starts with the project's, and `colony who` names each helper that holds a slot for a lead that is gone. Self-improve files more refusals by their kind, counts a declared wait as a task's own step, and waits for a running batch before it judges a done card. New: `[watch] stray_minutes`. One change can stop someone's work:
