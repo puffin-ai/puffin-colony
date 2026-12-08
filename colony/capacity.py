@@ -2125,7 +2125,7 @@ def machine(config: dict) -> Machine:
 
 
 MACHINE_KEYS = ("helper_gb", "test_gb", "build_gb", "test_cores", "build_cores", "keep_free_gb", "keep_free_disk_gb",
-                "busy_load", "max_helpers", "max_tests", "max_builds")
+                "busy_load", "max_helpers", "max_tests", "max_builds", "min_free_memory_gb")
 
 
 @dataclass(frozen=True)
@@ -2143,6 +2143,7 @@ class MachinePolicy:
     max_helpers: int = 4  # [project] max_builders when [machine] doesn't say
     max_tests: int | None = None
     max_builds: int | None = None
+    min_free_memory_gb: float = 3.0  # below this much memory free at the moment a helper opens, none opens here
 
 
 def machine_policy(config: dict) -> MachinePolicy:
@@ -2167,7 +2168,8 @@ def machine_policy(config: dict) -> MachinePolicy:
                          limit("busy_load", number(table, "busy_load", default.busy_load, 0.1, where=w)),
                          limit("max_helpers", number(table, "max_helpers", helpers, 0, whole=True, where=w)),
                          limit("max_tests", number(table, "max_tests", None, 1, whole=True, where=w)),
-                         number(table, "max_builds", None, 1, whole=True, where=w))
+                         number(table, "max_builds", None, 1, whole=True, where=w),
+                         number(table, "min_free_memory_gb", default.min_free_memory_gb, 0, where=w))
 
 
 def limits(config: dict, found: Machine | None = None, running: int = 0) -> dict:
@@ -2209,6 +2211,20 @@ def limits(config: dict, found: Machine | None = None, running: int = 0) -> dict
     return {**asdict(m), "helpers": helpers, "open_now": open_now, "running": running,
             "tests": runs(p.test_cores, p.test_gb, p.max_tests), "builds": runs(p.build_cores, p.build_gb, p.max_builds),
             "busy": bool(why), "why": why}
+
+
+def memory_floor(config: dict) -> str:
+    """Why no helper opens on this computer now: its free memory, read at this moment, is under [machine]
+    min_free_memory_gb. A host's status comment, which places helpers, may be 5 minutes old, so every open reads
+    its own; "" when the memory is above the floor or can't be read."""
+    floor = machine_policy(config).min_free_memory_gb
+    free = read_memory()[1]
+    if free is None or free >= floor:
+        return ""
+    from colony import presence
+
+    return (f"{presence.computer()} has {free:.1f} GB memory free now, under its floor of {floor:g} GB "
+            "([machine] min_free_memory_gb)")
 
 
 def calm(config: dict, room: dict) -> bool:

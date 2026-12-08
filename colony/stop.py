@@ -157,8 +157,9 @@ def close(config: dict, names: list[str], force: bool = False, missing_ok: bool 
     terminal: background and interactive sessions `claude agents` lists on each settings folder, and, for a name it
     lists nowhere, the cmux workspace Colony opened it in. It never stops the session that runs it, and keeps one
     whose own folders (own_folders) hold uncommitted work unless `force`. A stopped lead's queued waves are cancelled,
-    and its warm helpers, which hold no card, stop with it (capacity.drop_warm), as `plan done` closes a group's lead
-    through here; a stopped session's start lines go again no more, and its status comment here is cleared (clear_stopped_status),
+    and its helpers stop with it, as `plan done` closes a group's lead through here: its warm ones (capacity.drop_warm)
+    and the ones this computer's records give it (boot.group_helpers) here, and each one on another computer through
+    that computer's host (stop_elsewhere), also for a named lead that runs on no session here; a stopped session's start lines go again no more, and its status comment here is cleared (clear_stopped_status),
     so it stops counting as a live helper at once. Returns the names stopped and the names kept; a name found
     nowhere raises, unless `missing_ok`."""
     from colony import capacity, messages, recover
@@ -169,6 +170,7 @@ def close(config: dict, names: list[str], force: bool = False, missing_ok: bool 
     here = [agent for agent in cli.running_sessions(config) if not (me and agent.get("sessionId") == me)
             and not (own_space and agent.get("cmux_workspace") == own_space)]
     given = [name.strip().lower() for name in names if name.strip()]
+    missing: list[str] = []
     if given:
         chosen, missing = choose(project, given, here)
         if missing:
@@ -179,7 +181,7 @@ def close(config: dict, names: list[str], force: bool = False, missing_ok: bool 
             raise Missing(missing)
     else:
         chosen = here
-    stopped, kept, statuses, warm, done = [], [], None, [], set()
+    stopped, kept, statuses, warm, done, led = [], [], None, [], set(), []
     for agent in chosen:
         name = str(agent.get("name") or agent.get("id") or agent.get("pid"))
         if not force and (folder := uncommitted(config, agent)):
@@ -213,15 +215,40 @@ def close(config: dict, names: list[str], force: bool = False, missing_ok: bool 
             print(f"cancelled {left} helper{'s' if left != 1 else ''} still queued for {short(project, agent)}")
         if capacity.is_lead(short(project, agent)):
             warm += capacity.drop_warm(config, short(project, agent))
+            led.append(short(project, agent))
         messages.forget_starts(config, short(project, agent))
         try:
             recover.note_stopped(config, agent, recover.session_name() or "a person")
         except (OSError, ValueError) as e:
             print(f"{cli.NAME} stop: the session ledger didn't note {name}'s stop: {e}", file=sys.stderr)
+    if given and missing_ok:  # `plan done` of a group whose lead runs on no session here still closes its helpers
+        led += [one for one in (name.removeprefix(f"{project}-") for name in missing) if capacity.is_lead(one)]
+    from colony import boot
+
+    warm += [helper for lead in led for helper in boot.group_helpers(config, lead)]  # each helper a closed lead had here
     if warm := [name for name in dict.fromkeys(warm) if name not in done]:  # never [], which would stop every session
         more, held = close(config, warm, force, missing_ok=True)
         stopped, kept = stopped + more, kept + held
+    for lead in dict.fromkeys(led):
+        stop_elsewhere(config, lead, force)
     return stopped, kept
+
+
+def stop_elsewhere(config: dict, lead: str, force: bool = False) -> list[str]:
+    """Ask each live host that runs a helper of the closed `lead` to stop it, as that lead's (hosting.led_elsewhere,
+    hosting.request_stop), so no helper outlives its lead on another computer. The host keeps one with uncommitted
+    work unless `force`, and tells the lead. Returns the names asked."""
+    from colony import hosting
+
+    try:
+        far = hosting.led_elsewhere(config, lead)
+    except (cli.ColonyError, OSError, ValueError, KeyError) as e:
+        print(f"{cli.NAME} stop: {lead}'s helpers on other computers were not looked up, so they may still run: {e}",
+              file=sys.stderr)
+        return []
+    for name, computer in sorted(far.items()):
+        hosting.request_stop(config, name, computer, force=force, lead=lead)
+    return sorted(far)
 
 
 def stop(config: dict, args) -> int:

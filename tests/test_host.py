@@ -145,6 +145,7 @@ def one_round(repo, monkeypatch) -> Path:
     monkeypatch.setenv("USERPROFILE", str(repo.parent))  # Path.home() on Windows
     monkeypatch.setattr(host, "report", lambda config, args: True)
     monkeypatch.setattr(hosting, "serve", lambda config, person: ["opened builder-3"])
+    monkeypatch.setattr(hosting, "stop_orphans", lambda config: [])  # no helper here outlived its lead
     monkeypatch.setattr(presence, "computer", lambda: "Ana-PC")
     return host.log_path(cli.load_config())
 
@@ -157,6 +158,15 @@ def test_the_host_writes_its_own_log_with_no_console(repo, monkeypatch):
     assert host.run(cli.load_config(), args()) == 0
     lines = log.read_text(encoding="utf-8").splitlines()
     assert [line[20:] for line in lines] == ["the host started on Ana-PC", "reported Ana-PC's room", "opened builder-3"]
+
+
+def test_4281_each_report_pass_stops_the_hosts_helpers_whose_lead_is_gone(repo, monkeypatch):
+    log = one_round(repo, monkeypatch)
+    monkeypatch.setattr(hosting, "stop_orphans", lambda config: ["host-ana-pc stopped builder-5 on Ana-PC"])
+    assert host.run(cli.load_config(), args()) == 0
+    lines = log.read_text(encoding="utf-8").splitlines()
+    assert [line[20:] for line in lines] == ["the host started on Ana-PC", "reported Ana-PC's room",
+                                             "host-ana-pc stopped builder-5 on Ana-PC", "opened builder-3"]
 
 
 def test_the_launchd_log_gets_each_line_once_and_stays_small(repo, monkeypatch):

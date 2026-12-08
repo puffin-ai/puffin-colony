@@ -202,7 +202,7 @@ def moved(config: dict) -> bool:
 
 def run(config: dict, args) -> int:
     """`colony host --run`: report this computer's room every RUN_EVERY seconds, and at once after the coordination
-    issue moved (moved), and act on the open and stop requests for it every hosting.SERVE_EVERY seconds
+    issue moved (moved), stopping its helpers whose lead is gone then (hosting.stop_orphans), and act on the open and stop requests for it every hosting.SERVE_EVERY seconds
     (hosting.serve), until stopped. Each line goes to host.log (log): a
     failed pass says why there and tries again next time, and a crash leaves its traceback there. It never prints a
     token."""
@@ -217,6 +217,8 @@ def run(config: dict, args) -> int:
                     reported = time.time()
                     if report(config, args):
                         log(config, f"reported {presence.computer()}'s room")
+                    for line in hosting.stop_orphans(config):  # a lead that died without a stop leaves none behind
+                        log(config, line)
                 for line in hosting.serve(config, cli.person_of(config, args)):
                     log(config, line)
             except (cli.ColonyError, OSError, ValueError, KeyError) as e:

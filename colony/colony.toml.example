@@ -200,6 +200,7 @@ archive_days = 7                   # `colony tidy` archives a board item Done th
 # test_cores = 2                   # cores one test run keeps busy; build_cores the same for a build
 # keep_free_gb = 2                 # memory left for you and the system
 # keep_free_disk_gb = 10           # below this much free disk, the computer counts as busy
+# min_free_memory_gb = 3          # under this much memory free as a helper opens, none opens here
 # busy_load = 1                    # at or past this load per core, it is busy: no new helper opens here
 #
 # [services.aws]                   # a check for a service the team relies on; accounts and gh are checked already
@@ -251,6 +252,7 @@ within_hours = 24                  # how far back both look for sessions that sh
 # page_minutes = 5                 # how often the status page may change
 # watchdog = true                  # the lead's wait starts the watchdog when none runs on its computer
 # escalate_minutes = 60            # a lead idle this long past idle_minutes has its person mentioned on GitHub
+# orphan_minutes = 60              # a helper whose lead shows no live status this long: its host stops it
 # stray_minutes = 60               # a helper with no card whose lead is gone this long: colony who says to stop it
 # group_stall_minutes = 60         # a started plan group with no progress this long: its orchestrator hears it
 # quit_hours = 24                  # a watchdog started by a wait ends after this long with no session alive here

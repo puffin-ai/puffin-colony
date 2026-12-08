@@ -764,6 +764,11 @@ def launch(config: dict, args, session: str, role: str, prompt: str, title: str 
         args.account = account
         if (host := hosting.choose(config, args, account)) is not None:
             return hosting.request_open(config, args, host, session, role, title, prompt)
+    if role != "lead" and not args.dry_run:  # every helper opened here, by a wave, a queue or a host's request
+        from colony import capacity
+
+        if low := capacity.memory_floor(config):
+            raise hosting.NoRoom(low)
     env = session_env(person, session, config_dir, lead, account)
     if computer := os.environ.get(f"{NAME.upper()}_COMPUTER"):  # a test host's sessions keep its name
         env[f"{NAME.upper()}_COMPUTER"] = computer
