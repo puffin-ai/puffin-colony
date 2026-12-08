@@ -138,9 +138,14 @@ def test_a_request_or_reply_from_a_login_not_the_persons_is_ignored(monkeypatch,
     def comment(login, **data):
         return {"user": {"login": login}, "body": hosting.body("check", {**request, **data})}
 
-    comments = [comment("mallory", id="c1"), comment("ana-gh", id="c2", lead="ana-gone-lead")]
-    assert hosting.serve(CONFIG, "ana", comments, [lead()], now=1010.0) == [] and taken == []
-    comments.append(comment("ana-gh", id="c3"))
+    gone = presence.Status("ana-gone-lead", "lead", person="ana", computer="other-pc", at=0.0)  # its status is stale
+    comments = [comment("mallory", id="c1"),
+                {"id": 60, "user": {"login": "ana-gh"}, "author_association": "OWNER", "body": presence.body(gone)},
+                comment("ana-gh", id="c2", lead="ana-gone-lead")]
+    # the gone lead's request is answered rather than dropped in silence (#4163); mallory's is never read
+    assert hosting.serve(CONFIG, "ana", comments, [lead()], now=1010.0) == \
+        ["can't run here: its lead ana-gone-lead shows no live status here"] and taken == []
+    comments += [{"user": {"login": "ana-gh"}, "body": setting[-1]}, comment("ana-gh", id="c3")]  # answered once
     assert hosting.serve(CONFIG, "ana", comments, [lead()], now=1010.0) == ["took"] and taken == ["c3"]
     # the batch side counts no reply from another login either
     b, (now, sleep) = batch(tmp_path), clock()

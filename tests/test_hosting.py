@@ -193,15 +193,24 @@ def comment(login, kind, **data):
     return {"user": {"login": login}, "body": hosting.body(kind, {"id": data.pop("id", "r1"), **data})}
 
 
+def stale_status(name, at=0.0):
+    """A lead's status comment last edited at `at`, long before the tests' requests."""
+    return {"id": 60, "user": {"login": "ana-gh"}, "author_association": "OWNER",
+            "body": presence.body(presence.Status(name, "lead", person="ana", computer="other-pc", at=at))}
+
+
 def test_the_host_ignores_another_logins_request_and_a_dead_leads(monkeypatch, setting):
     opened = []
     monkeypatch.setattr(hosting, "open_here", lambda config, data, person: opened.append(data["name"]) or "opened")
     request = dict(to=HERE, name="builder-3", role="builder", lead="ana-main-lead", account="a", at=1000.0)
     lead = presence.Status("ana-main-lead", "lead")
-    comments = [comment("mallory", "open", id="x1", **request),
+    comments = [comment("mallory", "open", id="x1", **request), stale_status("ana-gone-lead"),
                 comment("ana-gh", "open", id="x2", **{**request, "lead": "ana-gone-lead"}),
                 comment("ana-gh", "open", id="x3", **{**request, "to": "other-pc"})]
-    assert hosting.serve(CONFIG, "ana", comments, [lead], now=1010.0) == [] and opened == []
+    # the gone lead's request is answered, never dropped in silence (#4163)
+    assert hosting.serve(CONFIG, "ana", comments, [lead], now=1010.0) == \
+        [f"not opened builder-3 on {HERE}: its lead ana-gone-lead shows no live status here"] and opened == []
+    comments.append({"user": {"login": "ana-gh"}, "body": setting[-1]})
     comments.append(comment("ana-gh", "open", id="x4", **request))
     assert hosting.serve(CONFIG, "ana", comments, [lead], now=1010.0) == ["opened"] and opened == ["builder-3"]
     assert hosting.parse(setting[-1]) == ("reply", {"id": "x4", "text": "opened"})
@@ -264,6 +273,54 @@ def test_right_after_the_coordination_issue_moves_a_reply_and_a_status_on_the_ol
     assert hosting.check_pending(CONFIG, now=1000.0 + hosting.REPLY_WAIT + 1) == ["opened builder-3 on win, account a"]
     assert spawned == []  # its helper opens once
     assert [s.name for s in presence.read(CONFIG)] == ["host-win"]
+
+
+def test_after_the_coordination_issue_rolls_over_a_leads_request_before_its_status_is_still_opened(monkeypatch,
+                                                                                                   setting):
+    """#4163: the issue moved from #5 to #31, and the lead's open request reached #31 before its status did. The host
+    counts the fresh request's lead as live, so it opens the helper rather than drop the request in silence."""
+    opened = []
+    monkeypatch.setattr(hosting, "open_here", lambda config, data, person: opened.append(data["name"]) or
+                        f"opened {data['name']} on {HERE}, account a")
+    request = comment("ana-gh", "open", id="r9", to=HERE, name="builder-81", role="builder",
+                      lead="ana-create-lead", account="a", at=1000.0)
+    moved_from(5, 31, {5: [], 31: [request]}, monkeypatch)
+    host_status = presence.Status("host-mac", "host", person="ana", computer=HERE, at=1000.0)
+    assert hosting.serve(CONFIG, "ana", alive=[host_status], now=1010.0) == \
+        [f"opened builder-81 on {HERE}, account a"] and opened == ["builder-81"]
+
+
+def test_a_dead_leads_request_gets_a_reply_that_reaches_the_asking_leads_line_and_card(monkeypatch, setting):
+    """#4163: a host that skips a request because its lead's status is stale replies, and the lead's wait shows that
+    reply as its line, with the not-opened line on the card, where before nothing came until the fallback."""
+    sent = []
+    monkeypatch.setattr(transport, "send", lambda config, to, line, card=None: sent.append((to, card, line)))
+    monkeypatch.setattr(hosting, "open_here", lambda *given: pytest.fail("a stale lead's request opens nothing"))
+    monkeypatch.setattr(hosting.time, "time", lambda: 1000.0)
+    monkeypatch.setattr(presence, "computer", lambda: "win")
+    hosting.request_open(CONFIG, args(lead_name="ana-main-lead", card="12"), host("win", 3), "builder-3", "builder",
+                         "t", "p")
+    request = {"user": {"login": "ana-gh"}, "body": setting[0]}
+    text = "not opened builder-3 on win: its lead ana-main-lead shows no live status here"
+    assert hosting.serve(CONFIG, "ana", [stale_status("ana-main-lead"), request], alive=[], now=1010.0) == [text]
+    reply = {"user": {"login": "ana-gh"}, "body": setting[-1]}
+    assert hosting.check_pending(CONFIG, comments=[reply], now=1020.0) == [text]
+    assert sent and sent[0][:2] == ("ana-main-lead", 12) and text in sent[0][2]
+    assert hosting.serve(CONFIG, "ana", [stale_status("ana-main-lead"), request, reply], alive=[], now=1020.0) == []
+
+
+def test_a_dead_leads_check_request_gets_a_cant_run_reply_its_batch_reads(setting):
+    """#4163: a check request from a lead whose status is stale is answered "can't run here", which the batch's wait
+    takes as the host's final word, so it asks the next host at once."""
+    request = comment("ana-gh", "check", id="c1", to=HERE, lead="ana-main-lead", round=1, batch="b", commit="abc",
+                      at=1000.0)
+    assert hosting.serve(CONFIG, "ana", [stale_status("ana-main-lead"), request], alive=[], now=1010.0) == \
+        ["can't run here: its lead ana-main-lead shows no live status here"]
+    from colony import remote_checks
+
+    reply = {"user": {"login": "ana-gh"}, "body": setting[-1]}
+    found = remote_checks.await_reply(CONFIG, {"id": "c1"}, lambda: [reply], "ana", 60, lambda s: None, lambda: 1010.0)
+    assert found["cant"] == "its lead ana-main-lead shows no live status here"
 
 
 def test_a_status_goes_on_the_moved_coordination_issue_at_once(monkeypatch, setting):
