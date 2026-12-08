@@ -51,7 +51,7 @@ Only a pull request from a branch on the repo itself counts as the release, neve
 
 `colony release --print` prints the description and opens nothing. `colony release --refresh` rewrites the open release pull request's description from the work and the checks as they are now, for example once CI has finished.
 
-Before it opens the pull request, `colony release` posts one `@all` line that names each other lead whose work the release carries, so any of them can say at once that a piece must wait.
+Before it opens the pull request, `colony release` posts one `@all` line that names each other lead whose work the release carries, so any of them can say at once that a piece must wait. The line always fits the 300-character limit. When it would run longer, it drops the leads' names, then lists the first three pull requests and how many more, then cuts the freeze's auto-merge detail to a short note that points to the release pull request, and last gives only the number of pull requests.
 
 ### The screens it ships
 

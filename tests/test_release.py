@@ -420,6 +420,24 @@ def test_a_long_warning_drops_the_lead_names_to_stay_one_line(world):
     assert len(line) < wait.MAX_LINE and "#100, #101" in line and "lead-number" not in line
 
 
+
+def test_4261_the_warning_fits_one_line_with_any_number_of_prs_and_a_freeze(world):
+    """#4261: with the leads dropped, a release carrying many pull requests, or a freeze's long auto-merge note, still
+    went past the 300-character line limit, and `colony release` stopped on the refusal."""
+    theirs = [{"number": n, "leads": [f"lead-number-{n}-lead"]} for n in range(1000, 1060)]
+    auto = release.auto_merge_note(list(range(2000, 2040)), [f"#{n}" for n in range(3000, 3010)])
+    line = release.warning("main", "prod", theirs, "ana-lead", "Tuesday 18:00", auto)
+    assert len(line) < wait.MAX_LINE
+    assert "#1000, #1001, #1002 and 57 more" in line and "frozen until Tuesday 18:00" in line
+    assert "auto-merge" in line and "#2000" not in line
+    long_names = release.warning("integration-branch", "production-branch", theirs, "ana-lead", "Tuesday 18:00", auto)
+    assert len(long_names) < wait.MAX_LINE and "60 pull requests" in long_names  # the count alone, last
+    for count in (1, 5, 30, 300):
+        theirs = [{"number": 10000 + n, "leads": ["a-very-long-lead-name-lead"]} for n in range(count)]
+        assert len(release.warning("main", "prod", theirs, "ana-lead", "Tuesday 18:00", auto)) < wait.MAX_LINE
+    short = release.warning("main", "prod", theirs[:2], "ana-lead")
+    assert "#10000 (a-very-long-lead-name-lead), #10001 (a-very-long-lead-name-lead)" in short  # leads while they fit
+
 # The screens it ships
 
 
