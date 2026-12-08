@@ -484,6 +484,23 @@ def test_retire_deletes_a_stopped_orchestrators_plan_handover_state_registry_ent
     assert name not in capsys.readouterr().out  # no loan to it, and no registry entry, is listed any more
 
 
+def test_retire_deletes_copies_of_a_stopped_orchestrators_plan_even_when_they_are_all_that_is_left(
+        home, config, github, capsys):
+    from colony import boot
+
+    name = feedback_orchestrator_with_a_loan(config, capsys)
+    stop(home, name)
+    github.comments[:] = [c for c in github.comments if name not in c["body"]]
+    plan = boot.plan_path(config, name)
+    copy = plan.with_name(f"{plan.name}.bak")
+    copy.write_text(plan.read_text())
+    assert orchestrate(config, name, retire=True) == 0
+    assert f"{plan.name}.bak" in capsys.readouterr().out and not copy.exists() and not plan.exists()
+    copy.write_text("{}")  # a copy made by hand after it retired: nothing else of it is left
+    assert orchestrate(config, "feedback", retire=True) == 0
+    assert f"Retired {name}: deleted 1 file ({copy.name})" in capsys.readouterr().out and not copy.exists()
+
+
 @pytest.mark.parametrize("where", ["here", "PC-2"])
 def test_retire_refuses_a_live_orchestrator_here_or_on_another_computer_and_one_this_computer_lacks(
         home, config, github, capsys, where):

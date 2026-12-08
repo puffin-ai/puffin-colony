@@ -1373,10 +1373,11 @@ def rename_orchestrator(config: dict, args) -> int:
 
 
 def retire_orchestrator(config: dict, args) -> int:
-    """`colony orchestrator <area or name> --retire`: delete a stopped orchestrator for good: its plan, its state files,
-    its handover and status among them, its registry entry, and every loan, borrow or ask this clone's registry holds
-    to it, so `colony leads` stops listing them. It refuses one alive here or on another computer, one this computer
-    doesn't hold, and runs nothing when GitHub can't say whether it is alive elsewhere. `--dry-run` lists what it would
+    """`colony orchestrator <area or name> --retire`: delete a stopped orchestrator for good: its plan and every copy
+    of it, such as `plan-<name>.json.bak`, its state files, its handover and status among them, its registry entry, and
+    every loan, borrow or ask this clone's registry holds to it, so `colony leads` stops listing them. A copy of its
+    plan alone is enough to retire it. It refuses one alive here or on another computer, one this computer doesn't
+    hold, and runs nothing when GitHub can't say whether it is alive elsewhere. `--dry-run` lists what it would
     delete."""
     from colony import boot, folders as registry, presence, wait
 
@@ -1385,7 +1386,8 @@ def retire_orchestrator(config: dict, args) -> int:
     name = orchestrator_called(person_of(config, args), args.area)
     project = config["project"]["name"]
     plan_file = boot.plan_path(config, name)
-    if not (name in registry.leads() or wait.heartbeat_path(project, name).exists() or plan_file.exists()):
+    plans = ([plan_file] if plan_file.exists() else []) + sorted(plan_file.parent.glob(f"{plan_file.name}.*"))
+    if not (name in registry.leads() or wait.heartbeat_path(project, name).exists() or plans):
         raise ColonyError(f"this computer holds no orchestrator {name}: `{NAME} leads` lists the ones it holds")
     alive, _, note = presence.everyone(config)
     if note:
@@ -1394,7 +1396,7 @@ def retire_orchestrator(config: dict, args) -> int:
     if live := next((s for s in alive if s.name == name), None):
         where = "here" if live.computer == presence.computer() else f"on {live.computer or 'another computer'}"
         raise ColonyError(f"{name} is alive {where}: only a stopped orchestrator retires, so stop it first")
-    files = own_files(wait.state_path(project, LEAD).parent, name) + ([plan_file] if plan_file.exists() else [])
+    files = own_files(wait.state_path(project, LEAD).parent, name) + plans
     data = registry.load()
 
     def to_it(grant: dict) -> bool:
