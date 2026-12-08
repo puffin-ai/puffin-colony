@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `colony plan move <group> --to <lead>` moves a started task group to another lead: its open cards' board Lead field, its claimed folders with their loans and borrows, and its helpers, which hear an urgent `moved:` line their own wait follows on any computer, so their later lines go to the new lead. Each lead hears one line. `colony card move <n> --to <lead>` moves one card, with one line on it to each lead (card #4260).
 - `colony stop <name> --on <host> --force` carries force to that host, which now stops a session whose folder holds uncommitted work. Before, the host stopped without force and replied "not stopped, its folder holds uncommitted work" (#446, card #4257).
 
 ## 0.16.0, 2026-12-08

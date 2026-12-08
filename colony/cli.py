@@ -2960,6 +2960,8 @@ def main(argv=None) -> int:
             return args.run(args)
         config = load_config()
         repos.remember()
+        from colony import wait
+        wait.follow_moved_lead(config)  # a helper whose group moved posts to its new lead (`colony plan move`)
         feature = FEATURES.get(args.command)
         if feature and not config["features"][feature]:
             raise ColonyError(f"`{NAME} {args.command}` is off in {mode(config)} mode: set {feature} = true under "

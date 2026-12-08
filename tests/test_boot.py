@@ -464,6 +464,80 @@ def test_every_group_starts_with_the_plan_and_a_queued_one_opens_by_itself_when_
     assert "api (started, lead ana-api-lead)" in out and "docs (queued for room, place 1 of 1)" in out
 
 
+def board_card(number: int, status: str, lead: str) -> dict:
+    """One card as board.items returns it."""
+    return {"number": number, "state": "OPEN", "title": f"card {number}", "fields": {"status": status, "lead": lead}}
+
+
+def test_4260_plan_move_hands_a_groups_cards_folders_and_helpers_to_another_lead(repo, capsys, launched,
+                                                                                monkeypatch):
+    """#4260: moving a stuck group to another lead took a board edit per card, a borrow per folder and a reopened
+    helper each. `plan move` moves its open cards, its claimed folders and its helpers at once, with one line to each
+    lead and an urgent one to each helper, which that helper's own wait follows, on any computer."""
+    from colony import board, capacity, folders, presence
+
+    personal('mode = "orchestrator"\n[team]\nmax_leads = 2\n')
+    run(capsys, "plan", "new", "Ship the notes")
+    run(capsys, "plan", "group", "web", "--folders", "web/", "--done", "it works")
+    run(capsys, "plan", "start")
+    with folders.changing() as data:
+        data["leads"]["ana-web-lead"] = {"person": "ana", "folders": ["web/"]}
+        data["lent"].append({"from": "ana-web-lead", "to": "bob-api-lead", "paths": ["web/x/"], "cards": [9],
+                             "at": 1.0})
+    capacity.remember_opened(CONFIG, "builder-1", "builder", "main", "ana", "ana-web-lead")
+    monkeypatch.setattr(boot, "group_helpers", lambda config, lead: ["builder-1"] if lead == "ana-web-lead" else [])
+    monkeypatch.setattr(presence, "everyone", lambda config: (
+        [presence.Status("builder-7", "helper", "bob", lead="ana-web-lead"),  # the group's, on another computer
+         presence.Status("builder-8", "helper", "bob", lead="bob-api-lead")], [], ""))
+    items = [board_card(31, "To do", "ana-web-lead"), board_card(32, "In progress", "ana-web-lead"),
+             board_card(33, "Done", "ana-web-lead"), board_card(34, "To do", "bob-api-lead")]
+    monkeypatch.setattr(board, "need_board", lambda config: {"id": "B"})
+    monkeypatch.setattr(board, "items", lambda found: items)
+    edits, sent = [], []
+    monkeypatch.setattr(board, "set_fields", lambda config, number, pairs: edits.append((number, pairs)) or pairs)
+    monkeypatch.setattr(transport, "send", lambda config, to, body, card=None: sent.append(
+        (to, wait.strip_extras(body).strip())))
+    on = {**CONFIG, "features": {"board": True}}
+    with pytest.raises(cli.ColonyError, match="ana-web-lead leads it already"):
+        boot.plan_cmd(on, argparse.Namespace(action="move", name="web", to="ana-web-lead", person=None))
+    with pytest.raises(cli.ColonyError, match="builder-3 is no lead's name"):
+        boot.plan_cmd(on, argparse.Namespace(action="move", name="web", to="builder-3", person=None))
+    assert edits == [] and sent == []
+    assert boot.plan_cmd(on, argparse.Namespace(action="move", name="web", to="ana-api-lead", person=None)) == 0
+    assert edits == [(31, [("Lead", "ana-api-lead")]), (32, [("Lead", "ana-api-lead")])]
+    registry = folders.load()
+    assert "ana-web-lead" not in registry["leads"] and registry["leads"]["ana-api-lead"]["folders"] == ["web/"]
+    assert registry["lent"][0]["from"] == "ana-api-lead"
+    assert capacity.read("demo", "opened")["builder-1"]["lead"] == "ana-api-lead"
+    assert boot.read_plan(CONFIG, "ana-main-lead")["groups"][0]["lead"] == "ana-api-lead"
+    assert [to for to, _ in sent] == ["builder-1", "builder-7", "ana-web-lead", "ana-api-lead"]
+    assert sent[0][1] == ("for builder-1: urgent: moved: your lead is now ana-api-lead: post your lines to it, as "
+                          "`colony post <n> lead` (from ana-main-lead)")
+    assert wait.MOVED.match(wait.sentence_of(sent[1][1]))[1] == "ana-api-lead"
+    assert "2 open cards, folders web/, and helpers builder-1, builder-7" in sent[2][1]
+    assert sent[3][1].startswith("for ana-api-lead: moved: task group web is yours now, from ana-web-lead")
+    assert "Moved task group web from ana-web-lead to ana-api-lead" in capsys.readouterr().out
+
+
+def test_4260_card_move_hands_one_card_to_another_lead_with_a_line_to_each(repo, capsys, monkeypatch):
+    """#4260: `colony card move <n> --to <lead>` moves one card by its board Lead field, and tells both leads on it."""
+    from colony import board
+
+    monkeypatch.setattr(board, "need_board", lambda config: {"id": "B"})
+    monkeypatch.setattr(board, "items", lambda found: [board_card(31, "To do", "ana-web-lead")])
+    edits, sent = [], []
+    monkeypatch.setattr(board, "set_fields", lambda config, number, pairs: edits.append((number, pairs)) or pairs)
+    monkeypatch.setattr(transport, "send", lambda config, to, body, card=None: sent.append(
+        (to, card, wait.strip_extras(body).strip())))
+    code, out = run(capsys, "card", "move", "31", "--to", "ana-api-lead")
+    assert code == 0 and edits == [(31, [("Lead", "ana-api-lead")])]
+    assert sent == [("ana-web-lead", 31, "for ana-web-lead: moved: #31 is ana-api-lead's now, moved by ana-main-lead "
+                                         "(from ana-main-lead)"),
+                    ("ana-api-lead", 31, "for ana-api-lead: moved: #31 is yours now, from ana-web-lead: `colony card "
+                                         "next` lists it when it is ready (from ana-main-lead)")]
+    assert "#31 is ana-api-lead's now, moved from ana-web-lead; both leads heard." in out
+
+
 def started_plan(capsys, monkeypatch, alive: list[str]) -> None:
     """An orchestrator's plan with groups web and api started, their leads opened 20 minutes ago, and `alive` the
     live leads."""
