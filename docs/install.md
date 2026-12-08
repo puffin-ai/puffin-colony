@@ -152,7 +152,7 @@ A version reads MAJOR.MINOR.PATCH, such as 0.7.11. The release picks its number 
 
 1.0 is a promise, not a size: from then on, commands, `colony.toml` keys and the pin-and-upgrade steps break only in a new major. It comes after a long stretch of stable daily use, in which releases raise only the patch, because nothing broke and nothing new was refused. The person decides when that stretch has been long enough. Teams outside Puffin relying on Colony are one more sign it's time.
 
-From 0.8 to 0.14, a new command, flag or key raised the minor too. From 0.14.1 on, an addition raises only the patch, so a minor tells a team that upgrades that something it relied on breaks or is now refused, and the summary line says what. A release that adds a command and also adds a refusal raises the minor, since it goes by the change that does the most.
+From 0.8 to 0.14, a new command, flag or key raised the minor too. From 0.15.0 on, an addition raises only the patch, so a minor tells a team that upgrades that something it relied on breaks or is now refused, and the summary line says what. A release that adds a command and also adds a refusal raises the minor, since it goes by the change that does the most.
 
 ### Checking a build locally
 
