@@ -482,6 +482,8 @@ REASONS = (
     ("wrong-kind", re.compile(r"starts with .*, and this one starts")),
     ("unsized", re.compile(r"has no size, so nobody can judge")),
     ("waiting", re.compile(r"waits for #\d+.*not landed")),
+    ("frozen", re.compile(r"\bis paused: .*A fix gets through once it is named")),
+    ("unchecked", re.compile(r"fast check (failed|did not run), as its done line says")),
     ("not-for-you", re.compile(r"\bis for (a )?(leads?|helpers?|builders?)\b")),
     ("turned-off", re.compile(r"is off in \w+ mode")),
     ("rate-limited", re.compile(r"rate-limited, retry after|\bretry after \d+ s\b|GitHub's rate limit")),

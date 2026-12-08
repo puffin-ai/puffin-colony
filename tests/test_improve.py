@@ -881,6 +881,14 @@ def test_a_refusal_line_is_cut_to_200_characters_with_its_secrets_taken_out(repo
      "who` lists the live ones; for a session opening right now, send again with --allow-unknown", "unknown-name"),
     ("<text> is the window title `colony open` gave builder-1's session, and no line reaches a title: send it to "
      "builder-1", "unknown-name"),
+    # Puffin-Calendar/puffin-calendar#4147, puffin-ai/puffin-colony#277: colony batch's `other` refusals
+    ("colony batch<text>refuses card #3872's fast check failed, as its done line says: \"done, builder-4/3872 pushed "
+     "at 2135c6d7fd, fast check: failed for web ops backend, exit 1: FAST all failed in 96s. Win", "unchecked"),
+    ("colony batch 4112-x refuses card #12's fast check did not run, as its done line says: \"done, b/12\". To clear "
+     "it, its builder reruns `colony fast-check` on the card's branch and posts a new done line", "unchecked"),
+    ("a batch into dev is paused: dev is frozen by hand (release #3968 waits for Serdar's merge), by "
+     "serdar-colony-lead since 15:26 UTC, until 2026-12-08 15:26 UTC. A fix gets through once it is named: `col",
+     "frozen"),
     ("something else went wrong", "other"),
 ])
 def test_each_refusal_gets_its_reason_kind(message, kind):
