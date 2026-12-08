@@ -1214,7 +1214,7 @@ class Batch:
                 alive = presence.everyone(self.config)[0]
             except (cli.ColonyError, OSError, ValueError, KeyError):
                 alive = []
-        fit = remote_checks.fitting_hosts(self.config, alive)
+        fit = remote_checks.fitting_hosts(self.config, alive, self.wt)
         if len(fit) == 1:
             self.on = self.state["on"] = fit[0]
             self.save()

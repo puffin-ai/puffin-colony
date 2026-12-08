@@ -14,8 +14,10 @@ with pass or fail, the exit code, the duration and the first failing lines, neve
 batch takes that reply as the round's result. A host that cannot run the command replies "can't run here: <why>",
 and a host that does not take the request within hosting.PATIENCE is passed over: the batch tries the next host, and
 with none left it waits in this computer's queue, in arrival order and with no time-out (capacity.hold). A host is never
-asked a round it can't run (unfit): one whose status says it has no `check_env_file` gets no round of an area
-`check_env_areas` names, and one that replied "can't run here" for an area gets no round of it again in that batch, until a --resume. When
+asked a round it can't run (unfit): one on a system the batch's uv lockfiles leave out gets none (lock_limits), one
+whose status says it has no `check_env_file` gets no round of an area `check_env_areas` names, one whose install
+refused the lockfile gets no later round, and one that replied "can't run here" for an area gets no round of it again
+in that batch, until a --resume. When
 every picked host is unfit, the batch says so at once, with each host's reason, and the round runs here.
 """
 from __future__ import annotations
@@ -108,17 +110,137 @@ LOCK_PLATFORM = re.compile(r"platform is not compatible with the lockfile|lockfi
                            r"|doesn't support the current platform|unsupported platform|EBADPLATFORM", re.IGNORECASE)
 
 
-def fitting_hosts(config: dict, alive: list) -> list[str]:
+def fitting_hosts(config: dict, alive: list, root: Path | None = None) -> list[str]:
     """The live hosts that may run a batch whose install fails on this computer's platform (LOCK_PLATFORM), by name:
-    those on another system than this one, narrowed to the systems every `[placement]` entry allows when any is left.
-    A host whose status names no system is left out, since nothing says it fits."""
+    those on another system than this one that every lockfile in `root` installs on (lock_systems), narrowed to the
+    systems every `[placement]` entry allows when any is left. A host whose status names no system is left out, since
+    nothing says it fits."""
     from colony import host, hosting, presence
 
-    systems = set(presence.OS_NAMES) - {host.system()}
+    systems = (set(presence.OS_NAMES) - {host.system()}) & lock_systems(root)
     for allowed in hosting.placement(config).values():
         systems = (systems & set(allowed)) or systems
     return sorted({status.computer for status in hosting.hosts(alive)
                    if str((status.host or {}).get("os") or "") in systems})
+
+
+# A uv lockfile's `supported-markers`, which `[tool.uv] environments` writes: the platforms its install runs on. Each
+# marker's system comes from sys_platform, platform_system or os_name, as Python names them on each system.
+SUPPORTED = re.compile(r"^supported-markers\s*=\s*\[(.*?)\]", re.MULTILINE | re.DOTALL)
+MARKER_VALUES = {"windows": {"sys_platform": "win32", "platform_system": "Windows", "os_name": "nt"},
+                 "darwin": {"sys_platform": "darwin", "platform_system": "Darwin", "os_name": "posix"},
+                 "linux": {"sys_platform": "linux", "platform_system": "Linux", "os_name": "posix"}}
+MARKER_TOKEN = re.compile(r"\s*(?:(?P<paren>[()])|(?P<join>and|or)\b|(?P<left>[A-Za-z_][\w.]*|'[^']*'|\"[^\"]*\")\s*"
+                          r"(?P<op>===|==|!=|<=|>=|~=|<|>|not\s+in\b|in\b)\s*(?P<right>[A-Za-z_][\w.]*|'[^']*'|\"[^\"]*\"))")
+
+
+def lock_systems(root: Path | None) -> set[str]:
+    """The systems every lockfile in `root` installs on: each limiting one's systems (lock_limits) in common, every
+    system when none limits or `root` is None."""
+    from colony import presence
+
+    systems = set(presence.OS_NAMES)
+    for found in lock_limits(root).values():
+        systems &= found
+    return systems
+
+
+def lock_limits(root: Path | None) -> dict[str, set[str]]:
+    """Each uv lockfile git tracks in `root` whose `supported-markers` leave a system out, by its path, with the
+    systems it installs on. A lockfile that can't be read, or a marker that can't be parsed, leaves nothing out, so a
+    host is never kept off a round on a guess."""
+    if root is None or not Path(root).is_dir():
+        return {}
+    try:
+        listed = subprocess.run(["git", "ls-files", "-z", "--", "uv.lock", "*/uv.lock"], cwd=root,
+                                capture_output=True, text=True, encoding="utf-8", errors="replace")
+    except OSError:
+        return {}
+    found = {}
+    for name in (listed.stdout.split("\0") if listed.returncode == 0 else []):
+        try:
+            text = (Path(root) / name).read_text(encoding="utf-8").split("[[package]]", 1)[0] if name else ""
+        except OSError:
+            continue
+        if text and (supported := SUPPORTED.search(text)):
+            markers = re.findall(r"\"((?:[^\"\\]|\\.)*)\"", supported.group(1))
+            systems = {system for marker in markers for system in marker_systems(marker)}
+            if markers and systems != set(MARKER_VALUES):
+                found[name] = systems
+    return found
+
+
+def marker_systems(marker: str) -> set[str]:
+    """The systems a PEP 508 marker allows. A comparison of anything but sys_platform, platform_system or os_name, such
+    as platform_machine, counts as true on every system, and a marker this can't parse allows every system."""
+    tokens, at = [], 0
+    while at < len(marker.rstrip()):
+        token = MARKER_TOKEN.match(marker, at)
+        if not token:
+            return set(MARKER_VALUES)
+        tokens.append(token)
+        at = token.end()
+    try:
+        return {system for system, values in MARKER_VALUES.items() if marker_true(tokens, values)}
+    except (IndexError, ValueError):
+        return set(MARKER_VALUES)
+
+
+def marker_true(tokens: list, values: dict[str, str]) -> bool:
+    """Whether the marker `tokens` (MARKER_TOKEN) holds on a system whose marker variables are `values`: `or` of
+    `and`s of comparisons and parenthesized markers. Raises ValueError on a marker it can't read."""
+    at = 0
+
+    def compare(token) -> bool:
+        left, op, right = token["left"], re.sub(r"\s+", " ", token["op"]), token["right"]
+        name, value = (left, right) if left[0] not in "'\"" else (right, left)
+        if name[0] in "'\"" or value[0] not in "'\"":
+            raise ValueError(token.group(0))
+        if name not in values:
+            return True
+        given, wanted = values[name], value[1:-1]
+        if op in ("==", "==="):
+            return given == wanted
+        if op == "!=":
+            return given != wanted
+        if op in ("in", "not in"):
+            inside = (given in wanted) if name == left else (wanted in given)
+            return inside if op == "in" else not inside
+        return True
+
+    def atom() -> bool:
+        nonlocal at
+        token, at = tokens[at], at + 1
+        if token["paren"] == "(":
+            held = either()
+            if tokens[at]["paren"] != ")":
+                raise ValueError("unclosed (")
+            at += 1
+            return held
+        if token["op"] is None:
+            raise ValueError(token.group(0))
+        return compare(token)
+
+    def both() -> bool:
+        nonlocal at
+        held = atom()
+        while at < len(tokens) and tokens[at]["join"] == "and":
+            at += 1
+            held = atom() and held
+        return held
+
+    def either() -> bool:
+        nonlocal at
+        held = both()
+        while at < len(tokens) and tokens[at]["join"] == "or":
+            at += 1
+            held = both() or held
+        return held
+
+    result = either()
+    if at != len(tokens):
+        raise ValueError("trailing tokens")
+    return result
 
 
 def env_file_here(config: dict) -> bool:
@@ -134,9 +256,12 @@ def env_file_here(config: dict) -> bool:
     return True
 
 
+INSTALL = "(install)"  # a refusal that keeps a host off every round: its install refused the lockfile (LOCK_PLATFORM)
+
+
 def refusals(b) -> dict:
     """The batch's "can't run here" replies so far, kept in its state until a `--resume` (batch.resume) clears them:
-    computer -> {area, or "*" for a round of every area: the host's reason}."""
+    computer -> {area, "*" for a round of every area, or INSTALL for every round: the host's reason}."""
     state = getattr(b, "state", None)
     if state is None:
         b.state = state = {}
@@ -144,10 +269,12 @@ def refusals(b) -> dict:
 
 
 def refused(b, computer: str, areas, why: str) -> None:
-    """Note a host's "can't run here" for `areas`, so no later round of them in this batch asks it again."""
+    """Note a host's "can't run here" for `areas`, so no later round of them in this batch asks it again. One whose
+    install refused the lockfile's platforms (LOCK_PLATFORM) can run no round of any area, so it is noted as INSTALL,
+    and no later round asks it."""
     with getattr(b, "lock", None) or contextlib.nullcontext():
         found = refusals(b).setdefault(computer, {})
-        for area in (list(areas) if areas else ["*"]):
+        for area in ([INSTALL] if LOCK_PLATFORM.search(why) else list(areas) if areas else ["*"]):
             found[area] = why
         if callable(save := getattr(b, "save", None)):
             save()
@@ -159,13 +286,20 @@ def unfit(b, status, areas) -> str:
     this batch for one of the areas, or for any area when the round checks them all. A refused round of every area
     keeps the host off later rounds of every area only: which area it failed on is unknown, so a narrower round asks
     it again, and its reply, when it can't, is noted for those areas. A host whose status doesn't say whether it has
-    the file, from before that field, gets the round, as before."""
+    the file, from before that field, gets the round, as before. A host on a system the batch worktree's lockfiles
+    leave out (lock_limits) gets no round at all, as one whose install refused the lockfile earlier (INSTALL); a host
+    whose status names no system gets it."""
     from colony import batch
 
+    system = str((status.host or {}).get("os") or "")
+    if system and (limits := {name: found for name, found in lock_limits(getattr(b, "wt", None)).items()
+                              if system not in found}):
+        name, found = next(iter(sorted(limits.items())))
+        return f"its system, {system}, is one {name} leaves out: it installs on {', '.join(sorted(found))}"
     if (status.host or {}).get("env_file") is False and (needs := batch.env_needed_by(b.config, areas)):
         return f"it has no check_env_file, which {needs} needs"
     earlier = refusals(b).get(status.computer) or {}
-    hit = next((area for area in (areas or list(earlier)) if area in earlier), None)
+    hit = next((area for area in [INSTALL, *(areas or list(earlier))] if area in earlier), None)
     if hit is not None:
         return f"it replied can't run here earlier in this batch: {earlier[hit]}"
     return ""

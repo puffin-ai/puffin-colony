@@ -335,11 +335,11 @@ def test_a_host_without_the_env_file_is_never_offered_a_backend_round_but_one_wi
 def test_a_host_that_said_cant_run_here_for_an_area_is_not_asked_it_again_in_the_batch(setting, tmp_path):
     b, (now, sleep) = batch(tmp_path), clock()
     alive = [lead(), host("zerzar", 3), host("box", 1)]
-    lockfile = {"cant": "the install exited 2: the current platform is not compatible with the lockfile"}
+    missing = {"cant": "the install exited 1: the backend's migrations need a database it can't reach"}
     passed = {"passed": True, "code": 0, "seconds": 9.0, "last": "9 passed", "lines": []}
-    answers = Replies(setting, {"zerzar": lockfile, "box": passed})
+    answers = Replies(setting, {"zerzar": missing, "box": passed})
     remote_checks.run_round(b, 1, "pytest -q", ["backend"], HEAD, alive=alive, comments=answers, sleep=sleep, now=now)
-    assert asked(setting) == ["zerzar", "box"] and b.state["cant_run"] == {"zerzar": {"backend": lockfile["cant"]}}
+    assert asked(setting) == ["zerzar", "box"] and b.state["cant_run"] == {"zerzar": {"backend": missing["cant"]}}
     setting.clear()
     remote_checks.run_round(b, 2, "pytest -q", ["backend"], HEAD, alive=alive, comments=answers, sleep=sleep, now=now)
     remote_checks.run_round(b, 3, "pytest -q", None, HEAD, alive=alive, comments=answers, sleep=sleep, now=now)
@@ -347,6 +347,111 @@ def test_a_host_that_said_cant_run_here_for_an_area_is_not_asked_it_again_in_the
     setting.clear()
     remote_checks.run_round(b, 4, "pytest -q", ["web"], HEAD, alive=alive, comments=answers, sleep=sleep, now=now)
     assert asked(setting)[0] == "zerzar"  # another area it may still run: it is asked first again
+
+
+def test_a_host_whose_install_refused_the_lockfile_is_asked_no_later_round_of_any_area(setting, tmp_path, capsys):
+    """#4132: Zerzar, on Windows, took round 1 for its room and its install refused the lockfile at once. The round
+    goes to the next host, and no later round asks Zerzar, whatever its areas, since its install can never pass."""
+    b, (now, sleep) = batch(tmp_path), clock()
+    alive = [lead(), host("zerzar", 3), host("box", 1)]
+    lockfile = {"cant": "the install exited 2: error: The current Python platform is not compatible with the "
+                        "lockfile's supported environments"}
+    passed = {"passed": True, "code": 0, "seconds": 9.0, "last": "9 passed", "lines": []}
+    answers = Replies(setting, {"zerzar": lockfile, "box": passed})
+    reply = remote_checks.run_round(b, 1, "pytest -q", ["backend"], HEAD, alive=alive, comments=answers, sleep=sleep,
+                                    now=now)
+    assert asked(setting) == ["zerzar", "box"] and reply["computer"] == "box"
+    assert b.state["cant_run"] == {"zerzar": {remote_checks.INSTALL: lockfile["cant"]}}
+    setting.clear()
+    for r, areas in ((2, ["web"]), (3, None), (4, ["backend"])):
+        remote_checks.run_round(b, r, "pytest -q", areas, HEAD, alive=alive, comments=answers, sleep=sleep, now=now)
+    assert asked(setting) == ["box", "box", "box"]
+    setting.clear()
+    alone = [lead(), host("zerzar", 3)]  # with no other host the round runs here instead of failing the batch
+    assert remote_checks.run_round(b, 5, "pytest -q", ["web"], HEAD, alive=alone, comments=answers, sleep=sleep,
+                                   now=now) is None
+    assert asked(setting) == [] and "zerzar: it replied can't run here earlier in this batch" in capsys.readouterr().out
+
+
+BACKEND_LOCK = """version = 1
+revision = 3
+requires-python = "==3.14.*"
+supported-markers = [
+    "(platform_machine == 'aarch64' and sys_platform == 'linux') or (platform_machine == 'x86_64' and sys_platform == 'linux')",
+    "platform_machine == 'arm64' and sys_platform == 'darwin'",
+]
+
+[[package]]
+name = "absl-py"
+"""
+
+
+def locked_repo(tmp_path, files: dict[str, str]):
+    import subprocess
+
+    repo = tmp_path / "repo"
+    repo.mkdir(parents=True)
+    for name, text in files.items():
+        (repo / name).parent.mkdir(parents=True, exist_ok=True)
+        (repo / name).write_text(text, encoding="utf-8")
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+    return repo
+
+
+def test_a_host_on_a_system_the_lockfile_leaves_out_is_never_offered_a_round_for_its_room(setting, monkeypatch,
+                                                                                        tmp_path, capsys):
+    """#4132: a batch sent round 1 to Zerzar, a Windows host, for its room, though the backend's uv lockfile installs
+    only on Linux and macOS, and Zerzar's install failed at once."""
+    from colony import host as hosts
+
+    b, (now, sleep) = batch(tmp_path), clock()
+    b.wt = locked_repo(tmp_path, {"apps/backend/uv.lock": BACKEND_LOCK, "apps/web/package.json": "{}"})
+    alive = [lead(), on_system("zerzar", "windows"), on_system("box", "linux"),
+             presence.Status("host-old", "host", computer="old", host={"tests_free": 1})]  # no system: it may fit
+    alive[1].host["tests_free"] = 3
+    monkeypatch.setattr(presence, "everyone", lambda config, now=None: (list(alive), [], ""))
+    monkeypatch.setattr(remote_checks, "local_room", lambda config: (0, False, 0.0))
+    for areas in (["web"], ["backend"], None):  # the install runs for every area, so none goes to Zerzar
+        assert [status.computer for status in remote_checks.placed(b, areas, 1)[1]] == ["box", "old"]
+    passed = {"passed": True, "code": 0, "seconds": 9.0, "last": "9 passed", "lines": []}
+    reply = remote_checks.run_round(b, 1, "pytest -q", ["web"], HEAD, alive=alive, sleep=sleep, now=now,
+                                    comments=Replies(setting, {"zerzar": passed, "box": passed}))
+    assert asked(setting) == ["box"] and reply["computer"] == "box"
+    alive[2:] = []
+    _, kept, why = remote_checks.placed(b, ["web"], 2)
+    assert kept == [] and why == ("no host can run them (zerzar: its system, windows, is one apps/backend/uv.lock "
+                                  "leaves out: it installs on darwin, linux)")
+    assert f"round 2's checks: {why}, so they run here" in capsys.readouterr().out
+    monkeypatch.setattr(hosts, "system", lambda: "windows")  # a move away keeps to the systems it installs on
+    alive += [on_system("mini", "darwin"), on_system("box", "linux")]
+    assert remote_checks.fitting_hosts(CONFIG, alive, b.wt) == ["box", "mini"]
+    b.wt = locked_repo(tmp_path / "linux-only", {"uv.lock": BACKEND_LOCK.replace(
+        "    \"platform_machine == 'arm64' and sys_platform == 'darwin'\",\n", "")})
+    assert remote_checks.fitting_hosts(CONFIG, alive, b.wt) == ["box"]
+
+
+@pytest.mark.parametrize("marker, systems", [
+    ("sys_platform == 'linux' and (platform_machine == 'aarch64' or platform_machine == 'x86_64')", {"linux"}),
+    ("sys_platform != 'win32'", {"linux", "darwin"}),
+    ("platform_system == 'Windows' or os_name == 'nt'", {"windows"}),
+    ("os_name == \"posix\"", {"linux", "darwin"}),
+    ("'linux' in sys_platform or sys_platform in 'darwin win32'", {"linux", "darwin", "windows"}),
+    ("python_version >= '3.12'", {"linux", "darwin", "windows"}),
+    ("sys_platform == 'linux' and", {"linux", "darwin", "windows"}),  # unreadable: it leaves nothing out
+    ("(sys_platform == 'darwin'", {"linux", "darwin", "windows"}),
+])
+def test_a_markers_systems_follow_pep_508_and_an_unreadable_one_leaves_nothing_out(marker, systems):
+    assert remote_checks.marker_systems(marker) == systems
+
+
+def test_a_lockfile_with_no_supported_markers_or_outside_git_limits_nothing(tmp_path):
+    repo = locked_repo(tmp_path, {"uv.lock": BACKEND_LOCK.split("supported-markers")[0] + "\n[[package]]\n"})
+    assert remote_checks.lock_limits(repo) == {} and remote_checks.lock_systems(repo) == {"windows", "darwin", "linux"}
+    assert remote_checks.lock_limits(None) == {} and remote_checks.lock_limits(tmp_path / "gone") == {}
+    (repo / "untracked").mkdir()
+    (repo / "untracked" / "uv.lock").write_text(BACKEND_LOCK, encoding="utf-8")  # git doesn't track it
+    assert remote_checks.lock_limits(repo) == {}
 
 
 def test_a_refused_round_of_every_area_keeps_the_host_off_only_rounds_of_every_area(setting, monkeypatch, tmp_path,
