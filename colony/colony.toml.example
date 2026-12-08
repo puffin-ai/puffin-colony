@@ -252,6 +252,7 @@ within_hours = 24                  # how far back both look for sessions that sh
 # watchdog = true                  # the lead's wait starts the watchdog when none runs on its computer
 # escalate_minutes = 60            # a lead idle this long past idle_minutes has its person mentioned on GitHub
 # stray_minutes = 60               # a helper with no card whose lead is gone this long: colony who says to stop it
+# group_stall_minutes = 60         # a started plan group with no progress this long: its orchestrator hears it
 # quit_hours = 24                  # a watchdog started by a wait ends after this long with no session alive here
 
 # Housekeeping (docs/cycle.md#the-leads-queue): optional, and each key shown holds its default.
