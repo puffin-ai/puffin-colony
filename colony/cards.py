@@ -54,6 +54,7 @@ CARD_BRANCH = re.compile(r"([a-z0-9][a-z0-9.-]*)/(\d+)")  # a helper's card bran
 IMAGE_PREFIX = "card"  # cli.card_branch's card/<n> holds a card's images, never its work
 AUTO_START = ("waits", "all", "off")
 REMIND_MINUTES = 60
+RESERVE_HOURS = 24  # a card's builder name stays reserved only while its Last update is younger than this
 MERGED_READ = 200  # merged pull requests a landing check reads, newest first
 LANDED, DROPPED, OPEN = "landed", "dropped", "open"
 TO_DO, IN_PROGRESS = "To do", "In progress"
@@ -650,17 +651,24 @@ def busy_helpers(items: list[dict]) -> set[str]:
             if board.is_open_card(item) and status_is(item, IN_PROGRESS) and board.field_value(item, "Helper")}
 
 
-def reserved(items: list[dict], lead: str, alive: set[str] | None = None) -> dict[str, tuple[int, str]]:
+def reserved(items: list[dict], lead: str, alive: set[str] | None = None,
+             now: datetime | None = None) -> dict[str, tuple[int, str]]:
     """The builder names other leads' open cards reserve, each as name -> (card, its lead). A card whose title names a
-    builder holds that name for its own lead until it closes, or until the helper that took it, its Helper field,
-    stops: is not among `alive`, the live helpers' names (None counts each one as running)."""
+    builder holds that name for its own lead until it closes, until the helper that took it, its Helper field,
+    stops: is not among `alive`, the live helpers' names (None counts each one as running), or until its Last update
+    is RESERVE_HOURS old, so a card nobody works on holds no name for days (#318). A live helper's name stays taken
+    through its status, whatever its card holds."""
     lead, found = lead.lower(), {}
+    now = now or datetime.now(timezone.utc)
     for item in items:
         name, owner = title_helper(item.get("title", "")), board.field_value(item, "Lead").lower()
         if not name or not owner or owner == lead or not board.is_open_card(item) or status_is(item, "Done"):
             continue
         took = board.field_value(item, "Helper").lower()
         if took and alive is not None and took not in alive:
+            continue
+        updated = board.read_stamp(board.field_value(item, board.LAST_UPDATE))
+        if updated is not None and now - updated > timedelta(hours=RESERVE_HOURS):
             continue
         found.setdefault(name, (number_of(item), owner))
     return found
