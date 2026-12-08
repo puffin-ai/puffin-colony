@@ -189,15 +189,23 @@ def known_lead(config: dict, name: str) -> bool:
 def check_name(config: dict, args, me: str, sender: str, to: str, own_lead: bool = False) -> None:
     """Refuse a line for a session name no learned, live or registered session has, naming the nearest ones.
     `lead`, the sender's own lead (`own_lead`), @<login> and @all always pass, and so does every name with
-    --allow-unknown or [messages] check_names = false."""
+    --allow-unknown or [messages] check_names = false. A known session's window title, `<project>-<session>` as
+    `colony open` names it, is refused even with --allow-unknown, since no line reaches a title: the refusal names
+    the session."""
     from colony import wait
 
-    if getattr(args, "allow_unknown", False) or not setting(config, "check_names", True) or own_lead:
+    if not setting(config, "check_names", True) or own_lead:
         return
     if to.startswith("@") or to in (cli.LEAD, me, sender) or to == os.environ.get(wait.LEAD_ENV, "").lower():
         return
     names = known(config)
     if names is None or to in names:
+        return
+    session = to.removeprefix(f"{config['project']['name'].lower()}-")
+    if session != to and session in names:
+        raise cli.ColonyError(f"{to} is the window title `{cli.NAME} open` gave {session}'s session, and no line "
+                              f"reaches a title: send it to {session}")
+    if getattr(args, "allow_unknown", False):
         return
     close = difflib.get_close_matches(to, list(names), n=3, cutoff=0.6)
     hint = f"did you mean {' or '.join(close)}?" if close else \

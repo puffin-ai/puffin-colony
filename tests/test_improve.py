@@ -862,6 +862,11 @@ def test_a_refusal_line_is_cut_to_200_characters_with_its_secrets_taken_out(repo
     ("acme/demo is public, so anyone could read notes.md: add --public to share it", "attach"),
     ("<text> is not a file", "attach"),
     ("<text> is not text, so it can't be attached: share it with a link", "attach"),
+    # puffin-ai/puffin-colony#386: colony post's newest `other` refusals were check_name's
+    ("no live or registered session is named <text>: did you mean puffin-builder-19 or puffin-builder-10? `colony "
+     "who` lists the live ones; for a session opening right now, send again with --allow-unknown", "unknown-name"),
+    ("<text> is the window title `colony open` gave builder-1's session, and no line reaches a title: send it to "
+     "builder-1", "unknown-name"),
     ("something else went wrong", "other"),
 ])
 def test_each_refusal_gets_its_reason_kind(message, kind):

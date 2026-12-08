@@ -806,6 +806,25 @@ def test_a_line_for_a_misspelled_name_is_refused_with_the_nearest_names(home, mo
         messages.check_name(CONFIG, Namespace(), "builder-3", "builder-3", "sam-lead")
 
 
+def test_a_line_for_a_sessions_window_title_is_refused_naming_the_session_even_with_allow_unknown(home, monkeypatch):
+    # puffin-ai/puffin-colony#386: `claude --bg` showed a lead its builder as demo-builder-1, the title `colony open`
+    # gives it, and the line went to that title with --allow-unknown, where no session reads it.
+    monkeypatch.setenv(cli.SESSION_ENV, "lead")
+    monkeypatch.setenv(cli.PERSON_ENV, "ana")
+    learn(comment(1, presence.body(presence.Status("builder-1", "helper", "ana", "ana-main-lead", at=1.0))),
+          comment(2, presence.body(presence.Status("builder-10", "helper", "ana", "ana-main-lead", at=1.0))))
+    post = lambda to, **more: wait.post(CONFIG, Namespace(card=41, to=to, sentence="answer: hi", urgent=False,  # noqa: E731
+                                                          **more))
+    for more in ({}, {"allow_unknown": True}):
+        with pytest.raises(cli.ColonyError, match="demo-builder-1 is the window title `colony open` gave builder-1's "
+                                                  "session, and no line reaches a title: send it to builder-1"):
+            post("demo-builder-1", **more)
+    assert post("builder-1") == 0
+    assert post("demo-builder-7", allow_unknown=True) == 0  # no session builder-7 here: it may be opening
+    learn(comment(3, "for lead: done (from demo-builder-2)"))
+    assert post("demo-builder-2") == 0  # a session whose own name starts with the project's still gets its lines
+
+
 def test_a_strangers_comment_teaches_no_name(home, monkeypatch):
     stranger = {"author_association": "NONE", "user": {"login": "stranger"}}
     assert messages.learn_names([{**comment(1, "for lead: done (from evil-lead)"), **stranger},
