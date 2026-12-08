@@ -2773,7 +2773,7 @@ def test_an_install_the_lockfile_refuses_here_moves_the_batch_to_the_one_host_th
 
     config["project"]["install"] = LOCK_REFUSAL
     config["gate"].update(review=False, walk=False)
-    monkeypatch.setattr(remote_checks, "fitting_hosts", lambda config, alive: ["box"])
+    monkeypatch.setattr(remote_checks, "fitting_hosts", lambda config, alive, root=None: ["box"])
     monkeypatch.setattr(remote_checks, "placed", lambda b, areas=None, r=None: ([], [b.on] if b.on else [], f"--on names {b.on}"))
     asked = []
     monkeypatch.setattr(remote_checks, "run_round", lambda b, r, cmd, areas, head, **placing: asked.append(b.on) or {
@@ -2791,12 +2791,12 @@ def test_an_install_the_lockfile_refuses_here_names_the_hosts_that_fit_and_the_o
 
     config["project"]["install"] = LOCK_REFUSAL
     config["gate"].update(review=False, walk=False)
-    monkeypatch.setattr(remote_checks, "fitting_hosts", lambda config, alive: ["box", "mini"])
+    monkeypatch.setattr(remote_checks, "fitting_hosts", lambda config, alive, root=None: ["box", "mini"])
     assert batch.run_batch(config, batch_args(repo, "11=card/a")) == 1
     out = capsys.readouterr().out
     assert ("the live hosts that fit are box, mini, so rerun with the same cards as "
             "`colony batch --resume --name b1 --on box` or `colony batch --resume --name b1 --on mini`") in out
-    monkeypatch.setattr(remote_checks, "fitting_hosts", lambda config, alive: [])
+    monkeypatch.setattr(remote_checks, "fitting_hosts", lambda config, alive, root=None: [])
     args = batch_args(repo, "11=card/a")
     args.name = "b2"
     assert batch.run_batch(config, args) == 1
