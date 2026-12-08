@@ -294,7 +294,7 @@ The line, such as "#7 (builder-1) runs past 1.5 times its prediction, 4 min agai
 
 **A card waiting after its done line.** A card can be done-posted and then never merged, for example when no batch picks it up. A card still In review on the board past `bug_factor` times its prediction since its done line is logged as a bug too. A merge moves a card to Done, so a merged card raises nothing, and nothing is raised when the board can't be read. A card with no branch in this repo raises nothing either. Its done line looks for the card's own branch, `<helper>/<card>` or one with a suffix such as `<helper>/<card>-revert`, checked out where the line is posted or on this repo's origin, and finds none. Such a card is a review, or a fix whose work lives in another repo, such as a Colony fix, so no batch here merges it. A done line posted from another folder, such as the main checkout, still measures the card's pushed branch, so a real card is never skipped for where its line was posted. When git can't tell, the card is still checked. The same checks run it on every pass. Each done line is logged once. Its cause is `slow task, after done: <step>`. The step comes from the state of the newest batch on this computer that holds the card:
 
-1. `no batch started`, when no batch holds it;
+1. `no batch started`, when no batch holds it. A lead batches every 3 to 5 done cards, so while the lead that handed the card out still has a card running, the card waits for that batch and raises nothing; after that, its wait counts from that lead's newest done line;
 2. `batch running`, when its batch has no result and its process runs;
 3. `batch failed`, when its batch stopped or its process ended;
 4. `batch reviewed only`, for a review-only run;

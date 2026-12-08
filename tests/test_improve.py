@@ -563,6 +563,32 @@ def test_a_done_card_no_batch_picks_up_is_a_bug_once_named_no_batch_started(done
     assert len(kinds("bug")) == 1
 
 
+def test_a_done_card_waits_on_no_batch_while_its_lead_still_builds_another_card(done_card, monkeypatch):
+    """Card 4099, puffin-colony#411: the playbook has a lead batch every 3 to 5 done cards, so its first done card
+    waits for the others. That wait was logged as `no batch started` at 1.5 times the card's own build time, mostly
+    while the same lead's next card was still being built. It counts only once the lead has no card running, from
+    the lead's newest done line, and another lead's card holds it up no more."""
+    monkeypatch.setattr(improve, "in_review", lambda config, now: {7, 8, 9})
+    improve.task_open(done_card, 8, card_text(), now=T0 + 90)  # lead-a's next card, still being built
+    monkeypatch.setenv(improve.wait.LEAD_ENV, "lead-b")
+    monkeypatch.setenv(cli.SESSION_ENV, "builder-2")
+    improve.task_open(done_card, 9, card_text(), now=T0 + 90)  # another lead's card holds #7 up no more
+    improve.task_done(done_card, 9, now=T0 + 120)
+    monkeypatch.setenv(improve.wait.LEAD_ENV, "lead-a")
+    monkeypatch.setenv(cli.SESSION_ENV, "builder-1")
+    lines = improve.running_check(done_card, T0 + 3600, everyone("lead-a", "lead-b", "builder-1", "builder-2"))
+    assert not [line for line in lines if line.startswith("#7 ")]
+    assert [line for line in lines if line.startswith("#9 ")]  # lead-b builds nothing else: its card counts
+    assert not [b for b in kinds("bug") if b.get("card") == 7]
+    improve.task_done(done_card, 8, now=T0 + 3600 + 60)  # lead-a's last card is done: the batch can start now
+    assert not [line for line in improve.running_check(done_card, T0 + 3600 + 3 * 60, everyone("lead-a"))
+                if line.startswith("#7 ")]  # under 1.5 times 2 min since lead-a's newest done line
+    lines = [line for line in improve.running_check(done_card, T0 + 3600 + 5 * 60, everyone("lead-a"))
+             if line.startswith("#7 ")]
+    assert lines == ["#7 (builder-1) waits past 1.5 times its prediction since its done line, 64 min against 2 min: "
+                     "stuck on no batch started"]
+
+
 def test_a_done_card_with_no_branch_here_waits_on_no_batch_wherever_its_line_was_posted(running, repo, monkeypatch,
                                                                                          tmp_path):
     """Card 4002: puffin-colony#383 counted `no batch started` for cards whose work lives in Colony's own repo, such as
