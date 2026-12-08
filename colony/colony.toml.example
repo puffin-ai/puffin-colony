@@ -224,6 +224,12 @@ land_direct = []                   # branches a lead's `colony land` may push a 
 within_hours = 24                  # how far back both look for sessions that showed life; both also check the
                                    # [services.<name>] tables above, and resume runs a failing one's restart
 
+# Try (docs/configuration.md#try): optional; `colony try` starts the latest work on this computer, with no gate.
+# [try]
+# start = "npm run dev"            # the command that starts the project, run in its own worktree; the next
+#                                  # `colony try` stops only the pids this one started
+# address = "http://localhost:3000" # where to open it once it runs
+
 # Self-improve (docs/cycle.md#self-improve): optional, each key shown holds its default, and it runs while the
 # person's profile has improve.enabled on.
 # [improve]
