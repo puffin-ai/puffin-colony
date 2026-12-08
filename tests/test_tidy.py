@@ -369,8 +369,8 @@ def test_post_lets_a_helper_send_its_lead_each_permitted_kind(sent, monkeypatch,
 @pytest.mark.parametrize("sentence", ["working on the form, half done", "pushed a first commit", "progress: 50%",
                                       "start: this card"])
 def test_post_refuses_a_helpers_progress_line_and_says_where_progress_goes(sent, monkeypatch, sentence):
-    with pytest.raises(cli.ColonyError, match="a helper's line to its lead starts with `done:`, `question:`, "
-                                              "`blocked:`, `urgent:`.*progress goes on the board"):
+    with pytest.raises(cli.ColonyError, match="a helper's line to its lead starts with `done:`, `took:`, "
+                                              "`question:`, `blocked:`, `urgent:`.*progress goes on the board"):
         post_as(monkeypatch, "builder-2", "lead", sentence)
     assert sent == []
 

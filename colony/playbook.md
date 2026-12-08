@@ -34,8 +34,9 @@ Agents talk only in lines. A line is one comment on a card (a GitHub issue), wit
 
 The names are `lead` and each builder's name. Post every line with `colony post <card> <to> "<sentence>"`, which signs it with your name; `--urgent` starts it `urgent:`. A helper's `lead` is its own lead: with `$COLONY_LEAD` set, `colony post <card> lead` addresses the line to that lead's name, such as `for ana-main-lead:`, and that lead's wait also takes a `for lead:` line one of its own helpers signed. `colony wait` prints the lines addressed to you. A person's line carries no `(from …)`.
 
-Every line starts with its kind, and `colony post` refuses any other. A builder sends its lead only these four:
+Every line starts with its kind, and `colony post` refuses any other. A builder sends its lead only these five:
 - `done, …`: the card is pushed. It reaches the lead in its next digest, or at once when the batch waits on that card.
+- `took: …`: Colony posts it for you, right after your `done` line, when you take your lead's next ready card yourself, such as `took: this card, my next after #41`.
 - `question: …?`: a question, with your default when you have one: `question: keep the 30 s timeout? I'm going with yes`. Keep building on the default until the answer comes.
 - `blocked: …`: you can't go on, and why.
 - `urgent: …`: anything else that can't wait, such as a broken `{base}`.
@@ -268,9 +269,9 @@ You build fast: a fresh reviewer, the full checks and a browser walk check quali
    - Your done line takes the final screenshots: `colony post <n> lead "done, …" --shots <file> <file> …`. On a card under `[gate] ui_paths`, or whenever you pass `--shots`, it refuses a line with no screenshot at a width and theme, or with two screenshots of one name, saves them on the card's branch, and quotes the brief under the line. With `ui_paths` unset, a redesign's done line is checked only when it carries `--shots`, so always pass them.
 5. Run `colony fast-check` once, when the change and its tests are done, and fix what it reports; run it again only after a fix. It runs `{fast_check}` for the check areas your branch changes, and ends on one line: `fast check: passed …`, `fast check: failed …`, or `fast check: not run …` when the change touches no check area, such as a docs-only card, or when the output only says NOT RUN. A `not run` line is never a pass. When it ends on `fast check: running in the background …`, keep working: run `colony check watch <run> --until-failure` as a background command, fix its first failure at once, and use its last line in the done line.
 6. Commit, then push as a command of its own, `git push -u origin HEAD:refs/heads/<name>/<n>`, with no `cd`, `;`, `&` or `&&` on its line, and post the done line at once, as the card's `predicted:` minutes assume: `colony post <n> lead "done, <name>/<n> pushed, <the fast check's last line>"`. A `not run` line goes in as it is: never call a check that ran nothing a pass.
-7. Take the next card at once.
+7. Take the next card at once. Your `done` line does it for you: it takes your lead's next ready To do card, the one `colony card next --start` would hand you, as `colony take` does, prints the worktree command, and posts one `took:` line to your lead on that card. Work on that card as if its start line had come. When nothing of your lead's is ready, it says so, and you wait for the next `start:`. While your lead has a ready card, its wait never names you to be closed.
 
-Keep the board current: after each commit, `colony board set <n> Last_update=now`. Progress goes there, never in a line: your lines to the lead are only `done`, `question:`, `blocked:` and `urgent:`.
+Keep the board current: after each commit, `colony board set <n> Last_update=now`. Progress goes there, never in a line: your lines to the lead are only `done`, `took:`, `question:`, `blocked:` and `urgent:`.
 
 Report while you work: at least every 30 minutes, `colony report "<one line of progress>"`, which stamps the card's Last update too. Your wait reminds you when one is due. When you stop on purpose, say why instead of posting a line: `colony intent waiting "<what>"` or `colony intent holding "<what>"`. `colony take` and your `done` line set your intent for you. Never post that you are idle. When your wait says a helper agent of yours ran past its time limit, read its output, and stop it with your agent tool unless it is about to finish.
 

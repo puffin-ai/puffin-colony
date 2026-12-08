@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- A helper's `done` line takes its lead's next ready card itself, the one `colony card next --start` would hand it, as `colony take` does, and posts one `took:` line to its lead on that card. `took:` joins a helper's line kinds. The lead's wait no longer names a helper to close while the lead has a ready card it may take (card #4259).
+
+## Unreleased
+
 - `colony stop <name> --on <host> --force` carries force to that host, which now stops a session whose folder holds uncommitted work. Before, the host stopped without force and replied "not stopped, its folder holds uncommitted work" (#446, card #4257).
 
 ## 0.16.0, 2026-12-08
