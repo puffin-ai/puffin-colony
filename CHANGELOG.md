@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `colony stop <name> --on <host> --force` carries force to that host, which now stops a session whose folder holds uncommitted work. Before, the host stopped without force and replied "not stopped, its folder holds uncommitted work" (#446, card #4257).
+
 ## 0.16.0, 2026-12-08
 
 A batch takes a card whose helper can't install on a fast-check pass recorded at its commit on the batch's computer. A stale card no longer reserves a builder name. A host answers a request that came before its lead's status reached a new coordination issue. `colony stop` finds a helper whose own name starts with the project's, and `colony who` names each helper that holds a slot for a lead that is gone. Self-improve files more refusals by their kind, counts a declared wait as a task's own step, and waits for a running batch before it judges a done card. New: `[watch] stray_minutes`. One change can stop someone's work:
