@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A refused `colony claim` names the exact `colony borrow <paths> --card <n>` to run, not a bare `colony borrow`, which `borrow` refuses, and a helper that runs `colony borrow` hears that its lead borrows for it, not to claim a lead (card #4263).
 - `colony stop <name> --on <host> --force` carries force to that host, which now stops a session whose folder holds uncommitted work. Before, the host stopped without force and replied "not stopped, its folder holds uncommitted work" (#446, card #4257).
 
 ## 0.16.0, 2026-12-08
