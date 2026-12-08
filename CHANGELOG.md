@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.16.0, 2026-12-08
+
+A batch takes a card whose helper can't install on a fast-check pass recorded at its commit on the batch's computer. A stale card no longer reserves a builder name. A host answers a request that came before its lead's status reached a new coordination issue. `colony stop` finds a helper whose own name starts with the project's, and `colony who` names each helper that holds a slot for a lead that is gone. Self-improve files more refusals by their kind, counts a declared wait as a task's own step, and waits for a running batch before it judges a done card. New: `[watch] stray_minutes`. One change can stop someone's work:
+
+- **A line to a window title:** `colony post` and `colony say` refuse a line to a known session's window title, `<project>-<session>`, such as `puffin-builder-1` for builder-1, even with `--allow-unknown`. The refusal names the session to send it to. Before, `--allow-unknown` sent the line to a name no session reads (#426, card #4136).
+
+The minor number rises because of this new refusal, by the rule in `docs/install.md`.
+
+- A card whose Last update is a day old reserves no builder name, so `colony open` no longer refuses a name a card nobody works on still names. A live helper's name stays taken (#425, card #4130).
+- `colony batch` takes a card whose done line says its fast check failed or didn't run when the newest `colony fast-check` on this computer, at the commit the batch would merge, passed. It says so as it goes. That covers a helper on a system the lockfile leaves out (#427, card #4149).
+- A host opens a request whose lead has no status on the coordination issue yet, as after the issue rolls over. To a lead whose status is stale or cleared, it now replies `not opened …` or `can't run here: …` instead of letting the request expire (#433, card #4163).
+- `colony stop <name>` stops the session of that exact name first, such as a helper named `puffin-builder-8`, and drops the `<project>-` of a window title only when no session has the name. The host lookup, the open cancel and the two-helpers check match names the same way. `colony who` names, under "To stop", each live helper with no card whose lead shows no live status, once that has lasted `[watch] stray_minutes` (60), with the `colony stop` that frees its slot (#430, card #4159).
+- Self-improve files `no live or registered session is named` and the new window-title refusal as `unknown-name`, a batch's unchecked card as `unchecked`, and work a freeze pauses as `frozen`, instead of `other` (#426, card #4136; #434, card #4147). A done card whose batch still runs is no bug until the batch ends, and is then named by the step it ends on (#428, card #4134). A wait a helper declares with `colony intent holding` or `waiting` counts as its task's new `waiting` step, which predictions, `colony stats` and the dashboard show, so a task slow from waiting is logged as `slow task: waiting` instead of `edit` (#435, card #4145).
+
 ## 0.15.1, 2026-12-08
 
 A long line with no punctuation is now cut between its words. `colony board set` now takes the Status words agents use, such as Ready or Blocked. A batch offers a round only to a host its lockfiles install on. Self-improve no longer counts a lead's waiting done card or a stale card it already logged as bugs. No change here stops anyone's work.
