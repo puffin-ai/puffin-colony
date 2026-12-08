@@ -861,6 +861,33 @@ def test_who_warns_of_two_live_helpers_with_one_name(home, config, github, capsy
     assert "builder-3" not in out.split("Warning:")[1]  # one live builder-3: no warning
 
 
+def test_who_names_a_helper_with_no_card_whose_lead_is_gone_as_one_to_stop(home, config, capsys, monkeypatch):
+    # Puffin-Calendar/puffin-calendar#4159: puffin-builder-8 held one of Macs-Laptop's helper slots for two days after
+    # its lead's group was done, and nothing said to stop it.
+    now = time.time()
+    helper = lambda name, lead_, **watch_: presence.Status(name, "helper", person="ana", lead=lead_,  # noqa: E731
+                                                           computer="Macs-Laptop", at=now, watch=watch_)
+    alive = [lead("ana-live-lead", computer=presence.computer()),
+             helper("puffin-builder-8", "ana-done-lead", intent="waiting", why="next start line", since=now - 2 * 86400),
+             helper("builder-4", "ana-done-lead", started=now - 3 * 3600),  # no intent set, open three hours
+             helper("builder-5", "ana-done-lead", intent="waiting", since=now - 20 * 60),  # not long enough yet
+             helper("builder-6", "ana-done-lead", intent="working", since=now - 5 * 3600),  # on a card
+             helper("builder-7", "ana-live-lead", intent="waiting", since=now - 5 * 3600)]  # its lead is live
+    monkeypatch.setattr(presence, "everyone", lambda config, now=None: (alive, [], ""))
+    assert cli.main(["who"]) == 0
+    out = capsys.readouterr().out
+    assert "To stop, holding a slot for a lead that is gone (2):\n" \
+           "- builder-4 on Macs-Laptop has held a helper slot with no card for 3 h, and its lead ana-done-lead " \
+           "is gone: `colony stop builder-4 --on Macs-Laptop` frees it\n" \
+           "- puffin-builder-8 on Macs-Laptop has held a helper slot with no card for 48 h, and its lead " \
+           "ana-done-lead is gone: `colony stop puffin-builder-8 --on Macs-Laptop` frees it" in out
+    assert not any(f"- builder-{n} on" in out for n in (5, 6, 7))
+    alive[1].computer = presence.computer()  # a helper on this computer needs no --on
+    monkeypatch.setitem(config, "watch", {"stray_minutes": 10})
+    lines = presence.strays(config, alive, now)
+    assert "`colony stop puffin-builder-8` frees it" in lines[-1] and any("builder-5" in line for line in lines)
+
+
 def test_who_and_status_print_the_live_commit_outside_hack_mode_too(home, config, github, capsys):
     # Work merges through pull requests here, and the person asks "is it live?" all the same.
     assert cli.main(["who"]) == 0

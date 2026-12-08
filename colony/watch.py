@@ -194,12 +194,13 @@ class Settings:
     page_minutes: float = 5.0  # how often the status page may change
     watchdog: bool = True  # whether the lead's wait starts the watchdog when none runs on its computer
     escalate_minutes: float = 60.0  # a lead past due or idle this long: its person hears it (watchdog.silence)
+    stray_minutes: float = 60.0  # a helper with no card whose lead is gone this long: `colony who` says to stop it
     quit_hours: float = 24.0  # a watchdog the lead's wait started ends after this long with no session alive
 
 
 NUMBERS = {"idle_minutes": (1, None), "report_minutes": (5, None), "agent_minutes": (1, None),
            "intent_hours": (0.25, None), "late_after": (0.5, 10), "every_minutes": (0.5, 60), "page_minutes": (1, None),
-           "escalate_minutes": (5, None), "quit_hours": (1, None)}
+           "escalate_minutes": (5, None), "stray_minutes": (5, None), "quit_hours": (1, None)}
 SWITCHES = ("page", "watchdog")
 
 
