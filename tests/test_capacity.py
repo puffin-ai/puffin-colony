@@ -1861,3 +1861,68 @@ def test_a_queued_wave_ends_once_replaced_or_met_and_its_fallback_never_asks_a_h
     assert cli.helpers(config, newer) == 0
     assert capacity.waves(config)["101"].get("cancelled")
     assert "Dropped 2 queued helpers of an earlier" in capsys.readouterr().out
+
+
+def limited_world(host, monkeypatch, team_week=10, spare_week=10):
+    """builder-2 stopped on main's weekly limit three days before its reset, holding card #42, with its conversation
+    in main's folder; team and spare have `team_week` and `spare_week` percent of their weekly room used."""
+    config = load()
+    usage(host.parent / "main", five=20, week=100)
+    usage(host.parent / "team", five=10, week=team_week)
+    usage(host.parent / "spare", five=10, week=spare_week)
+    talk = host.parent / "main" / "projects" / "-x-demo"
+    (talk / "sid-2").mkdir(parents=True)
+    (talk / "sid-2.jsonl").write_text('{"turn": 1}\n')
+    (talk / "sid-2" / "tool.txt").write_text("output")
+    capacity.write_limited(config, {"builder-2": {"session": "sid-2", "account": "main", "at": time.time() - 600,
+                                                  "resets_at": time.time() + 3 * 24 * 3600}})
+    capacity.remember_opened(config, "builder-2", "builder", "main", "ana", "ana-web-lead")
+    from colony import watch
+
+    watch.set_intent("demo", "builder-2", "working", "#42")
+    agent = running("builder-2", host.parent / "main", session="sid-2")
+    monkeypatch.setattr(cli, "running_sessions", lambda config: [agent])
+    monkeypatch.setattr(presence, "local", lambda config: [])
+    return config, agent
+
+
+def test_a_session_out_of_room_moves_itself_to_an_account_with_room_keeping_its_name_and_conversation(host,
+                                                                                                    monkeypatch):
+    """Card #4255: a lead or helper whose account had no weekly room left kept running there, holding its card,
+    though it could not work. Its limit's wake moves it to the account with room, with its conversation."""
+    from colony import recover, stop
+
+    config, agent = limited_world(host, monkeypatch, team_week=10, spare_week=90)
+    reopened, stopped = [], []
+    monkeypatch.setattr(recover, "reopen", lambda config, entry, note, dry_run=False: reopened.append((entry, note)) or 0)
+    monkeypatch.setattr(stop, "stop_background", lambda agent: stopped.append(agent["sessionId"]))
+    [line] = capacity.wake_due(config)
+    assert line.startswith("builder-2: account main has no room; moved it to account team, with its conversation")
+    [(entry, note)] = reopened
+    assert (entry["name"], entry["id"], entry["account"], entry["config_dir"]) == \
+        ("builder-2", "sid-2", "team", config["accounts"]["team"]["config_dir"])
+    assert "moved this session to account team" in note
+    moved = host.parent / "team" / "projects" / "-x-demo"
+    assert (moved / "sid-2.jsonl").read_text() == '{"turn": 1}\n' and (moved / "sid-2" / "tool.txt").exists()
+    assert stopped == ["sid-2"]  # the copy on main stops once the one on team runs
+    assert capacity.limited(config) == {}
+    assert capacity.read("demo", "opened")["builder-2"]["account"] == "team"  # a later restart opens it there
+
+
+def test_a_session_out_of_room_with_no_account_with_room_gives_back_its_card_once(host, monkeypatch):
+    """Card #4255: with no account with room, the session holds no card it can't work: its card goes back to its
+    lead in one line, once, and its limit still wakes it at the reset."""
+    from colony import recover, watch
+
+    config, agent = limited_world(host, monkeypatch, team_week=100, spare_week=100)
+    monkeypatch.setattr(recover, "reopen", lambda *args, **kwargs: pytest.fail("no account has room to move to"))
+    posted = []
+    monkeypatch.setattr(guards, "post", lambda config, to, sentence, sender: posted.append((to, sentence, sender)))
+    [line] = capacity.wake_due(config)
+    assert line.startswith("builder-2: builder-2 is out of room on every account for ")
+    assert line.endswith("so it gave back card #42 to its lead: hand it to a helper with room")
+    assert [(to, sender) for to, _, sender in posted] == [("ana-web-lead", "builder-2")]
+    assert posted[0][1].startswith("urgent: builder-2 is out of room on every account")
+    assert watch.read_intent("demo", "builder-2")["intent"] == "holding"
+    assert capacity.wake_due(config) == [] and len(posted) == 1  # one line, not one each pass
+    assert "builder-2" in capacity.limited(config)  # still woken at its reset
