@@ -836,18 +836,27 @@ def free_for(item: dict, me: str, alive: set[str], busy: set[str]) -> bool:
         not (helper and helper != me and helper in alive)
 
 
-def take_next(config: dict, me: str, lead: str, done: int) -> str:
+def takes_next(config: dict) -> bool:
+    """Whether a helper's done line takes its lead's next card (take_next): only where the config says it has a board,
+    [features] board, which every mode's file sets, so never in hack mode, with the board off, or for a config that
+    names no features at all."""
+    return not wait.hack(config) and config.get("features", {}).get("board", False) is True
+
+
+def take_next(config: dict, me: str, lead: str, done: int) -> str | None:
     """After helper `me` posts done on card `done`, it takes its lead's next ready card itself, as `colony take` does
     (In progress, Helper, the worktree command printed), and posts one `took:` line to its lead on that card, so a
     helper that finished its card goes on with no start line from the lead. The card is the one `colony card next
     --start` would hand it: the first ready To do card free for it (free_for) that no other live helper
     holds (holder). A card its take refuses, such as one outside the lead's folders, is left for the lead.
-    Return what the take and the line printed, or "" when nothing of the lead's is ready."""
+    Return what the take and the line printed, "" when nothing of the lead's is ready, or None when there is no
+    board to read (takes_next, or no board made yet), where a done line takes nothing and says nothing of it."""
     from colony import cli as colony_cli
 
-    if wait.hack(config) or not config.get("features", {}).get("board", True):
-        return ""
-    items = board.items(board.need_board(config))
+    found = board.find_board(config) if takes_next(config) else None
+    if found is None:
+        return None
+    items = board.items(found)
     queue = queue_of(config, items, lead)
     if not queue.ready:
         return ""
