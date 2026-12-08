@@ -956,6 +956,38 @@ def test_a_code_card_whose_fast_check_did_not_run_is_refused_and_a_later_passing
     assert batch.run_batch(config, batch_args(repo, "12=card/b")) == 0
 
 
+def test_a_card_whose_helper_could_not_run_its_fast_check_goes_in_on_a_pass_recorded_here_at_its_commit(
+        repo, config, stubs, monkeypatch, tmp_path, capsys):
+    """#4112: builder-77 on Windows could not install the backend, whose lockfile installs only on Linux and macOS,
+    so its lead ran the fast check at the same commit on Macs-Laptop. Only a pass at the very commit counts."""
+    from colony import checks, presence
+
+    monkeypatch.setattr(checks, "HOME", tmp_path / "colony-home")
+    monkeypatch.setenv(presence.COMPUTER_ENV, "Macs-Laptop")
+    skipped = "fast check: not run for backend, its output only says NOT RUN: NOT RUN backend (the lockfile)"
+    card_comments(monkeypatch, {"12": [f"for pat-lead: done, builder-2/12 pushed, {skipped} (from builder-2)"]})
+    sha = git(repo, "rev-parse", "card/b")
+    tree = git(repo, "rev-parse", "card/b^{tree}")
+
+    def ran(key, result, commit=sha, at=0.0, kind="fast"):
+        checks.record(checks.colony_home(config), key, {"result": result, "kind": kind, "label": "fast check",
+                                                         "commit": commit, "tree": tree, "at": at or time.time()})
+
+    ran("other", "pass", commit=git(repo, "rev-parse", "card/a"))  # another commit clears nothing
+    ran("batch", "pass", kind="checks")  # nor does a batch's own check
+    with pytest.raises(cli.ColonyError, match=r"card #12's fast check did not run"):
+        batch.run_batch(config, batch_args(repo, "12=card/b"))
+    ran("lead", "pass", at=time.time() - 60)
+    ran("again", "fail")  # the newest run at the commit decides
+    with pytest.raises(cli.ColonyError, match=r"card #12's fast check did not run"):
+        batch.run_batch(config, batch_args(repo, "12=card/b"))
+    ran("again", "pass")
+    capsys.readouterr()
+    assert batch.run_batch(config, batch_args(repo, "12=card/b")) == 0
+    assert (f"card #12's done line says its fast check did not run, and a fast check passed at its commit "
+            f"{sha[:10]} on Macs-Laptop, so it goes in") in capsys.readouterr().out
+
+
 def test_a_docs_only_card_whose_fast_check_touched_no_check_area_goes_in(repo, config, stubs, monkeypatch):
     card_comments(monkeypatch, {"11": ["for pat-lead: done, builder-1/11 pushed, fast check: not run, the change "
                                        "touches no check area (from builder-1)"]})

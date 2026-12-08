@@ -1684,6 +1684,33 @@ def unchecked(line: str) -> str:
     return ""
 
 
+FAST_KINDS = ("fast", "full")  # the ledger kinds of `colony fast-check` and `colony fast-check --full`
+
+
+def recorded_pass(b: Batch, card: str) -> str:
+    """What says a card's commit passed its fast check on this computer, such as `a fast check passed at its commit
+    1a2b3c4d5e on Macs-Laptop`, or "". A helper whose system the lockfile leaves out never passes one, so its lead,
+    or another of the person's sessions here, runs it on a clean checkout of the card's branch (#4112). The newest
+    fast check this computer's ledger keeps for the commit the batch would merge, with no change past it, decides:
+    a failed one, or one at another commit, clears nothing."""
+    from colony import checks, presence, wait
+
+    _git(b.root, "fetch", "origin", check=False)
+    try:
+        ref = card_ref(b, card, b.cards[card])
+    except Stop:
+        return ""
+    sha = _git(b.root, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}", check=False)
+    tree = _git(b.root, "rev-parse", "--verify", "--quiet", f"{ref}^{{tree}}", check=False) if sha else ""
+    found = wait.read_json(checks.ledger_path(checks.colony_home(b.config)), {})
+    runs = [entry for entry in (found.values() if isinstance(found, dict) else []) if isinstance(entry, dict)
+            and entry.get("kind") in FAST_KINDS and sha and entry.get("commit") == sha and entry.get("tree") == tree]
+    newest = max(runs, key=lambda entry: entry.get("at", 0), default={})
+    if newest.get("result") != "pass":
+        return ""
+    return f"a fast check passed at its commit {sha[:10]} on {presence.computer()}"
+
+
 def refuse_unchecked_cards(b: Batch) -> None:
     """`colony batch`'s check before it assembles: refuse each card whose newest done line says its fast check failed,
     or did not run on a change with code to check, naming the card, the line and the one step that clears it. A card
@@ -1702,7 +1729,10 @@ def refuse_unchecked_cards(b: Batch) -> None:
             continue
         line = fast_check_line(found.get("comments") or [])
         why = unchecked(line)
-        if why:
+        if why and (passed := recorded_pass(b, card)):
+            print(f"colony batch {b.name}: card {card_lines.label(card)}'s done line says its fast check {why}, and "
+                  f"{passed}, so it goes in", flush=True)
+        elif why:
             refused.append(f"card {card_lines.label(card)}'s fast check {why}, as its done line says: \"{line}\"")
     if refused:
         raise cli.ColonyError(f"colony batch {b.name} refuses {'; '.join(refused)}. To clear it, {RERUN_STEP}")

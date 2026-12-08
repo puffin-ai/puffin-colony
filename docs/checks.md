@@ -153,6 +153,17 @@ A lockfile can support only some platforms. A uv lockfile with `environments` fo
 
 So a Windows lead whose lockfile supports only Linux and macOS runs `colony host` on a Mac or Linux computer once, then batches as usual. Run `colony batch --on <that computer> --name <n> --card …` when you know it in advance. Otherwise the batch finds it after the first install fails.
 
+### A helper on a platform the lockfile leaves out
+
+A helper whose system the lockfile leaves out can't pass `colony fast-check`, so its done line says `not run` or `failed`, and the batch would refuse its card. To clear the card, its lead, or another of the person's sessions on the computer that runs the batch, runs `colony fast-check` on a clean checkout of the card's branch at the commit the helper pushed.
+
+Before it refuses a card, the batch reads this computer's check ledger. When the newest fast check there for the commit the batch would merge passed, with no change past that commit, the card goes in. The batch then prints a line that names the commit and this computer, such as `a fast check passed at its commit 1a2b3c4d5e on Macs-Laptop, so it goes in`.
+
+These clear nothing:
+- a pass at another commit, such as one from before the helper's last push;
+- a newest run at the commit that failed;
+- a run on another computer, since each computer keeps its own ledger.
+
 ## CI on any commit
 
 ```sh
