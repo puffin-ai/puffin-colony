@@ -60,7 +60,7 @@ from pathlib import Path
 
 from colony import cli, portable, wait
 
-STEPS = ("open", "startup reading", "edit", "tests", "lock waits", "review", "merge", "release", "upgrade")
+STEPS = ("open", "startup reading", "edit", "tests", "lock waits", "waiting", "review", "merge", "release", "upgrade")
 DEFAULTS = {"similar": 10, "bug_factor": 1.5, "every_minutes": 60, "top": 3, "repo": "puffin-ai/puffin-colony"}
 HISTORY = Path(cli.DIR) / "improve" / "history.jsonl"
 TITLE = "improve: "  # each issue's title: `improve: <cause>`
@@ -278,6 +278,19 @@ def step(config: dict, name: str, minutes: float, card: int | None = None, now: 
         return None
     return append({"kind": "step", "card": opened["card"], "step": name, "minutes": round(float(minutes), 2),
                    "at": time.time() if now is None else now})
+
+
+@quietly
+def waited(config: dict, who: str, since: float, end: float) -> dict | None:
+    """A wait `who` declared (watch.WAITS: `colony intent waiting` or `holding`) that just ended: its minutes since
+    `who`'s running task opened, as that task's `waiting` step. task_done counts what no step accounts for as `edit`,
+    so without it, a helper held on purpose for hours was logged as `slow task: edit`. Nothing with no task open."""
+    who = who.lower()
+    opened = next((o for o in reversed(open_tasks(read(), end))
+                   if who in (str(o.get("helper") or "").lower(), str(o.get("session") or "").lower())), None)
+    if opened is None or (minutes := (end - max(since, float(opened["at"]))) / 60) <= 0:
+        return None
+    return append({"kind": "step", "card": opened["card"], "step": "waiting", "minutes": round(minutes, 2), "at": end})
 
 
 def task_tokens(config: dict, opened: dict, now: float) -> tuple[float | None, str]:
