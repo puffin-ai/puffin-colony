@@ -865,8 +865,9 @@ def test_who_names_a_helper_with_no_card_whose_lead_is_gone_as_one_to_stop(home,
     # Puffin-Calendar/puffin-calendar#4159: puffin-builder-8 held one of Macs-Laptop's helper slots for two days after
     # its lead's group was done, and nothing said to stop it.
     now = time.time()
+    elsewhere = f"{presence.computer()}-other"  # never this computer, so it reads the same on any computer
     helper = lambda name, lead_, **watch_: presence.Status(name, "helper", person="ana", lead=lead_,  # noqa: E731
-                                                           computer="Macs-Laptop", at=now, watch=watch_)
+                                                           computer=elsewhere, at=now, watch=watch_)
     alive = [lead("ana-live-lead", computer=presence.computer()),
              helper("puffin-builder-8", "ana-done-lead", intent="waiting", why="next start line", since=now - 2 * 86400),
              helper("builder-4", "ana-done-lead", started=now - 3 * 3600),  # no intent set, open three hours
@@ -877,10 +878,10 @@ def test_who_names_a_helper_with_no_card_whose_lead_is_gone_as_one_to_stop(home,
     assert cli.main(["who"]) == 0
     out = capsys.readouterr().out
     assert "To stop, holding a slot for a lead that is gone (2):\n" \
-           "- builder-4 on Macs-Laptop has held a helper slot with no card for 3 h, and its lead ana-done-lead " \
-           "is gone: `colony stop builder-4 --on Macs-Laptop` frees it\n" \
-           "- puffin-builder-8 on Macs-Laptop has held a helper slot with no card for 48 h, and its lead " \
-           "ana-done-lead is gone: `colony stop puffin-builder-8 --on Macs-Laptop` frees it" in out
+           f"- builder-4 on {elsewhere} has held a helper slot with no card for 3 h, and its lead ana-done-lead " \
+           f"is gone: `colony stop builder-4 --on {elsewhere}` frees it\n" \
+           f"- puffin-builder-8 on {elsewhere} has held a helper slot with no card for 48 h, and its lead " \
+           f"ana-done-lead is gone: `colony stop puffin-builder-8 --on {elsewhere}` frees it" in out
     assert not any(f"- builder-{n} on" in out for n in (5, 6, 7))
     alive[1].computer = presence.computer()  # a helper on this computer needs no --on
     monkeypatch.setitem(config, "watch", {"stray_minutes": 10})
