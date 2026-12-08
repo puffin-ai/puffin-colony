@@ -709,15 +709,29 @@ def nothing_to_merge(task: dict) -> bool:
     return task.get("branch") == ""
 
 
+def lead_of(opened: dict) -> str:
+    """The lead that opened a task, lowercased, from its `open` record's session, or "" when it names none."""
+    return str(opened.get("session") or "").lower()
+
+
 def waiting_check(config: dict, records: list[dict], now: float, factor: float) -> list[str]:
     """running_check's part for a card done-posted and not yet merged, still In review on the board, past `factor`
     times its prediction since its done line: logged as a Colony bug once per done line, named for where its batch
     stands (batch_step), so a card no batch ever picks up is a bug too. A card with nothing to merge here
-    (nothing_to_merge) waits on no batch, and is skipped. Its lines. The board is read only when such a card is due."""
+    (nothing_to_merge) waits on no batch, and is skipped. Its lines. The board is read only when such a card is due.
+
+    The playbook has a lead batch every 3 to 5 done cards, so a done card no batch holds yet waits for its lead's
+    other cards, not stuck: while the lead that opened it has a card still running (open_tasks) it is no bug, and
+    after that its wait counts from that lead's newest done line, the moment its batch could start (#411)."""
     from colony import cycle
 
     logged = {(r.get("card"), r.get("done")) for r in records if r["kind"] == "bug" and r.get("done") is not None}
-    due = [(task, opened, sum((task.get("expected") or {}).values())) for task, opened in done_tasks(records, now)
+    done = done_tasks(records, now)
+    building = {lead_of(opened) for opened in open_tasks(records, now)} - {""}
+    last_done: dict[str, float] = {}
+    for task, opened in done:
+        last_done[lead_of(opened)] = max(last_done.get(lead_of(opened), 0.0), float(task["at"]))
+    due = [(task, opened, sum((task.get("expected") or {}).values())) for task, opened in done
            if (task.get("card"), task.get("at")) not in logged and not nothing_to_merge(task)]
     due = [(task, opened, total) for task, opened, total in due if (now - float(task["at"])) / 60 > factor * total]
     if not due or not (review := in_review(config, now)):
@@ -728,6 +742,9 @@ def waiting_check(config: dict, records: list[dict], now: float, factor: float) 
             continue
         minutes = (now - float(task["at"])) / 60
         stuck = batch_step(config, task.get("card"))
+        if stuck == "no batch started" and (lead := lead_of(opened)):
+            if lead in building or (now - last_done.get(lead, 0.0)) / 60 <= factor * total:
+                continue  # its batch waits for the lead's other cards, as the playbook says
         append({"kind": "bug", "cause": f"slow task, after done: {stuck}", "card": task.get("card"),
                 "slowest": stuck, "done": task.get("at"),
                 "what": f"a {task.get('tier', 'S')} task done-posted {cycle.duration_text(minutes)} ago and not "
