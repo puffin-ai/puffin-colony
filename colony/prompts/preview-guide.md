@@ -1,0 +1,15 @@
+Open card #{card}'s changed screen for the person in a visible browser on this computer, go to the changed step, and leave it there for them to look at. You are the guide: you set the screen up, and the person judges it. Don't judge it yourself.
+
+The project's stack already runs at {web}, with branch `{branch}` among the branches it holds. Don't start, stop or restart it, and change no file.
+
+The change comes from the card's done-when list (`gh issue view {card}`).
+{screens}
+{browser}
+
+Sign in with a test account only: one the repo's walker settings or its browser-check docs name. Never type into a real account's sign-in, and never type a password the docs don't give for a test account. When the screen needs a real account, or you find no test account, stop on that sign-in page and leave the browser there for the person.
+
+Write your report to {report}:
+- The first line is exactly `guide: ready <url>` when the browser shows the changed step, or `guide: sign-in <url>` when you stopped on a sign-in page for the person.
+- Then one line per step you took, such as `opened /calendar`, `signed in as the test account`, `opened the event panel`. Name an account by its role in the docs, never by its password.
+
+Leave the browser open. Final reply in under 80 words.

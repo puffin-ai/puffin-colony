@@ -94,6 +94,10 @@ screens = {}                       # each screen and the paths that feed it, suc
 minutes = 0                        # a full walk's minutes and dollars, the yardstick for what a skip saved
 cost = 0
 
+# [preview]                        # each done screen card on the person's local stack, before any batch
+# command = "tools/start-puffin-local/start-puffin-local --branch {branches}"  # its output ends on `preview: {json}`
+# host = "Macs-Laptop"             # the computer that runs the stack; this computer when unset
+
 [budget]
 provider_dollars = 0               # model spend inside the app's own evals; above 0 only with the person's yes
 use_api_key = false                # true lets sessions bill ANTHROPIC_API_KEY instead of the account's subscription
