@@ -1,6 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.17.0, 2026-12-08
+
+A lead or helper whose account is out of room moves itself to an account with room. A helper's `done` line takes its lead's next ready card itself, and `colony plan move` and `colony card move` hand a task group or one card to another lead, whose helpers follow on any computer. The watchdog raises a started plan group that shows no progress for an hour. `colony release`'s `@all` line stays under the line limit, and `colony stop --on <host> --force` carries its force to that host. A refused `colony claim` names the exact `colony borrow` to run. Self-improve counts a fast check's background run as its task's `tests` and `lock waits`, never `edit`. New: `colony plan move`, `colony card move`, the `took:` and `moved:` line kinds and `[watch] group_stall_minutes`. One change can stop someone's work:
+
+- **A name a helper holds on another computer:** `colony open <name>` refuses a name a live host lists among its helpers, and `colony open` and `colony join` never pick one. Before, a second helper of that name could open on this computer (card #4264).
+
+The minor number rises because of this new refusal, by the rule in `docs/install.md`.
 
 - A lead or helper whose account is out of room moves itself to an account with room. While its usage limit waits for a reset, the wake copies its conversation to the person's best account with room and opens it there under its own name. With no account with room, it gives back a helper's card or a lead's claim once, in one `urgent:` line, and still wakes at the reset (card #4255).
 - The watchdog raises one `urgent:` line to the orchestrator, and on the status page, when a started plan group shows no progress for 60 minutes. The line names the group, its lead and its last progress. A group whose lead declared a wait or a hold raises nothing. New: `[watch] group_stall_minutes` (card #4258).
