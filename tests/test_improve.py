@@ -651,8 +651,22 @@ def test_a_done_line_logs_nothing_with_improve_off_and_never_stops_on_a_failure(
     assert kinds("task") == []
 
 
+def test_a_done_card_whose_batch_still_runs_is_no_bug_until_the_batch_ends(done_card):
+    """#351: four done cards were logged at once as `batch running` while their batch ran its rounds, against their own
+    build times of 13 to 26 min. A running batch's time says nothing of a card's, so the card waits for its end."""
+    batch_state(done_card, "b4", pid=os.getpid())
+    assert improve.batch_step(done_card, 7) == "batch running"
+    assert improve.running_check(done_card, T0 + 3600, everyone("lead-a")) == []
+    assert kinds("bug") == []
+    state = Path(done_card["project"]["worktrees"]) / "demo-batch-b4" / ".colony" / "reports" / "b4" / "state.json"
+    state.write_text(json.dumps({"batch": "b4", "cards": {"7": "builder-1/7"}, "pid": os.getpid(),
+                                 "result": "stopped: by SIGTERM"}))
+    lines = improve.running_check(done_card, T0 + 2 * 3600, everyone("lead-a"))
+    assert lines[0].endswith("stuck on batch failed")
+    assert [b["cause"] for b in kinds("bug")] == ["slow task, after done: batch failed"]
+
+
 @pytest.mark.parametrize("state, step", [
-    ({"pid": os.getpid()}, "batch running"),
     ({"pid": os.getpid(), "result": "stopped: by SIGTERM"}, "batch failed"),
     ({"pid": 0}, "batch failed"),  # no result, and its process ended
     ({"pid": os.getpid(), "result": "done"}, "waiting for the person's merge"),
