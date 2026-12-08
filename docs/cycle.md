@@ -279,7 +279,7 @@ Each finished task joins the history, so the next prediction counts it. Short ti
 - a task past `bug_factor` (1.5) times its expected time;
 - a refused `colony` command;
 - a check run again with `--again` on code it already passed on;
-- a stuck wait, which is a `stale:` line in the lead's wait.
+- a stuck wait, which is a `stale:` line in the lead's wait. A card already logged as `slow task, running` since it opened is not logged again, because that bug already names the step the card is stuck in.
 
 **A card running late.** A card still in progress past `bug_factor` times its prediction is logged as a bug while it runs, so a card that never finishes is counted too. The watchdog checks on every pass, so the check runs even when every session has stopped. The lead's wait checks too. Each card is logged once, and its done line does not count it a second time. Its cause is `slow task, running: <step>`, naming the step the card is stuck in, first match first:
 
