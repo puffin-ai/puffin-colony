@@ -177,6 +177,26 @@ def test_borrowing_from_a_silent_lead_is_granted_at_once_and_tells_it(home, conf
         take(config, 7)
 
 
+def test_4263_a_refused_claim_and_a_helpers_borrow_name_the_exact_borrow_and_who_runs_it(home, config, github,
+                                                                                        monkeypatch):
+    """#4263: `colony borrow` was refused for a bare `colony borrow`, the one a refused claim named with no paths and
+    no card, and a helper that ran it was told to claim a lead. The claim's refusal now names the paths and --card, and
+    a helper hears that its lead borrows for it."""
+    busy = lead(name="sam-api-lead", person="sam", folders=["apps/api/"])
+    busy.active = time.time()
+    github.add(busy)
+    with pytest.raises(cli.ColonyError, match="borrow them for a card with `colony borrow apps/api/ --card <n>`"):
+        folders.claim_check(config, [busy], "ana-web-lead", ["apps/api/db/", "apps/web/"])
+    as_helper(monkeypatch, "builder-1", "ana-web-lead")
+    with pytest.raises(cli.ColonyError, match="builder-1 is a helper, and only a lead lends and borrows folders: post "
+                                              "`question:` on your card to your lead"):
+        folders.borrow(config, argparse.Namespace(paths=["apps/api/"], card=[7], check=False, give_back=False))
+    monkeypatch.delenv(wait.LEAD_ENV)
+    monkeypatch.setenv(cli.SESSION_ENV, "lead")
+    with pytest.raises(cli.ColonyError, match="first claim one"):
+        folders.borrow(config, argparse.Namespace(paths=["apps/api/"], card=[7], check=False, give_back=False))
+
+
 def test_an_ask_waits_for_a_lending_lead_and_is_granted_once_it_goes_silent(home, config, github, monkeypatch,
                                                                             capsys):
     busy = lead(name="sam-api-lead", person="sam", folders=["apps/api/"])
