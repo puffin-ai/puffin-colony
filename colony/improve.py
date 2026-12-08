@@ -25,8 +25,9 @@ repo for the top causes, so a slow or refused path gets fixed instead of repeate
   the pull request it reverts merged. `colony improve`, the status page and the dashboard's Improve panel show it
   beside the task's time (quality_words), all from one report (report).
 - **The steps.** open, startup reading, edit, tests, lock waits, review, merge, release and upgrade. `colony lock`
-  times its wait as `lock waits`, and a command under a lock named for tests as `tests`; `colony improve step` logs any
-  other. What no step accounts for counts as `edit`.
+  times its wait as `lock waits`, and a command under a lock named for tests as `tests`; a background check run, such
+  as a fast check, its wait and its run the same way (check_ran); `colony improve step` logs any other. What no step
+  accounts for counts as `edit`.
 - **Bugs.** Each of these counts as a Colony bug, logged with the slowest step of its task: a task past
   `[improve] bug_factor` (1.5) times its prediction, a refused `colony` command, a check run again with `--again` on code
   it passed on, and a stuck wait, which the lead's `stale:` line names. A refusal's bug names its command and reason
@@ -296,6 +297,27 @@ def waited(config: dict, who: str, since: float, end: float) -> dict | None:
     if opened is None or (minutes := (end - max(since, float(opened["at"]))) / 60) <= 0:
         return None
     return append({"kind": "step", "card": opened["card"], "step": "waiting", "minutes": round(minutes, 2), "at": end})
+
+
+@quietly
+def check_ran(config: dict, helper: str, asked: float, started: float, ended: float) -> list[dict]:
+    """A check run that just ended in the background (checks.runner), such as a builder's fast check: its wait from
+    `asked` for room and its locks' slots, as `helper`'s running task's `lock waits` step, and its run from `started`,
+    as its `tests` step, each counted from no earlier than the task opened. task_done counts what no step accounts for
+    as `edit`, so without it, a task's fast checks were logged as `slow task: edit` (puffin-colony#439). Nothing with
+    no task of `helper`'s open."""
+    helper = helper.lower()
+    opened = next((o for o in reversed(open_tasks(read(), ended)) if str(o.get("helper") or "").lower() == helper),
+                  None)
+    if not helper or opened is None:
+        return []
+    logged = []
+    for name, begin, end in (("lock waits", asked, started), ("tests", started, ended)):
+        seconds = end - max(begin, float(opened["at"]))
+        if seconds >= 1:
+            logged.append(append({"kind": "step", "card": opened["card"], "step": name,
+                                  "minutes": round(seconds / 60, 2), "at": ended}))
+    return logged
 
 
 def task_tokens(config: dict, opened: dict, now: float) -> tuple[float | None, str]:

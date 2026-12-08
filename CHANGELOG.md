@@ -3,6 +3,7 @@
 ## Unreleased
 
 - `colony stop <name> --on <host> --force` carries force to that host, which now stops a session whose folder holds uncommitted work. Before, the host stopped without force and replied "not stopped, its folder holds uncommitted work" (#446, card #4257).
+- Self-improve counts a fast check's background run as its helper's task's `tests` step, and its wait for room and a slot as `lock waits`. Before, those minutes went on no step, so a task that waited on its fast checks was filed as `slow task: edit` (#439, card #4268).
 
 ## 0.16.0, 2026-12-08
 
