@@ -1091,10 +1091,8 @@ def lead_check(config: dict, stale: list[str], now: float | None = None) -> list
         if not enabled(config):
             return []
         records = read() if stale else []
-        opened_at = {opened.get("card"): opened.get("at")
-                     for opened in open_tasks(records, time.time() if now is None else now)}
-        counted = {r.get("card") for r in records if r["kind"] == "bug" and r.get("running")
-                   and r.get("card") in opened_at and r.get("opened") == opened_at[r.get("card")]}
+        counted = {opened.get("card") for opened in open_tasks(records, time.time() if now is None else now)
+                   if late_while_running(records, opened)}
         for line in stale:
             if (found := STALE.match(line)) and int(found[1]) not in counted:
                 bug(config, "stuck wait", "a card in progress showed no update past [cycle] stale_hours",
