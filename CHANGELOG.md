@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.15.1, 2026-12-08
+
+A long line with no punctuation is now cut between its words. `colony board set` now takes the Status words agents use, such as Ready or Blocked. A batch offers a round only to a host its lockfiles install on. Self-improve no longer counts a lead's waiting done card or a stale card it already logged as bugs. No change here stops anyone's work.
+
+- `colony post` and `colony say` cut a sentence over the limit between its words when it has no comma, colon or dash to cut at, before they refuse it (#415, card #4086).
+- `colony board set <n> Status=<word>` sets a word the board names otherwise as its option and says which on stderr after the writes. For example, `Ready` means To do, `Blocked` In progress, `Reviewing` In review and `Merged` Done. A To do word with a `Helper` in the same call sets In progress. An unknown word is still refused (#416, card #4087).
+- A batch offers a round only to a host whose system each `uv.lock` in the batch installs on, by its `supported-markers`. A batch run with `--on` such a host stops with the reason. A host whose install refuses a lockfile gets no later round of any area (#419, card #4132).
+- Self-improve no longer logs `no batch started` for a done card while the lead that opened it still builds another card. Its wait counts from that lead's newest done line instead (#418, card #4099). A `stale:` card already logged as `slow task, running` since it opened is no second bug as a `stuck wait` (#421, card #4114).
+
 ## 0.15.0, 2026-12-08
 
 The person can now set how each of their leads merges into a branch, `auto`, `ask` or `off`, with `colony merges`, and give their yes to one pull request with `colony merges yes <pr>`. Screen checks now say who looks, `here`, `later` or `away`, apart from how hard the walker looks. A taste rubric can be one section of a page, and a redesign card adds a second rubric. A card for another repo is taken by its folders, a long line is cut at a comma, colon or dash too, and a done line goes out when GitHub can't read its card. Self-improve no longer blames a helper GitHub couldn't see, nor a card whose work lives in another repo. `colony try` starts the project's latest work on your own computer, with no gate. New: `colony try`, `[try] start`, `[try] address`, `colony merges`, `colony merges yes`, `colony checks here|later|away [once|loop]`, `colony checks away-mode`, `[gate] taste_redesign`, `[gate] taste = "<file>#<heading>"` and a card's `Repo:` line. Changes that can stop someone's work:
