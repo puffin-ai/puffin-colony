@@ -196,7 +196,7 @@ def body(kind: str, data: dict) -> str:
         line = f"open request: {data['name']} ({data['role']} of {data['lead'] or 'the person'}) on {data['to']}, " \
                f"account {data['account']}" + (f", card #{data['card']}" if data.get("card") else "")
     elif kind == "stop":
-        line = f"stop request: {data['name']} on {data['to']}"
+        line = f"stop request: {data['name']} on {data['to']}" + (", with --force" if data.get("force") else "")
     elif kind == "check":
         line = f"check request: round {data['round']} of batch {data['batch']} ({data['lead']}) on {data['to']}, " \
                f"commit {data['commit'][:9]}"
@@ -384,8 +384,10 @@ def await_stop(config: dict, request: dict, held: Callable[[], bool], person: st
         SLEEP(REPLY_EVERY)
 
 
-def request_stop(config: dict, name: str, computer: str) -> None:
-    post(config, body("stop", {"id": uuid.uuid4().hex[:12], "to": computer, "name": name, "at": time.time()}))
+def request_stop(config: dict, name: str, computer: str, force: bool = False) -> None:
+    """Ask `computer`'s host to stop `name`; `force` reaches stop_here, so a folder with uncommitted work stops too."""
+    data = {"id": uuid.uuid4().hex[:12], "to": computer, "name": name, "at": time.time()}
+    post(config, body("stop", {**data, "force": True} if force else data))
     print(f"asked {computer} to stop {name}; its host replies on the coordination issue")
 
 
@@ -802,7 +804,7 @@ def stop_here(config: dict, data: dict, person: str) -> str:
 
     here, name = presence.computer(), str(data.get("name", ""))
     try:
-        stopped, kept = stop.close(config, [name])
+        stopped, kept = stop.close(config, [name], force=data.get("force") is True)
     except stop.Missing as e:
         return f"not stopped {name} on {here}: {e}; " + "; ".join(stop.leftovers(config, e.names, person=person))
     except cli.ColonyError as e:

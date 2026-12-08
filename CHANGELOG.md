@@ -3,6 +3,7 @@
 ## Unreleased
 
 - `colony open` and `colony join` give no name a live helper holds on another computer. A name a live host lists among its helpers refuses `colony open <name>`, and a name this computer's open request still waits on a host for is never picked again. `colony --here open` opens the helper in cmux or as a background session on this computer, so it outlives the command, never in the caller's process (card #4264).
+- `colony stop <name> --on <host> --force` carries force to that host, which now stops a session whose folder holds uncommitted work. Before, the host stopped without force and replied "not stopped, its folder holds uncommitted work" (#446, card #4257).
 
 ## 0.16.0, 2026-12-08
 
