@@ -2,7 +2,7 @@
 
 ## 0.17.0, 2026-12-08
 
-A lead or helper whose account is out of room moves itself to an account with room. A helper's `done` line takes its lead's next ready card itself, and `colony plan move` and `colony card move` hand a task group or one card to another lead, whose helpers follow on any computer. The watchdog raises a started plan group that shows no progress for an hour. `colony release`'s `@all` line stays under the line limit, and `colony stop --on <host> --force` carries its force to that host. New: `colony plan move`, `colony card move`, the `took:` and `moved:` line kinds and `[watch] group_stall_minutes`. One change can stop someone's work:
+A lead or helper whose account is out of room moves itself to an account with room. A helper's `done` line takes its lead's next ready card itself, and `colony plan move` and `colony card move` hand a task group or one card to another lead, whose helpers follow on any computer. The watchdog raises a started plan group that shows no progress for an hour. `colony release`'s `@all` line stays under the line limit, and `colony stop --on <host> --force` carries its force to that host. A refused `colony claim` names the exact `colony borrow` to run. Self-improve counts a fast check's background run as its task's `tests` and `lock waits`, never `edit`. New: `colony plan move`, `colony card move`, the `took:` and `moved:` line kinds and `[watch] group_stall_minutes`. One change can stop someone's work:
 
 - **A name a helper holds on another computer:** `colony open <name>` refuses a name a live host lists among its helpers, and `colony open` and `colony join` never pick one. Before, a second helper of that name could open on this computer (card #4264).
 
