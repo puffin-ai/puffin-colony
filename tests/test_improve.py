@@ -476,6 +476,36 @@ def test_a_card_running_past_one_and_a_half_times_its_prediction_is_a_bug_once_w
     assert len(kinds("bug")) == 1
 
 
+def test_a_late_task_another_process_logged_since_this_one_read_is_logged_once(running, monkeypatch):
+    """puffin-colony#310: card 3981's running bug was logged twice, 0.15 s apart, by the watchdog and a lead's wait,
+    each of which read the history before the other wrote. The second one now finds it under the history's lock."""
+    real = improve.stuck_step
+
+    def other_process_first(config, records, opened, now, alive=None):
+        stuck = real(config, records, opened, now, alive)
+        improve.append({"kind": "bug", "cause": f"slow task, running: {stuck}", "card": opened.get("card"),
+                        "slowest": stuck, "running": True, "opened": opened.get("at"), "at": now - 0.15})
+        return stuck
+
+    monkeypatch.setattr(improve, "stuck_step", other_process_first)
+    assert improve.running_check(running, T0 + 4 * 60, everyone("lead-a", "builder-1")) == []
+    assert [(b["card"], b["at"]) for b in kinds("bug")] == [(7, T0 + 4 * 60 - 0.15)]
+
+
+def test_a_done_task_whose_diff_changed_nothing_keeps_its_cards_features(repo, monkeypatch):
+    """puffin-colony#310: a Colony fix card's done line, posted from a folder whose HEAD changed nothing, filed its task
+    with no area and no files, so the next Colony fix card was predicted from app tasks at 13.7 min and ran past it.
+    An empty diff now keeps the card's planned features."""
+    config = config_with(repo)
+    monkeypatch.setattr(improve, "card_branch", lambda opened: None)  # no helper: the folder's HEAD is read
+    monkeypatch.setattr(predict, "changed", lambda base, cwd=None, head="HEAD": ([], 0))
+    task = finish(config, 7, 3)
+    assert (task["features"]["area"], task["features"]["files"]) == ("src", 1)
+    monkeypatch.setattr(predict, "changed", lambda base, cwd=None, head="HEAD": (["docs/a.md", "docs/b.md"], 9))
+    task = finish(config, 8, 3)
+    assert (task["features"]["area"], task["features"]["files"], task["features"]["lines"]) == ("docs", 2, 9)
+
+
 def test_the_running_line_goes_to_the_orchestrator_when_one_is_alive(running, monkeypatch):
     told = []
     monkeypatch.setattr(improve, "orchestrator", lambda config: "ana-orchestrator")
