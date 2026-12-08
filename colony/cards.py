@@ -828,6 +828,50 @@ def start_card(config: dict, number: int, helper: str, title: str = "") -> str:
     return "\n".join(part for part in (printed.getvalue().strip(), capacity.took_card(config, helper)) if part)
 
 
+def free_for(item: dict, me: str, alive: set[str], busy: set[str]) -> bool:
+    """Whether helper `me` may take a ready card itself: its title names no other helper that is live or busy, and
+    its Helper field names no other live helper. Such a card waits for the helper it names."""
+    named, helper = title_helper(item.get("title", "")), board.field_value(item, "Helper").lower()
+    return not (named and named != me and (named in alive or named in busy)) and \
+        not (helper and helper != me and helper in alive)
+
+
+def take_next(config: dict, me: str, lead: str, done: int) -> str:
+    """After helper `me` posts done on card `done`, it takes its lead's next ready card itself, as `colony take` does
+    (In progress, Helper, the worktree command printed), and posts one `took:` line to its lead on that card, so a
+    helper that finished its card goes on with no start line from the lead. The card is the one `colony card next
+    --start` would hand it: the first ready To do card free for it (free_for) that no other live helper
+    holds (holder). A card its take refuses, such as one outside the lead's folders, is left for the lead.
+    Return what the take and the line printed, or "" when nothing of the lead's is ready."""
+    from colony import cli as colony_cli
+
+    if wait.hack(config) or not config.get("features", {}).get("board", True):
+        return ""
+    items = board.items(board.need_board(config))
+    queue = queue_of(config, items, lead)
+    if not queue.ready:
+        return ""
+    alive, busy = alive_helpers(config), busy_helpers(items)
+    for item, _ in queue.ready:
+        if not free_for(item, me, alive, busy) or holder(config, item, me, lead, alive):
+            continue
+        number = item["number"]
+        printed = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(printed):
+                colony_cli.take(config, argparse.Namespace(card=number))
+        except colony_cli.ColonyError as e:
+            print(f"#{number} is ready but stays with {lead}: {e}", file=sys.stderr)
+            continue
+        args = argparse.Namespace(card=number, to=colony_cli.LEAD, sentence=f"took: this card, my next after #{done}",
+                                  urgent=False, person=None, attach=None, nudge=False, allow_unknown=False,
+                                  public=False, private=False)
+        with contextlib.redirect_stdout(printed):
+            wait.post(config, args)
+        return printed.getvalue().strip()
+    return ""
+
+
 def queue_path(config: dict, lead: str) -> Path:
     """Where the lead's wait remembers the cards it started and the queue lines it gave, on this computer."""
     return wait.state_path(config["project"]["name"], f"{lead}-queue")
@@ -949,7 +993,8 @@ def done_lines(config: dict, items: list[dict], now: datetime) -> list[str]:
     """The lead's wait's closing reminder, with the stale-card check: one `done:` line for each live helper of this
     lead whose last card of this lead is done (closed, or Status Done) and which has no next card, open in To do or
     In progress, so the lead closes it with `colony stop <name>` instead of leaving it idle. Each helper and card is
-    named once."""
+    named once. A helper is not named while the lead has a ready To do card free for it (free_for), which it takes
+    itself on its done line (take_next)."""
     if wait.hack(config):
         return []
     lead = this_lead(config)
@@ -963,13 +1008,17 @@ def done_lines(config: dict, items: list[dict], now: datetime) -> list[str]:
     state = wait.read_json(path, {})
     state = state if isinstance(state, dict) else {}
     told = state.setdefault("told", {})
-    lines = []
+    lines, ready, alive, busy = [], None, None, busy_helpers(items)
     for name in live_helpers(config, lead):
         theirs = sorted((item for item in mine if card_helper(item) == name), key=number_of)
         if not theirs or any(board.is_open_card(item) for item in theirs):
             continue
         last = theirs[-1]["number"]
         key = f"done:{name}:{last}"
+        if ready is None:  # read once, and only for a helper that would be named
+            ready, alive = [item for item, _ in queue_of(config, items, lead).ready], alive_helpers(config)
+        if any(free_for(item, name, alive, busy) for item in ready):
+            continue
         if key not in told:
             told[key] = now.isoformat()
             lines.append(f"#{last} done: {name} finished it and has no next card: hand it one, or close it with "

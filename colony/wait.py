@@ -2057,10 +2057,11 @@ def post(config: dict, args) -> int:
     In hack mode the line goes to the board, so the card is optional and named after the sentence as `(#<card>)`, the
     lead signs as `<person>-lead`, and a builder's `lead` means its own person's lead.
 
-    A line has a kind (tidy.check_kind): a helper sends done, question:, blocked: or urgent:, and the lead sends its
-    helpers start:, answer: or urgent:. The lead's line for another lead or a person is free text. A helper's `done`
+    A line has a kind (tidy.check_kind): a helper sends done, took:, question:, blocked: or urgent:, and the lead
+    sends its helpers start:, answer: or urgent:. The lead's line for another lead or a person is free text. A helper's `done`
     also moves its card to In review on the board (in_review), and carries the branch's changed files, from its diff
-    against the base (cards.done_files). `--withdraw <comment>` takes a line back instead (withdraw)."""
+    against the base (cards.done_files), and then the helper takes its lead's next ready card itself and posts one
+    `took:` line on it (cards.take_next). `--withdraw <comment>` takes a line back instead (withdraw)."""
     from colony import tidy, transport
 
     me = os.environ.get(cli.SESSION_ENV, "").lower()
@@ -2174,6 +2175,13 @@ def post(config: dict, args) -> int:
         from colony import watch
 
         watch.note_done(config, card, to)  # it now waits for its next card, on purpose
+        if card is not None and not kept and own_lead:  # it takes its lead's next ready card itself (cards.take_next)
+            try:
+                took = cards.take_next(config, me, lead_name(config, args).lower(), int(card))
+            except (cli.ColonyError, GhError, OSError, ValueError, KeyError) as e:
+                took = ""
+                print(f"no next card taken: {e}; your lead hands you one", file=sys.stderr)
+            print(took or "Nothing of your lead's is ready: wait for its next start line.")
     return person_warning(config, to, said)
 
 

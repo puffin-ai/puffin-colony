@@ -32,7 +32,7 @@ CHATTER = re.compile(
     r"|standing\s+by|ready\s+for\s+(?:a|the\s+next|another|new|more)\s+(?:card|task|work)"
     r"|waiting\s+for\s+(?:a|the\s+next|another|new|more|my\s+next)\s+(?:card|task|start|work)"
     r"|nothing\s+(?:left\s+)?to\s+do|no\s+(?:card|task|work)\s+(?:left|yet|to\s+do))\b", re.I)
-KIND = re.compile(r"^(done|question|answer|start|stop|joined|redirected)\b", re.I)
+KIND = re.compile(r"^(done|took|question|answer|start|stop|joined|redirected)\b", re.I)
 
 
 def parts(text: str) -> tuple[str, str, bool]:
