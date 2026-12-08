@@ -15,7 +15,7 @@ import pytest
 
 from conftest import stub_path
 from test_wait import CONFIG, GH_STUB, NOT_MODIFIED, Clock, Gh, comment, ok
-from colony import cli, guards, messages, nudge, portable, presence, transport, wait, waits
+from colony import cli, guards, improve, messages, nudge, portable, presence, transport, wait, waits
 
 @pytest.fixture
 def gh(tmp_path, monkeypatch):
@@ -899,6 +899,24 @@ def test_a_secret_or_binary_file_is_never_attached(home, monkeypatch, tmp_path, 
     path.write_bytes(data)
     with pytest.raises(cli.ColonyError, match=why):
         wait.post(CONFIG, Namespace(card=41, to="builder-2", sentence="answer: x", urgent=False, attach=str(path)))
+    assert home == []
+
+
+@pytest.mark.parametrize("name, data", [
+    ("list-phone-dark.png", b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"),
+    ("shot.JPG", b"\xff\xd8\xff\xe0"),
+    ("icon.svg", b"<svg xmlns='http://www.w3.org/2000/svg'/>\n"),
+])
+def test_an_image_is_refused_with_the_commands_that_carry_one(home, monkeypatch, tmp_path, name, data):
+    # Card 3828's builder tried three screenshots with --attach, each told only to "share it with a link".
+    monkeypatch.setenv(cli.SESSION_ENV, "builder-2")
+    path = tmp_path / name
+    path.write_bytes(data)
+    with pytest.raises(cli.ColonyError, match=r"is an image, so it can't be attached: .*--shots <file>.*colony image "
+                                              r"<card> <file>") as refused:
+        wait.post(CONFIG, Namespace(card=41, to="lead", sentence="done, builder-2/41 pushed", urgent=False,
+                                    attach=str(path)))
+    assert improve.reason_kind(str(refused.value)) == "attach"
     assert home == []
 
 
