@@ -179,6 +179,35 @@ def test_set_checks_every_name_and_value_before_it_writes_anything(gh, pair, mes
     assert not gh.called("project", "item-add") and not gh.called("project", "item-edit")
 
 
+@pytest.mark.parametrize("word, option, why", [("Ready", "F2-0", False), ("Blocked", "F2-1", True),
+                                               ("waiting", "F2-1", True), ("review", "F2-2", False),
+                                               ("Merged", "F2-3", False)])
+def test_set_takes_a_status_word_the_board_names_otherwise_and_says_which_option_it_set(gh, capsys, word, option,
+                                                                                        why):
+    # Leads set Status=Ready on a card they hand out and Status=Blocked on one that stalls, and both were refused as
+    # no option, the top refusal self-improve logged for `colony board` (#384).
+    gh.answer("project list", LISTED)
+    gh.answer("fields(first", fields_answer(*FULL))
+    gh.answer("project item-add", {"id": "PVTI_12"})
+    args = parse("board", "set", "12", f"Status={word}")
+    assert args.run(CONFIG, args) == 0
+    edits = gh.called("project", "item-edit")
+    assert edits[0][-3:] == ["F2", "--single-select-option-id", option]
+    out, err = capsys.readouterr()
+    assert f"Status={board.STATUS[int(option[-1])]}" in out
+    assert f"the board has no Status '{word}', so it sets {board.STATUS[int(option[-1])]}" in err
+    assert ("colony intent holding" in err) is why
+
+
+def test_set_still_refuses_a_status_word_it_doesnt_know(gh):
+    gh.answer("project list", LISTED)
+    gh.answer("fields(first", fields_answer(*FULL))
+    args = parse("board", "set", "12", "Status=Sleeping")
+    with pytest.raises(cli.ColonyError, match="Status has no option 'Sleeping': choose from To do, In progress"):
+        args.run(CONFIG, args)
+    assert not gh.called("project", "item-add") and not gh.called("project", "item-edit")
+
+
 @pytest.mark.parametrize("old", ["State=working", "Builder=builder-2", "Tier=SMALL", "Account=main", "Branch=b/12"])
 def test_set_refuses_a_field_the_five_field_board_dropped_even_on_an_old_board_that_has_it(gh, old):
     gh.answer("project list", LISTED)

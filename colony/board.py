@@ -13,11 +13,23 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import sys
 from datetime import datetime, timezone
 
 from colony import cli, wait
 
 STATUS = ("To do", "In progress", "In review", "Done")
+# Words agents give for a Status the board names otherwise, such as `Status=Ready` when a lead hands out a card or
+# `Status=Blocked` when one stalls, squashed, with the option each sets: a card that waits on something stays In
+# progress, and says why with an intent or a `blocked:` line (#384).
+STATUS_WORDS = {
+    **dict.fromkeys(("ready", "todo", "backlog", "open", "new", "queued"), "To do"),
+    **dict.fromkeys(("blocked", "waiting", "onhold", "held", "doing", "working", "started", "active", "building",
+                     "wip"), "In progress"),
+    **dict.fromkeys(("review", "reviewing"), "In review"),
+    **dict.fromkeys(("closed", "merged", "complete", "completed", "finished", "shipped"), "Done"),
+}
+STALLED = {"blocked", "waiting", "onhold", "held"}
 SIZES = ("S", "M", "L")
 DONE = "Done"
 # The only fields the board holds, with their options, or None for a text field. The lead sets Status, Lead, Helper
@@ -215,6 +227,19 @@ def parse_pairs(pairs: list[str]) -> list[tuple[str, str]]:
     return parsed
 
 
+def status_option(value: str) -> str:
+    """The Status option a value names: the value itself, or the option STATUS_WORDS gives a word the board names
+    otherwise, with a note on stderr saying which it set."""
+    word = squash(value)
+    option = STATUS_WORDS.get(word)
+    if option is None or any(squash(name) == word for name in STATUS):
+        return value
+    why = ", and the card says why it waits with `colony intent holding` or a `blocked:` line" if word in STALLED \
+        else ""
+    print(f"{cli.NAME}: the board has no Status {value!r}, so it sets {option}{why}", file=sys.stderr)
+    return option
+
+
 def edit_args(board: dict, item: str, field: dict, value: str) -> list[str]:
     """The `gh project item-edit` arguments that set one field of one item, or clear it for an empty value."""
     cmd = ["project", "item-edit", "--project-id", board["id"], "--id", item, "--field-id", field["id"]]
@@ -238,7 +263,8 @@ def set_fields(config: dict, card: int, pairs: list[tuple[str, str]]) -> list[tu
     Every name and value is checked before the first write, so a typo changes nothing.
     """
     now = utcnow()
-    pairs = [(field, stamp(now) if squash(field) == squash(LAST_UPDATE) and value == "now" else value)
+    pairs = [(field, stamp(now) if squash(field) == squash(LAST_UPDATE) and value == "now"
+              else status_option(value) if squash(field) == "status" and value else value)
              for field, value in pairs]
     if not any(squash(field) == squash(LAST_UPDATE) for field, _ in pairs):
         pairs.append((LAST_UPDATE, stamp(now)))
