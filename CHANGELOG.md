@@ -3,6 +3,7 @@
 ## Unreleased
 
 - The watchdog raises one `urgent:` line to the orchestrator, and on the status page, when a started plan group shows no progress for 60 minutes. The line names the group, its lead and its last progress. A group whose lead declared a wait or a hold raises nothing. New: `[watch] group_stall_minutes` (card #4258).
+- `colony stop <name> --on <host> --force` carries force to that host, which now stops a session whose folder holds uncommitted work. Before, the host stopped without force and replied "not stopped, its folder holds uncommitted work" (#446, card #4257).
 
 ## 0.16.0, 2026-12-08
 
