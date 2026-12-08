@@ -11,7 +11,9 @@ picked across computers under its one cap (capacity.place). For a host, `request
 on the coordination issue: the session's name, its lead, the role, the card and the account, as a hidden JSON copy.
 
 The host's loop runs `serve` each pass. It acts on a request only when it names this computer, its author is one of
-the person's own logins, it is younger than PATIENCE, no reply answers it yet, and the lead it names is live. It opens
+the person's own logins, it is younger than PATIENCE, no reply answers it yet, and the lead it names is live or has no
+status on the issue yet: right after the coordination issue moves, a lead's request may reach the new issue before its
+status does (known). A request whose lead's status is stale or cleared gets a reply that says so. It opens
 the session with `colony open`'s own rules (cli.launch: the account's cap, the trust-prompt check, the lead's
 published standing orders, the launchers' permission mode and allow list), in a new window: Windows Terminal or a
 console window on Windows, cmux on macOS. The window (open_window) or the cmux workspace (open_cmux) runs
@@ -556,13 +558,21 @@ def serve(config: dict, person: str, comments: list[dict] | None = None, alive: 
         alive = presence.everyone(config, now)[0]
     found, answered = requests(config, comments, own_logins(config, person))
     leads = {status.name for status in alive if status.kind == "lead"}
+    seen = known(config, comments)  # a request's lead with no status here yet counts as live (known)
     lines = []
     for kind, data in found:
         if data.get("to") != here or data["id"] in answered or now - float(data.get("at") or 0) > PATIENCE:
             continue
         lead = str(data.get("lead") or "")
-        if kind in ("open", "check") and lead and lead not in leads or kind == "check" and not lead:
-            continue  # a dead lead's request is ignored, and the lead's fallback takes it if it comes back
+        if kind in ("open", "check") and lead and lead not in leads and lead in seen \
+                or kind == "check" and not lead:
+            why = f"its lead {lead} shows no live status here" if lead else "the request names no lead"
+            text = f"not opened {data.get('name', '')} on {here}: {why}" if kind == "open" else f"can't run here: {why}"
+            post(config, body("reply", {"id": data["id"], "text": text}
+                              | ({} if kind == "open" else {"state": "done", "cant": why})))
+            answered.add(data["id"])
+            lines.append(text)
+            continue
         if kind == "check":
             if taken := remote_checks.take(config, data, person):
                 lines.append(taken)
@@ -572,6 +582,16 @@ def serve(config: dict, person: str, comments: list[dict] | None = None, alive: 
         answered.add(data["id"])
         lines.append(text)
     return lines
+
+
+def known(config: dict, comments: list[dict]) -> set[str]:
+    """The sessions that have a status among `comments`, live or stale, or one `colony stop` cleared. A request's lead
+    with none of these is counted live (serve): its fresh request is its newest word, and right after the
+    coordination issue moves, the request may reach the new issue before the lead's status does."""
+    from colony import presence
+
+    return {status.name for status in presence.read(config, comments)} \
+        | {name for comment in comments if (name := presence.cleared(comment.get("body", "")))}
 
 
 def open_here(config: dict, data: dict, person: str) -> str:
