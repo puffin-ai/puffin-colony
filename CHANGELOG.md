@@ -17,6 +17,7 @@ The minor number rises because of these two changes, by the rule in `docs/instal
 - With `[gate] ui_paths` set, a done line with no `--shots` still goes when GitHub doesn't answer for its card, with a note that the UI card check didn't run. The docs say a redesign's done line is checked only with `--shots` while `ui_paths` is unset (#385, card #3998).
 - `colony post` and `colony say` cut a sentence over the limit at a comma, a colon or a dash too, before they refuse it (#390, card #4010).
 - Self-improve no longer logs `no helper alive` for a running card while GitHub can't be read (#388, card #3990). A done card with no branch in this repo, such as a Colony fix or a review, waits on no batch (#389, card #4002). A lead's new `start:` round to a done card's own helper opens its task again, so its wait counts from the next done line (#402, card #4028).
+- `colony orchestrator <name> --retire` deletes every copy of a stopped orchestrator's plan, `plan-<name>.json.*` such as `.bak`, along with the plan, and retires a name with nothing left here but such copies instead of refusing it (#414).
 - `tests/test_stop.py` waits for the heartbeat to change, not a fixed second (#393, card #4011).
 
 ## 0.14.0, 2026-12-07
