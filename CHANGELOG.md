@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.18.3, 2026-12-09
+
+Sessions still running a colony from before 0.18.2 no longer hold up the newer ones on the same computer: their calls count as another computer's, so a newer session's lines and status edits go out at once.
+
 - Sessions still running a colony from before 0.18.2 no longer hold up the newer ones on the same computer. Their calls kept the computer at 60 a minute, which the newer sessions read as their own share spent, so their status edits waited and a session could read as gone. A newer session now keeps its own calls in `~/.colony/gh/gate.json` and counts an older session's calls as another computer's, so its lines and status edits go out (card #4287).
 
 ## 0.18.2, 2026-12-09
