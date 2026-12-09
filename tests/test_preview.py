@@ -1,0 +1,183 @@
+"""A done screen card goes on the person's local stack, with its changed screen open and a ping (preview.py)."""
+import json
+
+import pytest
+
+from colony import batch, decisions, hosting, presence, preview, profile, transport, wait
+
+HERE, MAC = "zerzar", "Macs-Laptop"
+COMMAND = "tools/start-puffin-local/start-puffin-local --branch {branches}"
+
+
+def config(host=HERE, command=COMMAND, walk_paths=("apps/web/",)):
+    found = {"project": {"name": "demo", "repo": "ana/demo", "base": "dev"}, "gate": {"walk_paths": list(walk_paths)},
+             "people": {"ana": {"login": "ana-gh"}}}
+    if command is not None:
+        found["preview"] = {"command": command, "host": host}
+    return found
+
+
+def done(card, builder="builder-9"):
+    return f"#{card} for lead: done, {builder}/{card} pushed, fast check: passed web (from {builder})"
+
+
+@pytest.fixture
+def world(monkeypatch, tmp_path):
+    """This computer, the person here with screen checks `here once`, every branch changing a screen and waiting for
+    its batch; what goes to the host, the runner and GitHub is recorded instead."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.setattr(presence, "computer", lambda: HERE)
+    seen = {"checks": ("here", "once"), "away": "", "files": ["apps/web/src/app/page.tsx"], "batched": set(),
+            "taken": [], "posted": [], "comments": [], "sent": [], "spawned": []}
+    monkeypatch.setattr(profile, "screen_checks", lambda config, person=None, root=None: seen["checks"])
+    monkeypatch.setattr(batch, "away_reason", lambda config, person, root=None, now=None: seen["away"])
+    monkeypatch.setattr(preview, "changed_files", lambda config, root, branch: seen["files"])
+    monkeypatch.setattr(preview, "unbatched", lambda config, root, branch: branch not in seen["batched"])
+    monkeypatch.setattr(hosting, "post", lambda config, text: seen["posted"].append(text))
+    monkeypatch.setattr(hosting.cli, "gh_login", lambda: "ana-gh")
+    monkeypatch.setattr(presence, "read_comments", lambda config: seen["comments"])
+    monkeypatch.setattr(decisions, "needs_issue", lambda config, person: 77)
+    monkeypatch.setattr(decisions, "comment", lambda config, number, body: seen["sent"].append((number, body)))
+    monkeypatch.setattr(transport, "send", lambda config, to, line, card=None: seen["sent"].append((card, line)))
+    monkeypatch.setattr(preview, "take_again", lambda config: seen["spawned"].append(True))
+    return seen
+
+
+def step(cfg, lines, now=1000.0):
+    return preview.step(cfg, "lead", "ana", ".", lines, now=now)
+
+
+def queued(cfg):
+    return wait.read_json(wait.state_path("demo", preview.QUEUE), {}).get("next")
+
+
+def test_the_command_repeats_its_flag_once_per_branch():
+    assert preview.command_line(COMMAND, ["origin/builder-1/10", "origin/builder-2/11"]) == \
+        "tools/start-puffin-local/start-puffin-local --branch origin/builder-1/10 --branch origin/builder-2/11"
+    assert preview.command_line("start {branches} --all", ["a", "b"]) == "start a b --all"
+    assert preview.command_line(COMMAND, []) == "tools/start-puffin-local/start-puffin-local"
+
+
+def test_the_last_preview_line_of_the_output_is_read():
+    output = "1. fetch\npreview: {\"web\": \"http://127.0.0.1:4160\", \"ready\": false}\n" \
+             "preview: {\"web\": \"http://127.0.0.1:4160\", \"ready\": true, \"held\": [\"origin/b/1\"]}\n"
+    assert preview.preview_of(output) == {"web": "http://127.0.0.1:4160", "ready": True, "held": ["origin/b/1"]}
+    assert preview.preview_of("api 200\n") is None
+
+
+def test_no_preview_section_reads_nothing_and_changes_nothing(world, monkeypatch):
+    monkeypatch.setattr(preview, "changed_files", lambda *a: pytest.fail("no [preview] reads no branch"))
+    state = {"pending": [[done(10), True]]}
+    assert preview.lead_check(config(command=None), "lead", "ana", ".")(state) == []
+    assert state["pending"] == [[done(10), True]]
+    assert queued(config()) is None and world["posted"] == []
+
+
+def test_here_puts_a_done_screen_card_on_the_local_stack_and_holds_every_unbatched_branch(world):
+    cfg = config()
+    assert step(cfg, [done(10)]) == ["preview: #10 go on the local stack here, with 1 branches"]
+    assert step(cfg, [done(10), done(11, "builder-8")]) == ["preview: #11 go on the local stack here, with 2 branches"]
+    request = queued(cfg)
+    assert request["branches"] == ["origin/builder-9/10", "origin/builder-8/11"]  # the earlier card's preview stays
+    assert [c["card"] for c in request["cards"]] == [10, 11]  # merged while no run took the first
+    assert world["spawned"] == [True]  # one runner, the second request waits for it
+    world["batched"].add("builder-9/10")
+    step(cfg, [done(12)])
+    assert queued(cfg)["branches"] == ["origin/builder-8/11", "origin/builder-9/12"]  # its batch took #10
+
+
+def test_a_card_that_changes_no_screen_stays_off(world):
+    world["files"] = ["apps/backend/src/app.py"]
+    assert step(config(), [done(10)]) == [] and queued(config()) is None
+
+
+@pytest.mark.parametrize("checks,away,why", [
+    (("away", "loop"), "", "screen checks are away loop"),
+    (("later", "once"), "", "screen checks are later"),
+    (("here", "once"), "it is 23:10 here, inside their quiet hours, 23:00-08:00", "counts as away"),
+])
+def test_away_later_and_a_person_away_keep_the_batch_walk(world, checks, away, why):
+    world["checks"], world["away"] = checks, away
+    lines = step(config(), [done(10)])
+    assert len(lines) == 1 and lines[0].startswith("preview: #10 stays off the local stack") and why in lines[0]
+    assert queued(config()) is None and world["posted"] == []
+
+
+def test_once_walks_a_card_the_first_time_and_loop_after_each_done_line(world):
+    cfg = config()
+    step(cfg, [done(10)])
+    step(cfg, [done(10), done(10).replace("passed", "passed again")])
+    assert [c["walk"] for c in queued(cfg)["cards"]] == ["once", ""]
+    world["checks"] = ("here", "loop")
+    step(cfg, [done(10).replace("passed", "passed a third time")])
+    assert queued(cfg)["cards"][-1]["walk"] == "loop"
+
+
+def test_another_preview_host_gets_a_request_and_its_reply_brings_the_ping(world):
+    cfg = config(host=MAC)
+    assert step(cfg, [done(10)]) == [f"preview: #10 go on the local stack on {MAC}, through a preview request"]
+    kind, data = hosting.parse(world["posted"][0])
+    assert kind == "preview" and data["to"] == MAC and data["branches"] == ["origin/builder-9/10"]
+    assert world["posted"][0].startswith(f"preview request: #10 (lead) on {MAC}, with 1 branches")
+    result = {"preview": {"web": "http://127.0.0.1:4160", "ready": True}, "error": "",
+              "cards": [{"card": 10, "branch": "builder-9/10", "builder": "builder-9", "mode": "once",
+                         "guide": "ready", "url": "http://127.0.0.1:4160/calendar", "walk": "pass"}]}
+    world["comments"] = [{"user": {"login": "ana-gh"},
+                          "body": hosting.body("reply", {"id": data["id"], "text": "ran", "result": result})}]
+    lines = step(cfg, [], now=1100.0)
+    assert lines[0] == (f"preview: #10 (builder-9/10) is open at its changed screen on {MAC}: "
+                        "http://127.0.0.1:4160/calendar; pinged @ana-gh on #77")
+    assert lines[1] == f"preview: #10's walk on {MAC}: pass"
+    assert world["sent"] == [(77, f"@ana-gh preview: #10 (builder-9/10) is open at its changed screen on {MAC}: "
+                                  "http://127.0.0.1:4160/calendar (from lead)")]
+    assert step(cfg, [], now=1200.0) == []  # answered once
+
+
+def test_a_failed_loop_walk_goes_back_to_the_cards_builder(world):
+    result = {"preview": {"web": "http://w", "ready": True}, "cards": [
+        {"card": 11, "branch": "builder-8/11", "builder": "builder-8", "mode": "loop", "guide": "ready", "url": "u",
+         "walk": "fail", "findings": ["apps/web/src/page.tsx: the save button does nothing"]}]}
+    lines = preview.finish(config(), "lead", "ana", HERE, result)
+    assert lines[-1] == "preview: #11's walk findings went to builder-8"
+    card, line = world["sent"][-1]
+    assert card == 11 and line.startswith("for builder-8: the preview walk of #11 failed: apps/web/src/page.tsx")
+    assert preview.finish(config(), "lead", "ana", HERE, {"preview": {"ready": False}, "error": "exit 1"}) == \
+        [f"preview: the stack on {HERE} did not start: exit 1"]
+
+
+def test_the_host_queues_a_preview_request_once_and_replies_when_its_run_ends(world, monkeypatch):
+    cfg = config(host=HERE)
+    data = {"id": "abc", "to": HERE, "lead": "lead", "person": "ana", "branches": ["origin/b/10"],
+            "cards": [{"card": 10, "branch": "b/10", "builder": "b", "files": [], "walk": "once"}],
+            "at": hosting.time.time()}
+    comment = {"user": {"login": "ana-gh"}, "body": hosting.body("preview", data)}
+    monkeypatch.setattr(presence, "everyone", lambda config, now: ([], []))
+    assert hosting.serve(cfg, "ana", comments=[comment], alive=[]) == ["preview request abc runs now"]
+    assert hosting.serve(cfg, "ana", comments=[comment], alive=[]) == []  # taken once
+    results = {"abc": {"preview": {"web": "http://w", "ready": True}, "cards": [{"card": 10, "guide": "ready"}]}}
+    wait.write_json(wait.state_path("demo", preview.RESULTS), results)
+    assert preview.replies(cfg) == ["preview ran on http://w: #10 ready"]
+    kind, reply = hosting.parse(world["posted"][-1])
+    assert kind == "reply" and reply["id"] == "abc" and reply["result"]["cards"][0]["guide"] == "ready"
+    assert preview.replies(cfg) == []  # replied once
+
+
+def test_a_run_holds_the_branches_and_opens_each_card(world, monkeypatch, tmp_path):
+    ran = []
+
+    class Done:
+        returncode, stderr = 0, ""
+        stdout = "api 200\npreview: {\"web\": \"http://127.0.0.1:4160\", \"ready\": true}\n"
+
+    monkeypatch.setattr(preview.subprocess, "run",  # on Windows the line goes through the environment (portable.shell)
+                        lambda command, env=None, **kw: ran.append(f"{command} {env or ''}") or Done())
+    monkeypatch.setattr(preview, "agent", lambda config, role, prompt, root, report, parse:
+                        ("ready", "http://127.0.0.1:4160/x") if role == "guide" else "pass")
+    data = {"id": "r1", "branches": ["origin/b/10", "origin/c/11"],
+            "cards": [{"card": 10, "branch": "b/10", "builder": "b", "files": ["apps/web/a.tsx"], "walk": "once"}]}
+    result = preview.run_once(config(), data, root=tmp_path)
+    assert "--branch origin/b/10 --branch origin/c/11" in str(ran[0])
+    assert result["cards"] == [{"card": 10, "branch": "b/10", "builder": "b", "mode": "once", "guide": "ready",
+                                "url": "http://127.0.0.1:4160/x", "walk": "pass"}]
+    json.dumps(result)  # it goes back in a reply's JSON

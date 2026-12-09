@@ -263,6 +263,17 @@ Optional.
 | `screens` | no | `{ "/calendar" = ["apps/web/src/calendar/"] }` | Each screen and the paths that feed it. A round walks only the screens its changed files feed, and the walker traces any other changed `walk_paths` file to its screens. |
 | `minutes`, `cost` | no | `27`, `6` | A full walk's minutes and dollars, the yardstick for what a skipped or narrowed walk saved in `minutes.md`. |
 
+## `[preview]`
+
+Optional. Puts each done screen card on the person's local stack within minutes of its done line, before any batch, with its changed screen open and a ping. With no `[preview]` command, nothing changes.
+
+| Key | Required | Example | What it does |
+| --- | --- | --- | --- |
+| `command` | yes | `"tools/start-puffin-local/start-puffin-local --branch {branches}"` | Starts the stack from the base with the named branches merged in. `{branches}` stands for each branch, and the flag right before it repeats once per branch, so `--branch {branches}` becomes `--branch origin/a --branch origin/b`. Its output ends on one `preview: {json}` line, with `web`, the stack's address, and `ready`, true once it answers. |
+| `host` | no | `"Macs-Laptop"` | The computer that runs the stack, by its `colony host` name. Unset, the lead's own computer runs it. Another computer gets a preview request on the coordination issue, like `colony open`'s open requests, which its `colony host` loop takes and answers once the run ends. |
+
+The lead's wait reads each `done` line. When the branch changes a file under `[gate] walk_paths`, and the person's screen checks are `here` and they count as at their computer, the preview host runs the command with every done screen branch whose commit `origin/<base>` doesn't hold yet, so earlier cards stay on the stack. One stack runs at a time: a card that comes while a run is going is on the next run. Then a guide agent opens the card's changed screen in a visible browser on the host, signed in with a test account and never a real one, at the changed step. The lead's digest gets the link, and the person gets an @-mention on their Needs issue with the card, the branch and the link. With the walker's `once`, the walker then walks that card's screens one time. With `loop`, it walks after each of the card's done lines, and a failed walk's findings go to the card's builder as a line on the card. The person turns it off with `colony checks away` or `colony checks later`, which keep the batch's walk as before, and back on with `colony checks here`. While they are away, by their quiet hours or by `[gate] walk_after_minutes` with no prompt typed, no card goes on the stack. The host keeps its log in `~/.colony/<project>/preview-run.log` and each run's guide and walk reports in `~/.colony/<project>/preview-reports/`.
+
 ## `[budget]`
 
 | Key | Required | Example | What it does |

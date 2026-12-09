@@ -3,6 +3,7 @@
 ## Unreleased
 
 - A batch round's checks run only on a computer that can install them. Each `[checks] probes` command, such as `{ backend = "python3 tools/agent_checks.py backend --can-run" }`, runs on each computer once an hour, and each host states in its status the probed areas it can install, from its probe or its newest passing check. A round goes only where its probed areas install, this computer included. A host before this release states no areas and is asked only when no computer states it can. With none able, the batch stops and says why, failing no round. New: `[checks] probes` (card #4282).
+- A done screen card goes on the person's local stack within minutes of its done line, before any batch, while their screen checks are `here` and they are at their computer. The lead's wait starts the new `[preview]` command, here or on the host through a `preview` request, with every done screen branch `origin/<base>` doesn't hold yet. A guide opens each new card's changed screen, signed in, and the person hears the card, the branch and the link on their Needs issue. With `loop`, the walker walks each one, and a failed walk goes to the card's builder. New: `[preview]` and `colony preview-run` (card #4280).
 
 ## 0.18.0, 2026-12-09
 

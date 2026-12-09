@@ -329,7 +329,10 @@ def first_run_command() -> str:
 def launcher(pin: str = __version__) -> str:
     """The repo's .colony/bin/colony: run Colony `pin` from its tag on GitHub, installed through uv once per computer
     into a cache folder per version and run from there, so a run costs one Python start. It installs uv when the
-    computer has none, saying so, and puts its own folder first on PATH for the commands Colony starts. With
+    computer has none, saying so, and puts its own folder first on PATH for the commands Colony starts. In the main
+    checkout, where every session on the computer runs, it runs the pin of origin's `[project] base` branch when that
+    one is newer, so a base branch nobody pulled there never runs an old release: card #4020, whose `colony take`
+    refusals came from a dev checkout two releases behind origin's, without the fix that took them. With
     `[colony] source` in the main checkout's local file naming a clone of Colony's GitHub repo on main, at
     origin/main and holding the commit uv recorded for the pin, it runs that checkout's code with the pinned install's Python, and otherwise says in one line why the pin runs (repos.source)."""
     from colony import configs, repos
@@ -340,6 +343,18 @@ def launcher(pin: str = __version__) -> str:
 pin={pin}
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd) || exit 1
 PATH="$here:$PATH"; export PATH
+# The main checkout runs its base branch's pin on origin when that one is newer, since every session on the computer
+# runs from it and its own branch, such as a dev nobody pulls, can lag the base by releases. A worktree keeps its own.
+common=$(git -C "$here" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)
+if [ -n "$common" ] && [ "$common" = "$(git -C "$here" rev-parse --path-format=absolute --git-dir 2>/dev/null)" ]; then
+    base=$(sed -n "/^\\[project\\]/,/^\\[/s/^[[:space:]]*base[[:space:]]*=[[:space:]]*[\\"']\\([^\\"']*\\)[\\"'].*/\\1/p" "$common/../{cli.DIR}/{cli.CONFIG_NAME}" 2>/dev/null | head -n 1)
+    newer=
+    # Git for Windows' shell reads <ref>:<path> as a list of paths to convert, unless told not to.
+    [ -n "$base" ] && newer=$(MSYS_NO_PATHCONV=1 git --git-dir="$common" cat-file -p "refs/remotes/origin/$base:{LAUNCHER}" 2>/dev/null | sed -n 's/^pin=\\([0-9][0-9]*\\.[0-9][0-9]*\\.[0-9][0-9]*\\)$/\\1/p' | head -n 1)
+    if [ -n "$newer" ] && awk -v a="$pin" -v b="$newer" 'BEGIN {{ split(a, x, "."); split(b, y, "."); for (i = 1; i <= 3; i++) if (y[i] + 0 != x[i] + 0) exit !(y[i] + 0 > x[i] + 0); exit 1 }}'; then
+        pin=$newer
+    fi
+fi
 cache="${{XDG_CACHE_HOME:-$HOME/.cache}}/{PACKAGE}/v$pin"
 py="$cache/bin/python"; [ -x "$py" ] || py="$cache/Scripts/python.exe"
 if [ ! -x "$py" ]; then
@@ -360,7 +375,6 @@ fi
 # This computer may run a {cli.DISPLAY} checkout's main in place of the pin: [colony] source in the main checkout's
 # {cli.DIR}/{configs.LOCAL}, never a worktree's, where an agent works. When the folder is no clone of {cli.DISPLAY}'s
 # repo on GitHub, is off main, is not at origin/main, or lacks the pinned release's commit, it says so and runs the pin.
-common=$(git -C "$here" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)
 src=
 local="$common/../{cli.DIR}/{configs.LOCAL}"
 if [ -n "$common" ] && [ -f "$local" ]; then

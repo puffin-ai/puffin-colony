@@ -2873,6 +2873,33 @@ def test_the_launcher_reads_the_source_only_from_the_main_checkouts_local_file(t
     assert Path(first_on_path()).resolve() == checkout.resolve()
 
 
+@pytest.mark.parametrize("based, runs", [("10.0.0", "10.0.0"), ("9.10.0", "9.10.0"), ("9.9.9", "9.9.9"),
+                                         ("9.8.12", "9.9.9"), ("not a version", "9.9.9")])
+@pytest.mark.parametrize("where", ["main", "worktree"])
+def test_the_main_checkout_runs_its_base_branchs_newer_pin_on_origin(tmp_path, based, runs, where):
+    """Card #4020: every session on a computer runs Colony from the main checkout, whose dev nobody pulled, so it ran
+    0.14.0 while origin's dev pinned 0.16.0, and its `colony take` refused cards by the very rule 0.14.1 fixed. The
+    main checkout runs origin's base pin when that one is newer, by number, so 9.10.0 is past 9.9.9; an older, equal
+    or unreadable one leaves its own, and a worktree, where a branch tests its own pin, always keeps its own."""
+    for version in ("9.9.9", "9.10.0", "10.0.0"):
+        script(tmp_path / "cache" / "puffin-colony" / f"v{version}" / "bin" / "python", f"echo {version}")
+    main = tmp_path / ("repo" if where == "main" else "main")
+    subprocess.run(["git", "init", "-q", "-b", "dev", str(main)], check=True)
+    (main / cli.DIR).mkdir()
+    (main / cli.DIR / cli.CONFIG_NAME).write_text('[project]\nname = "x"\nrepo = "a/b"\nbase = "dev"\n', newline="\n")
+    (main / guards.LAUNCHER).parent.mkdir(parents=True)
+    (main / guards.LAUNCHER).write_text(guards.launcher("9.9.9").replace("pin=9.9.9", f"pin={based}"), newline="\n")
+    git_in(main, "add", "-A")
+    git_in(main, "commit", "-q", "-m", "origin's dev")
+    git_in(main, "update-ref", "refs/remotes/origin/dev", "HEAD")
+    git_in(main, "reset", "-q", "--hard", "HEAD")
+    if where == "worktree":
+        git_in(main, "worktree", "add", "-q", "-b", "builder-1/1", str(tmp_path / "repo"))
+    run = run_launcher(tmp_path, "--version")  # writes the checkout's own launcher, pinned to 9.9.9, over origin's
+    assert run.returncode == 0 and run.stderr == "", run.stderr
+    assert run.stdout.strip() == (runs if where == "main" else "9.9.9")
+
+
 def file_refused(run: subprocess.CompletedProcess, reason: str = "") -> bool:
     """Whether the file guard refused a file tool's call, for `reason` when given."""
     return run.returncode == 2 and run.stderr.startswith("file guard: refused, ") and reason in run.stderr
