@@ -654,6 +654,21 @@ def test_a_fixer_runs_only_the_fast_check_of_its_findings_areas_whatever_the_gat
     assert "Run `fast all`" in batch.fixer_prompt(b, 1, [Finding("tools/x.sh", 0, "wrong")], repo, "fix")
 
 
+def test_4370_a_fixers_check_names_every_area_its_cards_change_touches(repo, config):
+    """Regression, card #4370: batch first-read-total-4299's fixers ran their check for `web` alone, the area of their
+    findings, while the card's change also touched the backend, and Puffin's fast check refuses a run that leaves out
+    an area the change touches, so every round failed and three fixes never merged."""
+    with_areas(config)
+    config["project"].update(fast_check="fast {areas}")
+    b = batch.Batch.from_args(config, batch_args(repo, "11=card/a"))
+    git(repo, "checkout", "-q", "card/a")  # a change to gen/api.json, in api, and the fixer's own commit in web
+    commit(repo, {"web/page.tsx": "fixed\n"}, "fix")
+    items = [Finding("web/page.tsx", 3, "wrong")]
+    assert "Run `fast all` in the foreground" in batch.fixer_prompt(b, 1, items, repo, "fix")  # web and api: all
+    assert batch.fixer_check(b, items, repo) == "fast all"
+    assert batch.fixer_check(b, items) == "fast web"  # with no checkout, its findings' areas alone
+
+
 def test_the_fixer_and_reviewer_prompts_carry_the_retro_lessons(repo, config):
     """Regression (puffin-calendar batches console-fixes-3, 2026-12-04-onboarding-redesign-2, 2026-12-03-why-here-2
     and 2026-12-03-site-discovery-2976): a fixer changed code for a note the review didn't count, a fixer spent
