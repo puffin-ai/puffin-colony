@@ -2104,7 +2104,7 @@ def person_walk(b: Batch, r: int, changed: list[str], where: str = "") -> str:
     while True:
         if path.exists():
             answer = path.read_text()
-            path.rename(b.reports / f"walked-{r}.md")
+            path.replace(b.reports / f"walked-{r}.md")  # a repeated round overwrites it, on Windows too
             if parse_walk(answer) is None:  # `colony walked <name> walker`: no pass or fail, the walker walks now
                 print(f"colony batch {b.name}: round {r}'s walk goes to the walker now, as `{cli.NAME} walked` asked",
                       flush=True)
