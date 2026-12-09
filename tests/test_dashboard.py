@@ -1083,3 +1083,14 @@ def test_refresh_reads_every_github_source_at_once_and_no_more_than_every_few_se
     assert len(reads) == 5
     page = reader.html()
     assert 'title="GitHub is read at most once a minute, or on Refresh">GitHub <time' in page
+
+
+def test_4303_a_helper_row_with_an_estimate_shows_its_cards_summary_beside_the_title_and_one_without_only_the_title():
+    summed = dashboard.row_html(dashboard.Row("builder-1", "working", 41, "login form on phones", 30, 12.0,
+                                              summary="the login form fits a phone <390 px>"), "acme/demo")
+    bare = dashboard.row_html(dashboard.Row("builder-5", "working", 42, "password reset mail", 30, 12.0), "acme/demo")
+    assert ">login form on phones</a></b>" in summed
+    assert ('<span class="plain" title="the login form fits a phone &lt;390 px&gt;">the login form fits a phone '
+            '&lt;390 px&gt;</span>') in summed
+    assert summed.index("login form on phones") < summed.index('class="plain"') < summed.index('class="tbar')
+    assert ">password reset mail</a></b>" in bare and 'class="plain"' not in bare

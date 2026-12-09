@@ -234,6 +234,7 @@ class Row:
     agents: int = 0
     account: str = ""
     line: str = ""  # its last report, else why it does what it does
+    summary: str = ""  # its card's `Summary:` line in plain words, shown beside its estimate so it can be judged
 
 
 @dataclass
@@ -710,7 +711,7 @@ def floor(config: dict, team: dict, cards: dict, held_plans: list[dict], s, now:
 
     A tile sits on the computer of its lead or of its live helpers there, and holds the helpers on that computer. Its
     lead shows its own state only where it runs and is live: elsewhere it reads `away`, and gone it is grey."""
-    from colony import capacity, host, presence, watch
+    from colony import capacity, host, presence, progress, watch
 
     here = presence.computer()
     owners = owners or Owners("", team, statuses, config)
@@ -735,9 +736,11 @@ def floor(config: dict, team: dict, cards: dict, held_plans: list[dict], s, now:
         number, title = card_of(m, cards)
         card = cards.get(number) if number else None
         tiles.setdefault((where(m), m.lead), []).append(Row(
-            m.name, SHORT.get(word[m.name], word[m.name]), number, card.plain if card else title,
+            m.name, SHORT.get(word[m.name], word[m.name]), number,
+            progress.plain_title(card.title) if card and card.summary else card.plain if card else title,
             card.predicted if card else None, card.taken(now) if card else None, focusable(m, now),
-            live_agents(m, now), account.get(m.name, ""), card_note(m, number, card.started if card else None)))
+            live_agents(m, now), account.get(m.name, ""), card_note(m, number, card.started if card else None),
+            card.summary if card else ""))
     for m in team.values():
         if m.kind == "lead" and word[m.name] != "gone":
             tiles.setdefault((where(m), m.name), [])
@@ -1686,6 +1689,8 @@ padding:6px 8px}
 .h .card>span{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .h .card b{color:var(--ink);font-weight:600}
 .h .line,.line{color:var(--ink-faint);font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.h .plain{display:block;color:var(--ink-faint);font-size:12px;white-space:nowrap;overflow:hidden;
+text-overflow:ellipsis}
 .h .acc,.acc{color:var(--ink-faint);font-size:11px;margin-left:4px}
 .h .m{color:var(--ink-faint);font-variant-numeric:tabular-nums;white-space:nowrap}
 .tbar{width:54px;height:5px;background:var(--line);border-radius:var(--radius-full);overflow:hidden;display:block}
@@ -1968,6 +1973,8 @@ def row_html(row: Row, repo: str, read_only: bool = False) -> str:
     its card number and account in small grey text, in full on hover."""
     if row.card:
         first = f'<b>{link(row.title or f"card #{row.card}", issue_url(repo, row.card))}</b>'
+        if row.summary and row.predicted:  # the card's plain summary beside its estimate, so the estimate can be judged
+            first += f'<span class="plain" title="{e(row.summary)}">{e(row.summary)}</span>'
         now = f"now: {row.line or 'starting'}"
     else:
         first = "no card" if row.state != "stuck" else "stuck on a prompt"
