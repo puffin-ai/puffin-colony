@@ -1320,6 +1320,22 @@ def test_the_person_walks_first_and_their_answer_in_time_stands_in_for_the_walke
     assert (b.reports / "walked-1.md").exists() and not (b.reports / batch.WALKED).exists()
 
 
+def test_a_repeated_walk_round_replaces_the_walked_file_an_earlier_run_kept(repo, config, monkeypatch):
+    """A resumed batch repeats round 1, whose walked-1.md the run before it kept: the rename stopped the batch with
+    WinError 183 on Windows, where it never overwrites. Now the new answer stands and replaces the old file."""
+    b, sent, walkers = waiting_batch(repo, config, monkeypatch)
+    (b.reports / "walked-1.md").write_text("walk: pass\nthe run before\n")
+    walked = Namespace(name="b1", result="fail", what=["the", "save", "button", "does", "nothing"], repo=str(repo))
+    monkeypatch.setattr(batch, "_find_reports", lambda config, name, args=None: b.reports)
+    answered = []
+    clock = Clock(lambda: clock.now > 1000 + 5 * 60 and not answered and answered.append(batch.walked(config, walked)))
+    monkeypatch.setattr(batch, "time", clock)
+    assert batch.walk_round(b, 1, "abc", ["web/panel.tsx"]) is None
+    assert walkers == []
+    assert "the save button does nothing" in (b.reports / "walked-1.md").read_text()
+    assert not (b.reports / batch.WALKED).exists()
+
+
 def test_colony_walked_walker_ends_the_wait_and_sends_the_walker_within_one_poll(repo, config, monkeypatch, capsys):
     """Card 3777: with the person away, a lead could only wait out [gate] walk_after_minutes. `colony walked <name>
     walker` ends the wait at once: the walker walks, its report is the round's, and no pass or fail is made up."""
