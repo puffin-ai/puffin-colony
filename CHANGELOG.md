@@ -3,6 +3,10 @@
 ## Unreleased
 
 - A new `colony intent --for <minutes>` given while a wait runs keeps its own end. It kept the end of the wait before it, so once that had passed the session's `colony wait` woke it at once, every time, with "has been waiting ... until" a time already gone.
+## 0.18.5, 2026-12-09
+
+A spent GitHub share no longer crashes a command, `colony stop` finds a helper that already ended here or is still queued for a slot instead of refusing its name, and a repeated walk round no longer stops on Windows.
+
 - A spent GitHub share no longer crashes a command with "sleep length must be non-negative". The gate sleeps until the call that blocks it leaves the minute, so its next look lands on the minute's edge, and it read the clock twice there: once to keep the calls inside the minute and once to work out the pause. A call kept by the first reading was past the minute by the second, so the pause came out below 0, and `colony board set`, `colony card new` and a helper's `colony wait` crashed. The gate now reads the clock once, and never sleeps below 0 (card #4354).
 - `colony stop <name>` of a session that already ended on this computer no longer refuses it as an unknown name. When the session ledger shows it ended or was stopped since its last start, the stop says so, `builder-8 already ended on this computer, stopped by ana-legal-lead 72 h ago: nothing to stop`, and notes one that ended without a stop as stopped on purpose, so `colony resume` leaves it be. A name the ledger never held still refuses (#417, card #4356).
 - A resumed batch that repeats a walk round no longer stops on Windows with WinError 183 when the run before it kept that round's `walked-<n>.md`: the person's new walk answer replaces the old file, as it already did elsewhere (reported by serdar-student-fixes-lead on student-screens-5).
