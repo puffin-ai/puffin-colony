@@ -1,0 +1,501 @@
+"""Preview: each done screen card goes on the person's local stack before any batch, with its changed screen open.
+
+A project turns it on with a `[preview]` section in colony.toml: `command`, the command that starts the stack from
+named branches, such as `tools/start-puffin-local/start-puffin-local --branch {branches}`, and `host`, the computer
+that runs it, this computer when unset. With no `[preview]` command, nothing here runs. `{branches}` stands for each
+branch the stack holds, and the flag right before it repeats once per branch, so `--branch {branches}` becomes
+`--branch origin/a --branch origin/b` (command_line). The command's output ends on one `preview: {json}` line, with
+`web` the stack's address and `ready` true once it answers (preview_of).
+
+The lead's wait reads its own `done` lines (lead_check). A done line whose branch changes a file under `[gate]
+walk_paths`, every file when that is empty, goes on the preview while the person's screen checks are `here` and they
+count as at this computer (wanted, batch.away_reason); `later` and `away`, and a person away, keep the batch's walk
+as it was. The preview holds every done screen branch not yet batched: one whose commit origin/<base> does not hold
+yet (unbatched), so an earlier card's preview stays on the stack. The lead's computer keeps that list in
+~/.colony/<project>/preview.json.
+
+The request goes to the preview host: on this computer the run starts at once (take); for another computer it is a
+`preview` request on the coordination issue, beside hosting.py's open, stop and check requests, which the host's
+serve pass takes the same way, and answers with a reply once the run ends (replies). One stack runs at a time: a
+request that comes while a run is going waits, and the run goes again with the newest request's branches, so the
+new branch is on its next run. The run, `colony preview-run`, runs in the background on the host (run): the
+command, then for each new card a guide agent that opens the card's changed screen in a visible browser, signed in
+with a test account and never a real one, at the changed step (prompts/preview-guide.md), then, by the person's
+walks, the walker on that card's screens (prompts/preview-walk.md): `once` walks a card the first time only, `loop`
+after each of its done lines. Its result goes to ~/.colony/<project>/preview-results.json on the host.
+
+Once the result is back, the lead's wait pings the person on their Needs issue, with an @-mention of their login, the
+card, the branch and the link, and puts the same line in the lead's digest (finish). With `loop`, a failed walk goes
+back to the card's builder as a line on its card, and the next done line walks it again.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import shlex
+import subprocess
+import sys
+import time
+import uuid
+from pathlib import Path
+
+from colony import cli, portable, wait
+
+STATE = "preview"  # the lead's side: the branches on the preview, the lines read, the requests asked
+RESULTS = "preview-results"  # the host's side: each request's result, by id
+QUEUE = "preview-queue"  # the host's side: the request the next run takes, and the runner's process id
+PREVIEW_LINE = re.compile(r"^\s*preview:\s*(\{.*\})\s*$", re.M)
+DONE_LINE = re.compile(r"\bdone,?\s+([\w.-]+/[\w.-]+)\s+pushed\b", re.I)
+CARD = re.compile(r"(?:^|\s)#(\d+)\b")
+START_WAIT = 60  # seconds a runner just started has to note its process id
+RUN_MINUTES = 30  # the most a run of the command may take
+AGENT_MINUTES = 20  # the most the guide or the walker may take on one card
+REPLY_WAIT = 60 * 60  # seconds the lead waits for a host's reply before it gives up on the request
+READ_EVERY = 60  # seconds between the lead's reads of the coordination issue while a request waits
+KEEP = 200  # the done lines the lead remembers reading
+
+
+def settings(config: dict) -> dict:
+    """The `[preview]` section, or {} when it names no command, which turns the preview off."""
+    found = config.get("preview") or {}
+    return found if isinstance(found, dict) and str(found.get("command") or "").strip() else {}
+
+
+def host_of(config: dict) -> str:
+    """The computer that runs the preview: `[preview] host`, this computer when unset."""
+    from colony import presence
+
+    return str(settings(config).get("host") or "").strip() or presence.computer()
+
+
+def command_line(template: str, branches: list[str]) -> str:
+    """The command with `{branches}` filled in: a word that is `{branches}` alone, with the flag right before it,
+    repeats once per branch, as `--branch {branches}` becomes `--branch a --branch b`; a word that only holds
+    `{branches}` repeats alone. With no branches, the word and its flag drop out."""
+    words, out = shlex.split(template), []
+    for word in words:
+        if "{branches}" not in word:
+            out.append(word)
+            continue
+        flag = out.pop() if word == "{branches}" and out and out[-1].startswith("-") else None
+        for branch in branches:
+            out += ([flag] if flag else []) + [word.replace("{branches}", branch)]
+    return shlex.join(out)
+
+
+def preview_of(output: str) -> dict | None:
+    """The last `preview: {json}` line of the command's output, or None when it printed none."""
+    found = None
+    for match in PREVIEW_LINE.finditer(output):
+        try:
+            data = json.loads(match[1])
+        except ValueError:
+            continue
+        if isinstance(data, dict):
+            found = data
+    return found
+
+
+# The lead's side
+
+
+def done_of(line: str) -> tuple[int, str, str] | None:
+    """A lead's done line as (card, branch, builder), or None for any other line. The card is the line's `#<n>`, else
+    the branch's last part when it is a number; the builder is the branch's first part."""
+    found = DONE_LINE.search(line)
+    if not found:
+        return None
+    branch = found[1]
+    number = CARD.search(line)
+    tail = branch.rsplit("/", 1)[-1]
+    card = int(number[1]) if number else int(tail) if tail.isdigit() else 0
+    return (card, branch, branch.split("/", 1)[0]) if card else None
+
+
+def git(root, *args: str, check: bool = True) -> str:
+    proc = subprocess.run(["git", *args], cwd=root, capture_output=True, text=True, errors="replace")
+    if check and proc.returncode:
+        raise cli.ColonyError(f"git {' '.join(args)}: {proc.stderr.strip()}")
+    return proc.stdout
+
+
+def changed_files(config: dict, root, branch: str) -> list[str]:
+    """The files a pushed branch changes against origin/<base>, fetched first."""
+    base = config["project"]["base"]
+    git(root, "fetch", "-q", "origin", base, branch)
+    return git(root, "diff", "--name-only", f"origin/{base}...origin/{branch}").split()
+
+
+def unbatched(config: dict, root, branch: str) -> bool:
+    """Whether a branch still waits for its batch: it is on origin, and origin/<base> does not hold its commit yet."""
+    base = config["project"]["base"]
+    if not git(root, "rev-parse", "--verify", "-q", f"origin/{branch}", check=False).strip():
+        return False
+    proc = subprocess.run(["git", "merge-base", "--is-ancestor", f"origin/{branch}", f"origin/{base}"], cwd=root,
+                          capture_output=True)
+    return proc.returncode != 0
+
+
+def screen_files(config: dict, files: list[str]) -> list[str]:
+    """The changed files under `[gate] walk_paths`, every file when that is empty."""
+    from colony import batch
+
+    paths = config.get("gate", {}).get("walk_paths") or [""]
+    return [path for path in files if batch.matches(path, paths)]
+
+
+def wanted(config: dict, person: str, root=None, now: float | None = None) -> tuple[str, str]:
+    """The walks the preview runs with, `once` or `loop`, and "" when the person's screen checks are `here` and they
+    count as at this computer; else "" and why no preview runs."""
+    from colony import batch, profile
+
+    who, walks = profile.screen_checks(config, person or None, root)
+    if who != "here":
+        return "", f"the person's screen checks are {profile.shown_checks(who, walks)}"
+    away = batch.away_reason(config, person, root, now)
+    return ("", f"the person counts as away, since {away}") if away else (walks, "")
+
+
+def state_file(config: dict) -> Path:
+    return wait.state_path(config["project"]["name"], STATE)
+
+
+def lead_check(config: dict, lead: str, person: str, root=None):
+    """The lead's wait hook: called with the wait's state each poll, it puts its lines in the lead's digest, the
+    pending lines that can wait, and returns none of its own. Without `[preview]` it reads nothing."""
+    if not settings(config):
+        return lambda state: []
+    root = root or cli.repo_root()
+    said = {"error": ""}
+
+    def check(state: dict) -> list[str]:
+        pending = state.setdefault("pending", [])
+        try:
+            lines = step(config, lead, person, root, [str(item[0]) for item in pending])
+            said["error"] = ""
+        except (cli.ColonyError, OSError, ValueError, KeyError, subprocess.SubprocessError) as e:
+            error = f"preview: skipped this pass, and tries again: {e}"
+            lines, said["error"] = ([] if error == said["error"] else [error]), error  # the same error once
+        pending += [[line, False] for line in lines]
+        return []
+
+    return check
+
+
+def step(config: dict, lead: str, person: str, root, pending: list[str], now: float | None = None) -> list[str]:
+    """One pass of the lead's side: put each new done screen branch on the preview and ask its host, then read what
+    the host sent back (collect)."""
+    now = time.time() if now is None else now
+    held = wait.read_json(state_file(config), {})
+    seen = held.setdefault("seen", [])
+    branches = held.setdefault("branches", {})
+    lines, new = [], []
+    for line in pending:
+        done = done_of(line)
+        key = done and f"{done[1]} {line}"
+        if not done or key in seen:
+            continue
+        seen.append(key)
+        card, branch, builder = done
+        files = screen_files(config, changed_files(config, root, branch))
+        if not files:
+            continue  # no screen changed: nothing to look at
+        walks, why = wanted(config, person, root, now)
+        if not walks:
+            lines.append(f"preview: #{card} stays off the local stack: {why}")
+            continue
+        walked = set(held.setdefault("walked", []))
+        walk = "loop" if walks == "loop" else "" if card in walked else "once"
+        if walk:
+            held["walked"] = sorted(walked | {card})
+        branches[branch] = {"card": card, "builder": builder, "at": now}
+        new.append({"card": card, "branch": branch, "builder": builder, "files": files, "walk": walk})
+    del seen[:-KEEP]
+    for branch in [b for b in branches if not unbatched(config, root, b)]:
+        del branches[branch]  # its batch took it: the next run leaves it out
+    if new:
+        lines += ask(config, held, lead, person, new, now)
+    wait.write_json(state_file(config), held)
+    return lines + collect(config, lead, person, now)
+
+
+def ask(config: dict, held: dict, lead: str, person: str, new: list[dict], now: float) -> list[str]:
+    """Send the preview host a request for the new cards, holding every branch on the preview: here, the run takes it
+    at once (take); another computer gets a preview request on the coordination issue (hosting)."""
+    from colony import hosting, presence
+
+    to = host_of(config)
+    data = {"id": uuid.uuid4().hex[:12], "to": to, "lead": lead.lower(), "person": person,
+            "branches": [f"origin/{branch}" for branch in held["branches"]], "cards": new, "at": now}
+    held.setdefault("asked", {})[data["id"]] = {"to": to, "cards": [c["card"] for c in new], "at": now}
+    cards = ", ".join(f"#{c['card']}" for c in new)
+    if to == presence.computer():
+        take(config, data)
+        return [f"preview: {cards} go on the local stack here, with {len(data['branches'])} branches"]
+    hosting.post(config, hosting.body("preview", data))
+    return [f"preview: {cards} go on the local stack on {to}, through a preview request"]
+
+
+def collect(config: dict, lead: str, person: str, now: float) -> list[str]:
+    """The results back for the lead's requests: this computer's own run's, and a host's replies on the coordination
+    issue, read at most every READ_EVERY seconds while one waits. A request with no result in REPLY_WAIT is dropped,
+    and the lead hears it."""
+    from colony import hosting, presence
+
+    held = wait.read_json(state_file(config), {})
+    asked = held.get("asked") or {}
+    if not asked:
+        return []
+    here = presence.computer()
+    results = wait.read_json(wait.state_path(config["project"]["name"], RESULTS), {})
+    found = {key: results[key] for key, data in asked.items() if data.get("to") == here and key in results}
+    if any(data.get("to") != here for data in asked.values()) and now - held.get("read_at", 0) >= READ_EVERY:
+        held["read_at"] = now
+        logins = hosting.own_logins(config, person)
+        for comment in presence.read_comments(config):
+            if str((comment.get("user") or {}).get("login") or "").lower() not in logins:
+                continue
+            parsed = hosting.parse(comment.get("body", ""))
+            if parsed and parsed[0] == "reply" and parsed[1]["id"] in asked and isinstance(parsed[1].get("result"), dict):
+                found[parsed[1]["id"]] = parsed[1]["result"]
+    lines = []
+    for key, data in list(asked.items()):
+        if key in found:
+            del asked[key]
+            lines += finish(config, lead, person, data["to"], found[key])
+        elif now - float(data.get("at") or 0) > REPLY_WAIT:
+            del asked[key]
+            lines.append(f"preview: {data['to']} sent no result for #{', #'.join(map(str, data['cards']))} within "
+                         f"{REPLY_WAIT // 60} minutes")
+    held["asked"] = asked
+    wait.write_json(state_file(config), held)
+    return lines
+
+
+def finish(config: dict, lead: str, person: str, host: str, result: dict) -> list[str]:
+    """Tell what a run brought: ping the person on their Needs issue for each card whose screen is open, put the line
+    in the lead's digest, and send a failed `loop` walk back to the card's builder."""
+    shown = result.get("preview") or {}
+    if not shown.get("ready"):
+        return [f"preview: the stack on {host} did not start: {result.get('error') or 'its preview line says not ready'}"]
+    lines = []
+    for card in result.get("cards") or []:
+        n, url = card["card"], card.get("url") or shown.get("web", "")
+        how = "is open at its changed screen" if card.get("guide") == "ready" else \
+            "waits on a sign-in for you" if card.get("guide") == "sign-in" else "is on the stack (the guide set up no screen)"
+        sentence = f"#{n} ({card['branch']}) {how} on {host}: {url}"
+        lines.append(f"preview: {sentence}" + ping(config, lead, person, sentence))
+        if card.get("walk"):
+            lines.append(f"preview: #{n}'s walk on {host}: {card['walk']}")
+        if card.get("walk") == "fail" and card.get("mode") == "loop":
+            lines.append(send_back(config, lead, card))
+    return lines
+
+
+def ping(config: dict, lead: str, person: str, sentence: str) -> str:
+    """Mention the person on their Needs issue with the sentence, signed by the lead so no wait takes it as a line;
+    returns how it went, for the digest line."""
+    from colony import decisions
+
+    login = login_of(config, person)
+    if not login:
+        return f"; no ping: [people.{person}] names no login"
+    try:
+        number = decisions.needs_issue(config, person)
+        decisions.comment(config, number, f"@{login} preview: {sentence} (from {lead})")
+    except (cli.ColonyError, wait.GhError, OSError, ValueError) as e:
+        return f"; the ping was not posted: {e}"
+    return f"; pinged @{login} on #{number}"
+
+
+def login_of(config: dict, person: str) -> str:
+    table = config.get("people", {}).get(person, {})
+    given = table.get("login", "") if isinstance(table, dict) else ""
+    return str((given[0] if given else "") if isinstance(given, list) else given)
+
+
+def send_back(config: dict, lead: str, card: dict) -> str:
+    """Post a failed `loop` walk's findings for the card's builder on its card; its next done line walks it again."""
+    from colony import transport
+
+    found = "; ".join(card.get("findings") or [])[:300] or "see the walk report on the preview host"
+    sentence = f"the preview walk of #{card['card']} failed: {found}. Fix it and post done again"
+    try:
+        transport.send(config, card["builder"], wait.compose(card["builder"], sentence, lead), card=card["card"])
+    except (cli.ColonyError, OSError) as e:
+        return f"preview: #{card['card']}'s walk findings did not reach {card['builder']}: {e}"
+    return f"preview: #{card['card']}'s walk findings went to {card['builder']}"
+
+
+# The host's side: one runner at a time takes the newest request
+
+
+def take(config: dict, data: dict) -> str:
+    """Queue a request for this computer's runner, and start the runner unless one runs. A queued request not run yet
+    is merged into the new one: the newest branches, and every card still to open. A request taken before is
+    skipped. Returns a line, or "" when it was taken before."""
+    from colony import waits
+
+    project = config["project"]["name"]
+    path = wait.state_path(project, QUEUE)
+    held = wait.read_json(path, {})
+    taken = held.setdefault("taken", [])
+    if data["id"] in taken:
+        return ""
+    taken.append(data["id"])
+    del taken[:-KEEP]
+    queued = held.get("next")
+    if queued:
+        data = dict(data, cards=queued["cards"] + data["cards"], ids=queued.get("ids", [queued["id"]]) + [data["id"]])
+    held["next"] = data
+    pid = int(held.get("pid") or 0)
+    running = pid and waits.alive(pid) or time.time() - float(held.get("starting") or 0) < START_WAIT
+    if not running:
+        held["starting"] = time.time()  # a second request before the runner notes its pid starts no second one
+    wait.write_json(path, held)
+    if running:
+        return f"preview request {data['id']} waits for the run going now"
+    take_again(config)
+    return f"preview request {data['id']} runs now"
+
+
+def take_again(config: dict) -> None:
+    """Start the runner in the background, `colony preview-run`, logging to ~/.colony/<project>/preview-run.log."""
+    from colony import capacity
+
+    log = wait.state_path(config["project"]["name"], "preview-run").with_suffix(".log")
+    capacity.spawn([sys.executable, "-m", cli.NAME, "preview-run"], log)
+
+
+def run(config: dict, args=None) -> int:
+    """`colony preview-run`: take the queued requests one at a time until none waits, each a run of the command,
+    then the guide and the walker for its cards, and keep each result by its request's ids."""
+    project = config["project"]["name"]
+    path = wait.state_path(project, QUEUE)
+    try:
+        while True:
+            held = wait.read_json(path, {})
+            data = held.pop("next", None)
+            held["pid"] = os.getpid()
+            held.pop("starting", None)
+            wait.write_json(path, held)
+            if not data:
+                return 0
+            result = run_once(config, data)
+            results = wait.read_json(wait.state_path(project, RESULTS), {})
+            for key in data.get("ids") or [data["id"]]:
+                results[key] = result
+            for key in list(results)[:-KEEP]:
+                del results[key]
+            wait.write_json(wait.state_path(project, RESULTS), results)
+    finally:
+        held = wait.read_json(path, {})
+        if held.get("pid") == os.getpid():
+            held.pop("pid")
+        wait.write_json(path, held)
+        if held.get("next") and not held.get("pid"):  # a request that came as this run ended starts the next one
+            take_again(config)
+
+
+def run_once(config: dict, data: dict, root=None) -> dict:
+    """Run the command for the request's branches, then the guide and the walker for each of its cards."""
+    root = root or cli.repo_root()
+    line = command_line(settings(config)["command"], data["branches"])
+    command, shell, env = portable.shell(line, dict(os.environ))
+    try:
+        proc = subprocess.run(command, shell=shell, cwd=root, env=env, capture_output=True, text=True,
+                              errors="replace", timeout=RUN_MINUTES * 60)
+    except (OSError, subprocess.SubprocessError) as e:
+        return {"preview": None, "error": f"{line}: {e}", "cards": []}
+    shown = preview_of(proc.stdout)
+    if not shown or not shown.get("ready"):
+        tail = (proc.stdout + proc.stderr).strip().splitlines()[-3:]
+        return {"preview": shown, "error": f"{line} exited {proc.returncode}: {' / '.join(tail)}", "cards": []}
+    folder = wait.state_path(config["project"]["name"], "preview-reports").with_suffix("") / data["id"]
+    folder.mkdir(parents=True, exist_ok=True)
+    return {"preview": shown, "error": "", "cards": [open_card(config, root, folder, shown, card)
+                                                    for card in data["cards"]]}
+
+
+def open_card(config: dict, root, folder: Path, shown: dict, card: dict) -> dict:
+    """Open one card's changed screen with the guide, then walk it when its walk says so."""
+    from colony import batch
+
+    n = card["card"]
+    got = {"card": n, "branch": card["branch"], "builder": card["builder"], "mode": card.get("walk") or ""}
+    report = folder / f"guide-{n}.md"
+    prompt = batch.fill(cli.package_file("prompts", "preview-guide.md"), web=shown.get("web", ""), card=n,
+                        branch=card["branch"], screens=batch.screens_text(config, card["files"]),
+                        browser=batch.guide_browser_text(config, f"preview-{n}"), report=report)
+    found = agent(config, "guide", prompt, root, report, batch.parse_guide)
+    if found:
+        got["guide"], got["url"] = found
+    if card.get("walk"):
+        report = folder / f"walk-{n}.md"
+        prompt = batch.fill(cli.package_file("prompts", "preview-walk.md"), web=shown.get("web", ""), card=n,
+                            branch=card["branch"], screens=batch.screens_text(config, card["files"]),
+                            browser=batch.browser_text(config, folder, f"preview-{n}"), report=report)
+        walked = agent(config, "walker", prompt, root, report, batch.parse_walk)
+        got["walk"] = walked or "no report"
+        if walked == "fail":
+            got["findings"] = [f"{f.path}: {f.text}" if f.path else f.text
+                               for f in batch.parse_walk_failures(report.read_text())][:5]
+    return got
+
+
+def agent(config: dict, role: str, prompt: str, root, report: Path, parse):
+    """Run one headless claude session for the guide or the walker, and read its report; None when it left none."""
+    from colony import batch
+
+    cmd = batch.claude_cmd(config, role, prompt, add_dirs=[report.parent])
+    try:
+        subprocess.run(cmd, cwd=root, stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace",
+                       timeout=AGENT_MINUTES * 60)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return parse(report.read_text()) if report.exists() else None
+
+
+def replies(config: dict) -> list[str]:
+    """For the host's serve pass: post a reply with its result for each preview request a host took for another
+    computer and has run, once."""
+    from colony import hosting
+
+    project = config["project"]["name"]
+    path = wait.state_path(project, RESULTS)
+    results = wait.read_json(path, {})
+    queue = wait.read_json(wait.state_path(project, QUEUE), {})
+    lines = []
+    for key, result in results.items():
+        if result.get("replied") or key not in queue.get("from_hosting", []):
+            continue
+        shown = result.get("preview") or {}
+        text = f"preview ran on {shown.get('web') or 'no address'}: " + (
+            ", ".join(f"#{c['card']} {c.get('guide') or 'not opened'}" for c in result.get("cards") or [])
+            or result.get("error") or "no cards")
+        hosting.post(config, hosting.body("reply", {"id": key, "text": text, "result": result}))
+        result["replied"] = True
+        lines.append(text)
+    wait.write_json(path, results)
+    return lines
+
+
+def take_request(config: dict, data: dict) -> str:
+    """A host's serve pass takes a preview request: it is queued like this computer's own, and its result goes back
+    as a reply (replies)."""
+    project = config["project"]["name"]
+    path = wait.state_path(project, QUEUE)
+    held = wait.read_json(path, {})
+    hosted = held.setdefault("from_hosting", [])
+    if data["id"] not in hosted:
+        hosted.append(data["id"])
+        del hosted[:-KEEP]
+        wait.write_json(path, held)
+    return take(config, data)
+
+
+def register(sub) -> None:
+    p = sub.add_parser("preview-run", help="what a preview host runs in the background: start the stack for the "
+                                           "queued preview request, open each card's screen, and keep the result")
+    p.set_defaults(run=run)

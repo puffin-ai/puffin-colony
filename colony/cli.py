@@ -2941,6 +2941,8 @@ def build_parser() -> argparse.ArgumentParser:
     repos.register(sub)
     from colony import improve  # the self-improving agent: `colony improve`
     improve.register(sub)
+    from colony import preview  # a done screen card on the person's local stack: `colony preview-run`
+    preview.register(sub)
     return parser
 
 

@@ -1862,11 +1862,18 @@ def run(config: dict, args, clock=None) -> int:
 
     team = watch.lead_watch(config, name)
     twins = presence.clash_check(config, cli.LEAD)  # two live helpers with one name, on any computer
-    silent = lambda state: lookout(state) + orders(state) + team(state) + twins(state)  # noqa: E731
+    from colony import preview  # a done screen card goes on the person's local stack, and its lines in the digest
+
+    try:
+        person = cli.person_of(config, args)
+    except (cli.ColonyError, OSError, KeyError):
+        person = ""
+    shown = preview.lead_check(config, name, person)
+    silent = lambda state: shown(state) + lookout(state) + orders(state) + team(state) + twins(state)  # noqa: E731
     if named():  # only a named lead's helpers post a status
         quiet, stuck = silent_check(project, name), watch.stuck_check(name)
-        silent = lambda state: quiet(state) + stuck(state, time.time()) + lookout(state) + orders(state) + \
-            team(state) + twins(state)  # noqa: E731
+        silent = lambda state: shown(state) + quiet(state) + stuck(state, time.time()) + lookout(state) + \
+            orders(state) + team(state) + twins(state)  # noqa: E731
         watch.keep_awake(project, os.environ.get("CLAUDE_PID", ""))
     freeze = None
     if hack(config):
