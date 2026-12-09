@@ -61,6 +61,7 @@ import hashlib
 import math
 import random
 import signal
+from collections import Counter
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
@@ -701,15 +702,31 @@ def gh_lock():
 
 
 def gh_calls(path: Path) -> dict:
-    """calls.json as {calls: the times of this computer's calls in the last minute, oldest first, writes: the times of
-    its writes in the last hour, until: when a rate limit ends, written: when this computer last wrote to GitHub}."""
-    held = read_json(path, {})
-    held = held if isinstance(held, dict) else {}
+    """calls.json and gate.json beside it as {calls: the times of this computer's calls in the last minute, oldest
+    first, older: those an older colony on this computer noted, writes: the times of its writes in the last hour,
+    until: when a rate limit ends, written: when this computer last wrote to GitHub}. An older colony rewrites
+    calls.json in its own shape, {calls, until, written}, so this computer's own calls and writes are kept in
+    gate.json too, and a call in calls.json but not in gate.json is an older colony's (keep_calls)."""
     now = GH_CLOCK.now()
-    calls = sorted(at for at in held.get("calls", []) if isinstance(at, (int, float)) and now - at < 60)
-    writes = sorted(at for at in held.get("writes", []) if isinstance(at, (int, float)) and now - at < 3600)
-    return {"calls": calls, "writes": writes, **{key: float(held[key]) if isinstance(held.get(key), (int, float))
-                                                 else 0.0 for key in ("until", "written")}}
+
+    def times(held: dict, key: str, span: float) -> list[float]:
+        return sorted(at for at in held.get(key, []) if isinstance(at, (int, float)) and now - at < span)
+
+    held, mine = (read_json(name, {}) for name in (path, path.with_name("gate.json")))
+    held, mine = (part if isinstance(part, dict) else {} for part in (held, mine))
+    calls = times(mine, "calls", 60)
+    older = sorted((Counter(times(held, "calls", 60)) - Counter(calls)).elements())
+    return {"calls": calls, "older": older, "writes": times(mine, "writes", 3600),
+            **{key: float(held[key]) if isinstance(held.get(key), (int, float)) else 0.0
+               for key in ("until", "written")}}
+
+
+def keep_calls(path: Path, held: dict) -> None:
+    """Write gh_calls' `held` back: calls.json in the shape an older colony reads, with every call this computer made
+    so an older colony counts them too, and this computer's own calls and writes in gate.json."""
+    write_json(path, {"calls": sorted(held["calls"] + held["older"]), "until": held["until"],
+                      "written": held["written"]})
+    write_json(path.with_name("gate.json"), {"calls": held["calls"], "writes": held["writes"]})
 
 
 # One budget per GitHub login across every computer on it. The computers share no file, so each reads the login's
@@ -785,13 +802,14 @@ def gh_shares(now: float, computers: int, made: int = LOGIN_QUIET) -> tuple[int,
 def gh_gate(left: float, args: tuple[str, ...] = (), write: bool = False) -> tuple[float, float]:
     """Wait for this computer's share of the login's GitHub budget (gh_shares), and for a rate limit any session met to
     end, then count one call. A call that isn't urgent leaves URGENT_SHARE of each share for the urgent ones. Returns
-    the seconds it waited and the call's stamp, for gh_free; raises RateLimited when the wait would pass `left`."""
+    the seconds it waited and the call's stamp, for gh_free; raises RateLimited when the wait would pass `left`. The
+    calls an older colony on this computer made count as another computer's, so they never spend this one's share."""
     waited, first = 0.0, urgent(args)
     computers = login_computers(GH_CLOCK.now())
     while True:
         with gh_lock() as path:
             held, now = gh_calls(path), GH_CLOCK.now()
-            calls, writes = gh_shares(now, computers, len(held["calls"]))
+            calls, writes = gh_shares(now, computers + bool(held["older"]), len(held["calls"]))
             if not first:
                 calls, writes = calls - math.ceil(calls * URGENT_SHARE), writes - math.ceil(writes * URGENT_SHARE)
             if held["until"] > now:
@@ -807,7 +825,7 @@ def gh_gate(left: float, args: tuple[str, ...] = (), write: bool = False) -> tup
                 held["calls"].append(now)
                 if write:
                     held["writes"].append(now)
-                write_json(path, held)
+                keep_calls(path, held)
                 return waited, now
         if waited + pause > left:
             raise RateLimited(f"{what} retry after {math.ceil(pause)} s", pause)
@@ -822,7 +840,7 @@ def gh_free(stamp: float) -> None:
         held = gh_calls(path)
         if stamp in held["calls"]:
             held["calls"].remove(stamp)
-            write_json(path, held)
+            keep_calls(path, held)
 
 
 GH_LOG_MAX = 5_000_000  # bytes of calls.jsonl before it moves to calls.1.jsonl
@@ -910,7 +928,7 @@ def gh_limited(seconds: float) -> None:
     with gh_lock() as path:
         held = gh_calls(path)
         held["until"] = max(held["until"], GH_CLOCK.now() + seconds)
-        write_json(path, held)
+        keep_calls(path, held)
 
 
 def gh_wrote() -> None:
@@ -918,7 +936,7 @@ def gh_wrote() -> None:
     with gh_lock() as path:
         held = gh_calls(path)
         held["written"] = max(GH_CLOCK.now(), held["written"] + 0.001)  # a new stamp, even within one tick
-        write_json(path, held)
+        keep_calls(path, held)
 
 
 def limit_reset() -> float | None:

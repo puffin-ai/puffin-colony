@@ -295,6 +295,25 @@ def test_4287_the_computers_on_this_login_are_counted_from_the_statuses_it_wrote
     assert presence.note_login_computers([], {}, now) == 1  # no status yet: this computer alone
 
 
+def test_4287_sixty_calls_an_older_colony_noted_this_minute_never_starve_this_computers_share(shared):
+    read_before_the_limit(shared, left=8000)  # room for 60 a minute on each of two computers
+    now = shared.clock.now()
+    old = {"calls": [now - 59 + i * 0.5 for i in range(60)], "until": 0.0, "written": 0.0}  # 0.18.1's whole minute
+    wait.write_json(wait.gh_home() / "calls.json", old)
+    asked = shared.clock.now()
+    wait.gh("issue", "comment", "5", "--repo", "acme/demo", "--body", "for lead: done")  # a post goes out at once
+    wait.gh("api", "-X", "PATCH", "repos/acme/demo/issues/comments/1", "-f", "body=status")  # and a status edit
+    assert shared.clock.now() == asked and [args[:2] for _, args in shared.calls] == [["issue", "comment"],
+                                                                                         ["api", "-X"]]
+    kept = wait.read_json(wait.gh_home() / "calls.json", {})
+    assert set(kept) == {"calls", "until", "written"} and len(kept["calls"]) == 62  # the older one's shape, and it
+    assert set(old["calls"]) <= set(kept["calls"])  # counts this computer's two calls beside its own
+    for edit in range(46):  # the status edits fill their 48, and the lines still have their own 12
+        wait.gh("api", "-X", "PATCH", f"repos/acme/demo/issues/comments/{edit + 2}", "-f", "body=status")
+    wait.gh("issue", "comment", "5", "--repo", "acme/demo", "--body", "for lead: question: x")
+    assert shared.clock.now() == asked
+
+
 def test_the_github_table_sets_the_budget_and_refuses_a_wrong_key(tmp_path):
     assert wait.github_settings({"github": {"calls_per_minute": 30, "read_ttl": 0}}) == \
         {"calls_per_minute": 30, "read_ttl": 0, "max_wait": 60}

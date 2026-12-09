@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Sessions still running a colony from before 0.18.2 no longer hold up the newer ones on the same computer. Their calls kept the computer at 60 a minute, which the newer sessions read as their own share spent, so their status edits waited and a session could read as gone. A newer session now keeps its own calls in `~/.colony/gh/gate.json` and counts an older session's calls as another computer's, so its lines and status edits go out (card #4287).
+
 ## 0.18.2, 2026-12-09
 
 Every computer on one GitHub login holds under that login's one hourly budget together, read from `gh api rate_limit`, with urgent lines first and 304 replies free, and `colony gh-calls` logs each call. Nothing that worked before is refused: a computer over its share waits its turn. New: `colony gh-calls`.
