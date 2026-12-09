@@ -1086,3 +1086,137 @@ def test_open_of_a_live_name_names_the_exact_next_commands(monkeypatch):
     assert str(refused.value) == ("builder-3 did not open: it is live on win for burak-main-lead, whose name it is: "
                                   "`colony open builder-4 --person ana --account a` opens a free name now")
     assert launched == []
+
+
+# Card #4281: no helper opens on a full computer or outlives its lead
+
+
+def test_4281_a_host_refuses_an_open_below_its_memory_floor_while_its_stale_status_still_shows_room(monkeypatch,
+                                                                                                    setting):
+    """On 2026-12-08 Zerzar ran short of memory while helpers kept opening: the lead placed them by Zerzar's status
+    comment, up to 5 minutes old, and Zerzar checked only its helper cap. Zerzar now reads its free memory as it
+    opens, and refuses below [machine] min_free_memory_gb with exactly why."""
+    status = zerzar()  # its comment still shows 28.5 GB free and 4 more helpers now
+    monkeypatch.setattr(hosting, "local_room", lambda config: (0, 4, 0.5))  # this computer is full
+    assert hosting.choose(CONFIG, args(), "a", [status]).computer == "Zerzar"  # so the lead asks Zerzar
+    monkeypatch.setattr(presence, "computer", lambda: "Zerzar")  # Zerzar's host takes the request
+    monkeypatch.setattr(capacity, "read_memory", lambda: (32.0, 1.5))  # what Zerzar has free now
+    monkeypatch.setattr(presence, "accounts_here", lambda config, person: [("a", "/a")])
+    monkeypatch.setattr(hosting.cli, "signed_in", lambda folder: True)
+    monkeypatch.setattr(hosting.cli, "running_sessions", lambda config: [])
+    monkeypatch.setattr(hosting.cli, "choose_account_why", lambda config, given: ("a", "/a", "its room"))
+    monkeypatch.setattr(capacity, "choose_helper_account", lambda config, given: None)
+    from colony import boot
+
+    monkeypatch.setattr(boot, "helper_brief", lambda config, lead="", fetch=False: "")
+    monkeypatch.setattr(hosting.cli, "builder_prompt", lambda name, config, orders="", card=None: "Build.")
+    monkeypatch.setattr(hosting.cli, "claude_argv", lambda *given: pytest.fail("a helper opened below the floor"))
+    data = {"name": "builder-7", "role": "builder", "lead": "ana-main-lead", "account": "a"}
+    assert hosting.open_here(CONFIG, data, "ana") == ("not opened builder-7 on Zerzar: Zerzar has 1.5 GB memory free "
+                                                      "now, under its floor of 3 GB ([machine] min_free_memory_gb)")
+    assert capacity.memory_floor({**CONFIG, "machine": {"min_free_memory_gb": 1}}) == ""  # a lower floor opens it
+    with pytest.raises(hosting.NoRoom, match="Zerzar has 1.5 GB memory free now"):  # a wave's open on it waits
+        hosting.cli.launch(CONFIG, args(hosts=False), "builder-8", "builder", "Build.")
+
+
+def two_computer_lead(monkeypatch):
+    """ana-web-lead runs on this computer with builder-1 here, builder-3 on win and builder-4 on box, both live hosts;
+    builder-9 on win is ben-site-lead's. Returns the sessions stopped here."""
+    lead, session = wait.LEAD_ENV, hosting.cli.SESSION_ENV
+    monkeypatch.setattr(hosting.cli, "running_sessions", lambda config: [
+        {"kind": "background", "name": "demo-ana-web-lead", "id": "l", "env": {session: "lead"}},
+        {"kind": "background", "name": "demo-builder-1", "id": "b1",
+         "env": {lead: "ana-web-lead", session: "builder-1"}}])
+    ended = []
+    monkeypatch.setattr(stop, "end", lambda agent: ended.append(agent["name"]) or "")
+    monkeypatch.setattr(stop, "uncommitted", lambda config, agent: "")
+    monkeypatch.setattr(stop, "stop_waits", lambda project, name: [])
+    monkeypatch.setattr(stop, "clear_stopped_status", lambda config, name, statuses: "")
+    monkeypatch.setattr(stop, "tell_stopped", lambda config, stopped, kept: None)
+    now = hosting.time.time()
+    alive = [host("win", 2), host("box", 2),
+             presence.Status("builder-3", "helper", lead="ana-web-lead", computer="win", at=now),
+             presence.Status("builder-4", "helper", lead="ana-web-lead", computer="box", at=now),
+             presence.Status("builder-9", "helper", lead="ben-site-lead", computer="win", at=now)]
+    monkeypatch.setattr(presence, "everyone", lambda config, now=None: (alive, [], ""))
+    monkeypatch.setattr(presence, "read", lambda config, comments=None: [])
+    return ended
+
+
+def test_4281_plan_done_of_a_lead_with_helpers_on_two_computers_stops_both(monkeypatch, setting):
+    """On 2026-12-08 builder-5, builder-81 and builder-84 kept running on Zerzar after their leads were gone: `plan
+    done` stopped sessions on its own computer alone. Closing a lead now asks each host that runs one of its helpers
+    to stop it, as that lead's, and the host stops only a helper its own records give that lead."""
+    from colony import boot
+
+    ended = two_computer_lead(monkeypatch)
+    boot.close_group(CONFIG, "ana-web-lead")
+    assert ended == ["demo-ana-web-lead", "demo-builder-1"]  # the lead and its helper here
+    asked = [hosting.parse(text)[1] for text in setting]
+    assert [(data["to"], data["name"], data["lead"]) for data in asked] == [
+        ("win", "builder-3", "ana-web-lead"), ("box", "builder-4", "ana-web-lead")]  # never ben's builder-9
+    monkeypatch.setattr(presence, "computer", lambda: "win")  # win's host serves the request
+    capacity.remember_opened(CONFIG, "builder-3", "builder", "a", "ana", "ana-web-lead")
+    closed = []
+    monkeypatch.setattr(stop, "close", lambda config, names, force=False: (closed.extend(names) or names, []))
+    forged = comment("ana-gh", "stop", id="s9", to="win", name="builder-9", lead="ana-web-lead", at=asked[0]["at"])
+    requests = [comment("ana-gh", "stop", **{**asked[0], "id": "s3"}), forged]
+    assert hosting.serve(CONFIG, "ana", requests, [], now=asked[0]["at"] + 1) == [
+        "stopped builder-3 on win",
+        "not stopped builder-9 on win: this computer holds no record of ana-web-lead as its lead"]
+    assert closed == ["builder-3"]
+
+
+def test_4281_a_host_keeps_a_closed_leads_helper_with_uncommitted_work_and_tells_the_lead(monkeypatch, setting):
+    told = []
+    from colony import folders
+
+    monkeypatch.setattr(folders, "tell", lambda config, to, sentence, sender, card=None: told.append((to, sentence)))
+    monkeypatch.setattr(stop, "close", lambda config, names, force=False: ([], names))
+    monkeypatch.setattr(hosting.cli, "running_sessions", lambda config: [])
+    capacity.remember_opened(CONFIG, "builder-3", "builder", "a", "ana", "ana-web-lead")
+    reply = hosting.stop_here(CONFIG, {"name": "builder-3", "lead": "ana-web-lead"}, "ana")
+    assert reply == f"not stopped builder-3 on {HERE}: its folder holds uncommitted work"
+    assert told == [("ana-web-lead", f"kept builder-3 on {HERE} when you closed: its folder holds uncommitted work; "
+                                     f"commit it, or run `colony stop builder-3 --on {HERE} --force`")]
+
+
+def test_4281_colony_stop_of_a_lead_on_this_computer_stops_its_helpers_on_every_host(monkeypatch, setting):
+    ended = two_computer_lead(monkeypatch)
+    monkeypatch.setattr(hosting, "cancel_open", lambda config, names, **kwargs: {})
+    assert stop.stop(CONFIG, argparse.Namespace(names=["ana-web-lead"], force=False)) == 0
+    assert ended == ["demo-ana-web-lead", "demo-builder-1"]
+    assert [(data["to"], data["name"]) for data in map(lambda text: hosting.parse(text)[1], setting)] == [
+        ("win", "builder-3"), ("box", "builder-4")]
+
+
+def test_4281_a_hosts_loop_stops_its_own_helper_whose_lead_is_gone(monkeypatch, setting):
+    """A lead that died without a stop left its helpers running. The host's loop now stops each of its own helpers
+    whose lead has shown no live status for [watch] orphan_minutes, and says so on the coordination issue."""
+    now = 1_000_000.0
+    lead, gone_at = wait.LEAD_ENV, hosting.time.strftime(wait.STAMP, hosting.time.gmtime(now - 2 * 3600))
+    monkeypatch.setattr(hosting.cli, "running_sessions", lambda config: [
+        {"name": "demo-builder-3", "env": {lead: "ana-old-lead"}},  # its lead's status went stale 2 hours ago
+        {"name": "demo-builder-4", "env": {lead: "ana-live-lead"}},  # its lead is live
+        {"name": "demo-builder-5", "env": {lead: "ana-new-lead"}},  # its lead went 10 minutes ago
+        {"name": "demo-builder-6", "env": {lead: "ana-unseen-lead"}},  # a lead never seen counts as live
+        {"name": "demo-builder-7"},  # opened for a lead whose status `colony stop` cleared 2 hours ago
+        {"name": "demo-ana-live-lead"}])
+    capacity.remember_opened(CONFIG, "builder-7", "builder", "a", "ana", "ana-cleared-lead")
+    alive = [presence.Status("ana-live-lead", "lead", at=now)]
+    gone = [presence.Status("ana-old-lead", "lead", at=now - 2 * 3600 - presence.STATUS_STALE),
+            presence.Status("ana-new-lead", "lead", at=now - 10 * 60 - presence.STATUS_STALE)]
+    cleared = {"user": {"login": "ana-gh"}, "author_association": "OWNER", "updated_at": gone_at,
+               "body": presence.cleared_body("ana-cleared-lead", "`colony stop` ended it")}
+    closed = []
+    monkeypatch.setattr(stop, "close", lambda config, names, force=False, missing_ok=False: closed.extend(names) or (
+        ([], names) if names == ["builder-7"] else (names, [])))  # builder-7's folder holds uncommitted work
+    lines = hosting.stop_orphans(CONFIG, alive, gone, [cleared], now=now)
+    assert closed == ["builder-3", "builder-7"]
+    assert lines == setting == [
+        f"host-{HERE} stopped builder-3 on {HERE}: its lead ana-old-lead has shown no live status for 120 minutes",
+        f"host-{HERE} kept builder-7 on {HERE}, whose lead ana-cleared-lead has shown no live status for 120 minutes:"
+        f" its folder holds uncommitted work; commit it, or run `colony stop builder-7 --on {HERE} --force`"]
+    assert hosting.stop_orphans(CONFIG, alive, gone, [cleared], now=now + 60) == [
+        f"host-{HERE} stopped builder-3 on {HERE}: its lead ana-old-lead has shown no live status for 121 minutes"]
+    assert hosting.stop_orphans({**CONFIG, "watch": {"orphan_minutes": 180}}, alive, gone, [cleared], now=now) == []

@@ -482,6 +482,7 @@ Optional. What one helper, test run and build needs on this computer, and what s
 | `keep_free_gb` | `2` | Memory left for the person and the system, in GB. |
 | `keep_free_disk_gb` | `10` | Below this much free disk where worktrees go, the computer counts as busy. |
 | `busy_load` | `1` | At or past this load per core, the computer counts as busy: no new helper opens, and test runs and builds drop toward one at a time. Times the cores, it is the load limit: past it, a new helper or batch check waits its turn for room. See [capacity.md](capacity.md#the-load-limit). |
+| `min_free_memory_gb` | `3` | Below this much free memory, read at the moment a helper would open, no helper opens on this computer: not a wave's, a queued one's, an `--on` one's or a host's request. A host replies `not opened` with the memory it has free and this floor, whatever its status comment last showed. |
 | `max_helpers` | `[project] max_builders` | The most helpers on this computer, whatever its size. |
 | `max_tests`, `max_builds` | none | The most test runs or builds at once, whatever the computer's size. |
 
@@ -613,6 +614,7 @@ Optional. How the team watch, the reporting rhythm, the watchdog and the status 
 | `watchdog` | `true` | Whether the lead's wait starts the watchdog when none runs on its computer. |
 | `escalate_minutes` | `60` | A lead or an orchestrator whose wait or hold is this long past due, or that has sat idle with no helper busy and no reason given this long past `idle_minutes`, has its person mentioned on GitHub and an urgent line on the status page. See [watch.md](watch.md#who-hears-a-silent-lead). |
 | `stray_minutes` | `60` | A live helper with no card, waiting or holding for this long while its lead shows no live status, because the lead was stopped or its group is done, is named in `colony who` as one to stop, with the `colony stop` command for it. |
+| `orphan_minutes` | `60` | A helper whose lead has shown no live status for this long, its status gone stale or cleared, is stopped by its own computer's `colony host` at its next report, and the host says so on the coordination issue. One whose folder holds uncommitted work is kept, said once. |
 | `group_stall_minutes` | `60` | A started plan group, not done, whose lead and helpers have sent no report or intent change for this long, gets one urgent line to its orchestrator and on the status page, unless its lead declared a wait or a hold. See [watch.md](watch.md#a-stalled-group). |
 | `quit_hours` | `24` | A watchdog started without `--stay` ends after this long with no session alive on its computer. |
 

@@ -20,8 +20,12 @@ console window on Windows, cmux on macOS. The window (open_window) or the cmux w
 `colony host-session`, which takes the launch once (claim) and says when the session has run STARTUP seconds; a
 window that has not run it after RETRY_AFTER gets a second one. It answers no Claude Code prompt. It replies "opened <name> on
 <computer>, account <a>" only once the session runs and, for a helper, its wait has polled here (registration), or
-exactly why not, the launcher's error included, and opens nothing on an account not signed in here. A stop request
-stops a session it runs the same way. A check request runs a batch round's checks here (remote_checks).
+exactly why not, the launcher's error included, and opens nothing on an account not signed in here. Every helper that
+opens on a computer, a host's or the lead's own, reads its free memory at that moment (capacity.memory_floor), since a
+status comment may be 5 minutes old: below [machine] min_free_memory_gb it opens nothing and says why. A stop request
+stops a session it runs the same way. One that names a lead comes from closing that lead (stop.stop_elsewhere,
+led_elsewhere), and stops only a helper this host's own records give that lead. Each `report` pass also stops this
+host's own helpers whose lead has shown no live status for [watch] orphan_minutes (stop_orphans). A check request runs a batch round's checks here (remote_checks).
 
 `colony open`, every wave of `colony helpers --open`, queued ones (capacity.open_later) included, and a group lead's
 open post an open request when a host has more room; the fallback for a request no host answered opens on this
@@ -40,6 +44,7 @@ on that card in the helper's name (not_opened), so its start line stays with tha
 from __future__ import annotations
 
 import argparse
+import calendar
 import json
 import os
 import re
@@ -384,11 +389,29 @@ def await_stop(config: dict, request: dict, held: Callable[[], bool], person: st
         SLEEP(REPLY_EVERY)
 
 
-def request_stop(config: dict, name: str, computer: str, force: bool = False) -> None:
-    """Ask `computer`'s host to stop `name`; `force` reaches stop_here, so a folder with uncommitted work stops too."""
+def request_stop(config: dict, name: str, computer: str, force: bool = False, lead: str = "") -> None:
+    """Ask `computer`'s host to stop `name`; `force` reaches stop_here, so a folder with uncommitted work stops too.
+    `lead` asks it to stop `name` only as that lead's helper, which the host checks against what it knows itself."""
     data = {"id": uuid.uuid4().hex[:12], "to": computer, "name": name, "at": time.time()}
-    post(config, body("stop", {**data, "force": True} if force else data))
+    data |= ({"force": True} if force else {}) | ({"lead": lead} if lead else {})
+    post(config, body("stop", data))
     print(f"asked {computer} to stop {name}; its host replies on the coordination issue")
+
+
+def led_elsewhere(config: dict, lead: str, person: str = "", alive: list | None = None, gone: list | None = None,
+                  comments: list[dict] | None = None) -> dict[str, str]:
+    """The helpers `lead` has on a live host other than this computer, each with that host's computer (remote): the
+    helpers whose status names it as their lead, and the ones a host replied it opened on its request (opened_on).
+    A status anyone with access can write, so the stop request names the lead, and the host stops only a helper its
+    own records give that lead (stop_here)."""
+    alive, gone, comments = sightings(config, alive, gone, comments)
+    lead, logins = lead.lower(), own_logins(config, person)
+    names = {status.name for status in alive if status.kind == "helper" and status.lead.lower() == lead}
+    found, _ = requests(config, comments, logins)
+    asked = {str(data.get("name", "")).lower() for kind, data in found
+             if kind == "open" and str(data.get("lead", "")).lower() == lead}
+    names |= asked & set(opened_on(comments, logins))
+    return remote(config, sorted(names), alive, comments, person, gone)
 
 
 def cancel_open(config: dict, names: list[str], alive: list | None = None, comments: list[dict] | None = None,
@@ -800,9 +823,15 @@ def host_session(config: dict, args) -> int:
 
 
 def stop_here(config: dict, data: dict, person: str) -> str:
-    from colony import presence, stop
+    """Stop a requested session on this computer. A request that names a lead, from closing that lead (stop.close),
+    stops only a helper this computer's own records give that lead (boot.group_helpers), and a helper kept for its
+    uncommitted work is told to the lead."""
+    from colony import boot, folders, presence, stop
 
     here, name = presence.computer(), str(data.get("name", ""))
+    lead = str(data.get("lead") or "").lower()
+    if lead and name.lower() not in boot.group_helpers(config, lead):
+        return f"not stopped {name} on {here}: this computer holds no record of {lead} as its lead"
     try:
         stopped, kept = stop.close(config, [name], force=data.get("force") is True)
     except stop.Missing as e:
@@ -810,9 +839,92 @@ def stop_here(config: dict, data: dict, person: str) -> str:
     except cli.ColonyError as e:
         return f"not stopped {name} on {here}: {e}"
     if kept:
+        if lead:
+            folders.tell(config, lead, f"kept {name} on {here} when you closed: its folder holds uncommitted work; "
+                                       f"commit it, or run `{cli.NAME} stop {name} --on {here} --force`",
+                         presence.host_name(here))
         return f"not stopped {name} on {here}: its folder holds uncommitted work"
     stop.tell_stopped(config, stopped, kept)
     return f"stopped {name} on {here}"
+
+
+ORPHANS = "orphans"  # the orphaned helpers a host kept for their uncommitted work and said so once, under ~/.colony/<project>/
+
+
+def lead_gone_since(config: dict, alive: list, gone: list, comments: list[dict]) -> dict[str, float]:
+    """Each lead that shows no live status, with when it went: its newest status's time plus presence.STATUS_STALE,
+    or the time `colony stop` cleared its status (presence.cleared), the later of the two. A team login's comment
+    alone counts (presence.by_team)."""
+    from colony import presence
+
+    live = {status.name.lower() for status in alive if status.kind == "lead"}
+    since: dict[str, float] = {}
+    for status in gone:
+        if status.kind == "lead" and status.name.lower() not in live:
+            since[status.name.lower()] = max(since.get(status.name.lower(), 0.0), status.at + presence.STATUS_STALE)
+    logins = frozenset(str(login).lower() for login in config.get("people", {}).get("logins", []))
+    for comment in comments:
+        name = presence.cleared(comment.get("body", ""))
+        if not name or name in live or not presence.by_team(comment, logins):
+            continue
+        try:
+            at = float(calendar.timegm(time.strptime(comment.get("updated_at") or "", wait.STAMP)))
+        except ValueError:
+            continue
+        since[name] = max(since.get(name, 0.0), at)
+    return since
+
+
+def stop_orphans(config: dict, alive: list | None = None, gone: list | None = None,
+                 comments: list[dict] | None = None, now: float | None = None) -> list[str]:
+    """The host's pass over its own helpers: stop each one whose lead has shown no live status for [watch]
+    orphan_minutes (lead_gone_since), so a lead that died without a stop leaves no helper behind. A helper's lead is
+    the one its own session's environment names, else the one Colony noted opening it for (capacity.remember_opened);
+    a lead never seen in a status counts as live. Each stop says so in one line on the coordination issue, and a helper
+    kept for its uncommitted work says so once. Returns the lines."""
+    from colony import capacity, presence, stop, watch
+
+    now = time.time() if now is None else now
+    if alive is None or gone is None:
+        alive, gone = presence.everyone(config, now)[:2]
+    if comments is None:
+        comments = presence.read_comments(config)
+    since = lead_gone_since(config, alive, gone, comments)
+    limit = watch.settings(config).orphan_minutes * 60
+    project, here = config["project"]["name"], presence.computer()
+    opened = capacity.read(project, "opened")
+    told = wait.read_json(wait.state_path(project, ORPHANS), {})
+    told = told if isinstance(told, dict) else {}
+    lines, seen = [], set()
+    for agent in cli.running_sessions(config):
+        name = capacity.short(config, agent)
+        if not name or capacity.is_lead(name):
+            continue
+        seen.add(name)
+        entry = opened.get(name) if isinstance(opened.get(name), dict) else {}
+        lead = str((agent.get("env") or {}).get(wait.LEAD_ENV) or entry.get("lead") or "").lower()
+        if not lead or lead not in since or now - since[lead] < limit:
+            continue
+        minutes = int((now - since[lead]) // 60)
+        try:
+            stopped, kept = stop.close(config, [name], missing_ok=True)
+        except (cli.ColonyError, OSError, ValueError) as e:
+            lines.append(f"{name}'s lead {lead} is gone, but {name} didn't stop: {e}")
+            continue
+        if stopped:
+            text = f"{presence.host_name(here)} stopped {name} on {here}: its lead {lead} has shown no live status " \
+                   f"for {minutes} minutes"
+        elif kept and told.get(name) != lead:
+            told[name] = lead
+            text = f"{presence.host_name(here)} kept {name} on {here}, whose lead {lead} has shown no live status for " \
+                   f"{minutes} minutes: its folder holds uncommitted work; commit it, or run " \
+                   f"`{cli.NAME} stop {name} --on {here} --force`"
+        else:
+            continue
+        post(config, text)
+        lines.append(text)
+    wait.write_json(wait.state_path(project, ORPHANS), {name: lead for name, lead in told.items() if name in seen})
+    return lines
 
 
 # The lead's side
