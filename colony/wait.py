@@ -615,7 +615,7 @@ def gh_get(path: str, etag: str | None) -> tuple[int, str | None, list]:
     """GET a REST path through `gh api -i` with the last ETag: the status, the newest ETag, and a 200's JSON."""
     headers = ["-H", f"If-None-Match: {etag}"] if etag else []
     if GH_SHARED:
-        gh_gate(GITHUB["max_wait"])  # this computer's budget, and a rate limit another session met (gh)
+        _, stamp = gh_gate(GITHUB["max_wait"])  # this computer's share of the login's budget, and a rate limit (gh)
     run = subprocess.run(["gh", "api", "-i", *headers, path], capture_output=True, text=True, timeout=60)
     head, _, body = run.stdout.replace("\r\n", "\n").partition("\n\n")
     first = head.split(maxsplit=2)
@@ -626,6 +626,12 @@ def gh_get(path: str, etag: str | None) -> tuple[int, str | None, list]:
         headers[key.strip().lower()] = value.strip()
         if key.strip().lower() == "etag":
             etag = value.strip()
+    if GH_SHARED:
+        limited = status in (403, 429) and bool(headers.get("retry-after")
+                                                or headers.get("x-ratelimit-remaining") == "0")
+        log_call(("api", path), {200: "ok", 304: "304"}.get(status, "rate-limited" if limited else "failed"), stamp)
+        if status == 304:
+            gh_free(stamp)  # GitHub doesn't count it, so neither does this computer's share
     if status in (403, 429) and (headers.get("retry-after") or headers.get("x-ratelimit-remaining") == "0"):
         reset = headers.get("x-ratelimit-reset", "")
         seconds = float(headers["retry-after"]) if headers.get("retry-after", "").isdigit() else \
@@ -695,37 +701,208 @@ def gh_lock():
 
 
 def gh_calls(path: Path) -> dict:
-    """calls.json as {calls: the times of this computer's calls in the last minute, oldest first, until: when a rate
-    limit ends, written: when this computer last wrote to GitHub}."""
+    """calls.json as {calls: the times of this computer's calls in the last minute, oldest first, writes: the times of
+    its writes in the last hour, until: when a rate limit ends, written: when this computer last wrote to GitHub}."""
     held = read_json(path, {})
     held = held if isinstance(held, dict) else {}
     now = GH_CLOCK.now()
     calls = sorted(at for at in held.get("calls", []) if isinstance(at, (int, float)) and now - at < 60)
-    return {"calls": calls, **{key: float(held[key]) if isinstance(held.get(key), (int, float)) else 0.0
-                               for key in ("until", "written")}}
+    writes = sorted(at for at in held.get("writes", []) if isinstance(at, (int, float)) and now - at < 3600)
+    return {"calls": calls, "writes": writes, **{key: float(held[key]) if isinstance(held.get(key), (int, float))
+                                                 else 0.0 for key in ("until", "written")}}
 
 
-def gh_gate(left: float) -> float:
-    """Wait for this computer's GitHub budget, and for a rate limit any session met to end, then count one call.
-    Returns the seconds it waited; raises RateLimited when that would pass `left`."""
-    waited = 0.0
+# One budget per GitHub login across every computer on it. The computers share no file, so each reads the login's
+# own count, `gh api rate_limit`, which GitHub doesn't count and which already sums every computer, at most once a
+# minute (login_budget), and takes its share of what is left until the reset: what is left, over the computers live
+# on the login (login_computers), over the minutes to the reset. Comment writes, which rate_limit doesn't show, are
+# held at WRITES_PER_HOUR an hour, split the same way. URGENT_SHARE of each is kept for the lines sessions post to
+# each other (urgent), so a status edit waits first. See docs/configuration.md#github.
+LOGIN_EVERY = 60  # the seconds between two reads of the login's rate_limit on one computer
+WRITES_PER_HOUR = 500  # GitHub's limit on one login's content writes an hour, every computer together
+URGENT_SHARE = 0.2  # the part of a share only urgent calls may spend
+LOGIN_QUIET = 5  # below this many calls in the last minute a computer doesn't read the login's count (gh_shares)
+
+
+def urgent(args: tuple[str, ...]) -> bool:
+    """Whether a gh call posts a line to a card or the coordination issue, `gh issue comment` or `gh pr comment`:
+    replies, start and stop lines, and open and stop requests all go that way (transport.post). They go before
+    status edits and reads when the budget runs short."""
+    return len(args) > 1 and args[0] in ("issue", "pr") and args[1] == "comment"
+
+
+def login_budget(now: float) -> dict:
+    """The login's calls left, {left, reset}, the least of its REST and GraphQL budgets, read at most once a
+    LOGIN_EVERY on this computer and kept in login.json; {} when it can't be read or its reset has passed."""
+    path = gh_home() / "login.json"
+    held = read_json(path, {})
+    held = held if isinstance(held, dict) else {}
+    if not isinstance(held.get("at"), (int, float)) or now - held["at"] >= LOGIN_EVERY:
+        held = {"at": now}
+        try:
+            run = subprocess.run(["gh", "api", "rate_limit"], capture_output=True, text=True, timeout=30)
+            resources = json.loads(run.stdout).get("resources", {}) if run.returncode == 0 else {}
+        except (OSError, subprocess.SubprocessError, ValueError, AttributeError):
+            resources = {}
+        spans = [(float(limit["remaining"]), float(limit["reset"])) for name, limit in resources.items()
+                 if name in ("core", "graphql") and isinstance(limit, dict)
+                 and isinstance(limit.get("remaining"), (int, float)) and isinstance(limit.get("reset"), (int, float))]
+        if spans:
+            held["left"], held["reset"] = min(spans)
+        note_json(path, held)
+    if not isinstance(held.get("left"), (int, float)) or not isinstance(held.get("reset"), (int, float)):
+        return {}
+    return {"left": held["left"], "reset": held["reset"]} if held["reset"] > now else {}
+
+
+def login_computers(now: float) -> int:
+    """The computers live on this computer's GitHub login, by the statuses presence read last (note_computers), and
+    at least 1."""
+    from colony import presence
+
+    held = read_json(gh_home() / "computers.json", {})
+    fresh = isinstance(held, dict) and isinstance(held.get("at"), (int, float)) and \
+        now - held["at"] < presence.STATUS_STALE and isinstance(held.get("computers"), int)
+    return max(1, held["computers"]) if fresh else 1
+
+
+def note_computers(count: int) -> None:
+    """Note how many computers are live on this computer's login, for login_computers."""
+    note_json(gh_home() / "computers.json", {"at": GH_CLOCK.now(), "computers": max(1, count)})
+
+
+def gh_shares(now: float, computers: int, made: int = LOGIN_QUIET) -> tuple[int, int]:
+    """This computer's share of the login's calls in any minute, under [github] calls_per_minute, and of its writes in
+    any hour. A computer that made fewer than LOGIN_QUIET calls in the last minute takes its calls without reading the
+    login's count: so few can't spend it, and a refusal still waits it out (gh)."""
+    cap, budget = GITHUB["calls_per_minute"], login_budget(now) if made >= LOGIN_QUIET else {}
+    if budget:
+        minutes = max(1.0, (budget["reset"] - now) / 60)
+        cap = min(cap, math.floor(budget["left"] / computers / minutes))
+    return max(0, cap), WRITES_PER_HOUR // computers
+
+
+def gh_gate(left: float, args: tuple[str, ...] = (), write: bool = False) -> tuple[float, float]:
+    """Wait for this computer's share of the login's GitHub budget (gh_shares), and for a rate limit any session met to
+    end, then count one call. A call that isn't urgent leaves URGENT_SHARE of each share for the urgent ones. Returns
+    the seconds it waited and the call's stamp, for gh_free; raises RateLimited when the wait would pass `left`."""
+    waited, first = 0.0, urgent(args)
+    computers = login_computers(GH_CLOCK.now())
     while True:
         with gh_lock() as path:
             held, now = gh_calls(path), GH_CLOCK.now()
+            calls, writes = gh_shares(now, computers, len(held["calls"]))
+            if not first:
+                calls, writes = calls - math.ceil(calls * URGENT_SHARE), writes - math.ceil(writes * URGENT_SHARE)
             if held["until"] > now:
                 pause, what = held["until"] - now, "rate-limited,"
-            elif len(held["calls"]) >= GITHUB["calls_per_minute"]:
-                pause = held["calls"][-GITHUB["calls_per_minute"]] + 60 - now
-                what = f"this computer's GitHub budget, [github] calls_per_minute = {GITHUB['calls_per_minute']}, " \
-                       "is spent:"
+            elif len(held["calls"]) >= calls:
+                pause = held["calls"][-calls] + 60 - now if calls > 0 else \
+                    max(1.0, (login_budget(now).get("reset", now + 60)) - now)
+                what = f"this computer's share of the login's GitHub budget, {max(0, calls)} calls a minute, is spent:"
+            elif write and len(held["writes"]) >= writes:
+                pause = held["writes"][-writes] + 3600 - now if writes > 0 else 3600.0
+                what = f"this computer's share of the login's comment writes, {max(0, writes)} an hour, is spent:"
             else:
                 held["calls"].append(now)
+                if write:
+                    held["writes"].append(now)
                 write_json(path, held)
-                return waited
+                return waited, now
         if waited + pause > left:
             raise RateLimited(f"{what} retry after {math.ceil(pause)} s", pause)
         GH_CLOCK.sleep(pause)
         waited += pause
+
+
+def gh_free(stamp: float) -> None:
+    """Take a call back out of this computer's count: GitHub counts no 304, a conditional read that found nothing
+    new, against the login's budget."""
+    with gh_lock() as path:
+        held = gh_calls(path)
+        if stamp in held["calls"]:
+            held["calls"].remove(stamp)
+            write_json(path, held)
+
+
+GH_LOG_MAX = 5_000_000  # bytes of calls.jsonl before it moves to calls.1.jsonl
+GH_NUMBER = re.compile(r"/\d+(?=/|$)")
+
+
+def call_name(args: tuple[str, ...]) -> str:
+    """A gh call's kind for the call log: `issue comment`, or `api` with its path's numbers and query left out, such
+    as `api repos/a/b/issues/N/comments`."""
+    if args and args[0] == "api":
+        path = next((arg for i, arg in enumerate(args[1:], 1) if not arg.startswith("-")
+                     and args[i - 1] not in ("-X", "--method", "-H", "--header", "--jq", "-q", *GH_FIELDS)), "")
+        return f"api {GH_NUMBER.sub('/N', path.split('?')[0])}".strip()
+    return " ".join(args[:2])
+
+
+def log_call(args: tuple[str, ...], status: str, stamp: float) -> None:
+    """Add one GitHub call to this computer's call log, calls.jsonl: when, which computer, which call, and how it
+    ended: ok, 304, failed or rate-limited. `colony gh-calls` counts it."""
+    from colony import presence
+
+    path = gh_home() / "calls.jsonl"
+    line = json.dumps({"at": round(stamp, 3), "computer": presence.computer(), "call": call_name(args),
+                       "status": status, "urgent": urgent(args)})
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if path.exists() and path.stat().st_size > GH_LOG_MAX:
+            os.replace(path, path.with_name("calls.1.jsonl"))
+        with open(path, "a", encoding="utf-8") as handle:
+            handle.write(line + "\n")
+    except OSError:
+        pass  # the log only counts; a call never fails for it
+
+
+def call_counts(since: float, until: float, folder: Path | None = None) -> dict:
+    """The calls logged in calls.1.jsonl and calls.jsonl from `since` to `until`: {total, free, by_call: {call:
+    {status: n}}, by_computer: {computer: n}}, where free counts the 304s."""
+    folder = folder or gh_home()
+    found = {"total": 0, "free": 0, "by_call": {}, "by_computer": {}}
+    for name in ("calls.1.jsonl", "calls.jsonl"):
+        try:
+            lines = (folder / name).read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            continue
+        for line in lines:
+            try:
+                call = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(call, dict) or not isinstance(call.get("at"), (int, float)) or \
+                    not since <= call["at"] < until:
+                continue
+            found["total"] += 1
+            found["free"] += call.get("status") == "304"
+            kinds = found["by_call"].setdefault(str(call.get("call")), {})
+            kinds[str(call.get("status"))] = kinds.get(str(call.get("status")), 0) + 1
+            computer = str(call.get("computer"))
+            found["by_computer"][computer] = found["by_computer"].get(computer, 0) + 1
+    return found
+
+
+def gh_calls_cmd(args) -> int:
+    """`colony gh-calls`: this computer's GitHub calls over the last --minutes, by call and how each ended."""
+    now = time.time()
+    counts = call_counts(now - args.minutes * 60, now)
+    print(f"{counts['total']} GitHub calls in the last {args.minutes} min on "
+          f"{', '.join(f'{name} ({n})' for name, n in counts['by_computer'].items()) or 'this computer'}; "
+          f"{counts['free']} were 304s, which GitHub doesn't count")
+    for call, kinds in sorted(counts["by_call"].items(), key=lambda item: -sum(item[1].values()))[:args.top]:
+        print(f"{sum(kinds.values()):6d}  {call}  ({', '.join(f'{k} {n}' for k, n in sorted(kinds.items()))})")
+    return 0
+
+
+def add_gh_calls(sub) -> None:
+    """`colony gh-calls`, which add_commands adds."""
+    p = sub.add_parser("gh-calls", help="count this computer's GitHub calls by call and how each ended, from its call "
+                                        "log, such as how many were 304s")
+    p.add_argument("--minutes", type=int, default=60, help="how far back to count, 60 by default")
+    p.add_argument("--top", type=int, default=25, help="how many kinds of call to list, 25 by default")
+    p.set_defaults(run=gh_calls_cmd)
 
 
 def gh_limited(seconds: float) -> None:
@@ -763,6 +940,12 @@ def backoff(attempt: int) -> float:
     met one limit don't all retry at one moment."""
     reset = limit_reset()
     return reset if reset is not None else min(BACKOFF_MAX, BACKOFF * 2 ** attempt) * random.uniform(1.0, 1.5)
+
+
+def writes(args: tuple[str, ...]) -> bool:
+    """Whether a gh call writes, so it counts against the login's comment writes: what read_key doesn't take for a
+    read, besides a read it keeps no copy of, `--watch` or `gh api -i`."""
+    return read_key(tuple(arg for arg in args if arg not in ("--watch", "-i", "--include"))) is None
 
 
 def read_key(args: tuple[str, ...]) -> str | None:
@@ -838,18 +1021,23 @@ def gh(*args: str, input_text: str | None = None, binary: bool = False, timeout:
         return out
     waited, attempt = 0.0, 0
     while True:
+        stamp = GH_CLOCK.now()
         if GH_SHARED:
-            waited += gh_gate(GITHUB["max_wait"] - waited)
+            spent, stamp = gh_gate(GITHUB["max_wait"] - waited, args, write=writes(args))
+            waited += spent
         started, written = GH_CLOCK.now(), last_write() if key else 0.0
         try:
             run = subprocess.run(["gh", *args], capture_output=True, text=not binary, timeout=timeout,
                                  input=input_text.encode() if binary and input_text is not None else input_text)
         except (OSError, subprocess.SubprocessError) as e:
             raise GhError(f"gh {' '.join(args[:2])}: {e}") from None
+        said = "" if not run.returncode else run.stderr.decode(errors="replace") if binary else run.stderr
+        limited = bool(run.returncode) and GH_SHARED and bool(GH_RATE.search(said))
+        if GH_SHARED:
+            log_call(args, "ok" if not run.returncode else "rate-limited" if limited else "failed", stamp)
         if not run.returncode:
             break
-        said = run.stderr.decode(errors="replace") if binary else run.stderr
-        if not GH_SHARED or not GH_RATE.search(said):
+        if not limited:
             raise GhError(f"gh {' '.join(args[:2])} failed: {said.strip()[:200]}")
         pause = backoff(attempt)
         gh_limited(pause)  # every session here waits it out, rather than spend calls GitHub refuses
@@ -2380,7 +2568,8 @@ def card_numbers(value: str) -> list[int]:
 
 
 def add_commands(sub, wait_parser) -> None:
-    """cli.py's route to this module: wait's --waiting-on, and the `say` and `post` commands."""
+    """cli.py's route to this module: wait's --waiting-on, the `say` and `post` commands, and `gh-calls`."""
+    add_gh_calls(sub)
     wait_parser.add_argument("--waiting-on", type=card_numbers, metavar="N,N",
                              help="the lead: the cards the batch waits on, whose done lines come at once; with none, every done comes at once")
     wait_parser.add_argument("--follow", action="store_true",

@@ -195,8 +195,8 @@ archive_days = 7                   # `colony tidy` archives a board item Done th
 # [subagents]                      # the subagent guard: builders run as helpers, never as subagents
 # max_running = 2                  # the most subagents one session runs at once; 0 lets none run
 #
-# [github]                         # one GitHub login's limits, shared by every session on this computer
-# calls_per_minute = 60            # the most gh calls this computer makes in any 60 seconds
+# [github]                         # one GitHub login's limits, shared by every session and computer on it
+# calls_per_minute = 60            # the most gh calls this computer makes in any 60 seconds, within its share
 # read_ttl = 15                    # seconds one read's copy serves every session here; 0 shares none
 # max_wait = 60                    # the longest a call waits for the budget or a rate limit before it fails
 #
