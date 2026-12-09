@@ -287,8 +287,8 @@ def set_intent(project: str, name: str, intent: str, why: str = "", until: float
     if config is not None and held.get("intent") in WAITS and held.get("since"):
         from colony import improve
 
-        until = float(held.get("until") or 0)
-        improve.waited(config, name, float(held["since"]), min(now, until) if until else now)
+        ended = float(held.get("until") or 0)  # the old wait's end; `until` is the new intent's
+        improve.waited(config, name, float(held["since"]), min(now, ended) if ended else now)
     mine = {key: held[key] for key in ("report", "reported_at") if key in held}
     if intent:
         mine.update(intent=intent, why=short_text(why), since=now, until=until, on=on)

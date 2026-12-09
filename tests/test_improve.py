@@ -213,6 +213,16 @@ def test_a_declared_wait_is_the_tasks_waiting_step_never_edit(repo, monkeypatch)
     assert [b["cause"] for b in kinds("bug")] == ["slow task: waiting"]
 
 
+def test_a_new_wait_keeps_its_own_end_never_the_wait_before_it(repo, monkeypatch):
+    """A lead's new `colony intent --for 40 waiting` while a wait ran kept the old wait's end, which had passed, so its
+    `colony wait` woke it at once with "has been waiting ... until" an hour before."""
+    monkeypatch.setenv(cli.SESSION_ENV, "builder-1")
+    config = config_with(repo)
+    watch.set_intent("demo", "builder-1", "waiting", "CI", until=T0 + 45 * 60, now=T0, config=config)
+    held = watch.set_intent("demo", "builder-1", "waiting", "CI", until=T0 + 90 * 60, now=T0 + 50 * 60, config=config)
+    assert held["until"] == T0 + 90 * 60 and held["since"] == T0 + 50 * 60
+
+
 def test_a_fast_checks_background_run_is_its_tasks_tests_and_lock_waits_never_edit(repo, monkeypatch):
     """puffin-colony#439: a builder's fast check runs in the background (checks.runner), and its minutes, waiting for a
     slot and then running, went on no step, so task_done counted them as edit and filed `slow task: edit`."""
