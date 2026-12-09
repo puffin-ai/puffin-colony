@@ -243,3 +243,19 @@ def test_4364_a_terminate_signal_ends_a_run_through_its_log():
     with pytest.raises(SystemExit) as raised:
         preview.ended(signal.SIGTERM, None)
     assert raised.value.code == 128 + signal.SIGTERM
+
+
+def test_4364_a_card_whose_guide_set_up_no_screen_goes_to_the_digest_alone(monkeypatch):
+    """Regression, card #4364: #3868's and #4229's guides set up no screen, and each still pinged the person on their
+    Needs issue, four times tonight, with nothing to look at. Only a screen that is open or waits on a sign-in pings."""
+    pinged = []
+    monkeypatch.setattr(preview, "ping", lambda config, lead, person, sentence: pinged.append(sentence) or "; pinged")
+    result = {"preview": {"web": "http://w", "ready": True}, "error": "", "cards": [
+        {"card": 3868, "branch": "b/3868", "builder": "b", "mode": "", "url": "u"},
+        {"card": 4229, "branch": "b/4229", "builder": "b", "mode": "", "guide": "failed", "url": "u"},
+        {"card": 10, "branch": "b/10", "builder": "b", "mode": "", "guide": "sign-in", "url": "u"}]}
+    lines = preview.finish(config(), "lead", "ana", HERE, result)
+    assert lines == [f"preview: #3868 (b/3868) is on the stack (the guide set up no screen) on {HERE}: u",
+                     f"preview: #4229 (b/4229) is on the stack (the guide set up no screen) on {HERE}: u",
+                     f"preview: #10 (b/10) waits on a sign-in for you on {HERE}: u; pinged"]
+    assert pinged == [f"#10 (b/10) waits on a sign-in for you on {HERE}: u"]

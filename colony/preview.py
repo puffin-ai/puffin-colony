@@ -291,8 +291,9 @@ def collect(config: dict, lead: str, person: str, now: float) -> list[str]:
 
 
 def finish(config: dict, lead: str, person: str, host: str, result: dict, told: list | None = None) -> list[str]:
-    """Tell what a run brought: ping the person on their Needs issue for each card whose screen is open, put the line
-    in the lead's digest, and send a failed `loop` walk back to the card's builder. A run's result can come in parts,
+    """Tell what a run brought: put a line in the lead's digest for each card, ping the person on their Needs issue
+    only for one whose guide set up its screen or waits on their sign-in, and send a failed `loop` walk back to the
+    card's builder. A run's result can come in parts,
     a partial one as each card's guide reports and the whole once its walks end, so `told` keeps the pings and walks
     told already, by the card's place in the request, such as "0: #10 guide", and none is told twice."""
     told = [] if told is None else told
@@ -305,9 +306,10 @@ def finish(config: dict, lead: str, person: str, host: str, result: dict, told: 
         how = "is open at its changed screen" if card.get("guide") == "ready" else \
             "waits on a sign-in for you" if card.get("guide") == "sign-in" else "is on the stack (the guide set up no screen)"
         sentence = f"#{n} ({card['branch']}) {how} on {host}: {url}"
-        if f"{at}: #{n} guide" not in told:
+        if f"{at}: #{n} guide" not in told:  # a stack with no screen set up gives the person nothing to look at
             told.append(f"{at}: #{n} guide")
-            lines.append(f"preview: {sentence}" + ping(config, lead, person, sentence))
+            lines.append(f"preview: {sentence}" + (ping(config, lead, person, sentence)
+                                                   if card.get("guide") in ("ready", "sign-in") else ""))
         if not card.get("walk") or f"{at}: #{n} walk" in told:
             continue
         told.append(f"{at}: #{n} walk")

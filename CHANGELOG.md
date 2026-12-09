@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- A preview run that dies in a card's walk no longer leaves the person unpinged. Each card's result is kept as soon as its guide reports, so the ping with the link goes out before the walk, and the walk's result follows as one more line. `preview-run.log` now gets a line for each request, guide and walk, and the exception or terminate signal that ended the run. Only the lead that asked for a preview pings the person for it: two leads' waits on one computer share its state, and each once pinged for the other's card (card #4364).
+- A preview run that dies in a card's walk no longer leaves the person unpinged. Each card's result is kept as soon as its guide reports, so the ping with the link goes out before the walk, and the walk's result follows as one more line. `preview-run.log` now gets a line for each request, guide and walk, and the exception or terminate signal that ended the run. Only the lead that asked for a preview pings the person for it: two leads' waits on one computer share its state, and each once pinged for the other's card. A card whose guide set up no screen goes to the lead's digest alone, with no ping (card #4364).
 
 ## 0.18.5, 2026-12-09
 
