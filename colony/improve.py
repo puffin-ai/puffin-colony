@@ -52,6 +52,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import subprocess
 import sys
 import time
 from collections import Counter
@@ -423,6 +424,77 @@ def bug(config: dict, cause: str, what: str = "", card: int | None = None, slowe
     return append({"kind": "bug", "cause": cause, "what": what, "slowest": slowest_step,
                    "card": card if card is not None else (opened or {}).get("card"), **more,
                    "at": time.time() if now is None else now})
+
+
+# A bug that comes back
+
+
+def match_key(record: dict) -> tuple[str, str, str]:
+    """What makes two bugs one bug: the cause key (cause_key), the failing check and its message. The file stays out,
+    so a bug back in a file its fix never touched still matches, and its answer says the fix was too small."""
+    return bug_key(record), str(record.get("check") or ""), " ".join(str(record.get("message") or "").split())
+
+
+@quietly
+def fixed(config: dict, cause: str, card: int, commit: str, check: str = "", message: str = "",
+          now: float | None = None) -> dict | None:
+    """Record that card `card` fixed this cause with `commit`, so the same bug later reads as a repeat (repeat_of)."""
+    return append({"kind": "fix", "cause": cause, "check": check, "message": message, "card": int(card),
+                   "commit": commit, "at": time.time() if now is None else now})
+
+
+def repeat_of(records: list[dict], record: dict) -> dict | None:
+    """The newest fix recorded before this bug for the same bug (match_key), or None for a new bug."""
+    key, at = match_key(record), float(record.get("at") or time.time())
+    fixes = [r for r in records if r.get("kind") == "fix" and match_key(r) == key and float(r.get("at", 0)) <= at]
+    return max(fixes, key=lambda r: float(r.get("at", 0)), default=None)
+
+
+def _git(root: Path, *args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(["git", *args], cwd=root, capture_output=True, text=True, encoding="utf-8",
+                          errors="replace")
+
+
+def fix_lines(root: Path, commit: str) -> dict[str, list[str]]:
+    """The lines a fix commit added, by file, blank ones left out."""
+    added: dict[str, list[str]] = {}
+    path = ""
+    for line in _git(root, "show", "--format=", "-U0", "--no-color", commit).stdout.splitlines():
+        if line.startswith("+++ "):
+            path = line[6:] if line.startswith("+++ b/") else ""
+        elif line.startswith("+") and path and line[1:].strip():
+            added.setdefault(path, []).append(line[1:])
+    return added
+
+
+def why_back(root: Path, base: str, fix: dict, file: str = "") -> list[str]:
+    """The answer block for a repeat: whether the earlier fix landed on origin/<base>, and if it did, why the bug came
+    back, with its evidence. Broken by a later change: a line the fix added is gone from the base, and the newest
+    later commit that took it out is named. Wrong root cause: every line of the fix is still there and the bug is back
+    in a file the fix changed. Too small: every line is still there and the bug is back in a file the fix never
+    touched."""
+    card, commit, ref = fix.get("card"), str(fix.get("commit") or ""), f"origin/{base}"
+    head = f"Repeat: this bug came back after card #{card}'s fix {commit[:10]}."
+    if _git(root, "merge-base", "--is-ancestor", commit, ref).returncode != 0:
+        return [head, f"Did the fix land: no, {ref} doesn't hold {commit[:10]}, so the bug was never fixed there."]
+    added = fix_lines(root, commit)
+    for path, lines in added.items():
+        now = set(_git(root, "show", f"{ref}:{path}").stdout.splitlines())
+        for line in lines:
+            if line in now:
+                continue
+            later = _git(root, "log", "--format=%h %s", "-S", line, f"{commit}..{ref}", "--", path).stdout
+            by = later.splitlines()[0] if later.strip() else "a later change"
+            return [head, f"Did the fix land: yes, on {ref}.",
+                    f"Why it came back: broken by a later change: {by} took `{line.strip()}` out of {path}."]
+    files = ", ".join(sorted(added)) or "no file"
+    if not file or file in added:
+        return [head, f"Did the fix land: yes, on {ref}.",
+                f"Why it came back: wrong root cause: every line of the fix is still on {ref}, and the same failure "
+                f"came back in {file or files}, which the fix changed."]
+    return [head, f"Did the fix land: yes, on {ref}.",
+            f"Why it came back: too small: every line of the fix is still on {ref}, but it changed only {files}, "
+            f"and the failure came back in {file}."]
 
 
 @quietly
