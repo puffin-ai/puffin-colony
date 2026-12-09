@@ -738,14 +738,30 @@ def keep_calls(path: Path, held: dict) -> None:
 LOGIN_EVERY = 60  # the seconds between two reads of the login's rate_limit on one computer
 WRITES_PER_HOUR = 500  # GitHub's limit on one login's content writes an hour, every computer together
 URGENT_SHARE = 0.2  # the part of a share only urgent calls may spend
+STATUS_YIELD = 0.5  # the part of the write share a status edit leaves for every other write (status_write)
 LOGIN_QUIET = 5  # below this many calls in the last minute a computer doesn't read the login's count (gh_shares)
+STATUS_MARK = f"<!-- {cli.NAME}-status "  # what presence.body puts in every status comment
 
 
 def urgent(args: tuple[str, ...]) -> bool:
     """Whether a gh call posts a line to a card or the coordination issue, `gh issue comment` or `gh pr comment`:
-    replies, start and stop lines, and open and stop requests all go that way (transport.post). They go before
-    status edits and reads when the budget runs short."""
-    return len(args) > 1 and args[0] in ("issue", "pr") and args[1] == "comment"
+    replies, start and stop lines, and open and stop requests all go that way (transport.post). Card writes, `gh
+    issue create` and `gh issue edit`, and the board's, `gh project` and GraphQL's ProjectV2 mutations, count too:
+    `colony board set` and `colony card new` were refused while status edits spent the computer's writes (#505).
+    They go before status edits and reads when the budget runs short."""
+    if len(args) > 1 and args[0] in ("issue", "pr") and args[1] == "comment":
+        return True
+    if len(args) > 1 and (args[0] == "issue" and args[1] in ("create", "edit") or args[0] == "project"):
+        return True
+    return args[:2] == ("api", "graphql") and any(
+        arg.startswith("query=") and "mutation" in arg and "ProjectV2" in arg for arg in args)
+
+
+def status_write(args: tuple[str, ...]) -> bool:
+    """Whether a gh call posts or edits a session's status comment, whose body holds STATUS_MARK. A status is only
+    kept fresh, so it spends at most 1 - STATUS_YIELD of the computer's write share, and the rest stays for lines,
+    cards and the board: a wait's edits every 15 s once spent all of it (#505)."""
+    return any(arg.startswith("body=") and STATUS_MARK in arg for arg in args)
 
 
 def login_budget(now: float) -> dict:
@@ -801,7 +817,8 @@ def gh_shares(now: float, computers: int, made: int = LOGIN_QUIET) -> tuple[int,
 
 def gh_gate(left: float, args: tuple[str, ...] = (), write: bool = False) -> tuple[float, float]:
     """Wait for this computer's share of the login's GitHub budget (gh_shares), and for a rate limit any session met to
-    end, then count one call. A call that isn't urgent leaves URGENT_SHARE of each share for the urgent ones. Returns
+    end, then count one call. A call that isn't urgent leaves URGENT_SHARE of each share for the urgent ones, and a
+    status write leaves STATUS_YIELD of the write share for every other write. Returns
     the seconds it waited and the call's stamp, for gh_free; raises RateLimited when the wait would pass `left`. The
     calls an older colony on this computer made count as another computer's, so they never spend this one's share."""
     waited, first = 0.0, urgent(args)
@@ -812,7 +829,8 @@ def gh_gate(left: float, args: tuple[str, ...] = (), write: bool = False) -> tup
             held = gh_calls(path, now)
             calls, writes = gh_shares(now, computers + bool(held["older"]), len(held["calls"]))
             if not first:
-                calls, writes = calls - math.ceil(calls * URGENT_SHARE), writes - math.ceil(writes * URGENT_SHARE)
+                calls, writes = calls - math.ceil(calls * URGENT_SHARE), writes - math.ceil(
+                    writes * (STATUS_YIELD if status_write(args) else URGENT_SHARE))
             if held["until"] > now:
                 pause, what = held["until"] - now, "rate-limited,"
             elif len(held["calls"]) >= calls:
@@ -861,6 +879,14 @@ def call_name(args: tuple[str, ...]) -> str:
     return " ".join(args[:2])
 
 
+def caller(args: tuple[str, ...] = ()) -> str:
+    """Who made a gh call, for the call log: the colony command and the session it runs for, such as `wait
+    builder-94`, with `(status)` for a status write."""
+    command = next((arg for arg in sys.argv[1:] if not arg.startswith("-")), "") if sys.argv else ""
+    who = " ".join(part for part in (command, os.environ.get(cli.SESSION_ENV, "")) if part) or "?"
+    return f"{who} (status)" if status_write(args) else who
+
+
 def log_call(args: tuple[str, ...], status: str, stamp: float) -> None:
     """Add one GitHub call to this computer's call log, calls.jsonl: when, which computer, which call, and how it
     ended: ok, 304, failed or rate-limited. `colony gh-calls` counts it."""
@@ -868,7 +894,7 @@ def log_call(args: tuple[str, ...], status: str, stamp: float) -> None:
 
     path = gh_home() / "calls.jsonl"
     line = json.dumps({"at": round(stamp, 3), "computer": presence.computer(), "call": call_name(args),
-                       "status": status, "urgent": urgent(args)})
+                       "status": status, "urgent": urgent(args), "write": writes(args), "by": caller(args)})
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         if path.exists() and path.stat().st_size > GH_LOG_MAX:
@@ -881,9 +907,9 @@ def log_call(args: tuple[str, ...], status: str, stamp: float) -> None:
 
 def call_counts(since: float, until: float, folder: Path | None = None) -> dict:
     """The calls logged in calls.1.jsonl and calls.jsonl from `since` to `until`: {total, free, by_call: {call:
-    {status: n}}, by_computer: {computer: n}}, where free counts the 304s."""
+    {status: n}}, by_computer: {computer: n}, writes_by: {who made them: n}}, where free counts the 304s."""
     folder = folder or gh_home()
-    found = {"total": 0, "free": 0, "by_call": {}, "by_computer": {}}
+    found = {"total": 0, "free": 0, "by_call": {}, "by_computer": {}, "writes_by": {}}
     for name in ("calls.1.jsonl", "calls.jsonl"):
         try:
             lines = (folder / name).read_text(encoding="utf-8", errors="replace").splitlines()
@@ -903,6 +929,9 @@ def call_counts(since: float, until: float, folder: Path | None = None) -> dict:
             kinds[str(call.get("status"))] = kinds.get(str(call.get("status")), 0) + 1
             computer = str(call.get("computer"))
             found["by_computer"][computer] = found["by_computer"].get(computer, 0) + 1
+            if call.get("write") and call.get("status") != "304":
+                by = str(call.get("by") or "?")
+                found["writes_by"][by] = found["writes_by"].get(by, 0) + 1
     return found
 
 
@@ -915,6 +944,10 @@ def gh_calls_cmd(args) -> int:
           f"{counts['free']} were 304s, which GitHub doesn't count")
     for call, kinds in sorted(counts["by_call"].items(), key=lambda item: -sum(item[1].values()))[:args.top]:
         print(f"{sum(kinds.values()):6d}  {call}  ({', '.join(f'{k} {n}' for k, n in sorted(kinds.items()))})")
+    if counts["writes_by"]:
+        print(f"{sum(counts['writes_by'].values())} writes, by who made them:")
+        for by, n in sorted(counts["writes_by"].items(), key=lambda item: -item[1])[:args.top]:
+            print(f"{n:6d}  {by}")
     return 0
 
 

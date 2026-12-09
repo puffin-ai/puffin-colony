@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `colony board set` and `colony card new` are no longer refused as rate-limited while the waits' status edits spend the computer's comment writes. Card and board writes now go with the lines sessions post, before status edits and reads, and a status post or edit spends at most half of the computer's write share. The call log names who made each call, and `colony gh-calls` counts the writes by it. A board error no longer names `gh auth refresh -s project` on a rate limit (#505, card #4357).
+
 ## 0.18.5, 2026-12-09
 
 A spent GitHub share no longer crashes a command, `colony stop` finds a helper that already ended here or is still queued for a slot instead of refusing its name, and a repeated walk round no longer stops on Windows.
