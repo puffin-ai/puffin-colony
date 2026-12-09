@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `colony stop <name>` of a helper still queued for a free slot, by `colony open <name> --queue`, cancels its queued open instead of refusing it as an unknown name, and says so. Before, the stop found the helper running and registered nowhere, and the queued run went on to open it (#417, card #4356).
+
 ## 0.18.4, 2026-12-09
 
 A status too long for the Windows command line no longer spends the computer's comment writes, and a `gh` call that never started spends no share.
