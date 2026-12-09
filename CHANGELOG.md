@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Every computer on one GitHub login holds under that login's one budget together, where each had 60 calls a minute of its own, so two computers could make 7,200 calls an hour against the login's 5,000. Each reads the login's own count, `gh api rate_limit`, at most once a minute, and takes its share of what is left until the reset. Comment writes hold at 500 an hour, split by the computers live on the login. When the budget runs short, the lines sessions post to each other go before status edits and reads. A 304 no longer counts against a computer's share, and every call goes in a call log that `colony gh-calls` counts (card #4287).
+
 ## 0.18.1, 2026-12-09
 
 A batch round goes only to a computer that can install its checks, a done screen card reaches the person's local stack before any batch, `colony improve` says when a bug repeats and why, and `colony dashboard` shows each card's summary beside its estimate. Every addition is opt-in or only adds, so nothing that worked before is refused. New: `[checks] probes`, `[preview]`, `colony preview-run` and `colony improve fixed`.

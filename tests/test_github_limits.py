@@ -50,6 +50,13 @@ def shared(monkeypatch):
     return github
 
 
+def read_before_the_limit(shared, left: float = 4000) -> None:
+    """The login's budget as this computer read it just before GitHub's limit came, with plenty left: another
+    computer spent the rest within the minute, so GitHub refuses the next call."""
+    wait.note_json(wait.gh_home() / "login.json", {"at": shared.clock.now(), "left": left,
+                                                   "reset": shared.clock.now() + 3600})
+
+
 def most_in_a_minute(times: list[float]) -> int:
     """The most calls in any 60 seconds."""
     return max(sum(1 for other in times if start <= other < start + 60) for start in times)
@@ -128,6 +135,7 @@ def test_a_read_kept_as_bytes_leaves_the_other_copies(shared):
 
 
 def test_a_rate_limited_call_waits_for_the_reset_and_runs_again_so_it_is_not_lost(shared):
+    read_before_the_limit(shared)
     limited_until = shared.clock.now() + 40
     shared.reset_at = limited_until
 
@@ -160,6 +168,7 @@ def test_a_secondary_limit_backs_off_with_jitter_and_every_session_here_waits_it
 
 
 def test_a_limit_past_max_wait_says_rate_limited_retry_after_n_s_and_the_next_call_here_waits_without_calling(shared):
+    read_before_the_limit(shared)
     shared.reset_at = shared.clock.now() + 600
     shared.answer = lambda args: subprocess.CompletedProcess(args, 1, "", "API rate limit exceeded for user ID 1.")
     with pytest.raises(wait.RateLimited, match=r"rate-limited, retry after 600 s") as raised:
@@ -172,6 +181,118 @@ def test_a_limit_past_max_wait_says_rate_limited_retry_after_n_s_and_the_next_ca
     shared.clock.sleep(600)
     shared.answer = None
     assert wait.gh("issue", "list", "--repo", "acme/demo")
+
+
+class Login:
+    """One GitHub login two computers share: GitHub counts every call either makes, and `gh api rate_limit` says what
+    is left of the hour's 5,000, as it does for the real login."""
+
+    def __init__(self, github: GitHub, start: float, limit: int = 5000):
+        self.github, self.reset, self.limit = github, start + 3600, limit
+
+    def run(self, argv, **kwargs):
+        if list(argv[1:]) == ["api", "rate_limit"]:
+            used = sum(1 for at, _ in self.github.calls if at < self.reset)
+            core = {"remaining": max(0, self.limit - used), "reset": self.reset}
+            return subprocess.CompletedProcess(argv, 0, json.dumps({"resources": {"core": core, "graphql": core}}), "")
+        return self.github.run(argv, **kwargs)
+
+
+def on(computer, monkeypatch) -> None:
+    """Make the calls that follow this computer's: its own GitHub folder, as a second computer has its own disk."""
+    monkeypatch.setenv(wait.GH_HOME_ENV, str(computer))
+
+
+def test_4287_two_computers_on_one_login_hold_under_its_hourly_budget_together(shared, monkeypatch, tmp_path):
+    login = Login(shared, shared.clock.now(), limit=1000)  # a smaller hour than GitHub's 5,000, so the test is quick
+    monkeypatch.setattr(subprocess, "run", login.run)
+    zerzar, mac = tmp_path / "zerzar-gh", tmp_path / "mac-gh"
+    for computer in (zerzar, mac):
+        on(computer, monkeypatch)
+        wait.note_computers(2)  # each read the statuses: two computers live on the login
+    made, tick, asks = {zerzar: 0, mac: 0}, 0, 0
+    while shared.clock.now() < login.reset:  # each computer's sessions ask 20 new reads every 15 seconds
+        for computer in (zerzar, mac):
+            on(computer, monkeypatch)
+            for ask in range(20):
+                if shared.clock.now() >= login.reset:
+                    break
+                wait.gh("api", f"repos/acme/demo/issues/{tick * 100 + ask}")
+                made[computer] += 1
+                asks += 1
+        shared.clock.sleep(15)
+        tick += 1
+    total = sum(1 for at, _ in shared.calls if at < login.reset)
+    assert tick < 240  # they waited their turn: the hour passed in fewer rounds of asking than 15-second ticks give
+    assert total <= 1000  # 60 a minute each would be 7,200 an hour: together they hold under the login's budget
+    assert total > 800 and min(made.values()) > 350  # each had about half, and little of the hour went unused
+
+
+def test_4287_urgent_lines_take_the_budget_before_status_edits(shared, monkeypatch):
+    read_before_the_limit(shared, left=600)  # 10 calls a minute for this computer till the reset an hour away
+    monkeypatch.setitem(wait.GITHUB, "max_wait", 10)  # a call that would wait longer says so at once
+    asked = shared.clock.now()
+    for status in range(8):
+        wait.gh("api", "-X", "PATCH", f"repos/acme/demo/issues/comments/{status}", "-f", "body=x")
+    with pytest.raises(wait.RateLimited, match=r"share of the login's GitHub budget, 8 calls a minute, is spent"):
+        wait.gh("api", "-X", "PATCH", "repos/acme/demo/issues/comments/9", "-f", "body=x")  # the edits leave 2 of 10
+    for line in range(2):  # a reply and a start line go at once, from what the edits left
+        wait.gh("issue", "comment", "5", "--repo", "acme/demo", "--body", "done")
+    assert shared.clock.now() == asked and [args[:2] for _, args in shared.calls[-2:]] == [["issue", "comment"]] * 2
+    with pytest.raises(wait.RateLimited, match=r"10 calls a minute, is spent"):
+        wait.gh("issue", "comment", "5", "--repo", "acme/demo", "--body", "done")  # the whole share is spent now
+
+
+def test_4287_comment_writes_hold_at_500_an_hour_split_by_the_live_computers(shared, monkeypatch):
+    read_before_the_limit(shared, left=1_000_000)
+    wait.note_computers(2)
+    monkeypatch.setitem(wait.GITHUB, "calls_per_minute", 10_000)
+    for line in range(250):
+        wait.gh("issue", "comment", "5", "--repo", "acme/demo", "--body", "x")
+    with pytest.raises(wait.RateLimited, match=r"share of the login's comment writes, 250 an hour, is spent"):
+        wait.gh("issue", "comment", "5", "--repo", "acme/demo", "--body", "x")
+    with pytest.raises(wait.RateLimited, match=r"comment writes, 200 an hour"):
+        wait.gh("api", "-X", "PATCH", "repos/acme/demo/issues/comments/1", "-f", "body=x")  # a status edit: 200
+    wait.gh("issue", "view", "5", "--repo", "acme/demo")  # a read isn't a write
+    wait.gh("pr", "checks", "5", "--repo", "acme/demo", "--watch")  # nor one it keeps no copy of
+    wait.gh("api", "-i", "repos/acme/demo/pulls")
+    assert not wait.writes(("pr", "checks", "5", "--watch")) and wait.writes(("pr", "merge", "5"))
+
+
+def test_4287_a_304_costs_no_share_and_every_call_is_logged_by_call_and_how_it_ended(shared, monkeypatch):
+    read_before_the_limit(shared)
+    head = {"304": "HTTP/2.0 304 Not Modified\nEtag: W/\"1\"\n\n", "200": "HTTP/2.0 200 OK\nEtag: W/\"2\"\n\n[]"}
+    status = ["304"]
+    shared.answer = lambda args: subprocess.CompletedProcess(args, 0, head[status[0]] if "-i" in args else "x", "")
+    for poll in range(3):
+        assert wait.gh_get("repos/acme/demo/issues/comments?since=x", 'W/"1"')[0] == 304
+    status[0] = "200"
+    assert wait.gh_get("repos/acme/demo/issues/comments?since=x", 'W/"1"')[0] == 200
+    wait.gh("issue", "comment", "5", "--repo", "acme/demo", "--body", "x")
+    assert len(wait.gh_calls(wait.gh_home() / "calls.json")["calls"]) == 2  # the three 304s cost nothing
+    counts = wait.call_counts(0, shared.clock.now() + 1)
+    assert counts["total"] == 5 and counts["free"] == 3
+    assert counts["by_call"] == {"api repos/acme/demo/issues/comments": {"304": 3, "ok": 1},
+                                 "issue comment": {"ok": 1}}
+    assert wait.call_name(("api", "-X", "PATCH", "repos/a/b/issues/comments/77", "-f", "body=x")) == \
+        "api repos/a/b/issues/comments/N"
+
+
+def test_4287_the_computers_on_this_login_are_counted_from_the_statuses_it_wrote(monkeypatch):
+    from colony import presence
+
+    monkeypatch.setenv(presence.COMPUTER_ENV, "zerzar")
+    now = 1_000_000.0
+    statuses = [presence.Status("serdar-web-lead", "lead", computer="zerzar", at=now - 60),
+                presence.Status("builder-1", "helper", computer="macbook", at=now - 60),
+                presence.Status("builder-2", "helper", computer="macbook", at=now - 60),
+                presence.Status("builder-3", "helper", computer="pc-7", at=now - 60),  # another login's
+                presence.Status("builder-4", "helper", computer="old-pc", at=now - presence.STATUS_STALE - 1)]
+    author = {"serdar-web-lead": "serdar", "builder-1": "serdar", "builder-2": "serdar", "builder-3": "burak",
+              "builder-4": "serdar"}
+    assert presence.note_login_computers(statuses, author, now) == 2
+    assert wait.login_computers(wait.GH_CLOCK.now()) == 2
+    assert presence.note_login_computers([], {}, now) == 1  # no status yet: this computer alone
 
 
 def test_the_github_table_sets_the_budget_and_refuses_a_wrong_key(tmp_path):

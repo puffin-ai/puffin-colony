@@ -480,13 +480,28 @@ def read(config: dict, comments: list[dict] | None = None) -> list[Status]:
     comments = [comment for comment in (read_comments(config) if comments is None else comments)
                 if by_team(comment, logins)]
     found: dict[str, Status] = {}
+    author: dict[str, str] = {}
     for comment in comments:
         status = parse(comment.get("body", ""), comment.get("id"))
         if status and status.kind == "host" and not by_person(config, comment, status.person):
             continue  # a host's room places helpers: only its own person's logins may write it
         if status and (status.name not in found or status.at >= found[status.name].at):
             found[status.name] = status
+            author[status.name] = str((comment.get("user") or {}).get("login") or "").lower()
+    note_login_computers(list(found.values()), author)
     return list(found.values())
+
+
+def note_login_computers(statuses: list[Status], author: dict[str, str], now: float | None = None) -> int:
+    """Note how many computers are live on this computer's GitHub login, so each takes its share of the login's
+    budget (wait.gh_shares). This computer's login is whichever wrote a live status from here, so it costs no call."""
+    from colony import wait
+
+    alive, here = live(statuses, now), computer()
+    mine = {author.get(status.name, "") for status in alive if status.computer == here} - {""}
+    count = len({status.computer for status in alive if author.get(status.name, "") in mine} | {here})
+    wait.note_computers(count)
+    return count
 
 
 def local(config: dict, now: float | None = None) -> list[Status]:
