@@ -6,6 +6,7 @@
 - `colony stop <name>` of a session that already ended on this computer no longer refuses it as an unknown name. When the session ledger shows it ended or was stopped since its last start, the stop says so, `builder-8 already ended on this computer, stopped by ana-legal-lead 72 h ago: nothing to stop`, and notes one that ended without a stop as stopped on purpose, so `colony resume` leaves it be. A name the ledger never held still refuses (#417, card #4356).
 - A resumed batch that repeats a walk round no longer stops on Windows with WinError 183 when the run before it kept that round's `walked-<n>.md`: the person's new walk answer replaces the old file, as it already did elsewhere (reported by serdar-student-fixes-lead on student-screens-5).
 - `colony stop <name>` of a helper still queued for a free slot, by `colony open <name> --queue`, cancels its queued open instead of refusing it as an unknown name, and says so. Before, the stop found the helper running and registered nowhere, and the queued run went on to open it (#417, card #4356).
+- `colony board set` and `colony card new` are no longer refused as rate-limited while the waits' status edits spend the computer's comment writes. Card and board writes now go with the lines sessions post, before status edits and reads, and a status post or edit spends at most half of the computer's write share. The call log names who made each call, and `colony gh-calls` counts the writes by it. A board error no longer names `gh auth refresh -s project` on a rate limit (#505, card #4357).
 
 ## 0.18.4, 2026-12-09
 

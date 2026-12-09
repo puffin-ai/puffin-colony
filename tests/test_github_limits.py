@@ -380,3 +380,52 @@ def test_the_github_table_sets_the_budget_and_refuses_a_wrong_key(tmp_path):
                            ({"read_ttl": "15"}, "whole number")):
         with pytest.raises(cli.ColonyError, match=message):
             wait.github_settings({"github": table})
+
+
+def test_505_status_edits_leave_half_the_write_share_for_board_and_card_writes(shared, monkeypatch):
+    read_before_the_limit(shared, left=1_000_000)
+    wait.note_computers(2)  # 250 writes an hour for this computer
+    monkeypatch.setitem(wait.GITHUB, "calls_per_minute", 10_000)
+    monkeypatch.setitem(wait.GITHUB, "max_wait", 10)
+    status = f"body=**builder-2** status\n\n{wait.STATUS_MARK}{{}} -->"
+    for edit in range(125):
+        wait.gh("api", "-X", "PATCH", f"repos/acme/demo/issues/comments/{edit}", "-f", status)
+    with pytest.raises(wait.RateLimited, match=r"comment writes, 125 an hour, is spent"):
+        wait.gh("api", "-X", "PATCH", "repos/acme/demo/issues/comments/1", "-f", status)
+    for write in range(62):  # `colony board set` and `colony card new` go on, up to the whole share
+        wait.gh("project", "item-edit", "--project-id", "P", "--id", str(write), "--text", "now")
+        wait.gh("issue", "edit", "5", "--repo", "acme/demo", "--body", "x")
+    wait.gh("api", "graphql", "-f", "query=mutation { updateProjectV2ItemFieldValue(input: {}) { clientMutationId } }")
+    with pytest.raises(wait.RateLimited, match=r"comment writes, 250 an hour, is spent"):
+        wait.gh("project", "item-edit", "--project-id", "P", "--id", "x", "--text", "now")
+
+
+def test_505_the_call_log_says_who_made_each_write(shared, monkeypatch, capsys):
+    read_before_the_limit(shared)
+    monkeypatch.setenv(cli.SESSION_ENV, "builder-2")
+    monkeypatch.setattr(wait.sys, "argv", ["colony", "wait", "--follow"])
+    wait.gh("api", "-X", "PATCH", "repos/acme/demo/issues/comments/1", "-f", f"body={wait.STATUS_MARK}{{}} -->")
+    wait.gh("api", "-X", "PATCH", "repos/acme/demo/issues/comments/1", "-f", f"body={wait.STATUS_MARK}{{}} -->")
+    monkeypatch.setattr(wait.sys, "argv", ["colony", "board", "set", "5", "Last_update=now"])
+    wait.gh("project", "item-edit", "--project-id", "P", "--id", "1", "--text", "now")
+    wait.gh("issue", "view", "5", "--repo", "acme/demo")  # a read isn't counted as a write
+    counts = wait.call_counts(0, shared.clock.now() + 1)
+    assert counts["writes_by"] == {"wait builder-2 (status)": 2, "board builder-2": 1}
+    assert wait.gh_calls_cmd(SimpleNamespace(minutes=60 * 24 * 365 * 100, top=10)) == 0
+    assert "3 writes, by who made them:\n     2  wait builder-2 (status)\n     1  board builder-2" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("error, hint", [
+    (wait.RateLimited("this computer's share of the login's comment writes, 2 an hour, is spent: retry after 9 s", 9),
+     False),
+    (wait.RateLimited("rate-limited, retry after 40 s", 40), False),
+    (wait.GhError("gh project list: your token has not been granted the required scopes: read:project"), True),
+])
+def test_505_the_board_names_the_project_scope_on_a_failure_but_not_on_a_rate_limit(monkeypatch, error, hint):
+    def refused(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(wait, "gh", refused)
+    with pytest.raises(cli.ColonyError) as raised:
+        board._gh("project", "list", "--owner", "acme")
+    assert ("gh auth refresh -s project" in str(raised.value)) is hint
