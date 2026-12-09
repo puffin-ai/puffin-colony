@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `colony dashboard` shows each helper's card title with its `Summary:` line under it, beside the estimate, so the estimate can be judged against what the card does. A card with no `Summary:` line shows only its title (card #4303).
 - A done screen card goes on the person's local stack within minutes of its done line, before any batch, while their screen checks are `here` and they are at their computer. The lead's wait starts the new `[preview]` command, here or on the host through a `preview` request, with every done screen branch `origin/<base>` doesn't hold yet. A guide opens each new card's changed screen, signed in, and the person hears the card, the branch and the link on their Needs issue. With `loop`, the walker walks each one, and a failed walk goes to the card's builder. New: `[preview]` and `colony preview-run` (card #4280).
 
 ## 0.18.0, 2026-12-09
