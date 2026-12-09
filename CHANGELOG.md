@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A spent GitHub share no longer crashes a command with "sleep length must be non-negative". The gate sleeps until the call that blocks it leaves the minute, so its next look lands on the minute's edge, and it read the clock twice there: once to keep the calls inside the minute and once to work out the pause. A call kept by the first reading was past the minute by the second, so the pause came out below 0, and `colony board set`, `colony card new` and a helper's `colony wait` crashed. The gate now reads the clock once, and never sleeps below 0 (card #4354).
+
 ## 0.18.4, 2026-12-09
 
 A status too long for the Windows command line no longer spends the computer's comment writes, and a `gh` call that never started spends no share.
