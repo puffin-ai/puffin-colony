@@ -502,3 +502,117 @@ def test_a_host_says_in_its_status_whether_it_has_the_check_env_file(tmp_path, m
     assert not remote_checks.env_file_here(config)
     (tmp_path / "check.env").write_text("A=1\n")
     assert remote_checks.env_file_here(config)
+
+
+# Card #4282: a round goes only to a computer that can install its areas
+
+PROBE_CONFIG = {**CONFIG, "checks": {"areas": {"web": ["apps/web/"], "backend": ["apps/backend/"]},
+                                     "probes": {"backend": "cd apps/backend && uv sync --frozen"}}}
+
+
+def probe_host(computer, areas=None, tests_free=2):
+    """A live host with free test slots that states the areas it can install, or none, as one before this release."""
+    room = {"tests_free": tests_free, "load": 1.0, "cores": 8, **({} if areas is None else {"areas": areas})}
+    return presence.Status(f"host-{computer}", "host", computer=computer, host=presence.clean_host(room))
+
+
+def probing(monkeypatch, tmp_path, alive, here_able, local=(0, False, 0.0)):
+    b = batch(tmp_path)
+    b.config = PROBE_CONFIG
+    monkeypatch.setattr(presence, "everyone", lambda config, now=None: ([lead(), *alive], [], ""))
+    monkeypatch.setattr(remote_checks, "local_room", lambda config: local)
+    monkeypatch.setattr(remote_checks, "able_here", lambda config: {"backend": here_able})
+    return b
+
+
+def computers(placed):
+    return [status.computer for status in placed[1]]
+
+
+def test_4282_a_backend_round_skips_a_host_that_cant_install_the_backend_and_goes_to_one_that_can(
+        setting, monkeypatch, tmp_path):
+    """On 2026-12-08 Zerzar could not install the backend, its uv.lock holding no Windows environment, while a round
+    could still land there by room alone, so serdar-orchestrator kept backend checks on the Mac by hand. Each host now
+    states the areas its probes install, and a backend round goes only to one that can."""
+    zerzar, box = probe_host("zerzar", {"backend": False}, tests_free=4), probe_host("box", {"backend": True})
+    b, (now, sleep) = probing(monkeypatch, tmp_path, [zerzar, box], here_able=True), clock()
+    for areas in (["backend"], ["web", "backend"], None):  # a round of every area installs the backend too
+        assert computers(remote_checks.placed(b, areas)) == ["box"]
+    assert computers(remote_checks.placed(b, ["web"])) == ["zerzar", "box"]  # web has no probe: it places by room
+    passed = {"passed": True, "code": 0, "seconds": 9.0, "last": "9 passed", "lines": []}
+    reply = remote_checks.run_round(b, 1, "pytest -q", ["backend"], HEAD, alive=[lead(), zerzar, box],
+                                    comments=Replies(setting, {"box": passed}), sleep=sleep, now=now)
+    assert asked(setting) == ["box"] and reply["computer"] == "box"  # never asked of zerzar, even picked by room
+    assert remote_checks.unfit(b, zerzar, ["backend"]) == ("it can't install the backend area: its probe failed "
+                                                           "there ([checks] probes)")
+
+
+def test_4282_a_computer_that_cant_install_sends_the_round_to_one_that_can_though_it_has_room(monkeypatch, tmp_path):
+    box = probe_host("box", {"backend": True}, tests_free=0)  # full now: it runs the round when a slot frees
+    b = probing(monkeypatch, tmp_path, [probe_host("zerzar", {"backend": False}), box], here_able=False,
+                local=(4, False, 0.0))
+    _, hosts, why = remote_checks.placed(b, ["backend"])
+    assert [status.computer for status in hosts] == ["box"]
+    assert why == "this computer can't install the backend area ([checks] probes)"
+    assert computers(remote_checks.placed(b, ["web"])) == []  # a web round stays here, where there is room
+
+
+def test_4282_a_host_that_states_no_areas_counts_as_unknown_and_is_asked_only_when_no_computer_can(
+        monkeypatch, tmp_path, capsys):
+    """The choice: a host from before this release states no areas, and so counts as unknown, not able. While this
+    computer or any host states it can install the round, the unknown host gets none of it; with none able, it is
+    asked, and the batch says so."""
+    old = probe_host("old-pc", tests_free=4)
+    b = probing(monkeypatch, tmp_path, [old, probe_host("box", {"backend": True})], here_able=True)
+    assert computers(remote_checks.placed(b, ["backend"])) == ["box"]
+    b = probing(monkeypatch, tmp_path, [old], here_able=True)
+    assert computers(remote_checks.placed(b, ["backend"])) == []  # this computer can: the round waits here
+    b = probing(monkeypatch, tmp_path, [old, probe_host("zerzar", {"backend": False})], here_able=False)
+    _, hosts, why = remote_checks.placed(b, ["backend"], 2)
+    assert [status.computer for status in hosts] == ["old-pc"]
+    assert why == "no computer states it can install the backend area"
+    assert ("round 2's checks: no computer states it can install the backend area, this one's probe failed, so old-pc, "
+            "which state no areas, are asked") in capsys.readouterr().out
+
+
+def test_4282_with_no_computer_able_to_install_the_round_runs_nowhere_and_says_why(monkeypatch, tmp_path):
+    b = probing(monkeypatch, tmp_path, [probe_host("zerzar", {"backend": False})], here_able=False)
+    with pytest.raises(remote_checks.Nowhere) as nowhere:
+        remote_checks.placed(b, ["backend"])
+    assert str(nowhere.value) == ("no computer can install the backend area: this one's probe failed ([checks] "
+                                  "probes), and (zerzar: it can't install the backend area: its probe failed there "
+                                  "([checks] probes))")
+    b = probing(monkeypatch, tmp_path, [], here_able=False)
+    with pytest.raises(remote_checks.Nowhere, match="this one's probe failed .*, and no host is live"):
+        remote_checks.placed(b, None)
+
+
+def test_4282_a_probe_runs_here_once_an_hour_and_a_passing_check_says_it_can_again(monkeypatch, tmp_path):
+    monkeypatch.setattr(cli, "repo_root", lambda: tmp_path)
+    ran = []
+    monkeypatch.setattr(remote_checks, "probe_passes", lambda config, probe, root=None: ran.append(probe) or False)
+    assert remote_checks.able_here(PROBE_CONFIG, now=1000.0) == {"backend": False}
+    assert remote_checks.able_here(PROBE_CONFIG, now=1000.0 + 3599) == {"backend": False} and len(ran) == 1
+    remote_checks.note_check(PROBE_CONFIG, ["web"], now=2000.0)  # a web check tells nothing of the backend
+    assert remote_checks.able_here(PROBE_CONFIG, now=2000.0) == {"backend": False}
+    remote_checks.note_check(PROBE_CONFIG, [], now=2000.0)  # a check of every area installed the backend here
+    assert remote_checks.able_here(PROBE_CONFIG, now=2000.0) == {"backend": True} and len(ran) == 1
+    assert remote_checks.able_here(PROBE_CONFIG, now=2000.0 + 3600) == {"backend": False} and len(ran) == 2
+    changed = {**PROBE_CONFIG, "checks": {**PROBE_CONFIG["checks"], "probes": {"backend": "uv sync --locked"}}}
+    remote_checks.able_here(changed, now=2000.0 + 3601)
+    assert ran[-1] == "uv sync --locked"  # a changed probe runs at once
+    assert remote_checks.able_here(CONFIG) == {}  # a repo with no probes states none and places as before
+
+
+def test_4282_a_probe_passes_by_its_exit_code_in_the_repos_checkout(tmp_path):
+    (tmp_path / "apps").mkdir()
+    assert remote_checks.probe_passes(CONFIG, "cd apps && exit 0", tmp_path)
+    assert not remote_checks.probe_passes(CONFIG, "cd apps && exit 3", tmp_path)
+    assert not remote_checks.probe_passes(CONFIG, "cd nowhere", tmp_path)
+
+
+def test_4282_a_hosts_stated_areas_survive_its_status_comment_and_a_forged_entry_is_dropped():
+    found = presence.clean_host({"tests_free": 1, "areas": {"backend": False, "web": True, "x y": True, "z": "yes"}})
+    assert found["areas"] == {"backend": False, "web": True}
+    assert "areas" not in presence.clean_host({"tests_free": 1})  # an older host's: unknown, not "none"
+    assert remote_checks.installs(probe_host("old"), ["backend"]) == (None, "backend")

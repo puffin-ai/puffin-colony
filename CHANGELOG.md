@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- A batch round's checks run only on a computer that can install them. Each `[checks] probes` command, such as `{ backend = "python3 tools/agent_checks.py backend --can-run" }`, runs on each computer once an hour, and each host states in its status the probed areas it can install, from its probe or its newest passing check. A round goes only where its probed areas install, this computer included. A host before this release states no areas and is asked only when no computer states it can. With none able, the batch stops and says why, failing no round. New: `[checks] probes` (card #4282).
+
 ## 0.18.0, 2026-12-09
 
 No helper opens on a computer short of memory, and none outlives its lead: closing a lead stops its helpers on every computer, and each host stops its own helper whose lead is gone. New: `[machine] min_free_memory_gb` and `[watch] orphan_minutes`. Two changes can stop someone's work:
