@@ -1446,16 +1446,22 @@ def walker_prompt(b: Batch, r: int, head: str, changed: list[str]) -> str:
                 report=b.reports / f"walk-{r}.md")
 
 
-def fixer_check(b: Batch, items: list[Finding]) -> str:
+def fixer_check(b: Batch, items: list[Finding], checkout: Path | None = None) -> str:
     """A fixer's check for one card's findings: the fast check, whatever the gate runs, for the check areas its
-    findings' files are in (areas_of), or every area only when none of them names one. The gate's own round checks
-    the whole change after. In the related scope of a fast gate it is the round's check for the findings' files and
-    failing tests (checks.round_plan)."""
+    findings' files are in and the ones the change in its `checkout` touches against the batch base, as the round's
+    check takes them (areas_of), or every area only when none of them names one: a repo's fast check can refuse a run
+    that leaves out an area the change touches, so a check of the findings' areas alone failed every round (card
+    #4370). The gate's own round checks the whole change after. In the related scope of a fast gate it is the round's
+    check for the findings' files and failing tests (checks.round_plan)."""
     from colony import checks as scoped
 
     paths = [f.path for f in items]
     named = [p for p in paths if p]
+    changed = _git(checkout, "diff", "--name-only", f"origin/{b.project['base']}...HEAD", check=False).splitlines() \
+        if checkout and Path(checkout).is_dir() else []
     areas = areas_of(b.config, named, checked=True) or areas_of(b.config, named) or list(check_areas(b.config))
+    touched = set(areas) | set(areas_of(b.config, changed, checked=True))
+    areas = [name for name in check_areas(b.config) if name in touched] or areas
     checks = check_command(b.config, fast_check(b.project), areas)
     if paths and all(paths) and fast_gate(b.config) and not b.full and scoped.settings(b.config)["scope"] != "areas":
         planned = scoped.round_plan(b, paths, areas, [test_id(f) for f in items if test_id(f)])
@@ -1477,7 +1483,7 @@ def fixer_prompt(b: Batch, r: int, items: list[Finding], checkout: Path, branch:
                "that the walk covers it." if b.config["gate"].get("walk") and not walked else
                "Then check the flow yourself in a browser at phone width 390×844, with touch input.")
     return fill(cli.package_file("prompts", "fixer.md"), project=b.tag, checkout=checkout, branch=branch, round=r,
-                batch=b.name, reports=b.reports, findings="\n".join(lines), checks=fixer_check(b, items),
+                batch=b.name, reports=b.reports, findings="\n".join(lines), checks=fixer_check(b, items, checkout),
                 trailer=b.trailer, browser=browser)
 
 
@@ -3001,7 +3007,7 @@ def fix_card(b: Batch, r: int, card: str, items: list[Finding], head: str) -> tu
     touched = _git(path, "diff", "--name-only", f"{head}..HEAD").splitlines()
     if checks.round_plan(b, touched, round_areas(b, None, touched)).cmd is None:
         return branch, path, ""  # the fix touches no check area, so a round would run no check on it either
-    cmd = fixer_check(b, items)
+    cmd = fixer_check(b, items, path)
     failing = check_fix(b, r, card, cmd, path)
     if failing:
         print(f"colony batch {b.name}: the fix for {card_lines.label(card)} in round {r} fails its check, so it goes back to its fixer: "
