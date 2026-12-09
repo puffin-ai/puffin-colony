@@ -181,3 +181,81 @@ def test_a_run_holds_the_branches_and_opens_each_card(world, monkeypatch, tmp_pa
     assert result["cards"] == [{"card": 10, "branch": "b/10", "builder": "b", "mode": "once", "guide": "ready",
                                 "url": "http://127.0.0.1:4160/x", "walk": "pass"}]
     json.dumps(result)  # it goes back in a reply's JSON
+
+
+def test_4364_a_run_killed_in_its_walk_still_pings_the_person_and_its_walk_follows_as_a_second_line(
+        world, monkeypatch, capsys):
+    """Regression, card #4364: the first real preview's run died in #4351's walk, after its guide had opened the
+    changed screen, and with no result kept nobody pinged the person. A card's result is kept as its guide reports,
+    so the ping goes out before the walk; the walk's result follows as one more line, and nothing is told twice."""
+    class Killed(BaseException):
+        pass
+
+    class Done:
+        returncode, stderr = 0, ""
+        stdout = "preview: {\"web\": \"http://127.0.0.1:4160\", \"ready\": true}\n"
+
+    def agent(config, role, prompt, root, report, parse):
+        if role == "walker":
+            raise Killed  # the run ends here, before any result of its own
+        return "ready", "http://127.0.0.1:4160/onboarding"
+
+    monkeypatch.setattr(preview.subprocess, "run", lambda *a, **kw: Done())
+    monkeypatch.setattr(preview, "agent", agent)
+    cfg = config()
+    step(cfg, [done(10)])
+    with pytest.raises(Killed):
+        preview.run(cfg)
+    ping = f"#10 (builder-9/10) is open at its changed screen on {HERE}: http://127.0.0.1:4160/onboarding"
+    assert step(cfg, [], now=1100.0) == [f"preview: {ping}; pinged @ana-gh on #77"]
+    assert world["sent"] == [(77, f"@ana-gh preview: {ping} (from lead)")]
+    assert "#10's guide: ready http://127.0.0.1:4160/onboarding" in capsys.readouterr().out  # preview-run.log
+    assert step(cfg, [], now=1200.0) == []  # pinged once, and the request waits on for its walk
+    request = {"id": next(iter(wait.read_json(preview.state_file(cfg), {})["asked"]))}  # the run took it
+    whole = {"preview": {"web": "http://127.0.0.1:4160", "ready": True}, "error": "",
+             "cards": [{"card": 10, "branch": "builder-9/10", "builder": "builder-9", "mode": "once",
+                        "guide": "ready", "url": "http://127.0.0.1:4160/onboarding", "walk": "pass"}]}
+    preview.keep_result("demo", request, whole)
+    assert step(cfg, [], now=1300.0) == [f"preview: #10's walk on {HERE}: pass"]
+    assert len(world["sent"]) == 1 and step(cfg, [], now=1400.0) == []
+
+
+def test_4364_only_the_lead_that_asked_pings_for_its_request(world):
+    """Regression, card #4364: #4299's ping went to the person's Needs issue twice in one second, from
+    serdar-fast-loop-lead's wait and serdar-onboarding-finish-lead's, since every lead's wait on a computer shares
+    preview.json and each took the other's result. Only the lead that asked tells it."""
+    cfg = config()
+    step(cfg, [done(10)])
+    request = {"id": next(iter(wait.read_json(preview.state_file(cfg), {})["asked"]))}
+    preview.keep_result("demo", request, {"preview": {"web": "http://w", "ready": True}, "error": "", "cards": [
+        {"card": 10, "branch": "builder-9/10", "builder": "builder-9", "mode": "", "guide": "ready", "url": "u"}]})
+    assert preview.step(cfg, "other-lead", "ana", ".", [], now=1050.0) == []
+    assert step(cfg, [], now=1100.0) == [f"preview: #10 (builder-9/10) is open at its changed screen on {HERE}: u; "
+                                         "pinged @ana-gh on #77"]
+    assert preview.step(cfg, "other-lead", "ana", ".", [], now=1150.0) == [] and len(world["sent"]) == 1
+
+
+def test_4364_a_terminate_signal_ends_a_run_through_its_log():
+    """Regression, card #4364: the run that died left an empty preview-run.log. A terminate or hang-up signal now
+    ends it through its finally, with the signal named in the log."""
+    import signal
+
+    with pytest.raises(SystemExit) as raised:
+        preview.ended(signal.SIGTERM, None)
+    assert raised.value.code == 128 + signal.SIGTERM
+
+
+def test_4364_a_card_whose_guide_set_up_no_screen_goes_to_the_digest_alone(monkeypatch):
+    """Regression, card #4364: #3868's and #4229's guides set up no screen, and each still pinged the person on their
+    Needs issue, four times tonight, with nothing to look at. Only a screen that is open or waits on a sign-in pings."""
+    pinged = []
+    monkeypatch.setattr(preview, "ping", lambda config, lead, person, sentence: pinged.append(sentence) or "; pinged")
+    result = {"preview": {"web": "http://w", "ready": True}, "error": "", "cards": [
+        {"card": 3868, "branch": "b/3868", "builder": "b", "mode": "", "url": "u"},
+        {"card": 4229, "branch": "b/4229", "builder": "b", "mode": "", "guide": "failed", "url": "u"},
+        {"card": 10, "branch": "b/10", "builder": "b", "mode": "", "guide": "sign-in", "url": "u"}]}
+    lines = preview.finish(config(), "lead", "ana", HERE, result)
+    assert lines == [f"preview: #3868 (b/3868) is on the stack (the guide set up no screen) on {HERE}: u",
+                     f"preview: #4229 (b/4229) is on the stack (the guide set up no screen) on {HERE}: u",
+                     f"preview: #10 (b/10) waits on a sign-in for you on {HERE}: u; pinged"]
+    assert pinged == [f"#10 (b/10) waits on a sign-in for you on {HERE}: u"]
