@@ -93,12 +93,18 @@ def owner(config: dict) -> str:
     return config["project"]["repo"].split("/")[0]
 
 
+def scope_hint(error: str) -> str:
+    """SCOPE_HINT, unless the error is a rate limit, GitHub's or a spent share of this computer's (wait.gh_gate): the
+    hint on one sent a lead whose token already had the project scope to refresh it (#505)."""
+    return "" if re.search(r"rate.?limit|share of the login's .* is spent", error, re.I) else SCOPE_HINT
+
+
 def _gh(*args: str) -> str:
-    """One gh call for the board, whose error names the project scope it needs."""
+    """One gh call for the board, whose error names the project scope it needs, unless it is a rate limit."""
     try:
         return wait.gh(*args)
     except cli.ColonyError as e:
-        raise cli.ColonyError(f"{e}{SCOPE_HINT}") from None
+        raise cli.ColonyError(f"{e}{scope_hint(str(e))}") from None
 
 
 def graphql(query: str, **variables: str) -> dict:
@@ -108,7 +114,8 @@ def graphql(query: str, **variables: str) -> dict:
         args += ["-f", f"{name}={value}"]
     answer = json.loads(_gh(*args) or "{}")
     if not isinstance(answer, dict) or answer.get("errors") or "data" not in answer:
-        raise cli.ColonyError(f"GitHub refused a board query: {json.dumps(answer)[:200]}{SCOPE_HINT}")
+        said = json.dumps(answer)
+        raise cli.ColonyError(f"GitHub refused a board query: {said[:200]}{scope_hint(said)}")
     return answer["data"]
 
 
