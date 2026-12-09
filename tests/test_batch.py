@@ -3186,3 +3186,32 @@ def test_the_check_scripts_default_to_the_repo_files_the_check_commands_name(rep
     assert batch.check_scripts(b) == ["tools/check.py", "tools/fast.sh"]
     config["checks"] = {"scripts": ["tools/agent_checks.py"]}
     assert batch.check_scripts(b) == ["tools/agent_checks.py"]
+
+
+def test_4282_the_settings_refuse_a_probe_of_no_check_area_or_with_no_command(repo, config):
+    with_areas(config)
+    area = next(iter(AREAS))
+    for probes in ({"nope": "true"}, {area: ""}, ["true"]):
+        config["checks"]["probes"] = probes
+        with pytest.raises(SystemExit, match=r"\[checks\] probes is a table of \[checks\] areas names"):
+            batch.Batch.from_args(config, batch_args(repo, "11=card/a"))
+    config["checks"]["probes"] = {area: "uv sync --frozen"}
+    batch.Batch.from_args(config, batch_args(repo, "11=card/a"))
+
+
+def test_4282_a_round_no_computer_can_install_runs_nowhere_and_the_batch_stops_with_why(repo, config, stubs,
+                                                                                         monkeypatch, tmp_path, capsys):
+    from colony import remote_checks
+
+    config["project"]["checks"] = f"touch {(tmp_path / 'ran-here').as_posix()}"
+    config["gate"]["review"] = False
+
+    def nowhere(b, areas=None, r=None):
+        raise remote_checks.Nowhere("no computer can install the backend area: this one's probe failed")
+
+    monkeypatch.setattr(remote_checks, "placed", nowhere)
+    assert batch.run_batch(config, batch_args(repo, "11=card/a")) != 0
+    assert not (tmp_path / "ran-here").exists()  # never run here, so no install failure fails the round
+    out = capsys.readouterr().out
+    assert ("round 1's checks run nowhere: no computer can install the backend area: this one's probe failed; once a "
+            "computer can, go on with `colony batch --resume --name b1` and the same cards") in out
