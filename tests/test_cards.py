@@ -3,6 +3,7 @@ files, and closing the cards GitHub left open. gh is the stand-in from test_boar
 repositories, and nothing reaches GitHub."""
 import argparse
 import json
+import os
 import re
 import subprocess
 from argparse import Namespace
@@ -491,9 +492,11 @@ def test_the_leads_wait_names_a_live_helper_whose_card_is_done_with_no_next_card
     found = queue_items({12: item(12, "Done", "builder-2: the schema", state="CLOSED", reason="COMPLETED"),
                          20: item(20, "Done", "builder-3: the export", state="CLOSED", reason="COMPLETED")})
     found = [entry for entry in found if entry["number"] != 15]
-    assert cards.done_lines(CONFIG, found, NOW) == [
-        "#20 done: builder-3 finished it and has no next card: hand it one, or close it with `colony stop builder-3`"]
-    assert cards.done_lines(CONFIG, found, NOW + timedelta(minutes=10)) == []
+    assert cards.done_lines(CONFIG, found, NOW) == []  # #4286: it closes only after p35's idle half hour
+    assert cards.done_lines(CONFIG, found, NOW + timedelta(minutes=30)) == [
+        "#20 done: builder-3 has had no card anywhere for 30 minutes, one of p35's reasons to close a helper: "
+        "close it with `colony stop builder-3`, or hand it a card"]
+    assert cards.done_lines(CONFIG, found, NOW + timedelta(minutes=40)) == []
     # Another lead's done card never counts as this lead's.
     other = [item(30, "Done", "builder-2: theirs", lead="ben-lead", state="CLOSED")]
     assert cards.done_lines(CONFIG, other, NOW) == []
@@ -509,8 +512,11 @@ def test_4259_a_helper_is_not_named_for_closing_while_its_lead_has_a_ready_card_
     assert cards.done_lines(CONFIG, found, NOW) == []
     named = queue_items({20: item(20, "Done", "builder-3: the export", state="CLOSED", reason="COMPLETED"),
                          15: item(15, "To do", "builder-2: the import", body="Folders: web/")})
-    assert cards.done_lines(CONFIG, [entry for entry in named if entry["number"] != 14], NOW) == [
-        "#20 done: builder-3 finished it and has no next card: hand it one, or close it with `colony stop builder-3`"]
+    named = [entry for entry in named if entry["number"] != 14]
+    assert cards.done_lines(CONFIG, named, NOW) == []
+    assert cards.done_lines(CONFIG, named, NOW + timedelta(minutes=30)) == [
+        "#20 done: builder-3 has had no card anywhere for 30 minutes, one of p35's reasons to close a helper: "
+        "close it with `colony stop builder-3`, or hand it a card"]
 
 def test_the_stale_check_carries_the_done_helper_reminder(monkeypatch):
     monkeypatch.setattr(board, "find_board", lambda config: {"id": "B"})
@@ -733,6 +739,47 @@ def test_4259_a_helpers_done_line_takes_its_leads_next_ready_card_with_no_start_
                                   urgent=False))
     assert taken == [16] and len(sent) == 3
     assert "Nothing of your lead's is ready: wait for its next start line." in capsys.readouterr().out
+
+
+def test_4286_an_idle_helper_moves_to_a_lead_of_its_person_with_ready_cards_and_no_free_helper(
+        gh, clone, monkeypatch, capsys, tmp_path):  # noqa: F811
+    """#4286, standing order p35: a helper whose lead had nothing ready sat idle until it was closed, while another
+    lead of the same person had ready cards and no free helper. It now moves there itself, keeping its session: its
+    wait, status and later commands follow the move, each lead hears one line, and it takes the new lead's card."""
+    from colony import presence
+
+    sent, taken = [], []
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(transport, "send", lambda config, to, body, card=None: sent.append((to, card, body)) or card)
+    monkeypatch.setattr(wait, "in_review", lambda config, card: None)
+    monkeypatch.chdir(clone)
+    monkeypatch.setenv(cli.SESSION_ENV, "builder-2")
+    monkeypatch.setenv(wait.LEAD_ENV, "ana-lead")
+    alive = [presence.Status("builder-2", "helper", person="ana", lead="ana-lead"),
+             presence.Status("ana-lead", "lead", person="ana"),
+             presence.Status("ana-api-lead", "lead", person="ana"),
+             presence.Status("builder-5", "helper", person="ana", lead="ana-api-lead"),  # busy on #30
+             presence.Status("ana-docs-lead", "lead", person="ana"),
+             presence.Status("builder-6", "helper", person="ana", lead="ana-docs-lead"),  # free: #61 waits for it
+             presence.Status("bob-lead", "lead", person="bob")]  # another person's lead never takes ana's helper
+    queue = [item(30, "In progress", "builder-5: the api", lead="ana-api-lead", helper="builder-5"),
+             item(50, "To do", "the endpoint", lead="ana-api-lead", body="Folders: api/"),
+             item(40, "To do", "the bob card", lead="bob-lead"),
+             item(61, "To do", "the docs", lead="ana-docs-lead")]
+    monkeypatch.setattr(presence, "everyone", lambda config, now=None: (alive, [], []))
+    monkeypatch.setattr(board, "find_board", lambda config: {"id": "B"})
+    monkeypatch.setattr(board, "items", lambda found: list(queue))
+    monkeypatch.setattr(cards, "posted_since_start", lambda config, number, lead: [])
+    monkeypatch.setattr(cli, "take", lambda config, args: taken.append((args.card, os.environ[wait.LEAD_ENV])))
+    wait.post(BOARD_ON, Namespace(card=41, to="lead", sentence="done, builder-2/41 pushed, fast check: passed",
+                                  urgent=False))
+    assert taken == [(50, "ana-api-lead")]  # its take checks the new lead's folders
+    assert wait.moved_lead("demo", "builder-2", "ana-lead") == "ana-api-lead"
+    assert [(to, card) for to, card, _ in sent] == [("ana-lead", 41), ("ana-lead", None), ("ana-api-lead", None),
+                                                    ("ana-api-lead", 50)]
+    assert "moved: builder-2 is yours now, from ana-lead" in sent[2][2]
+    assert "Moved to ana-api-lead" in capsys.readouterr().out
+    assert presence.mine(BOARD_ON, Namespace(person="ana"), "builder-2", "helper", "ana-lead").lead == "ana-api-lead"
 
 UI_CARD = ("Folders: src/\n\nExperience:\n- First: the new list\n- Words: \"Your files\"\n- Main action: Add a file\n"
            "- Hidden: old files\n- Layout: one column")

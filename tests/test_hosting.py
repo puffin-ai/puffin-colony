@@ -1220,3 +1220,41 @@ def test_4281_a_hosts_loop_stops_its_own_helper_whose_lead_is_gone(monkeypatch, 
     assert hosting.stop_orphans(CONFIG, alive, gone, [cleared], now=now + 60) == [
         f"host-{HERE} stopped builder-3 on {HERE}: its lead ana-old-lead has shown no live status for 121 minutes"]
     assert hosting.stop_orphans({**CONFIG, "watch": {"orphan_minutes": 180}}, alive, gone, [cleared], now=now) == []
+
+
+def test_4286_a_helper_that_moved_to_a_live_lead_is_no_orphan_of_the_lead_it_left(monkeypatch, setting):
+    """#4286: a helper that moved to a lead with work (cards.move_to_work) still carries its first lead in its
+    environment; the host reads its lead through the move, so the first lead's going stops it no more."""
+    now = 1_000_000.0
+    monkeypatch.setattr(hosting.cli, "running_sessions", lambda config: [
+        {"name": "demo-builder-8", "env": {wait.LEAD_ENV: "ana-old-lead"}}])
+    wait.write_json(wait.moved_path("demo", "builder-8"), {"ana-old-lead": "ana-live-lead"})
+    alive = [presence.Status("ana-live-lead", "lead", at=now)]
+    gone = [presence.Status("ana-old-lead", "lead", at=now - 2 * 3600 - presence.STATUS_STALE)]
+    monkeypatch.setattr(stop, "close", lambda config, names, force=False, missing_ok=False: (names, []))
+    assert hosting.stop_orphans(CONFIG, alive, gone, [], now=now) == []
+
+
+def test_4286_a_host_short_of_memory_stops_its_longest_idle_helper_with_no_card_one_a_pass(monkeypatch, setting):
+    """#4286, standing order p35: a helper is closed when its computer is short of memory, longest idle first. The
+    host's pass stops one of its own helpers with no open card, the one whose last card closed longest ago, and says
+    why; a helper on a card, or a lead, stays."""
+    now = hosting.datetime.fromisoformat("2026-12-09T12:00:00+00:00").timestamp()
+    monkeypatch.setattr(hosting.cli, "running_sessions", lambda config: [
+        {"name": "demo-builder-1"}, {"name": "demo-builder-2"}, {"name": "demo-builder-3"},
+        {"name": "demo-ana-web-lead"}])
+    items = [{"number": 10, "state": "OPEN", "fields": {"status": "In progress", "helper": "builder-1"}},
+             {"number": 11, "state": "CLOSED", "closedAt": "2026-12-09T11:40:00Z", "fields": {"helper": "builder-2"}},
+             {"number": 12, "state": "CLOSED", "closedAt": "2026-12-09T10:00:00Z", "fields": {"helper": "builder-3"}},
+             {"number": 13, "state": "CLOSED", "closedAt": "2026-12-09T11:50:00Z", "fields": {"helper": "builder-3"}}]
+    closed = []
+    monkeypatch.setattr(stop, "close", lambda config, names, force=False, missing_ok=False: closed.extend(names) or (
+        names, []))
+    assert hosting.stop_for_memory(CONFIG, items, now=now) == []  # 48 GB free: nothing stops
+    monkeypatch.setattr(capacity, "read_memory", lambda: (32.0, 1.5))
+    lines = hosting.stop_for_memory(CONFIG, items, now=now)
+    assert closed == ["builder-2"]  # builder-3's last card closed 10 minutes ago, builder-2's 20
+    assert lines == setting == [
+        f"host-{HERE} stopped builder-2 on {HERE}: {HERE} has 1.5 GB memory free now, under its floor of 3 GB "
+        f"([machine] min_free_memory_gb), and builder-2 has had no card for 20 minutes, the longest of its helpers "
+        f"here (p35)"]

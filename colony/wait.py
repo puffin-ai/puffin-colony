@@ -1829,6 +1829,8 @@ def _wait(repo, project, me, digest, clock, stale, heartbeat, status, outbox, si
         listed = set(state["listed"])  # what the file's cache holds since the last write, unless the hook took it
         try:
             more = poll(repo, state, me, project)
+            if me.name != cli.LEAD and named():  # its own done line may have moved it to a lead with work
+                os.environ[LEAD_ENV] = moved_lead(project, me.name, os.environ[LEAD_ENV].lower())
             if me.name != cli.LEAD and named() and os.environ[LEAD_ENV].lower() not in me.leads:
                 me = replace(me, leads=frozenset({os.environ[LEAD_ENV].lower()}))  # it read a `moved:` line
             settle_resent(path, state)
@@ -2494,6 +2496,8 @@ def post(config: dict, args) -> int:
         if card is not None and not kept and own_lead and cards.takes_next(config):  # it takes its lead's next card
             try:
                 took = cards.take_next(config, me, lead_name(config, args).lower(), int(card))
+                if took == "":  # p35: with nothing ready here, it moves to a lead with work, keeping its session
+                    took = cards.move_to_work(config, me, lead_name(config, args).lower(), int(card))
             except (cli.ColonyError, GhError, OSError, ValueError, KeyError) as e:
                 took = None
                 print(f"no next card taken: {e}; your lead hands you one", file=sys.stderr)

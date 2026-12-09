@@ -881,6 +881,56 @@ def take_next(config: dict, me: str, lead: str, done: int) -> str | None:
     return ""
 
 
+def lead_with_work(config: dict, items: list[dict], me: str, lead: str) -> str:
+    """The live lead of helper `me`'s person, other than its own `lead`, that has a ready card free for it (free_for)
+    and no free helper of its own: every live helper of that lead is on an In progress card. The one with the oldest
+    ready card goes first; "" when none has. Standing order p35: an idle helper moves to a lead with work before
+    anything closes it."""
+    from colony import presence
+
+    alive, _, _ = presence.everyone(config)
+    person = (next((s.person for s in alive if s.name.lower() == me), "") or os.environ.get(cli.PERSON_ENV, "")).lower()
+    names, busy = {s.name.lower() for s in alive if s.kind == "helper"}, busy_helpers(items)
+    found = []
+    for status in alive:
+        other = status.name.lower()
+        if status.kind != "lead" or other == lead or not person or status.person.lower() != person:
+            continue
+        theirs = {s.name.lower() for s in alive if s.kind == "helper" and s.lead.lower() == other} - {me}
+        ready = [item for item, _ in queue_of(config, items, other).ready if free_for(item, me, names, busy)]
+        if ready and not theirs - busy:
+            found.append((number_of(ready[0]), other))
+    return min(found)[1] if found else ""
+
+
+def move_to_work(config: dict, me: str, lead: str, done: int) -> str:
+    """A helper whose lead has nothing ready moves to the lead lead_with_work finds, keeping its session: it notes the
+    move for its wait, its status and its later commands (wait.moved_lead), its folders become its new lead's, each
+    lead hears one line, and it takes its new lead's next card (take_next). Returns what it printed, "" when no lead
+    has work for it."""
+    found = board.find_board(config) if takes_next(config) else None
+    new = lead_with_work(config, board.items(found), me, lead) if found is not None else ""
+    if not new:
+        return ""
+    from colony import capacity, folders
+
+    project = config["project"]["name"]
+    moves = wait.read_json(wait.moved_path(project, me), {})
+    wait.write_json(wait.moved_path(project, me), {**(moves if isinstance(moves, dict) else {}), lead: new})
+    opened = capacity.read(project, "opened")
+    if isinstance(opened.get(me), dict):
+        opened[me]["lead"] = new
+        wait.write_json(capacity.state(project, "opened"), opened)
+    os.environ[wait.LEAD_ENV] = new
+    folders.tell(config, lead, f"moved: {me} had no card of yours and moved to {new}, which has ready cards and no "
+                               "free helper", me)
+    folders.tell(config, new, f"moved: {me} is yours now, from {lead}, which had nothing ready for it: it takes your "
+                              "next ready card", me)
+    took = take_next(config, me, new, done)
+    return f"Moved to {new}, which has ready cards and no free helper; {lead} had nothing ready." + \
+        (f"\n{took}" if took else "")
+
+
 def queue_path(config: dict, lead: str) -> Path:
     """Where the lead's wait remembers the cards it started and the queue lines it gave, on this computer."""
     return wait.state_path(config["project"]["name"], f"{lead}-queue")
@@ -999,11 +1049,12 @@ def card_helper(item: dict) -> str:
 
 
 def done_lines(config: dict, items: list[dict], now: datetime) -> list[str]:
-    """The lead's wait's closing reminder, with the stale-card check: one `done:` line for each live helper of this
-    lead whose last card of this lead is done (closed, or Status Done) and which has no next card, open in To do or
-    In progress, so the lead closes it with `colony stop <name>` instead of leaving it idle. Each helper and card is
-    named once. A helper is not named while the lead has a ready To do card free for it (free_for), which it takes
-    itself on its done line (take_next)."""
+    """The lead's wait's closing reminder, with the stale-card check, under standing order p35: a helper that finished
+    its card stays warm, taking its lead's next card or moving to a lead with work (take_next, move_to_work), and is
+    closed only for one of p35's reasons. This one is its: one `done:` line for each live helper of this lead whose
+    last card of this lead is done (closed, or Status Done) and which has had no card anywhere, open on any lead's
+    board, for [watch] idle_close_minutes since the wait first saw it so, naming the reason. Each helper and card is
+    named once. A helper is not named while the lead has a ready To do card free for it (free_for)."""
     if wait.hack(config):
         return []
     lead = this_lead(config)
@@ -1013,27 +1064,34 @@ def done_lines(config: dict, items: list[dict], now: datetime) -> list[str]:
             and card_helper(item)]
     if not mine:
         return []
+    from colony import watch
+
     path = queue_path(config, lead)
     state = wait.read_json(path, {})
     state = state if isinstance(state, dict) else {}
-    told = state.setdefault("told", {})
+    told, idle = state.setdefault("told", {}), state.setdefault("idle", {})
+    limit = watch.settings(config).idle_close_minutes
     lines, ready, alive, busy = [], None, None, busy_helpers(items)
+    held = {board.field_value(item, "Helper").lower() for item in items if board.is_open_card(item)}
     for name in live_helpers(config, lead):
         theirs = sorted((item for item in mine if card_helper(item) == name), key=number_of)
-        if not theirs or any(board.is_open_card(item) for item in theirs):
+        if not theirs or any(board.is_open_card(item) for item in theirs) or name in held:
+            idle.pop(name, None)  # it has a card: its idle time starts again
             continue
         last = theirs[-1]["number"]
         key = f"done:{name}:{last}"
         if ready is None:  # read once, and only for a helper that would be named
             ready, alive = [item for item, _ in queue_of(config, items, lead).ready], alive_helpers(config)
         if any(free_for(item, name, alive, busy) for item in ready):
+            idle.pop(name, None)
             continue
-        if key not in told:
+        since = idle.setdefault(name, now.isoformat())
+        minutes = (now - datetime.fromisoformat(since)).total_seconds() / 60
+        if key not in told and minutes >= limit:
             told[key] = now.isoformat()
-            lines.append(f"#{last} done: {name} finished it and has no next card: hand it one, or close it with "
-                         f"`{cli.NAME} stop {name}`")
-    if lines:
-        wait.write_json(path, state)
+            lines.append(f"#{last} done: {name} has had no card anywhere for {int(minutes)} minutes, one of p35's "
+                         f"reasons to close a helper: close it with `{cli.NAME} stop {name}`, or hand it a card")
+    wait.write_json(path, state)
     return lines
 
 

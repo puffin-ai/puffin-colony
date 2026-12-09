@@ -3,6 +3,7 @@
 ## Unreleased
 
 - `colony board set` and `colony card new` are no longer refused as rate-limited while the waits' status edits spend the computer's comment writes. Card and board writes now go with the lines sessions post, before status edits and reads, and a status post or edit spends at most half of the computer's write share. The call log names who made each call, and `colony gh-calls` counts the writes by it. A board error no longer names `gh auth refresh -s project` on a rate limit (#505, card #4357).
+- Sessions stay warm under standing order p35. A helper whose lead has no ready card moves by itself, keeping its session, to a live lead of the same person with ready cards and no free helper, and takes that lead's next card; its wait, status and host follow the move. `colony plan done` hands a live group lead the next queued group, with its helpers, instead of closing it and opening a fresh one. A lead's wait names a helper to close only after `[watch] idle_close_minutes` (30) with no card anywhere, saying why, and a host short of memory stops its longest idle helper with no card (card #4286).
 
 ## 0.18.5, 2026-12-09
 
