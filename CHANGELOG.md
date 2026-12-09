@@ -3,6 +3,7 @@
 ## Unreleased
 
 - A done screen card goes on the person's local stack within minutes of its done line, before any batch, while their screen checks are `here` and they are at their computer. The lead's wait starts the new `[preview]` command, here or on the host through a `preview` request, with every done screen branch `origin/<base>` doesn't hold yet. A guide opens each new card's changed screen, signed in, and the person hears the card, the branch and the link on their Needs issue. With `loop`, the walker walks each one, and a failed walk goes to the card's builder. New: `[preview]` and `colony preview-run` (card #4280).
+- When a bug comes back, `colony improve` says so and answers why. `colony improve fixed` records the card and commit that fixed a bug, and a later bug with the same cause, check and message is a repeat. Its answer says whether the fix landed on the base, and if it did, whether a later commit broke it (named), the root cause was wrong, or the fix was too small. The round's card holds the answer. New: `colony improve fixed`, and `--check`, `--message` and `--file` on `colony improve bug` (card #4307).
 
 ## 0.18.0, 2026-12-09
 

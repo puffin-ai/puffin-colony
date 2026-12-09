@@ -1555,8 +1555,19 @@ def step_cmd(config: dict, args) -> int:
 
 def bug_cmd(config: dict, args) -> int:
     """`colony improve bug <cause> [what]`: log a Colony bug by hand, such as a stuck wait."""
-    logged = bug(config, args.cause, " ".join(args.what), args.card)
+    more = {name: value for name in ("check", "message", "file") if (value := getattr(args, name, ""))}
+    logged = bug(config, args.cause, " ".join(args.what), args.card, **more)
     print(f"Logged a Colony bug: {args.cause}." if logged else "Self-improve is off: nothing was logged.")
+    for line in (logged or {}).get("repeat") or []:
+        print(line)
+    return 0
+
+
+def fixed_cmd(config: dict, args) -> int:
+    """`colony improve fixed <cause> <card> <commit>`: record the fix of a cause, so its return reads as a repeat."""
+    recorded = fixed(config, args.cause, args.card, args.commit, args.check, args.message)
+    print(f"Recorded card #{args.card}'s fix of {args.cause}." if recorded else
+          "Self-improve is off: nothing was recorded.")
     return 0
 
 
@@ -1592,7 +1603,18 @@ def register(sub) -> None:
     a.add_argument("cause", help="the cause, a few words that group like bugs")
     a.add_argument("what", nargs="*", help="what happened, without paths or output")
     a.add_argument("--card", type=int, help="the card it happened on")
+    a.add_argument("--check", default="", help="the failing check, which a repeat is matched by")
+    a.add_argument("--message", default="", help="the check's failure message, which a repeat is matched by")
+    a.add_argument("--file", default="", help="the file the failure is in, which the repeat's answer reads")
     a.set_defaults(run=bug_cmd)
+    a = actions.add_parser("fixed", help="record the card and commit that fixed a cause, so its return reads as a "
+                                         "repeat that says why it came back")
+    a.add_argument("cause", help="the cause, as its bugs were logged")
+    a.add_argument("card", type=int, help="the card that fixed it")
+    a.add_argument("commit", help="the fix's commit")
+    a.add_argument("--check", default="", help="the failing check the fix made pass")
+    a.add_argument("--message", default="", help="the check's failure message")
+    a.set_defaults(run=fixed_cmd)
     a = actions.add_parser("round", help="group the bugs since the last round by cause, file an issue per top cause, "
                                          "and send the orchestrator one line")
     a.add_argument("--label", default="now", help="how the line names the round, such as \"this hour\"")
