@@ -751,7 +751,6 @@ def test_a_done_card_whose_batch_still_runs_is_no_bug_until_the_batch_ends(done_
 @pytest.mark.parametrize("state, step", [
     ({"pid": os.getpid(), "result": "stopped: by SIGTERM"}, "batch failed"),
     ({"pid": 0}, "batch failed"),  # no result, and its process ended
-    ({"pid": os.getpid(), "result": "done"}, "waiting for the person's merge"),
     ({"pid": os.getpid(), "result": "reviewed: open 2, fast check pass"}, "batch reviewed only"),
 ])
 def test_a_done_card_waiting_past_its_prediction_is_named_for_its_batchs_state(done_card, state, step):
@@ -759,6 +758,16 @@ def test_a_done_card_waiting_past_its_prediction_is_named_for_its_batchs_state(d
     batch_state(done_card, "b9", cards={"8": "builder-2/8"})  # another card's batch says nothing about #7
     lines = improve.running_check(done_card, T0 + 3600, everyone("lead-a"))
     assert lines[0].endswith(f"stuck on {step}") and kinds("bug")[0]["cause"] == f"slow task, after done: {step}"
+
+
+def test_387_a_done_card_whose_batch_is_done_waits_for_the_persons_merge_and_is_no_bug(done_card):
+    """#387: a card whose batch was done, its pull request open, was logged as a Colony bug, `slow task, after done:
+    waiting for the person's merge`, and the improve round filed it for a helper to fix. That step is the person's to
+    take when they choose, so no fix of Colony's makes it sooner: the card is named for it, and no bug logs."""
+    batch_state(done_card, "b4", pid=os.getpid(), result="done")
+    assert improve.batch_step(done_card, 7) == "waiting for the person's merge"
+    assert improve.running_check(done_card, T0 + 3600, everyone("lead-a")) == []
+    assert kinds("bug") == []
 
 
 def test_a_done_card_in_several_batches_is_named_for_the_newest(done_card):
