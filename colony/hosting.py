@@ -26,6 +26,8 @@ status comment may be 5 minutes old: below [machine] min_free_memory_gb it opens
 stops a session it runs the same way. One that names a lead comes from closing that lead (stop.stop_elsewhere,
 led_elsewhere), and stops only a helper this host's own records give that lead. Each `report` pass also stops this
 host's own helpers whose lead has shown no live status for [watch] orphan_minutes (stop_orphans). A check request runs a batch round's checks here (remote_checks).
+A preview request starts the `[preview]` stack here with a done screen card's branch, and its reply, once the run ends,
+carries the result (preview.py).
 
 `colony open`, every wave of `colony helpers --open`, queued ones (capacity.open_later) included, and a group lead's
 open post an open request when a host has more room; the fallback for a request no host answered opens on this
@@ -61,7 +63,7 @@ from colony import cli, portable, wait
 SERVE_EVERY = 30  # seconds between a host's passes over the requests
 PATIENCE = 3 * 60  # seconds a host has to take a request; one taken later is skipped
 MARK = {"open": f"{cli.NAME}-host-open", "stop": f"{cli.NAME}-host-stop", "check": f"{cli.NAME}-host-check",
-        "reply": f"{cli.NAME}-host-reply"}
+        "preview": f"{cli.NAME}-host-preview", "reply": f"{cli.NAME}-host-reply"}
 HIDDEN = re.compile(rf"<!--\s*({'|'.join(MARK.values())})\s+(\{{.*?\}})\s*-->", re.S)
 PENDING = "host-requests"  # the lead's requests no reply answered yet, under ~/.colony/<project>/
 planned: dict[str, list[float]] = {}  # when this process sent each computer a session, which its picks count (room)
@@ -205,6 +207,9 @@ def body(kind: str, data: dict) -> str:
     elif kind == "check":
         line = f"check request: round {data['round']} of batch {data['batch']} ({data['lead']}) on {data['to']}, " \
                f"commit {data['commit'][:9]}"
+    elif kind == "preview":
+        cards = ", ".join("#" + str(card["card"]) for card in data["cards"])
+        line = f"preview request: {cards} ({data['lead']}) on {data['to']}, with {len(data['branches'])} branches"
     else:
         line = data["text"]
     return f"{line}\n\n<!-- {MARK[kind]} {json.dumps(data, separators=(',', ':'))} -->"
@@ -571,9 +576,11 @@ def requests(config: dict, comments: list[dict], logins: frozenset[str]) -> tupl
 
 def serve(config: dict, person: str, comments: list[dict] | None = None, alive: list | None = None,
           now: float | None = None) -> list[str]:
-    """One pass of the host: act on each open, stop or check request for this computer that waits, and reply to it. A
-    check request runs in the background (remote_checks.take), which replies when it ends. Returns the lines."""
-    from colony import presence, remote_checks
+    """One pass of the host: act on each open, stop, check or preview request for this computer that waits, and reply
+    to it. A check request runs in the background (remote_checks.take), which replies when it ends; so does a preview
+    request (preview.take_request), whose reply this pass posts once its run has ended (preview.replies). Returns the
+    lines."""
+    from colony import presence, preview, remote_checks
 
     now = time.time() if now is None else now
     here = presence.computer()
@@ -602,11 +609,15 @@ def serve(config: dict, person: str, comments: list[dict] | None = None, alive: 
             if taken := remote_checks.take(config, data, person):
                 lines.append(taken)
             continue
+        if kind == "preview":
+            if taken := preview.take_request(config, data):
+                lines.append(taken)
+            continue
         text = (open_here if kind == "open" else stop_here)(config, data, person)
         post(config, body("reply", {"id": data["id"], "text": text}))
         answered.add(data["id"])
         lines.append(text)
-    return lines
+    return lines + preview.replies(config)
 
 
 def known(config: dict, comments: list[dict]) -> set[str]:

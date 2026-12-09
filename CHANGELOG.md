@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- A done screen card goes on the person's local stack within minutes of its done line, before any batch, while their screen checks are `here` and they are at their computer. The lead's wait starts the new `[preview]` command, here or on the host through a `preview` request, with every done screen branch `origin/<base>` doesn't hold yet. A guide opens each new card's changed screen, signed in, and the person hears the card, the branch and the link on their Needs issue. With `loop`, the walker walks each one, and a failed walk goes to the card's builder. New: `[preview]` and `colony preview-run` (card #4280).
+
 ## 0.18.0, 2026-12-09
 
 No helper opens on a computer short of memory, and none outlives its lead: closing a lead stops its helpers on every computer, and each host stops its own helper whose lead is gone. New: `[machine] min_free_memory_gb` and `[watch] orphan_minutes`. Two changes can stop someone's work:

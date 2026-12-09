@@ -1865,6 +1865,11 @@ def person_waits(b: Batch) -> bool:
 
 
 def person_away(b: Batch, now: float | None = None) -> str:
+    """Why the batch's person counts as away from this computer, or "" when they count as here (away_reason)."""
+    return away_reason(b.config, b.person, b.root, now)
+
+
+def away_reason(config: dict, person: str, root=None, now: float | None = None) -> str:
     """Why the person counts as away from this computer, or "" when they count as here: the time is inside their
     quiet hours (profile.quiet_hours), or the last prompt they typed in a lead or an orchestrator session on this
     computer (recover.last_typed) is older than `[gate] walk_after_minutes`. With no such prompt yet, they count as
@@ -1874,11 +1879,11 @@ def person_away(b: Batch, now: float | None = None) -> str:
     from colony import profile, recover
 
     now = time.time() if now is None else now
-    hours = profile.quiet_hours(b.config, b.person or None, b.root)
+    hours = profile.quiet_hours(config, person or None, root)
     clock = datetime.fromtimestamp(now)
     if profile.in_quiet_hours(hours, clock.hour * 60 + clock.minute):
         return f"it is {clock:%H:%M} here, inside their quiet hours, {hours[0]}"
-    minutes, typed = walk_after(b.config), recover.last_typed(b.config, b.person)
+    minutes, typed = walk_after(config), recover.last_typed(config, person)
     if minutes > 0 and typed and now - typed > minutes * 60:
         return (f"they last typed in a lead or orchestrator session on this computer {(now - typed) / 60:.0f} min "
                 f"ago, more than [gate] walk_after_minutes ({minutes:g})")
