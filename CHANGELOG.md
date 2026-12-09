@@ -3,6 +3,7 @@
 ## Unreleased
 
 - A batch fixer's check now names every check area its worktree's change touches against the batch base, beside its findings' areas. A fixer whose findings were all in `web` ran its check for `web` alone, and Puffin's fast check refuses a run that leaves out an area the change touches, so every round of batch first-read-total-4299 failed and three one-line fixes never merged (card #4370).
+- `colony board set` and `colony card new` are no longer refused as rate-limited while the waits' status edits spend the computer's comment writes. Card and board writes now go with the lines sessions post, before status edits and reads, and a status post or edit spends at most half of the computer's write share. The call log names who made each call, and `colony gh-calls` counts the writes by it. A board error no longer names `gh auth refresh -s project` on a rate limit (#505, card #4357).
 
 ## 0.18.5, 2026-12-09
 
