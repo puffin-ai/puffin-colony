@@ -3,6 +3,7 @@
 ## Unreleased
 
 - A new `colony intent --for <minutes>` given while a wait runs keeps its own end. It kept the end of the wait before it, so once that had passed the session's `colony wait` woke it at once, every time, with "has been waiting ... until" a time already gone.
+- `colony board set` and `colony card new` are no longer refused as rate-limited while the waits' status edits spend the computer's comment writes. Card and board writes now go with the lines sessions post, before status edits and reads, and a status post or edit spends at most half of the computer's write share. The call log names who made each call, and `colony gh-calls` counts the writes by it. A board error no longer names `gh auth refresh -s project` on a rate limit (#505, card #4357).
 
 ## 0.18.5, 2026-12-09
 
