@@ -701,13 +701,13 @@ def gh_lock():
         yield folder / "calls.json"
 
 
-def gh_calls(path: Path) -> dict:
-    """calls.json and gate.json beside it as {calls: the times of this computer's calls in the last minute, oldest
-    first, older: those an older colony on this computer noted, writes: the times of its writes in the last hour,
-    until: when a rate limit ends, written: when this computer last wrote to GitHub}. An older colony rewrites
-    calls.json in its own shape, {calls, until, written}, so this computer's own calls and writes are kept in
+def gh_calls(path: Path, now: float | None = None) -> dict:
+    """calls.json and gate.json beside it as {calls: the times of this computer's calls in the minute before `now`,
+    oldest first, older: those an older colony on this computer noted, writes: the times of its writes in the hour
+    before it, until: when a rate limit ends, written: when this computer last wrote to GitHub}. An older colony
+    rewrites calls.json in its own shape, {calls, until, written}, so this computer's own calls and writes are kept in
     gate.json too, and a call in calls.json but not in gate.json is an older colony's (keep_calls)."""
-    now = GH_CLOCK.now()
+    now = GH_CLOCK.now() if now is None else now
 
     def times(held: dict, key: str, span: float) -> list[float]:
         return sorted(at for at in held.get(key, []) if isinstance(at, (int, float)) and now - at < span)
@@ -808,7 +808,8 @@ def gh_gate(left: float, args: tuple[str, ...] = (), write: bool = False) -> tup
     computers = login_computers(GH_CLOCK.now())
     while True:
         with gh_lock() as path:
-            held, now = gh_calls(path), GH_CLOCK.now()
+            now = GH_CLOCK.now()  # one reading for the window and the pause, so a pause is never below 0
+            held = gh_calls(path, now)
             calls, writes = gh_shares(now, computers + bool(held["older"]), len(held["calls"]))
             if not first:
                 calls, writes = calls - math.ceil(calls * URGENT_SHARE), writes - math.ceil(writes * URGENT_SHARE)
@@ -827,6 +828,7 @@ def gh_gate(left: float, args: tuple[str, ...] = (), write: bool = False) -> tup
                     held["writes"].append(now)
                 keep_calls(path, held)
                 return waited, now
+        pause = max(0.0, pause)  # a stamp right at its window's edge, in float sums
         if waited + pause > left:
             raise RateLimited(f"{what} retry after {math.ceil(pause)} s", pause)
         GH_CLOCK.sleep(pause)

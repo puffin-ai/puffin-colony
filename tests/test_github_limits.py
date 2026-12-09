@@ -345,6 +345,33 @@ def test_4287_a_field_too_long_for_the_command_line_goes_on_stdin(shared, monkey
     assert short_argv[-2:] == ["-f", "body=short"] and short_input is None  # a short one stays as it was
 
 
+def test_4354_a_spent_share_waits_out_a_stamp_at_its_windows_edge_and_never_sleeps_below_zero(shared, monkeypatch):
+    """#4354: under 0.18.4 `colony board set`, `colony card new` and a helper's wait crashed on "sleep length must be
+    non-negative". With the share spent, the gate sleeps until the stamp that blocks it leaves the minute, so its next
+    look lands on that minute's edge. gh_calls read the clock once to keep the stamps inside the minute, and the gate
+    read it again to work out the pause: a stamp kept by the first reading was past the minute by the second, so its
+    pause came out below 0. Here the clock moves on 10 ms at each reading, as a busy computer's does."""
+    clock = shared.clock
+
+    def ticking() -> float:
+        at = clock.at
+        clock.at += 0.01
+        return at
+
+    def sleep(seconds: float) -> None:
+        if seconds < 0:
+            raise ValueError("sleep length must be non-negative")  # what time.sleep raises
+        clock.at += seconds
+
+    monkeypatch.setattr(wait, "GH_CLOCK", SimpleNamespace(now=ticking, sleep=sleep))
+    start = clock.at  # login_computers reads `start`, the gate's next reading is `start + 0.01`, then `start + 0.02`
+    share = wait.GITHUB["calls_per_minute"] - int(wait.GITHUB["calls_per_minute"] * wait.URGENT_SHARE)
+    edge = start + 0.015 - 60  # inside the minute at `start + 0.01`, past it at `start + 0.02`
+    wait.write_json(wait.gh_home() / "gate.json", {"calls": [edge] * share, "writes": []})
+    waited, stamp = wait.gh_gate(60, ("api", "repos/acme/demo/issues/1"))
+    assert 0 <= waited < 1 and stamp > start
+
+
 def test_the_github_table_sets_the_budget_and_refuses_a_wrong_key(tmp_path):
     assert wait.github_settings({"github": {"calls_per_minute": 30, "read_ttl": 0}}) == \
         {"calls_per_minute": 30, "read_ttl": 0, "max_wait": 60}
