@@ -80,6 +80,31 @@ def test_stop_names_sessions_and_force_takes_one_with_uncommitted_work(sessions,
         stop.stop(CONFIG, Namespace(names=["nobody"], force=False))
 
 
+def test_stop_of_a_session_the_ledger_shows_ended_here_finds_nothing_to_stop(sessions, board, capsys):
+    """Regression, issue #417: `colony stop builder-8`, a helper another lead had stopped three days before, was
+    refused as an unknown name, and the improve round's top cause one hour was three such stops. A name this computer's
+    ledger shows ended since its last start stops nothing, says so, and notes it stopped, so `colony resume` leaves it
+    be; a name the ledger never held, or one whose session started again, still refuses."""
+    from colony import recover
+
+    project, earlier = CONFIG["project"]["name"], time.time() - 3 * 86400
+    recover.update(project, "builder-8", lambda entry: entry.update(name="builder-8", id="s-8", seen=earlier,
+                                                                    stopped=earlier, stopped_by="ana-legal-lead"))
+    recover.update(project, "builder-61", lambda entry: entry.update(name="builder-61", id="s-61", seen=earlier,
+                                                                     ended=earlier, reason="other"))
+    recover.update(project, "builder-70", lambda entry: entry.update(name="builder-70", id="s-70", seen=earlier))
+    assert stop.stop(CONFIG, Namespace(names=["builder-8", "demo-builder-61"], force=False)) == 0
+    out = capsys.readouterr().out
+    assert "builder-8 already ended on this computer, stopped by ana-legal-lead 72 h ago: nothing to stop" in out
+    assert "demo-builder-61 already ended on this computer, ended 72 h ago: nothing to stop" in out
+    assert "No other" not in out and sessions == [] and board == []
+    ledger = {entry["name"]: entry for entry in recover.read_ledger(CONFIG)}
+    assert ledger["builder-61"]["stopped_by"] == "a person" and ledger["builder-8"]["stopped_by"] == "ana-legal-lead"
+    for name in ("builder-70", "builder-9"):  # a session with no end since its start, and a name never seen here
+        with pytest.raises(cli.ColonyError, match=f"no session named {name} runs on this computer"):
+            stop.stop(CONFIG, Namespace(names=[name], force=False))
+
+
 def test_stop_finds_a_helper_whose_own_name_starts_with_the_project_prefix(sessions, board, capsys):
     # Puffin-Calendar/puffin-calendar#4159: `colony stop puffin-builder-8` dropped the prefix and looked for builder-8,
     # so the helper named puffin-builder-8, listed under its window title puffin-puffin-builder-8, ran on.

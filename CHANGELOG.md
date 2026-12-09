@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `colony stop <name>` of a session that already ended on this computer no longer refuses it as an unknown name. When the session ledger shows it ended or was stopped since its last start, the stop says so, `builder-8 already ended on this computer, stopped by ana-legal-lead 72 h ago: nothing to stop`, and notes one that ended without a stop as stopped on purpose, so `colony resume` leaves it be. A name the ledger never held still refuses (#417, card #4356).
+
 ## 0.18.4, 2026-12-09
 
 A status too long for the Windows command line no longer spends the computer's comment writes, and a `gh` call that never started spends no share.
