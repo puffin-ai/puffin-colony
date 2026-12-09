@@ -3,6 +3,7 @@
 ## Unreleased
 
 - A new `colony intent --for <minutes>` given while a wait runs keeps its own end. It kept the end of the wait before it, so once that had passed the session's `colony wait` woke it at once, every time, with "has been waiting ... until" a time already gone.
+
 ## 0.18.5, 2026-12-09
 
 A spent GitHub share no longer crashes a command, `colony stop` finds a helper that already ended here or is still queued for a slot instead of refusing its name, and a repeated walk round no longer stops on Windows.
