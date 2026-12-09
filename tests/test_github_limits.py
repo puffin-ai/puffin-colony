@@ -314,6 +314,37 @@ def test_4287_sixty_calls_an_older_colony_noted_this_minute_never_starve_this_co
     assert shared.clock.now() == asked
 
 
+def test_4287_a_status_gh_could_not_start_costs_no_write_and_is_logged(shared, monkeypatch):
+    def refuse(argv, **_):  # what Windows says to a command line over its limit, before gh starts
+        raise OSError(206, "The filename or extension is too long")
+
+    monkeypatch.setattr(subprocess, "run", refuse)
+    for _ in range(3):
+        with pytest.raises(wait.GhError, match="too long"):
+            wait.gh("api", "-X", "PATCH", "repos/acme/demo/issues/comments/1", "-f", "body=status")
+    held = wait.gh_calls(wait.gh_home() / "calls.json")
+    assert held["calls"] == [] and held["writes"] == []  # nothing reached GitHub, so nothing is spent
+    logged = wait.call_counts(0, shared.clock.now() + 1)
+    assert logged["total"] == 3 and logged["by_call"] == {"api repos/acme/demo/issues/comments/N": {"failed": 3}}
+
+
+def test_4287_a_field_too_long_for_the_command_line_goes_on_stdin(shared, monkeypatch):
+    seen = []
+
+    def run(argv, **kwargs):
+        seen.append((list(argv), kwargs.get("input")))
+        return subprocess.CompletedProcess(argv, 0, "{}", "")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    status = "a line of the lead's status\n" * 2000  # 56,000 characters: Windows takes at most 32,767
+    wait.gh("api", "-X", "PATCH", "repos/acme/demo/issues/comments/1", "-f", f"body={status}")
+    wait.gh("api", "-X", "PATCH", "repos/acme/demo/issues/comments/2", "-f", "body=short")
+    [(long_argv, long_input), (short_argv, short_input)] = [call for call in seen if call[0][1:3] != ["api", "rate_limit"]]
+    assert long_argv == ["gh", "api", "-X", "PATCH", "repos/acme/demo/issues/comments/1", "-F", "body=@-"]
+    assert long_input == status and sum(len(arg) + 1 for arg in long_argv) < 32_767
+    assert short_argv[-2:] == ["-f", "body=short"] and short_input is None  # a short one stays as it was
+
+
 def test_the_github_table_sets_the_budget_and_refuses_a_wrong_key(tmp_path):
     assert wait.github_settings({"github": {"calls_per_minute": 30, "read_ttl": 0}}) == \
         {"calls_per_minute": 30, "read_ttl": 0, "max_wait": 60}

@@ -834,12 +834,14 @@ def gh_gate(left: float, args: tuple[str, ...] = (), write: bool = False) -> tup
 
 
 def gh_free(stamp: float) -> None:
-    """Take a call back out of this computer's count: GitHub counts no 304, a conditional read that found nothing
-    new, against the login's budget."""
+    """Take a call, and its write, back out of this computer's count: GitHub counts no 304, a conditional read that
+    found nothing new, against the login's budget, and a call whose gh never started never reached it (gh)."""
     with gh_lock() as path:
         held = gh_calls(path)
-        if stamp in held["calls"]:
-            held["calls"].remove(stamp)
+        if stamp in held["calls"] or stamp in held["writes"]:
+            for key in ("calls", "writes"):
+                if stamp in held[key]:
+                    held[key].remove(stamp)
             keep_calls(path, held)
 
 
@@ -1027,6 +1029,23 @@ def keep_read(key: str, out: str, at: float, written: float) -> None:
                 pass
 
 
+GH_ARGS_MAX = 30_000  # characters of a gh command line: Windows refuses one over 32,767 (WinError 206)
+
+
+def on_stdin(args: tuple[str, ...], input_text: str | None) -> tuple[tuple[str, ...], str | None]:
+    """The gh command line and stdin to run `args` with: a `gh api` call too long for the command line sends its
+    longest `-f name=value` on stdin instead, as `-F name=@-`, which gh reads as the same text. A call that has its
+    own stdin, or no such field, stays as it is."""
+    if input_text is not None or args[:1] != ("api",) or sum(len(arg) + 3 for arg in args) < GH_ARGS_MAX:
+        return args, input_text
+    fields = [i for i in range(1, len(args)) if args[i - 1] in ("-f", "--raw-field") and "=" in args[i]]
+    if not fields:
+        return args, input_text
+    longest = max(fields, key=lambda i: len(args[i]))
+    name, value = args[longest].split("=", 1)
+    return (*args[:longest - 1], "-F", f"{name}=@-", *args[longest + 1:]), value
+
+
 def gh(*args: str, input_text: str | None = None, binary: bool = False, timeout: float = 60):
     """Run one gh command and return what it printed, as bytes when `binary`, with `input_text` on its stdin; raise
     GhError when it fails. Every gh call Colony makes goes through here. With GH_SHARED, a read comes from another
@@ -1044,10 +1063,15 @@ def gh(*args: str, input_text: str | None = None, binary: bool = False, timeout:
             spent, stamp = gh_gate(GITHUB["max_wait"] - waited, args, write=writes(args))
             waited += spent
         started, written = GH_CLOCK.now(), last_write() if key else 0.0
+        argv, stdin = on_stdin(args, input_text)
         try:
-            run = subprocess.run(["gh", *args], capture_output=True, text=not binary, timeout=timeout,
-                                 input=input_text.encode() if binary and input_text is not None else input_text)
+            run = subprocess.run(["gh", *argv], capture_output=True, text=not binary, timeout=timeout,
+                                 input=stdin.encode() if binary and stdin is not None else stdin)
         except (OSError, subprocess.SubprocessError) as e:
+            if GH_SHARED:
+                log_call(args, "failed", stamp)
+                if not isinstance(e, subprocess.TimeoutExpired):
+                    gh_free(stamp)  # gh never started, so GitHub never saw the call: it spends no share
             raise GhError(f"gh {' '.join(args[:2])}: {e}") from None
         said = "" if not run.returncode else run.stderr.decode(errors="replace") if binary else run.stderr
         limited = bool(run.returncode) and GH_SHARED and bool(GH_RATE.search(said))
