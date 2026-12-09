@@ -181,3 +181,50 @@ def test_a_run_holds_the_branches_and_opens_each_card(world, monkeypatch, tmp_pa
     assert result["cards"] == [{"card": 10, "branch": "b/10", "builder": "b", "mode": "once", "guide": "ready",
                                 "url": "http://127.0.0.1:4160/x", "walk": "pass"}]
     json.dumps(result)  # it goes back in a reply's JSON
+
+
+def test_4364_a_run_killed_in_its_walk_still_pings_the_person_and_its_walk_follows_as_a_second_line(
+        world, monkeypatch, capsys):
+    """Regression, card #4364: the first real preview's run died in #4351's walk, after its guide had opened the
+    changed screen, and with no result kept nobody pinged the person. A card's result is kept as its guide reports,
+    so the ping goes out before the walk; the walk's result follows as one more line, and nothing is told twice."""
+    class Killed(BaseException):
+        pass
+
+    class Done:
+        returncode, stderr = 0, ""
+        stdout = "preview: {\"web\": \"http://127.0.0.1:4160\", \"ready\": true}\n"
+
+    def agent(config, role, prompt, root, report, parse):
+        if role == "walker":
+            raise Killed  # the run ends here, before any result of its own
+        return "ready", "http://127.0.0.1:4160/onboarding"
+
+    monkeypatch.setattr(preview.subprocess, "run", lambda *a, **kw: Done())
+    monkeypatch.setattr(preview, "agent", agent)
+    cfg = config()
+    step(cfg, [done(10)])
+    with pytest.raises(Killed):
+        preview.run(cfg)
+    ping = f"#10 (builder-9/10) is open at its changed screen on {HERE}: http://127.0.0.1:4160/onboarding"
+    assert step(cfg, [], now=1100.0) == [f"preview: {ping}; pinged @ana-gh on #77"]
+    assert world["sent"] == [(77, f"@ana-gh preview: {ping} (from lead)")]
+    assert "#10's guide: ready http://127.0.0.1:4160/onboarding" in capsys.readouterr().out  # preview-run.log
+    assert step(cfg, [], now=1200.0) == []  # pinged once, and the request waits on for its walk
+    request = {"id": next(iter(wait.read_json(preview.state_file(cfg), {})["asked"]))}  # the run took it
+    whole = {"preview": {"web": "http://127.0.0.1:4160", "ready": True}, "error": "",
+             "cards": [{"card": 10, "branch": "builder-9/10", "builder": "builder-9", "mode": "once",
+                        "guide": "ready", "url": "http://127.0.0.1:4160/onboarding", "walk": "pass"}]}
+    preview.keep_result("demo", request, whole)
+    assert step(cfg, [], now=1300.0) == [f"preview: #10's walk on {HERE}: pass"]
+    assert len(world["sent"]) == 1 and step(cfg, [], now=1400.0) == []
+
+
+def test_4364_a_terminate_signal_ends_a_run_through_its_log():
+    """Regression, card #4364: the run that died left an empty preview-run.log. A terminate or hang-up signal now
+    ends it through its finally, with the signal named in the log."""
+    import signal
+
+    with pytest.raises(SystemExit) as raised:
+        preview.ended(signal.SIGTERM, None)
+    assert raised.value.code == 128 + signal.SIGTERM

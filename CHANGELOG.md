@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A preview run that dies in a card's walk no longer leaves the person unpinged. Each card's result is kept as soon as its guide reports, so the ping with the link goes out before the walk, and the walk's result follows as one more line. `preview-run.log` now gets a line for each request, guide and walk, and the exception or terminate signal that ended the run (card #4364).
+
 - `colony stop <name>` of a session that already ended on this computer no longer refuses it as an unknown name. When the session ledger shows it ended or was stopped since its last start, the stop says so, `builder-8 already ended on this computer, stopped by ana-legal-lead 72 h ago: nothing to stop`, and notes one that ended without a stop as stopped on purpose, so `colony resume` leaves it be. A name the ledger never held still refuses (#417, card #4356).
 
 ## 0.18.4, 2026-12-09

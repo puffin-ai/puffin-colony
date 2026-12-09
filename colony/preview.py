@@ -24,8 +24,10 @@ with a test account and never a real one, at the changed step (prompts/preview-g
 walks, the walker on that card's screens (prompts/preview-walk.md): `once` walks a card the first time only, `loop`
 after each of its done lines. Its result goes to ~/.colony/<project>/preview-results.json on the host.
 
-Once the result is back, the lead's wait pings the person on their Needs issue, with an @-mention of their login, the
-card, the branch and the link, and puts the same line in the lead's digest (finish). With `loop`, a failed walk goes
+A card's result is kept as soon as its guide reports, marked partial, and again whole once its walks end. Once a
+result is back, the lead's wait pings the person on their Needs issue, with an @-mention of their login, the card,
+the branch and the link, and puts the same line in the lead's digest (finish); the walk's result follows as one more
+line, and nothing is told twice. So a run that dies in a walk still pings the person. With `loop`, a failed walk goes
 back to the card's builder as a line on its card, and the next done line walks it again.
 """
 from __future__ import annotations
@@ -34,9 +36,11 @@ import json
 import os
 import re
 import shlex
+import signal
 import subprocess
 import sys
 import time
+import traceback
 import uuid
 from pathlib import Path
 
@@ -54,6 +58,7 @@ AGENT_MINUTES = 20  # the most the guide or the walker may take on one card
 REPLY_WAIT = 60 * 60  # seconds the lead waits for a host's reply before it gives up on the request
 READ_EVERY = 60  # seconds between the lead's reads of the coordination issue while a request waits
 KEEP = 200  # the done lines the lead remembers reading
+END_SIGNALS = [signal.SIGTERM] + ([signal.SIGHUP] if hasattr(signal, "SIGHUP") else [])  # a run's log names them
 
 
 def settings(config: dict) -> dict:
@@ -262,8 +267,9 @@ def collect(config: dict, lead: str, person: str, now: float) -> list[str]:
     lines = []
     for key, data in list(asked.items()):
         if key in found:
-            del asked[key]
-            lines += finish(config, lead, person, data["to"], found[key])
+            lines += finish(config, lead, person, data["to"], found[key], data.setdefault("told", []))
+            if not found[key].get("partial"):  # a partial result waits on for its walks
+                del asked[key]
         elif now - float(data.get("at") or 0) > REPLY_WAIT:
             del asked[key]
             lines.append(f"preview: {data['to']} sent no result for #{', #'.join(map(str, data['cards']))} within "
@@ -273,21 +279,28 @@ def collect(config: dict, lead: str, person: str, now: float) -> list[str]:
     return lines
 
 
-def finish(config: dict, lead: str, person: str, host: str, result: dict) -> list[str]:
+def finish(config: dict, lead: str, person: str, host: str, result: dict, told: list | None = None) -> list[str]:
     """Tell what a run brought: ping the person on their Needs issue for each card whose screen is open, put the line
-    in the lead's digest, and send a failed `loop` walk back to the card's builder."""
+    in the lead's digest, and send a failed `loop` walk back to the card's builder. A run's result can come in parts,
+    a partial one as each card's guide reports and the whole once its walks end, so `told` keeps the pings and walks
+    told already, by the card's place in the request, such as "0: #10 guide", and none is told twice."""
+    told = [] if told is None else told
     shown = result.get("preview") or {}
     if not shown.get("ready"):
         return [f"preview: the stack on {host} did not start: {result.get('error') or 'its preview line says not ready'}"]
     lines = []
-    for card in result.get("cards") or []:
+    for at, card in enumerate(result.get("cards") or []):  # a part holds the cards before it, in the same order
         n, url = card["card"], card.get("url") or shown.get("web", "")
         how = "is open at its changed screen" if card.get("guide") == "ready" else \
             "waits on a sign-in for you" if card.get("guide") == "sign-in" else "is on the stack (the guide set up no screen)"
         sentence = f"#{n} ({card['branch']}) {how} on {host}: {url}"
-        lines.append(f"preview: {sentence}" + ping(config, lead, person, sentence))
-        if card.get("walk"):
-            lines.append(f"preview: #{n}'s walk on {host}: {card['walk']}")
+        if f"{at}: #{n} guide" not in told:
+            told.append(f"{at}: #{n} guide")
+            lines.append(f"preview: {sentence}" + ping(config, lead, person, sentence))
+        if not card.get("walk") or f"{at}: #{n} walk" in told:
+            continue
+        told.append(f"{at}: #{n} walk")
+        lines.append(f"preview: #{n}'s walk on {host}: {card['walk']}")
         if card.get("walk") == "fail" and card.get("mode") == "loop":
             lines.append(send_back(config, lead, card))
     return lines
@@ -370,9 +383,12 @@ def take_again(config: dict) -> None:
 
 def run(config: dict, args=None) -> int:
     """`colony preview-run`: take the queued requests one at a time until none waits, each a run of the command,
-    then the guide and the walker for its cards, and keep each result by its request's ids."""
+    then the guide and the walker for its cards, and keep each result by its request's ids. A card's result is kept
+    as soon as its guide reports, marked partial, so the person's ping goes out before the walk, and a run that dies
+    in the walk still sends it. Its progress, and an exception or the signal that ends it, go to preview-run.log."""
     project = config["project"]["name"]
     path = wait.state_path(project, QUEUE)
+    ending = {signum: signal.signal(signum, ended) for signum in END_SIGNALS}
     try:
         while True:
             held = wait.read_json(path, {})
@@ -382,13 +398,14 @@ def run(config: dict, args=None) -> int:
             wait.write_json(path, held)
             if not data:
                 return 0
-            result = run_once(config, data)
-            results = wait.read_json(wait.state_path(project, RESULTS), {})
-            for key in data.get("ids") or [data["id"]]:
-                results[key] = result
-            for key in list(results)[:-KEEP]:
-                del results[key]
-            wait.write_json(wait.state_path(project, RESULTS), results)
+            say(f"request {data['id']}: {', '.join(data['branches'])}, for "
+                f"#{', #'.join(str(card['card']) for card in data['cards'])}")
+            result = run_once(config, data, keep=lambda partial: keep_result(project, data, partial))
+            keep_result(project, data, result)
+            say(f"request {data['id']} done: {result.get('error') or 'kept its result'}")
+    except Exception:
+        say(f"failed:\n{traceback.format_exc()}")
+        return 1
     finally:
         held = wait.read_json(path, {})
         if held.get("pid") == os.getpid():
@@ -396,10 +413,36 @@ def run(config: dict, args=None) -> int:
         wait.write_json(path, held)
         if held.get("next") and not held.get("pid"):  # a request that came as this run ended starts the next one
             take_again(config)
+        for signum, old in ending.items():
+            signal.signal(signum, old)
 
 
-def run_once(config: dict, data: dict, root=None) -> dict:
-    """Run the command for the request's branches, then the guide and the walker for each of its cards."""
+def ended(signum, frame) -> None:
+    """A terminate or hang-up signal ends the run through its finally, saying so in the log, rather than at once
+    with no word: Python's own default for them."""
+    say(f"ended by {signal.Signals(signum).name}")
+    raise SystemExit(128 + signum)
+
+
+def say(text: str) -> None:
+    """A line in preview-run.log, the runner's output, written at once."""
+    print(f"{time.strftime('%Y-%m-%d %H:%M:%S')} preview-run {os.getpid()}: {text}", flush=True)
+
+
+def keep_result(project: str, data: dict, result: dict) -> None:
+    """Keep a request's result under each of its ids, the newest KEEP; a partial one is replaced as cards go on."""
+    path = wait.state_path(project, RESULTS)
+    results = wait.read_json(path, {})
+    for key in data.get("ids") or [data["id"]]:
+        results[key] = result
+    for key in list(results)[:-KEEP]:
+        del results[key]
+    wait.write_json(path, results)
+
+
+def run_once(config: dict, data: dict, root=None, keep=None) -> dict:
+    """Run the command for the request's branches, then the guide and the walker for each of its cards. `keep` gets
+    the result so far, marked partial, each time a card's guide reports, before its walk."""
     root = root or cli.repo_root()
     line = command_line(settings(config)["command"], data["branches"])
     command, shell, env = portable.shell(line, dict(os.environ))
@@ -414,12 +457,22 @@ def run_once(config: dict, data: dict, root=None) -> dict:
         return {"preview": shown, "error": f"{line} exited {proc.returncode}: {' / '.join(tail)}", "cards": []}
     folder = wait.state_path(config["project"]["name"], "preview-reports").with_suffix("") / data["id"]
     folder.mkdir(parents=True, exist_ok=True)
-    return {"preview": shown, "error": "", "cards": [open_card(config, root, folder, shown, card)
-                                                    for card in data["cards"]]}
+    say(f"the stack answers on {shown.get('web', '')}")
+    cards = []
+
+    def guided(got: dict) -> None:
+        say(f"#{got['card']}'s guide: {got.get('guide') or 'no report'} {got.get('url', '')}".rstrip())
+        if keep:
+            keep({"preview": shown, "error": "", "cards": cards + [dict(got)], "partial": True})
+
+    for card in data["cards"]:
+        cards.append(open_card(config, root, folder, shown, card, guided))
+    return {"preview": shown, "error": "", "cards": cards}
 
 
-def open_card(config: dict, root, folder: Path, shown: dict, card: dict) -> dict:
-    """Open one card's changed screen with the guide, then walk it when its walk says so."""
+def open_card(config: dict, root, folder: Path, shown: dict, card: dict, guided=None) -> dict:
+    """Open one card's changed screen with the guide, tell `guided` what it found, then walk it when its walk says
+    so."""
     from colony import batch
 
     n = card["card"]
@@ -431,6 +484,8 @@ def open_card(config: dict, root, folder: Path, shown: dict, card: dict) -> dict
     found = agent(config, "guide", prompt, root, report, batch.parse_guide)
     if found:
         got["guide"], got["url"] = found
+    if guided:
+        guided(got)
     if card.get("walk"):
         report = folder / f"walk-{n}.md"
         prompt = batch.fill(cli.package_file("prompts", "preview-walk.md"), web=shown.get("web", ""), card=n,
@@ -438,6 +493,7 @@ def open_card(config: dict, root, folder: Path, shown: dict, card: dict) -> dict
                             browser=batch.browser_text(config, folder, f"preview-{n}"), report=report)
         walked = agent(config, "walker", prompt, root, report, batch.parse_walk)
         got["walk"] = walked or "no report"
+        say(f"#{n}'s walk: {got['walk']}")
         if walked == "fail":
             got["findings"] = [f"{f.path}: {f.text}" if f.path else f.text
                                for f in batch.parse_walk_failures(report.read_text())][:5]
