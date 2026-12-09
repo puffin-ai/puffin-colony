@@ -220,6 +220,21 @@ def test_4364_a_run_killed_in_its_walk_still_pings_the_person_and_its_walk_follo
     assert len(world["sent"]) == 1 and step(cfg, [], now=1400.0) == []
 
 
+def test_4364_only_the_lead_that_asked_pings_for_its_request(world):
+    """Regression, card #4364: #4299's ping went to the person's Needs issue twice in one second, from
+    serdar-fast-loop-lead's wait and serdar-onboarding-finish-lead's, since every lead's wait on a computer shares
+    preview.json and each took the other's result. Only the lead that asked tells it."""
+    cfg = config()
+    step(cfg, [done(10)])
+    request = {"id": next(iter(wait.read_json(preview.state_file(cfg), {})["asked"]))}
+    preview.keep_result("demo", request, {"preview": {"web": "http://w", "ready": True}, "error": "", "cards": [
+        {"card": 10, "branch": "builder-9/10", "builder": "builder-9", "mode": "", "guide": "ready", "url": "u"}]})
+    assert preview.step(cfg, "other-lead", "ana", ".", [], now=1050.0) == []
+    assert step(cfg, [], now=1100.0) == [f"preview: #10 (builder-9/10) is open at its changed screen on {HERE}: u; "
+                                         "pinged @ana-gh on #77"]
+    assert preview.step(cfg, "other-lead", "ana", ".", [], now=1150.0) == [] and len(world["sent"]) == 1
+
+
 def test_4364_a_terminate_signal_ends_a_run_through_its_log():
     """Regression, card #4364: the run that died left an empty preview-run.log. A terminate or hang-up signal now
     ends it through its finally, with the signal named in the log."""

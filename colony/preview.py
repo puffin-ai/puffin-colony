@@ -190,7 +190,15 @@ def lead_check(config: dict, lead: str, person: str, root=None):
 
 def step(config: dict, lead: str, person: str, root, pending: list[str], now: float | None = None) -> list[str]:
     """One pass of the lead's side: put each new done screen branch on the preview and ask its host, then read what
-    the host sent back (collect)."""
+    the host sent back (collect). It holds the state file's lock, so two leads' waits on this computer never write
+    over each other's pass."""
+    lock = state_file(config).with_suffix(".lock")
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    with open(lock, "a") as handle, portable.lock(handle):
+        return step_held(config, lead, person, root, pending, now)
+
+
+def step_held(config: dict, lead: str, person: str, root, pending: list[str], now: float | None = None) -> list[str]:
     now = time.time() if now is None else now
     held = wait.read_json(state_file(config), {})
     seen = held.setdefault("seen", [])
@@ -233,7 +241,8 @@ def ask(config: dict, held: dict, lead: str, person: str, new: list[dict], now: 
     to = host_of(config)
     data = {"id": uuid.uuid4().hex[:12], "to": to, "lead": lead.lower(), "person": person,
             "branches": [f"origin/{branch}" for branch in held["branches"]], "cards": new, "at": now}
-    held.setdefault("asked", {})[data["id"]] = {"to": to, "cards": [c["card"] for c in new], "at": now}
+    held.setdefault("asked", {})[data["id"]] = {"to": to, "lead": lead.lower(), "cards": [c["card"] for c in new],
+                                                "at": now}
     cards = ", ".join(f"#{c['card']}" for c in new)
     if to == presence.computer():
         take(config, data)
@@ -245,11 +254,13 @@ def ask(config: dict, held: dict, lead: str, person: str, new: list[dict], now: 
 def collect(config: dict, lead: str, person: str, now: float) -> list[str]:
     """The results back for the lead's requests: this computer's own run's, and a host's replies on the coordination
     issue, read at most every READ_EVERY seconds while one waits. A request with no result in REPLY_WAIT is dropped,
-    and the lead hears it."""
+    and the lead hears it. Every lead's wait on this computer shares the state file, so each takes only the requests
+    it asked: two leads once pinged the person twice for one card."""
     from colony import hosting, presence
 
     held = wait.read_json(state_file(config), {})
-    asked = held.get("asked") or {}
+    every = held.get("asked") or {}
+    asked = {key: data for key, data in every.items() if data.get("lead", lead.lower()) == lead.lower()}
     if not asked:
         return []
     here = presence.computer()
@@ -269,12 +280,12 @@ def collect(config: dict, lead: str, person: str, now: float) -> list[str]:
         if key in found:
             lines += finish(config, lead, person, data["to"], found[key], data.setdefault("told", []))
             if not found[key].get("partial"):  # a partial result waits on for its walks
-                del asked[key]
+                del every[key]
         elif now - float(data.get("at") or 0) > REPLY_WAIT:
-            del asked[key]
+            del every[key]
             lines.append(f"preview: {data['to']} sent no result for #{', #'.join(map(str, data['cards']))} within "
                          f"{REPLY_WAIT // 60} minutes")
-    held["asked"] = asked
+    held["asked"] = every
     wait.write_json(state_file(config), held)
     return lines
 
