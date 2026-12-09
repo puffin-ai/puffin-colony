@@ -299,6 +299,14 @@ def stop(config: dict, args) -> int:
     names = [name for name in names if cli.session_meant(project, name, cancelled) not in cancelled]
     if cancelled and not names:
         return 0
+    from colony import capacity  # a helper still queued here for a free slot is cancelled, so it never opens
+
+    queued = capacity.cancel_named(config, names) if names and not on else {}
+    for name, lead in queued.items():
+        print(f"{name} had not opened yet, queued for a free slot for {lead}: cancelled, so it never opens")
+    names = [name for name in names if name not in queued]
+    if queued and not names:
+        return 0
     if here:
         far = {}
     elif on:  # `--on <computer>` names the host outright

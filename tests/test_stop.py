@@ -105,6 +105,29 @@ def test_stop_of_a_session_the_ledger_shows_ended_here_finds_nothing_to_stop(ses
             stop.stop(CONFIG, Namespace(names=[name], force=False))
 
 
+def test_stop_of_a_helper_still_queued_for_a_slot_cancels_its_open(sessions, board, monkeypatch, capsys):
+    """Regression, issue #417: the orchestrator's `colony stop builder-161`, a helper `colony open builder-161 --queue`
+    had left waiting for a free slot, was refused as an unknown name: it ran nowhere and had registered nowhere, and
+    its queued run went on to open it. The stop cancels that run, noted or from an older Colony, and says so."""
+    from colony import capacity
+
+    capacity.note_wave(CONFIG, "ana-web-lead", 1, pid=301)
+    running = {301: "python -m colony open-later 1 --name builder-161 --lead ana-web-lead --queue",
+               302: "python -m colony open-later 1 --name builder-162 --lead ana-api-lead --queue",  # never noted
+               303: "python -m colony open-later 3 --lead ana-web-lead"}  # a lead's unnamed wave
+    monkeypatch.setattr(capacity, "open_later_processes", lambda: dict(running))
+    ended = []
+    monkeypatch.setattr(capacity.os, "kill", lambda pid, sig: ended.append(pid))
+    assert stop.stop(CONFIG, Namespace(names=["builder-161", "demo-builder-162"], force=False)) == 0
+    out = capsys.readouterr().out
+    assert "builder-161 had not opened yet, queued for a free slot for ana-web-lead: cancelled, so it never opens" in out
+    assert "demo-builder-162 had not opened yet, queued for a free slot for ana-api-lead" in out
+    assert capacity.wave_ended(CONFIG, "ana-web-lead", pid=301).startswith("ana-web-lead's waves were cancelled")
+    assert ended == [302] and sessions == [] and board == []
+    with pytest.raises(cli.ColonyError, match="no session named builder-163 runs on this computer"):
+        stop.stop(CONFIG, Namespace(names=["builder-163"], force=False))  # queued nowhere: refused as before
+
+
 def test_stop_finds_a_helper_whose_own_name_starts_with_the_project_prefix(sessions, board, capsys):
     # Puffin-Calendar/puffin-calendar#4159: `colony stop puffin-builder-8` dropped the prefix and looked for builder-8,
     # so the helper named puffin-builder-8, listed under its window title puffin-puffin-builder-8, ran on.
