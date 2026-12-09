@@ -1217,6 +1217,38 @@ def cancel_waves(config: dict, lead: str) -> int:
     return count
 
 
+def cancel_named(config: dict, names: list[str]) -> dict[str, str]:
+    """Cancel each queued `colony open <name> --queue` run on this computer (queue_open) whose helper `names` gives,
+    so a stop of a helper that hasn't opened yet ends its wait for a slot and it never opens: a noted run quits before
+    its next wave, and one an older Colony never noted ends by its one process id. The name comes from the run's own
+    command line, `open-later 1 --name <name>`. Returns each name given that was queued, with the lead it served."""
+    project, held = config["project"]["name"], waves(config)
+    queued = {}
+    for pid, command in open_later_processes().items():
+        words = command.split()
+        if "--name" in words[:-1]:
+            lead = words[words.index("--lead") + 1] if "--lead" in words[:-1] else ""
+            queued[words[words.index("--name") + 1].lower()] = (pid, lead)
+    found, changed = {}, False
+    for name in names:
+        meant = cli.session_meant(project, name.strip().lower(), queued)
+        if meant not in queued:
+            continue
+        pid, lead = queued[meant]
+        if entry := held.get(str(pid)):
+            entry["cancelled"], changed = entry.get("cancelled") or time.time(), True
+        else:
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except OSError as error:
+                print(f"Could not end {meant}'s queued open-later run, pid {pid}: {error}", file=sys.stderr)
+                continue
+        found[name] = lead or str((entry or {}).get("lead") or "its lead")
+    if changed:
+        wait.write_json(state(project, "waves"), held)
+    return found
+
+
 def wave_ended(config: dict, lead: str, pid: int | None = None, now: float | None = None,
                alive: list | None = None) -> str:
     """Why an open-later run for `lead` quits before its next wave, or "" to go on: its waves were cancelled
