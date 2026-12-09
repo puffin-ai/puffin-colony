@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.18.4, 2026-12-09
+
+A status too long for the Windows command line no longer spends the computer's comment writes, and a `gh` call that never started spends no share.
+
 - A status too long for the Windows command line no longer spends the computer's comment writes. Its edit and the fresh post tried after it both failed before `gh` started, every 16 seconds, and the gate counted each as a write that never reached GitHub, until no session on the computer could keep its status. A `gh api` call too long for the command line now sends its longest field on stdin, and a call whose `gh` never started gives back its share and is logged as failed (card #4287).
 
 ## 0.18.3, 2026-12-09
