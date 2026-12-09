@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- A batch round's checks run only on a computer that can install them. Each `[checks] probes` command, such as `{ backend = "cd apps/backend && uv sync --frozen" }`, runs on each computer once an hour, and each host states in its status the probed areas it can install, from its probe or its newest passing check. A round goes only where its probed areas install, this computer included. A host before this release states no areas and is asked only when no computer states it can. With none able, the batch stops and says why, failing no round. New: `[checks] probes` (card #4282).
+
 ## 0.17.0, 2026-12-08
 
 A lead or helper whose account is out of room moves itself to an account with room. A helper's `done` line takes its lead's next ready card itself, and `colony plan move` and `colony card move` hand a task group or one card to another lead, whose helpers follow on any computer. The watchdog raises a started plan group that shows no progress for an hour. `colony release`'s `@all` line stays under the line limit, and `colony stop --on <host> --force` carries its force to that host. A refused `colony claim` names the exact `colony borrow` to run. Self-improve counts a fast check's background run as its task's `tests` and `lock waits`, never `edit`. New: `colony plan move`, `colony card move`, the `took:` and `moved:` line kinds and `[watch] group_stall_minutes`. One change can stop someone's work:

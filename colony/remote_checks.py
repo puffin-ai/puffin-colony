@@ -18,7 +18,9 @@ asked a round it can't run (unfit): one on a system the batch's uv lockfiles lea
 whose status says it has no `check_env_file` gets no round of an area `check_env_areas` names, one whose install
 refused the lockfile gets no later round, and one that replied "can't run here" for an area gets no round of it again
 in that batch, until a --resume. When
-every picked host is unfit, the batch says so at once, with each host's reason, and the round runs here.
+every picked host is unfit, the batch says so at once, with each host's reason, and the round runs here. A round of
+an area `[checks] probes` names goes only to a computer whose probe says it can install it (installable); with
+none, the batch stops (Nowhere) and fails no round.
 """
 from __future__ import annotations
 
@@ -256,6 +258,96 @@ def env_file_here(config: dict) -> bool:
     return True
 
 
+# Which areas a computer can install: each `[checks] probes` command, run on that computer, passes only where its area's
+# checks can install, such as `cd apps/backend && uv sync --frozen`. A host states each probed area's newest result in
+# its status (host.status), from its probe or its newest passing check of that area (note_check), and a batch places a
+# round only where every probed area of it can install (placed). An area with no probe places as before.
+PROBE_EVERY = 3600  # how long a probe's result stands before this computer runs it again
+PROBE_LIMIT = 600  # the seconds a probe may run before it counts as failed
+ABLE = "able"  # ~/.colony/<project>/able.json: each probed area's newest result on this computer
+
+
+class Nowhere(Exception):
+    """No computer can install a round's areas: neither this one nor any live host, by its probe or its status."""
+
+
+def probes(config: dict) -> dict[str, str]:
+    """`[checks] probes`: each check area's probe, the command that passes only where that area's checks install."""
+    return {str(area): str(cmd) for area, cmd in (config.get("checks", {}).get("probes") or {}).items() if cmd}
+
+
+def able_here(config: dict, root: Path | None = None, now: float | None = None) -> dict[str, bool]:
+    """Whether this computer can install each probed area (probes): its newest result, a probe's or a passing check's
+    (note_check), run again past PROBE_EVERY or once the probe's command changed. Empty when no area has a probe."""
+    from colony import capacity, wait
+
+    found = probes(config)
+    if not found:
+        return {}
+    now = time.time() if now is None else now
+    path = capacity.state(config["project"]["name"], ABLE)
+    held = wait.read_json(path, {})
+    held = {area: record for area, record in (held if isinstance(held, dict) else {}).items()
+            if area in found and isinstance(record, dict)}
+    for area, probe in found.items():
+        record = held.get(area) or {}
+        if record.get("probe") != probe or now - float(record.get("at") or 0) >= PROBE_EVERY:
+            held[area] = {"ok": probe_passes(config, probe, root), "at": now, "probe": probe, "how": "probe"}
+    wait.write_json(path, held)
+    return {area: bool(held[area]["ok"]) for area in found}
+
+
+def probe_passes(config: dict, probe: str, root: Path | None = None) -> bool:
+    """Whether a probe passes here, in the repo's main checkout, within PROBE_LIMIT seconds."""
+    from colony import batch
+
+    root = root or Path(cli.repo_root())
+    try:
+        command, shell, env = portable.shell(probe, batch.checks_env(config, root))
+        return subprocess.run(command, shell=shell, cwd=root, env=env, capture_output=True,
+                              timeout=PROBE_LIMIT).returncode == 0
+    except (cli.ColonyError, OSError, subprocess.SubprocessError):
+        return False
+
+
+def note_check(config: dict, areas, now: float | None = None) -> None:
+    """A check that passed here installed its areas: note each probed one as able, so a host whose probe failed
+    once says it can again from its newest passing check. `areas` empty means every area."""
+    from colony import batch, capacity, wait
+
+    found = probes(config)
+    passed = [area for area in (areas or batch.check_areas(config)) if area in found]
+    if not passed:
+        return
+    path = capacity.state(config["project"]["name"], ABLE)
+    held = wait.read_json(path, {})
+    held = held if isinstance(held, dict) else {}
+    for area in passed:
+        held[area] = {"ok": True, "at": time.time() if now is None else now, "probe": found[area], "how": "check"}
+    wait.write_json(path, held)
+
+
+def probed(config: dict, areas) -> list[str]:
+    """The areas of a round of `areas` (none: every area) that have a probe, and so place only where they install."""
+    from colony import batch
+
+    found = probes(config)
+    return [area for area in (areas or batch.check_areas(config)) if area in found]
+
+
+def installs(status, areas: list[str]) -> tuple[bool | None, str]:
+    """Whether a host can install each of the probed `areas`, by its status: False with the first area it says it
+    can't, None with the first area it says nothing of, as a host from before this release states no areas, else
+    True."""
+    stated = (status.host or {}).get("areas")
+    stated = stated if isinstance(stated, dict) else {}
+    if no := next((area for area in areas if area in stated and not stated[area]), ""):
+        return False, no
+    if unsaid := next((area for area in areas if area not in stated), ""):
+        return None, unsaid
+    return True, ""
+
+
 INSTALL = "(install)"  # a refusal that keeps a host off every round: its install refused the lockfile (LOCK_PLATFORM)
 
 
@@ -298,6 +390,9 @@ def unfit(b, status, areas) -> str:
         return f"its system, {system}, is one {name} leaves out: it installs on {', '.join(sorted(found))}"
     if (status.host or {}).get("env_file") is False and (needs := batch.env_needed_by(b.config, areas)):
         return f"it has no check_env_file, which {needs} needs"
+    able, area = installs(status, probed(b.config, areas))
+    if able is False:
+        return f"it can't install the {area} area: its probe failed there ([checks] probes)"
     earlier = refusals(b).get(status.computer) or {}
     hit = next((area for area in [INSTALL, *(areas or list(earlier))] if area in earlier), None)
     if hit is not None:
@@ -333,11 +428,40 @@ def placed(b, areas=None, r: int | None = None) -> tuple[list, list, str]:
     if lead not in {status.name for status in alive if status.kind == "lead"}:
         return alive, [], ""
     hosts, why = place(b.config, alive, getattr(b, "on", ""), getattr(b, "here", False))
+    which = f"round {r}'s" if r is not None else "a round's"  # a fixer's check names no round
+    if (gated := probed(b.config, areas)) and not getattr(b, "on", "") and not getattr(b, "away", ""):
+        return alive, *installable(b, alive, hosts, why, gated, areas, which)
     kept, none = fit(b, hosts, areas)
     if none and not getattr(b, "away", ""):  # a batch that runs only away stops, naming why
-        which = f"round {r}'s" if r is not None else "a round's"  # a fixer's check names no round
         print(f"colony batch {b.name}: {which} checks: {none}, so they run here", flush=True)
     return alive, kept, none or why
+
+
+def installable(b, alive: list, hosts: list, why: str, gated: list[str], areas, which: str) -> tuple[list, str]:
+    """placed for a round whose `gated` areas have a probe: only a computer that can install them all runs it. With
+    this computer able, the hosts place picked that state they can (`hosts`, `why`), else here. With it unable, every
+    live host that states it can, the roomiest first, though none has a free slot now. A host that states nothing of an
+    area, from before this release, is asked only when no computer states it can, and the batch says so. With none
+    able or unknown, Nowhere."""
+    from colony import hosting
+
+    here = able_here(b.config)
+    cant = next((area for area in gated if not here.get(area)), "")
+    if not cant:
+        kept = [status for status in fit(b, hosts, areas)[0] if installs(status, gated)[0]]
+        return kept, why if kept else ""
+    every = sorted(hosting.hosts(alive), key=lambda status: (-room(status)[0], room(status)[1]))
+    left, reasons = fit(b, every, areas)
+    able = [status for status in left if installs(status, gated)[0]]
+    if able:
+        return able, f"this computer can't install the {cant} area ([checks] probes)"
+    if left:
+        names = ", ".join(status.computer for status in left)
+        print(f"colony batch {b.name}: {which} checks: no computer states it can install the {cant} area, this one's "
+              f"probe failed, so {names}, which state no areas, are asked", flush=True)
+        return left, f"no computer states it can install the {cant} area"
+    raise Nowhere(f"no computer can install the {cant} area: this one's probe failed ([checks] probes)"
+                  + (f", and {reasons.removeprefix('no host can run them ')}" if reasons else ", and no host is live"))
 
 
 def run_round(b, r: int, cmd: str, areas, head: str, *, alive: list | None = None, comments=None,
@@ -546,7 +670,10 @@ def run_here(config: dict, data: dict, root: Path | None = None) -> dict:
     finally:
         git("worktree", "remove", "--force", str(wt))
         shutil.rmtree(wt, ignore_errors=True)
-    return reply_fields(done.returncode, output, seconds, waited)
+    fields = reply_fields(done.returncode, output, seconds, waited)
+    if fields.get("passed"):
+        note_check(config, areas)  # its install passed here, whatever its probe said
+    return fields
 
 
 def reply_fields(code: int, output: str, seconds: float, waited: float = 0.0) -> dict:

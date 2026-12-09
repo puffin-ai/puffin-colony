@@ -147,7 +147,9 @@ WantedBy=default.target
 def status(config: dict, args, now: float | None = None) -> presence.Status:
     """This computer as a host status: its room for helpers (capacity.limits), the helpers running here, and each of
     the person's accounts signed in here, with its live usage and how old the reading is, and how many check runs it
-    can start now (remote_checks.free_slots), which a batch with no free test slot of its own asks for."""
+    can start now (remote_checks.free_slots), which a batch with no free test slot of its own asks for, and whether it
+    can install each check area `[checks] probes` names (remote_checks.able_here), so a batch asks it no round it can't
+    install."""
     from colony import capacity, remote_checks
 
     now = time.time() if now is None else now
@@ -168,6 +170,7 @@ def status(config: dict, args, now: float | None = None) -> presence.Status:
                                "free_memory_gb": room["free_memory_gb"], "max_helpers": room["helpers"],
                                "open_now": room["open_now"], "tests_free": max(0, remote_checks.free_slots(config)),
                                "env_file": remote_checks.env_file_here(config),
+                               "areas": remote_checks.able_here(config),
                                "busy": room["busy"], "why": room["why"],
                                "helpers": sorted(helpers), "accounts": rows})
 

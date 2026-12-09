@@ -65,6 +65,8 @@ walk_after_minutes = 30            # the person has this long to walk the change
 areas = {}                         # such as { web = ["apps/web/"], backend = ["apps/backend/"] }
 all = ""                           # such as "all"; empty joins every area's name
 skip = []                          # such as ["docs/", "*.md"]
+# probes = { backend = "cd apps/backend && uv sync --frozen" }   # passes only where an area's checks install; a
+                                   # batch round of that area runs only on a computer whose probe passed
 rerun = ""                         # a failing test whose output names a timeout or time limit runs once more alone
                                    # with this, {test} its id, such as "cd apps/backend && uv run pytest {test}"
 minutes = 0                        # a full check run's minutes, the yardstick for the minutes minutes.md says it saved

@@ -1313,6 +1313,11 @@ def check_settings(config: dict) -> None:
     if not isinstance(named, list) or any(name not in check_areas(config) for name in named):
         raise SystemExit("[project] check_env_areas is a list of [checks] areas names, the areas whose checks need "
                          "[project] check_env_file")
+    probes = config.get("checks", {}).get("probes", {})
+    if not isinstance(probes, dict) or not all(
+            area in check_areas(config) and isinstance(cmd, str) and cmd for area, cmd in probes.items()):
+        raise SystemExit('[checks] probes is a table of [checks] areas names and the command that passes only where '
+                         'that area\'s checks install, such as { backend = "cd apps/backend && uv sync --frozen" }')
     table = config["gate"].get("stop_cases", {})
     if not isinstance(table, dict) or not all(
             isinstance(check, str) and check and isinstance(cases, list) and cases
@@ -2661,7 +2666,11 @@ def gate(b: Batch, r: int, last: bool = False) -> list[Finding]:
     remote, remote_reply = None, None  # the live host with the most room may run them (remote_checks.place)
     if planned.cmd is not None and not reused:
         b.running(f"checks-r{r}", True)
-        alive, hosts, why = ([], [], "") if b.dry or (light and not b.away) else remote_checks.placed(b, areas, r)
+        try:
+            alive, hosts, why = ([], [], "") if b.dry or (light and not b.away) else remote_checks.placed(b, areas, r)
+        except remote_checks.Nowhere as e:  # an install that can't run anywhere fails no round: the batch waits
+            raise Stop(f"round {r}'s checks run nowhere: {e}; once a computer can, go on with "
+                       f"`{cli.NAME} batch --resume --name {b.name}` and the same cards") from None
         if b.away and not hosts:
             raise Stop(f"round {r}'s checks run only on {b.away}, which --on names, and it can't take them: {why}")
         if hosts:
