@@ -1,6 +1,13 @@
 # Changelog
 
-## Unreleased
+## 0.18.0, 2026-12-09
+
+No helper opens on a computer short of memory, and none outlives its lead: closing a lead stops its helpers on every computer, and each host stops its own helper whose lead is gone. New: `[machine] min_free_memory_gb` and `[watch] orphan_minutes`. Two changes can stop someone's work:
+
+- **An open on a full computer:** every helper open, by a host's own waves, an `--on` request or a queued open, refuses below `[machine] min_free_memory_gb` (3 GB) of free memory at that moment, and says why. Before, an open checked only the helper cap. Free memory, or lower the floor in `.colony/colony.local.toml` (card #4281).
+- **A helper with no live lead:** a host's loop now stops its own helper whose lead has shown no live status for `[watch] orphan_minutes` (60), keeping one with uncommitted work. Raise the setting to keep helpers longer (card #4281).
+
+The minor number rises because of the new refusal and the new stop, by the rule in `docs/install.md`.
 
 - No helper opens on a full computer or outlives its lead. Each helper's open reads this computer's free memory at that moment and opens nothing under `[machine] min_free_memory_gb`, 3 GB by default; a host replies `not opened` with why, whatever its status comment last showed. Closing a lead, with `colony stop` or `colony plan done`, sends each of its helpers on another computer a stop request, and a host's loop stops its own helper whose lead has shown no live status for `[watch] orphan_minutes` (60). A helper with uncommitted work is kept, and its lead hears so. New: `[machine] min_free_memory_gb`, `[watch] orphan_minutes` (card #4281).
 
