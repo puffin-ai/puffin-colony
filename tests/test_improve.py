@@ -1382,6 +1382,23 @@ def test_4307_a_repeat_whose_fix_never_landed_says_so(repo, tmp_path):
         f"Did the fix land: no, origin/main doesn't hold {fix[:10]}, so the bug was never fixed there."]
 
 
+def test_4307_a_logged_bug_that_an_earlier_card_fixed_carries_its_repeat_block_to_the_round_card(repo, tmp_path,
+                                                                                                monkeypatch):
+    config = {**config_with(repo)}
+    config["project"] = {**config.get("project", {}), "base": "main"}
+    root = git_repo(tmp_path)
+    publish(root)
+    fix = commit(root, "app.py", "def run():\n    return 2  # the fix\n", "fix run")
+    monkeypatch.setattr(folders, "main_checkout", lambda: str(root))
+    improve.fixed(config, "check failed", 41, fix, check="pytest", message="run() fails", now=T0)
+    logged = improve.bug(config, "check failed", check="pytest", message="run() fails", file="app.py", now=T0 + 60)
+    assert logged["repeat_of"] == 41 and logged["fix"] == fix
+    assert logged["repeat"][1].startswith("Did the fix land: no")
+    body = improve.card_body(config, "check failed", {"count": 1}, 7, "this hour", [logged["repeat"]])
+    assert f"Repeat: this bug came back after card #41's fix {fix[:10]}." in body
+    assert "Repeats: 1 came back after an earlier fix" in improve.issue_body("check failed", [logged], "this hour")
+
+
 def test_4307_a_repeat_whose_fix_landed_and_a_later_commit_undid_it_names_that_commit(tmp_path):
     root = git_repo(tmp_path)
     fix = commit(root, "app.py", "def run():\n    return 2  # the fix\n", "fix run")

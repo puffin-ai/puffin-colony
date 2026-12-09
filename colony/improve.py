@@ -421,9 +421,17 @@ def bug(config: dict, cause: str, what: str = "", card: int | None = None, slowe
     opened = open_task(records, session(), card)
     if not slowest_step and opened is not None:
         slowest_step = slowest(steps_of(records, opened))
-    return append({"kind": "bug", "cause": cause, "what": what, "slowest": slowest_step,
-                   "card": card if card is not None else (opened or {}).get("card"), **more,
-                   "at": time.time() if now is None else now})
+    record = {"kind": "bug", "cause": cause, "what": what, "slowest": slowest_step,
+              "card": card if card is not None else (opened or {}).get("card"), **more,
+              "at": time.time() if now is None else now}
+    if (found := repeat_of(records, record)) is not None:  # a bug an earlier card fixed: say so, and why it is back
+        from colony import folders
+
+        root = Path(folders.main_checkout() or cli.repo_root())
+        record.update({"repeat_of": found.get("card"), "fix": found.get("commit"),
+                       "repeat": why_back(root, config.get("project", {}).get("base", "main"), found,
+                                          str(more.get("file") or ""))})
+    return append(record)
 
 
 # A bug that comes back
@@ -916,6 +924,8 @@ def issue_body(cause: str, bugs: list[dict], label: str, tasks: dict | None = No
         lines[-1:-1] = ["Refused because: " + ", ".join(f"{kind} ({n})" for kind, n in reasons.most_common()) + "."]
     if found:
         lines[-1:-1] = ["Tokens per task: " + ", ".join(tokens_words(t) for t in found) + "."]
+    if repeats := sum(1 for b in bugs if b.get("repeat")):  # the why, with its card and file, goes on the card only
+        lines[-1:-1] = [f"Repeats: {repeats} came back after an earlier fix; the project's card says why."]
     lines += [f"- {short(b.get('what')) or cause}" for b in bugs[:20]]
     lines += ["", "A lead's helper builds the fix, opened through `colony helpers`. Filed by `colony improve round`."]
     return "\n".join(lines)
@@ -1063,10 +1073,11 @@ def colony_lead(config: dict) -> str:
     return names[0] if names else (me if me and not cli.orchestrator_named(me) else "")
 
 
-def card_body(config: dict, cause: str, stats: dict, issue: int, label: str) -> str:
+def card_body(config: dict, cause: str, stats: dict, issue: int, label: str,
+              repeats: list[list[str]] | None = None) -> str:
     """A round's card: its Folders: line, its Repo: line, Colony's own repo, so `colony take` checks it by its folders
     and never by the Colony files a lead adds on a Files: line (folders.take_refusal), the cause, its counts and the issue's link. Like the issue, it names no card
-    title, path or output."""
+    title or output. Each repeat's block (why_back) follows the cause, since the card stays in the project's repo."""
     from colony import cycle
 
     repo = settings(config)["repo"]
@@ -1077,6 +1088,7 @@ def card_body(config: dict, cause: str, stats: dict, issue: int, label: str) -> 
         f"Folders: {COLONY_FOLDER}", f"Repo: {repo}", "",
         f"Colony's self-improve round {label} found `{cause}` {stats['count']} time{'s' if stats['count'] != 1 else ''}, "
         "its top cause" + (f", at {' and '.join(per)} a task" if per else "") + ".", "",
+        *[line for block in dict.fromkeys(map(tuple, repeats or [])) for line in (*block, "")],
         f"Issue: https://github.com/{repo}/issues/{issue}", "",
         f"Fix the cause where it lives, in Colony's own repo, {repo}, and close the issue there.", "",
         "Done when:",
@@ -1084,14 +1096,15 @@ def card_body(config: dict, cause: str, stats: dict, issue: int, label: str) -> 
         "2. A regression test covers it, and fails without the fix."])
 
 
-def file_card(config: dict, cause: str, stats: dict, issue: int, label: str) -> str:
+def file_card(config: dict, cause: str, stats: dict, issue: int, label: str,
+              repeats: list[list[str]] | None = None) -> str:
     """Make the card for a round's top cause for the Colony lead, by `colony card new`'s path (tidy.new_card), or add
     the round to the open card for the same cause: `CARD_TITLE<cause>`. Returns what happened in words, such as
     "card #12" or "added to card #12", or why there is no card, such as the lead's open-card limit."""
     from colony import tidy
 
     repo, title = config["project"]["repo"], f"{CARD_TITLE}{cause}"
-    body = card_body(config, cause, stats, issue, label)
+    body = card_body(config, cause, stats, issue, label, repeats)
     try:
         issues = tidy.open_issues(repo, bodies=True)
         same = sorted(i["number"] for i in issues if i.get("title") == title)
@@ -1173,7 +1186,8 @@ def run_round(config: dict, label: str, now: float | None = None, dry_run: bool 
     listed = improve_issues(s["repo"])  # once a round, not once a cause
     issues = {cause: file_issue(config, cause, [b for b in bugs if bug_key(b) == cause], label,
                                 tasks, listed) for cause, _ in top}
-    card = file_card(config, top[0][0], stats[top[0][0]], issues[top[0][0]], label)
+    card = file_card(config, top[0][0], stats[top[0][0]], issues[top[0][0]], label,
+                     [b["repeat"] for b in bugs if bug_key(b) == top[0][0] and b.get("repeat")])
     line = round_line(bugs, top, issues, label, overhead(config, records), card)
     if to := orchestrator(config):
         folders.tell(config, to, line, session() or cli.LEAD)
