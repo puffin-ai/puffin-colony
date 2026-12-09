@@ -52,6 +52,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import subprocess
 import sys
 import time
 from collections import Counter
@@ -420,9 +421,88 @@ def bug(config: dict, cause: str, what: str = "", card: int | None = None, slowe
     opened = open_task(records, session(), card)
     if not slowest_step and opened is not None:
         slowest_step = slowest(steps_of(records, opened))
-    return append({"kind": "bug", "cause": cause, "what": what, "slowest": slowest_step,
-                   "card": card if card is not None else (opened or {}).get("card"), **more,
-                   "at": time.time() if now is None else now})
+    record = {"kind": "bug", "cause": cause, "what": what, "slowest": slowest_step,
+              "card": card if card is not None else (opened or {}).get("card"), **more,
+              "at": time.time() if now is None else now}
+    if (found := repeat_of(records, record)) is not None:  # a bug an earlier card fixed: say so, and why it is back
+        from colony import folders
+
+        root = Path(folders.main_checkout() or cli.repo_root())
+        record.update({"repeat_of": found.get("card"), "fix": found.get("commit"),
+                       "repeat": why_back(root, config.get("project", {}).get("base", "main"), found,
+                                          str(more.get("file") or ""))})
+    return append(record)
+
+
+# A bug that comes back
+
+
+def match_key(record: dict) -> tuple[str, str, str]:
+    """What makes two bugs one bug: the cause key (cause_key), the failing check and its message. The file stays out,
+    so a bug back in a file its fix never touched still matches, and its answer says the fix was too small."""
+    return bug_key(record), str(record.get("check") or ""), " ".join(str(record.get("message") or "").split())
+
+
+@quietly
+def fixed(config: dict, cause: str, card: int, commit: str, check: str = "", message: str = "",
+          now: float | None = None) -> dict | None:
+    """Record that card `card` fixed this cause with `commit`, so the same bug later reads as a repeat (repeat_of)."""
+    return append({"kind": "fix", "cause": cause, "check": check, "message": message, "card": int(card),
+                   "commit": commit, "at": time.time() if now is None else now})
+
+
+def repeat_of(records: list[dict], record: dict) -> dict | None:
+    """The newest fix recorded before this bug for the same bug (match_key), or None for a new bug."""
+    key, at = match_key(record), float(record.get("at") or time.time())
+    fixes = [r for r in records if r.get("kind") == "fix" and match_key(r) == key and float(r.get("at", 0)) <= at]
+    return max(fixes, key=lambda r: float(r.get("at", 0)), default=None)
+
+
+def _git(root: Path, *args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(["git", *args], cwd=root, capture_output=True, text=True, encoding="utf-8",
+                          errors="replace")
+
+
+def fix_lines(root: Path, commit: str) -> dict[str, list[str]]:
+    """The lines a fix commit added, by file, blank ones left out."""
+    added: dict[str, list[str]] = {}
+    path = ""
+    for line in _git(root, "show", "--format=", "-U0", "--no-color", commit).stdout.splitlines():
+        if line.startswith("+++ "):
+            path = line[6:] if line.startswith("+++ b/") else ""
+        elif line.startswith("+") and path and line[1:].strip():
+            added.setdefault(path, []).append(line[1:])
+    return added
+
+
+def why_back(root: Path, base: str, fix: dict, file: str = "") -> list[str]:
+    """The answer block for a repeat: whether the earlier fix landed on origin/<base>, and if it did, why the bug came
+    back, with its evidence. Broken by a later change: a line the fix added is gone from the base, and the newest
+    later commit that took it out is named. Wrong root cause: every line of the fix is still there and the bug is back
+    in a file the fix changed. Too small: every line is still there and the bug is back in a file the fix never
+    touched."""
+    card, commit, ref = fix.get("card"), str(fix.get("commit") or ""), f"origin/{base}"
+    head = f"Repeat: this bug came back after card #{card}'s fix {commit[:10]}."
+    if _git(root, "merge-base", "--is-ancestor", commit, ref).returncode != 0:
+        return [head, f"Did the fix land: no, {ref} doesn't hold {commit[:10]}, so the bug was never fixed there."]
+    added = fix_lines(root, commit)
+    for path, lines in added.items():
+        now = set(_git(root, "show", f"{ref}:{path}").stdout.splitlines())
+        for line in lines:
+            if line in now:
+                continue
+            later = _git(root, "log", "--format=%h %s", "-S", line, f"{commit}..{ref}", "--", path).stdout
+            by = later.splitlines()[0] if later.strip() else "a later change"
+            return [head, f"Did the fix land: yes, on {ref}.",
+                    f"Why it came back: broken by a later change: {by} took `{line.strip()}` out of {path}."]
+    files = ", ".join(sorted(added)) or "no file"
+    if not file or file in added:
+        return [head, f"Did the fix land: yes, on {ref}.",
+                f"Why it came back: wrong root cause: every line of the fix is still on {ref}, and the same failure "
+                f"came back in {file or files}, which the fix changed."]
+    return [head, f"Did the fix land: yes, on {ref}.",
+            f"Why it came back: too small: every line of the fix is still on {ref}, but it changed only {files}, "
+            f"and the failure came back in {file}."]
 
 
 @quietly
@@ -844,6 +924,8 @@ def issue_body(cause: str, bugs: list[dict], label: str, tasks: dict | None = No
         lines[-1:-1] = ["Refused because: " + ", ".join(f"{kind} ({n})" for kind, n in reasons.most_common()) + "."]
     if found:
         lines[-1:-1] = ["Tokens per task: " + ", ".join(tokens_words(t) for t in found) + "."]
+    if repeats := sum(1 for b in bugs if b.get("repeat")):  # the why, with its card and file, goes on the card only
+        lines[-1:-1] = [f"Repeats: {repeats} came back after an earlier fix; the project's card says why."]
     lines += [f"- {short(b.get('what')) or cause}" for b in bugs[:20]]
     lines += ["", "A lead's helper builds the fix, opened through `colony helpers`. Filed by `colony improve round`."]
     return "\n".join(lines)
@@ -991,10 +1073,11 @@ def colony_lead(config: dict) -> str:
     return names[0] if names else (me if me and not cli.orchestrator_named(me) else "")
 
 
-def card_body(config: dict, cause: str, stats: dict, issue: int, label: str) -> str:
+def card_body(config: dict, cause: str, stats: dict, issue: int, label: str,
+              repeats: list[list[str]] | None = None) -> str:
     """A round's card: its Folders: line, its Repo: line, Colony's own repo, so `colony take` checks it by its folders
     and never by the Colony files a lead adds on a Files: line (folders.take_refusal), the cause, its counts and the issue's link. Like the issue, it names no card
-    title, path or output."""
+    title or output. Each repeat's block (why_back) follows the cause, since the card stays in the project's repo."""
     from colony import cycle
 
     repo = settings(config)["repo"]
@@ -1005,6 +1088,7 @@ def card_body(config: dict, cause: str, stats: dict, issue: int, label: str) -> 
         f"Folders: {COLONY_FOLDER}", f"Repo: {repo}", "",
         f"Colony's self-improve round {label} found `{cause}` {stats['count']} time{'s' if stats['count'] != 1 else ''}, "
         "its top cause" + (f", at {' and '.join(per)} a task" if per else "") + ".", "",
+        *[line for block in dict.fromkeys(map(tuple, repeats or [])) for line in (*block, "")],
         f"Issue: https://github.com/{repo}/issues/{issue}", "",
         f"Fix the cause where it lives, in Colony's own repo, {repo}, and close the issue there.", "",
         "Done when:",
@@ -1012,14 +1096,15 @@ def card_body(config: dict, cause: str, stats: dict, issue: int, label: str) -> 
         "2. A regression test covers it, and fails without the fix."])
 
 
-def file_card(config: dict, cause: str, stats: dict, issue: int, label: str) -> str:
+def file_card(config: dict, cause: str, stats: dict, issue: int, label: str,
+              repeats: list[list[str]] | None = None) -> str:
     """Make the card for a round's top cause for the Colony lead, by `colony card new`'s path (tidy.new_card), or add
     the round to the open card for the same cause: `CARD_TITLE<cause>`. Returns what happened in words, such as
     "card #12" or "added to card #12", or why there is no card, such as the lead's open-card limit."""
     from colony import tidy
 
     repo, title = config["project"]["repo"], f"{CARD_TITLE}{cause}"
-    body = card_body(config, cause, stats, issue, label)
+    body = card_body(config, cause, stats, issue, label, repeats)
     try:
         issues = tidy.open_issues(repo, bodies=True)
         same = sorted(i["number"] for i in issues if i.get("title") == title)
@@ -1101,7 +1186,8 @@ def run_round(config: dict, label: str, now: float | None = None, dry_run: bool 
     listed = improve_issues(s["repo"])  # once a round, not once a cause
     issues = {cause: file_issue(config, cause, [b for b in bugs if bug_key(b) == cause], label,
                                 tasks, listed) for cause, _ in top}
-    card = file_card(config, top[0][0], stats[top[0][0]], issues[top[0][0]], label)
+    card = file_card(config, top[0][0], stats[top[0][0]], issues[top[0][0]], label,
+                     [b["repeat"] for b in bugs if bug_key(b) == top[0][0] and b.get("repeat")])
     line = round_line(bugs, top, issues, label, overhead(config, records), card)
     if to := orchestrator(config):
         folders.tell(config, to, line, session() or cli.LEAD)
@@ -1469,8 +1555,19 @@ def step_cmd(config: dict, args) -> int:
 
 def bug_cmd(config: dict, args) -> int:
     """`colony improve bug <cause> [what]`: log a Colony bug by hand, such as a stuck wait."""
-    logged = bug(config, args.cause, " ".join(args.what), args.card)
+    more = {name: value for name in ("check", "message", "file") if (value := getattr(args, name, ""))}
+    logged = bug(config, args.cause, " ".join(args.what), args.card, **more)
     print(f"Logged a Colony bug: {args.cause}." if logged else "Self-improve is off: nothing was logged.")
+    for line in (logged or {}).get("repeat") or []:
+        print(line)
+    return 0
+
+
+def fixed_cmd(config: dict, args) -> int:
+    """`colony improve fixed <cause> <card> <commit>`: record the fix of a cause, so its return reads as a repeat."""
+    recorded = fixed(config, args.cause, args.card, args.commit, args.check, args.message)
+    print(f"Recorded card #{args.card}'s fix of {args.cause}." if recorded else
+          "Self-improve is off: nothing was recorded.")
     return 0
 
 
@@ -1506,7 +1603,18 @@ def register(sub) -> None:
     a.add_argument("cause", help="the cause, a few words that group like bugs")
     a.add_argument("what", nargs="*", help="what happened, without paths or output")
     a.add_argument("--card", type=int, help="the card it happened on")
+    a.add_argument("--check", default="", help="the failing check, which a repeat is matched by")
+    a.add_argument("--message", default="", help="the check's failure message, which a repeat is matched by")
+    a.add_argument("--file", default="", help="the file the failure is in, which the repeat's answer reads")
     a.set_defaults(run=bug_cmd)
+    a = actions.add_parser("fixed", help="record the card and commit that fixed a cause, so its return reads as a "
+                                         "repeat that says why it came back")
+    a.add_argument("cause", help="the cause, as its bugs were logged")
+    a.add_argument("card", type=int, help="the card that fixed it")
+    a.add_argument("commit", help="the fix's commit")
+    a.add_argument("--check", default="", help="the failing check the fix made pass")
+    a.add_argument("--message", default="", help="the check's failure message")
+    a.set_defaults(run=fixed_cmd)
     a = actions.add_parser("round", help="group the bugs since the last round by cause, file an issue per top cause, "
                                          "and send the orchestrator one line")
     a.add_argument("--label", default="now", help="how the line names the round, such as \"this hour\"")

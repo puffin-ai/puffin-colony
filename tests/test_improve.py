@@ -1334,3 +1334,89 @@ def test_colony_improve_shows_each_causes_trend_against_the_round_before_and_the
     assert improve.verdict({"count": 1, "minutes": 50.0}, {"count": 3, "minutes": 20.0}) == "mixed"
     assert improve.verdict({"count": 3}, {"count": 3}) == "same"
     assert improve.verdict({"count": 4}, {"count": 3}) == "worse"
+
+
+def git_repo(tmp_path: Path) -> Path:
+    """A git repo holding app.py on main."""
+    root = tmp_path / "fixes"
+    root.mkdir()
+    for args in (["init", "-q", "-b", "main"], ["config", "user.email", "t@example.com"], ["config", "user.name", "t"]):
+        subprocess.run(["git", *args], cwd=root, check=True)
+    commit(root, "app.py", "def run():\n    return 1\n", "start")
+    return root
+
+
+def commit(root: Path, path: str, text: str, message: str) -> str:
+    (root / path).write_text(text, encoding="utf-8")
+    subprocess.run(["git", "add", path], cwd=root, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", message], cwd=root, check=True)
+    return subprocess.run(["git", "rev-parse", "HEAD"], cwd=root, check=True, capture_output=True,
+                          text=True).stdout.strip()
+
+
+def publish(root: Path) -> None:
+    """Point origin/main at the repo's head."""
+    subprocess.run(["git", "update-ref", "refs/remotes/origin/main", "HEAD"], cwd=root, check=True)
+
+
+def bug_of(at: float) -> dict:
+    return {"kind": "bug", "cause": "check failed", "check": "pytest", "message": "run() fails", "at": at}
+
+
+def test_4307_a_new_bug_that_matches_no_fix_is_no_repeat(repo):
+    config = config_with(repo)
+    improve.fixed(config, "check failed", 41, "abc", check="pytest", message="another failure", now=T0)
+    assert improve.repeat_of(improve.read(), bug_of(T0 + 60)) is None
+
+
+def test_4307_a_repeat_whose_fix_never_landed_says_so(repo, tmp_path):
+    config = config_with(repo)
+    root = git_repo(tmp_path)
+    publish(root)
+    fix = commit(root, "app.py", "def run():\n    return 2  # the fix\n", "fix run")
+    improve.fixed(config, "check failed", 41, fix, check="pytest", message="run()  fails", now=T0)
+    found = improve.repeat_of(improve.read(), bug_of(T0 + 60))
+    assert found["card"] == 41
+    assert improve.why_back(root, "main", found, "app.py") == [
+        f"Repeat: this bug came back after card #41's fix {fix[:10]}.",
+        f"Did the fix land: no, origin/main doesn't hold {fix[:10]}, so the bug was never fixed there."]
+
+
+def test_4307_a_logged_bug_that_an_earlier_card_fixed_carries_its_repeat_block_to_the_round_card(repo, tmp_path,
+                                                                                                monkeypatch):
+    config = {**config_with(repo)}
+    config["project"] = {**config.get("project", {}), "base": "main"}
+    root = git_repo(tmp_path)
+    publish(root)
+    fix = commit(root, "app.py", "def run():\n    return 2  # the fix\n", "fix run")
+    monkeypatch.setattr(folders, "main_checkout", lambda: str(root))
+    improve.fixed(config, "check failed", 41, fix, check="pytest", message="run() fails", now=T0)
+    logged = improve.bug(config, "check failed", check="pytest", message="run() fails", file="app.py", now=T0 + 60)
+    assert logged["repeat_of"] == 41 and logged["fix"] == fix
+    assert logged["repeat"][1].startswith("Did the fix land: no")
+    body = improve.card_body(config, "check failed", {"count": 1}, 7, "this hour", [logged["repeat"]])
+    assert f"Repeat: this bug came back after card #41's fix {fix[:10]}." in body
+    assert "Repeats: 1 came back after an earlier fix" in improve.issue_body("check failed", [logged], "this hour")
+
+
+def test_4307_a_repeat_whose_fix_landed_and_a_later_commit_undid_it_names_that_commit(tmp_path):
+    root = git_repo(tmp_path)
+    fix = commit(root, "app.py", "def run():\n    return 2  # the fix\n", "fix run")
+    later = commit(root, "app.py", "def run():\n    return 1\n", "tidy run")
+    publish(root)
+    block = improve.why_back(root, "main", {"card": 41, "commit": fix}, "app.py")
+    assert block[1] == "Did the fix land: yes, on origin/main."
+    assert block[2] == (f"Why it came back: broken by a later change: {later[:7]} tidy run took "
+                        "`return 2  # the fix` out of app.py.")
+
+
+def test_4307_a_repeat_whose_fix_holds_is_a_wrong_root_cause_in_its_file_and_too_small_elsewhere(tmp_path):
+    root = git_repo(tmp_path)
+    fix = commit(root, "app.py", "def run():\n    return 2  # the fix\n", "fix run")
+    publish(root)
+    same = improve.why_back(root, "main", {"card": 41, "commit": fix}, "app.py")
+    other = improve.why_back(root, "main", {"card": 41, "commit": fix}, "job.py")
+    assert same[2] == ("Why it came back: wrong root cause: every line of the fix is still on origin/main, and the "
+                       "same failure came back in app.py, which the fix changed.")
+    assert other[2] == ("Why it came back: too small: every line of the fix is still on origin/main, but it changed "
+                        "only app.py, and the failure came back in job.py.")
