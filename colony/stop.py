@@ -143,6 +143,27 @@ def clear_stopped_status(config: dict, name: str, statuses: list) -> str:
     return ""
 
 
+def ended_here(config: dict, names: list[str]) -> dict[str, tuple[dict, str]]:
+    """The given names whose session the ledger shows ended on this computer since its last start, by its SessionEnd
+    or a stop (recover.ENDED, which a start clears), each with words for when and, unless a stop already noted it,
+    the agent note_stopped finds it by: a second stop of a session already gone finds nothing to stop, which is no
+    unknown name."""
+    from colony import recover
+
+    project = config["project"]["name"]
+    entries = {entry["name"]: entry for entry in recover.read_ledger(config)
+               if entry.get("ended") or entry.get("stopped")}
+    found, now = {}, time.time()
+    for name in names:
+        meant = cli.session_meant(project, name, entries)
+        if entry := entries.get(meant):
+            at = recover.number(entry.get("stopped") or entry.get("ended"))
+            by = f"stopped by {entry['stopped_by']}" if entry.get("stopped") and entry.get("stopped_by") else "ended"
+            agent = {} if entry.get("stopped") else {"sessionId": entry.get("id"), "name": meant}
+            found[name] = (agent, f"{by} {presence.ago(at, now)}")
+    return found
+
+
 class Missing(cli.ColonyError):
     """The named sessions close found running nowhere on this computer."""
 
@@ -177,6 +198,15 @@ def close(config: dict, names: list[str], force: bool = False, missing_ok: bool 
             more, missing = choose(project, missing, workspace_sessions(
                 config, {*missing, *(name.removeprefix(f"{project}-") for name in missing)}, own_space))
             chosen += more
+        if missing and (gone := ended_here(config, missing)):
+            for name, (agent, how) in gone.items():
+                try:  # so `colony resume` leaves it be, as for a session this stop ended
+                    if agent:
+                        recover.note_stopped(config, agent, recover.session_name() or "a person")
+                except (OSError, ValueError) as e:
+                    print(f"{cli.NAME} stop: the session ledger didn't note {name}'s stop: {e}", file=sys.stderr)
+                print(f"{name} already ended on this computer, {how}: nothing to stop")
+            missing = [name for name in missing if name not in gone]
         if missing and not missing_ok:
             raise Missing(missing)
     else:
@@ -298,7 +328,8 @@ def stop(config: dict, args) -> int:
     if cleared := batch.clear_stale_running(config):
         print(f"{cli.NAME} stop: cleared the running steps of the stopped batches {', '.join(cleared)}")
     if not stopped and not kept:
-        print(f"No other {cli.DISPLAY} session of {project} runs on this computer.")
+        if not names:  # with names, each had already ended, and close said so
+            print(f"No other {cli.DISPLAY} session of {project} runs on this computer.")
         return 0
     tell_stopped(config, stopped, kept)
     return 1 if kept else 0

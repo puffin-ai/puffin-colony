@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `colony stop <name>` of a session that already ended on this computer no longer refuses it as an unknown name. When the session ledger shows it ended or was stopped since its last start, the stop says so, `builder-8 already ended on this computer, stopped by ana-legal-lead 72 h ago: nothing to stop`, and notes one that ended without a stop as stopped on purpose, so `colony resume` leaves it be. A name the ledger never held still refuses (#417, card #4356).
 - `colony stop <name>` of a helper still queued for a free slot, by `colony open <name> --queue`, cancels its queued open instead of refusing it as an unknown name, and says so. Before, the stop found the helper running and registered nowhere, and the queued run went on to open it (#417, card #4356).
 
 ## 0.18.4, 2026-12-09
