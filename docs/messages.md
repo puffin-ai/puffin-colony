@@ -147,6 +147,7 @@ An attachment is checked as `colony share` checks a file:
 
 - a link is refused, since its name can hide a secret file;
 - so is a file whose real path passes through a folder or a name that holds secrets, such as `~/.ssh`, `.env` or a `.pem`;
+- so is an image, by its name's ending, such as `.png` or `.svg`: its refusal points to the commands that carry one, `--shots` on a builder's done line for a UI card and `colony image <card> <file>` for a lead;
 - so is text that holds a secret's shape, in UTF-8 or UTF-16, a file that isn't UTF-8 text, and one over 1 MB or 60,000 characters;
 - on a public repo, where anyone can read the comment, a file is refused unless `--public` says it may be public, which you add only when your person says so; `colony say --private --attach <file>` sends it to the private board instead.
 

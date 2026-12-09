@@ -289,8 +289,8 @@ ATTACH_BYTES = 1_000_000  # a file over this is refused before it is read
 def read_attachment(given: str) -> tuple[str, str]:
     """An attachment's name and text: a file, or stdin for `-`, with share.py's checks. A link is refused, since its
     name can hide a secret file; so is a file whose resolved path passes through a folder or a name that holds
-    secrets, such as ~/.ssh or .env, a file that isn't UTF-8 text, and text that holds a secret's shape, in UTF-8 or
-    UTF-16."""
+    secrets, such as ~/.ssh or .env, an image, whose refusal names --shots and `colony image`, which carry one, a file
+    that isn't UTF-8 text, and text that holds a secret's shape, in UTF-8 or UTF-16."""
     from colony import share, transport
 
     if given == "-":
@@ -307,6 +307,10 @@ def read_attachment(given: str) -> tuple[str, str]:
                 any(share.SECRET_FILES.match(part) for part in source.parts):
             raise cli.ColonyError(f"{given} is a kind of file that holds secrets, or sits in a folder that does, so "
                                   "it is never attached")
+        if source.suffix.lower() in cli.IMAGE_TYPES:
+            raise cli.ColonyError(f"{given} is an image, so it can't be attached: a builder's done line on a UI card "
+                                  f"carries screenshots with --shots <file> ..., and a lead saves an image for a card "
+                                  f"with `{cli.NAME} image <card> <file>`")
         if source.stat().st_size > ATTACH_BYTES:
             raise cli.ColonyError(f"{given} is over {ATTACH_BYTES // 1_000_000} MB: attach a part of it, or share it "
                                   "with a link")
