@@ -7,7 +7,9 @@ the format, the fields and the settings.
 
 The check fails, naming the file and the step, on a block that is no valid TOML, a field of the wrong kind, a duplicate
 id, a `branches`, `uses`, `leaves_at` or `returns_to` id the map lacks, a new step reusing a retired id, a `by` path
-that is no file, and a `by` whose file matches no `[journeys.runners]` glob.
+that is no file, and a `by` whose file matches no `[journeys.runners]` glob. With `[journeys] routes` set it also fails
+on route drift: a route the command prints that no step's `route` covers and no `unmapped` entry names, and a built
+step's `route` the command no longer prints.
 
 A card names the steps it changes on a `Steps:` line, or writes `Steps: none`. `colony card new` and `colony take`
 refuse an id the map lacks (refuse_unknown), and `colony fast-check` fails a branch that changes a step its card's line
@@ -25,17 +27,19 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from colony import cli
+from colony import cli, portable
 
 DEFAULT_DIR = "journeys"
 STATUSES = ("built", "planned", "retired")
 GATES = ("block", "warn")  # a journey gates a release unless it says warn
 BY_WORDS = ("walk", "look")  # a persona walk, or the person's own look; anything else is a test, `path::name`
 FENCE = "```"
-JOURNEY_KEYS = {"journey": str, "leaves_at": str, "returns_to": str, "gate": str, "steps": list}
+JOURNEY_KEYS = {"journey": str, "leaves_at": str, "returns_to": str, "gate": str, "steps": list, "unmapped": list}
 STEP_KEYS = {"id": str, "name": str, "status": str, "user_does": str, "screen_shows": str, "branches": list,
              "uses": list, "route": str, "start_as": str, "files": list, "shot": bool, "checks": list}
 CHECK_KEYS = {"says": str, "runs_as": str, "by": str}
+UNMAPPED_KEYS = {"route": str, "why": str}
+ROUTES_TIMEOUT = 120  # seconds the `[journeys] routes` command may take
 
 
 @dataclass
@@ -113,15 +117,25 @@ class Journey:
 
 
 @dataclass
+class Unmapped:
+    """A route no user path needs, from a map page's `unmapped` list, with why."""
+    route: str
+    why: str
+    path: str
+    line: int
+
+
+@dataclass
 class Problem:
-    """One thing the check fails on: the file, its line, the step (or journey) and what is wrong."""
+    """One thing the check fails on: the file, its line (0 for none), the step, journey or route, and what is wrong."""
     path: str
     line: int
     where: str
     message: str
 
     def __str__(self) -> str:
-        return f"{self.path}:{self.line}: {self.where}: {self.message}"
+        at = f"{self.path}:{self.line}" if self.line else self.path
+        return f"{at}: {self.where}: {self.message}"
 
 
 def read_settings(config: dict) -> Settings:
@@ -155,19 +169,26 @@ def runner_for(settings: Settings, path: str) -> str:
     return next((command for glob, command in settings.runners.items() if matches(path, glob)), "")
 
 
-def blocks(text: str) -> list[tuple[int, str]]:
-    """Each ```toml block of a page that holds a `[[steps]]` table, with the line its first row stands on."""
+def toml_blocks(text: str) -> list[tuple[int, str]]:
+    """Each ```toml block of a page, with the line its first row stands on."""
     found, lines, start = [], text.splitlines(), None
     for number, line in enumerate(lines, 1):
         stripped = line.strip()
         if start is None and stripped == FENCE + "toml":
             start = number + 1
         elif start is not None and stripped.startswith(FENCE):
-            body = "\n".join(lines[start - 1:number - 1])
-            if any(row.strip() == "[[steps]]" for row in body.splitlines()):
-                found.append((start, body))
+            found.append((start, "\n".join(lines[start - 1:number - 1])))
             start = None
     return found
+
+
+def _holds_steps(body: str) -> bool:
+    return any(row.strip() == "[[steps]]" for row in body.splitlines())
+
+
+def blocks(text: str) -> list[tuple[int, str]]:
+    """Each ```toml block of a page that holds a `[[steps]]` table, with the line its first row stands on."""
+    return [(start, body) for start, body in toml_blocks(text) if _holds_steps(body)]
 
 
 def _kind_problems(table: dict, kinds: dict, path: str, line: int, where: str, what: str) -> list[Problem]:
@@ -179,7 +200,8 @@ def _kind_problems(table: dict, kinds: dict, path: str, line: int, where: str, w
                                                        f"{', '.join(kinds)}"))
         elif not isinstance(value, kinds[key]):
             problems.append(Problem(path, line, where, f"{key} must be a {kinds[key].__name__}"))
-        elif isinstance(value, list) and key not in ("checks", "steps") and not all(isinstance(v, str) for v in value):
+        elif isinstance(value, list) and key not in ("checks", "steps", "unmapped") and not all(
+                isinstance(v, str) for v in value):
             problems.append(Problem(path, line, where, f"{key} must list strings"))
     return problems
 
@@ -296,6 +318,101 @@ def check_map(journeys: list[Journey], repo: Path, settings: Settings) -> list[P
                 elif not runner_for(settings, test):
                     problems.append(Problem(step.path, step.line, step.id, f"a check's by names {test}, which no "
                                                                            "[journeys.runners] glob matches"))
+    return problems
+
+
+def read_unmapped(repo: Path, settings: Settings) -> tuple[list[Unmapped], list[Problem]]:
+    """Every `unmapped` entry under `[journeys] dir`, from any ```toml block of a map page, a journey's or one of its
+    own, and the problems their shape has. A journey's block that does not read is named by `read_map` already."""
+    entries, problems = [], []
+    folder = repo / settings.dir
+    for page in sorted(folder.rglob("*.md")) if folder.is_dir() else []:
+        path = page.relative_to(repo).as_posix()
+        for start, body in toml_blocks(page.read_text(encoding="utf-8")):
+            if not any(row.strip().startswith("unmapped") for row in body.splitlines()):
+                continue
+            try:
+                data = tomllib.loads(body)
+            except tomllib.TOMLDecodeError as e:
+                if not _holds_steps(body):
+                    problems.append(Problem(path, start, "map", f"the toml block does not read: {e}"))
+                continue
+            listed = data.get("unmapped", [])
+            if not isinstance(listed, list) or not all(isinstance(entry, dict) for entry in listed):
+                problems.append(Problem(path, start, "unmapped", "unmapped must list tables, such as "
+                                                                 "{ route = \"/dev/flags\", why = \"a developer page\" }"))
+                continue
+            for entry in listed:
+                where = _text(entry, "route") or "unmapped"
+                problems += _kind_problems(entry, UNMAPPED_KEYS, path, start, where, "an unmapped entry")
+                if not _text(entry, "route") or not _text(entry, "why"):
+                    problems.append(Problem(path, start, where, "an unmapped entry needs a `route` and its `why`"))
+                    continue
+                entries.append(Unmapped(entry["route"], entry["why"], path, start))
+    return entries, problems
+
+
+def _segments(route: str) -> list[str]:
+    """A route's path segments, with its query and fragment left off: `/student?view=setup` is `["student"]`."""
+    return [part for part in re.split(r"[?#]", route.strip(), maxsplit=1)[0].split("/") if part]
+
+
+def _dynamic(segment: str) -> bool:
+    return segment.startswith("[") and segment.endswith("]")
+
+
+def _rest(segment: str) -> int:
+    """How few segments a catch-all takes: 1 for `[...x]`, 0 for `[[...x]]`, -1 for any other segment."""
+    if segment.startswith("[[...") and segment.endswith("]]"):
+        return 0
+    return 1 if segment.startswith("[...") and segment.endswith("]") else -1
+
+
+def covers(pattern: str, route: str) -> bool:
+    """Whether two routes name one screen: segment by segment, equal or either one a `[name]` pattern, and a
+    catch-all, `[...name]` or `[[...name]]`, takes the rest. `/as/[name]` covers `/as/maya`, and the reverse."""
+    a, b = _segments(pattern), _segments(route)
+    for i in range(max(len(a), len(b))):
+        for one, other in ((a, b), (b, a)):
+            if i < len(one) and (least := _rest(one[i])) >= 0:
+                return len(other) - i >= least
+        if i >= len(a) or i >= len(b):
+            return False
+        if a[i] != b[i] and not (_dynamic(a[i]) or _dynamic(b[i])):
+            return False
+    return True
+
+
+def list_routes(repo: Path, command: str) -> list[str]:
+    """The routes `[journeys] routes` prints, one per line, in order, each once."""
+    shell_cmd, use_shell, env = portable.shell(command, None)
+    try:
+        run = subprocess.run(shell_cmd, shell=use_shell, cwd=repo, env=env, capture_output=True, text=True,
+                             timeout=ROUTES_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        raise cli.ColonyError(f"[journeys] routes ran past {ROUTES_TIMEOUT} s: `{command}`") from None
+    if run.returncode:
+        raise cli.ColonyError(f"[journeys] routes failed, exit {run.returncode}: "
+                              f"{(run.stderr or run.stdout).strip()[-300:]}")
+    return list(dict.fromkeys(line.strip() for line in run.stdout.splitlines() if line.strip()))
+
+
+def check_routes(journeys: list[Journey], unmapped: list[Unmapped], routes: list[str], settings: Settings
+                 ) -> list[Problem]:
+    """Route drift: each printed route that no step's `route` covers and no `unmapped` entry names, and each built
+    step's `route` that no printed route covers. A planned step's route may not exist yet, and a retired one's is
+    gone, so neither is held to the list, though a planned step's route still covers a printed one."""
+    steps = [step for journey in journeys for step in journey.steps if step.route and step.status != "retired"]
+    problems = []
+    for route in routes:
+        if not any(covers(route, step.route) for step in steps) and not any(covers(route, u.route) for u in unmapped):
+            problems.append(Problem(f"{settings.dir}/", 0, route, "the app has this route and no step's route covers "
+                                                                  "it: give a step this route, or add it to an "
+                                                                  "`unmapped` list with its why"))
+    for step in steps:
+        if step.status == "built" and not any(covers(route, step.route) for route in routes):
+            problems.append(Problem(step.path, step.line, step.id, f"route {step.route} is no route "
+                                                                   "[journeys] routes prints"))
     return problems
 
 
@@ -436,6 +553,11 @@ def check(config: dict, args) -> int:
         return 0
     journeys, problems = read_map(repo, settings)
     problems += check_map(journeys, repo, settings)
+    if settings.routes:
+        unmapped, found = read_unmapped(repo, settings)
+        problems += found + check_routes(journeys, unmapped, list_routes(repo, settings.routes), settings)
+    else:
+        print("journeys check: route drift skipped: [journeys] routes is not set")
     for problem in problems:
         print(problem)
     count = sum(len(journey.steps) for journey in journeys)
@@ -453,5 +575,6 @@ def register(sub) -> None:
                                         "branches and checks")
     inner = p.add_subparsers(dest="journeys_command", metavar="command", required=True)
     q = inner.add_parser("check", help="fail, naming the file and step, on a duplicate or missing id, a reused "
-                                       "retired id, or a check's `by` that is no file or that no runner runs")
+                                       "retired id, a check's `by` that is no file or that no runner runs, and, "
+                                       "with [journeys] routes, a route no step covers or a step route gone")
     q.set_defaults(run=check)

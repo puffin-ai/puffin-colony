@@ -166,7 +166,7 @@ See [hackathon.md](hackathon.md#codex-and-other-agents).
 
 | Command | What it does |
 | --- | --- |
-| `colony journeys check` | Reads the journey map under `[journeys] dir` and fails, naming the file, line and step, on a duplicate or missing id, a reused retired id, or a check's `by` that is no file or that no runner runs. See [journeys.md](journeys.md). |
+| `colony journeys check` | Reads the journey map under `[journeys] dir` and fails, naming the file, line and step, on a duplicate or missing id, a reused retired id, a check's `by` that is no file or that no runner runs, and, with `[journeys] routes`, a route no step covers or a built step's route the app no longer has. See [journeys.md](journeys.md). |
 | A card's `Steps:` line | With `[journeys] dir` set and a map in it, `colony card new` and `colony take` refuse a step id the map lacks, naming the closest ids; `card new` with no `Steps:` line names the steps whose `files` its `Folders:` and `Files:` lines draw. `colony fast-check` fails a branch that changes a step, through its `files` or a step it `uses`, that the card's line does not name, and prints the line to add. See [journeys.md](journeys.md#how-cards-name-steps). |
 
 ## Guards
