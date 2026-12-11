@@ -487,12 +487,67 @@ def test_a_batch_runs_the_checks_of_every_step_its_cards_name(tracked, monkeypat
     from colony import batch, wait
 
     bodies = {"4": "Folders: web/\nSteps: student.berkeley.sources", "5": "Repo: example/other\nSteps: elsewhere.x"}
-    monkeypatch.setattr(wait, "gh", lambda *args: json.dumps({"body": bodies[args[2]]}))
+    read = []
+    monkeypatch.setattr(wait, "gh", lambda *args: read.append(args[2]) or json.dumps({"body": bodies[args[2]]}))
     b = SimpleNamespace(config=RUN_CONFIG, wt=tracked, cards={"4": "builder-1/4", "5": "builder-1/5"}, name="b1",
-                        project=RUN_CONFIG["project"])
+                        project=RUN_CONFIG["project"], state={}, save=lambda: None)
     assert batch.journey_checks(b, 1) == []
+    assert b.state["steps"] == ["student.berkeley.sources"] and read == ["4", "5"]
     (tracked / f"{TEST}.fail").write_text("")
     [finding] = batch.journey_checks(b, 2)
     assert finding.path == TEST and finding.text.startswith(f"failing journey check {TEST}::shows the title; ")
     assert "round 2 runs the checks of steps student.berkeley.sources" in capsys.readouterr().out
     assert [r["result"] for r in journeys.read_runs(RUN_CONFIG)[f"{TEST}::shows the title"]] == ["pass", "fail"]
+    assert read == ["4", "5"]  # the cards are read once a batch, from its state after
+
+
+SIGN_IN = "http://localhost:4199/as/{persona}?to={route}"
+
+
+def test_a_walk_starts_each_changed_path_at_the_persona_standing_at_the_step_before(repo):
+    broken(repo, "journeys/student/berkeley.md", 'status = "planned"', 'status = "built"')
+    mapped = journeys.load(RUN_CONFIG, repo)
+    [(journey, start, run)] = journeys.walk_paths(mapped, ["student.berkeley.calendar"])
+    assert (journey.name, start.id, [s.id for s in run]) == ("berkeley-student", "student.berkeley.sources",
+                                                             ["student.berkeley.calendar"])
+    config = {"journeys": {"dir": "journeys", "sign_in": SIGN_IN}}
+    text = journeys.walk_text(config, mapped, ["onboarding.week", "student.berkeley.calendar"])
+    assert text.splitlines() == [
+        "Walk only these journey paths, the steps this batch's cards change, and leave every other step unwalked:",
+        "- first-day: no persona stands at onboarding.modules, the step before onboarding.week, so walk from the "
+        "journey's start, start.enter-email, through onboarding.week.",
+        "- berkeley-student: open http://localhost:4199/as/maya-at-sources?to=/student, as maya-at-sources standing "
+        "at student.berkeley.sources, then walk student.berkeley.calendar.",
+        "After the report's first line, write one line per step walked, as `step <id>: pass` or "
+        "`step <id>: fail — what happened — screenshot path — likely file`."]
+
+
+def test_a_walk_takes_steps_a_walk_meets_one_after_another_as_one_path_and_a_branch_starts_from_the_trunk(repo):
+    mapped = journeys.load(RUN_CONFIG, repo)
+    [(_, start, run)] = journeys.walk_paths(mapped, ["start.enter-email", "onboarding.modules"])
+    assert start is None and [s.id for s in run] == ["start.enter-email", "onboarding.modules"]
+    assert "start.enter-email starts the journey, so walk from the journey's start, start.enter-email, through " \
+           "start.enter-email, onboarding.modules." in journeys.walk_text(RUN_CONFIG, mapped, [s.id for s in run])
+    text = journeys.walk_text(RUN_CONFIG, mapped, ["student.berkeley.sources"])
+    assert "- berkeley-student: no persona stands at onboarding.modules, the step before student.berkeley.sources, " \
+           "so walk from the journey's start, start.enter-email, through student.berkeley.sources." in text
+    assert journeys.walk_text(RUN_CONFIG, mapped, ["student.berkeley.calendar"]) == ""  # planned: nothing to walk
+    assert journeys.sign_in_link(journeys.Settings(), "maya", "/student") == "sign in as maya and open /student"
+    # a route's own query stays inside the link's `to`, as Puffin's `/student?view=setup&step=sources` needs
+    assert journeys.sign_in_link(journeys.Settings(sign_in=SIGN_IN), "maya at sources", "/student?view=setup&step=a") \
+        == "http://localhost:4199/as/maya%20at%20sources?to=/student%3Fview%3Dsetup%26step%3Da"
+
+
+def test_each_steps_last_walk_and_look_is_recorded_and_show_prints_them(tracked, capsys):
+    report = ("walk: fail\n\nstep student.berkeley.sources: pass\n- step onboarding.week: fail — the week is empty — "
+              "week.png\nstep: none here\n")
+    assert journeys.parse_step_walks(report) == {"student.berkeley.sources": "pass", "onboarding.week": "fail"}
+    journeys.record_walks(RUN_CONFIG, "walk", {"student.berkeley.sources": "pass"}, "b1")
+    journeys.record_walks(RUN_CONFIG, "look", {"student.berkeley.sources": "fail"}, "b2")
+    journeys.record_walks(RUN_CONFIG, "walk", {"student.berkeley.sources": "fail"}, "b3")
+    kept = journeys.read_walks(RUN_CONFIG)["student.berkeley.sources"]
+    assert (kept["walk"]["result"], kept["walk"]["batch"], kept["look"]["result"]) == ("fail", "b3", "fail")
+    assert journeys.show(RUN_CONFIG, Namespace()) == 0
+    today = journeys._day(kept["walk"]["at"])
+    assert (f"  grey      student.berkeley.sources  never run, 1 check(s), last walk fail on {today}, last look fail "
+            f"on {today}") in capsys.readouterr().out.splitlines()

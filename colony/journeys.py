@@ -19,7 +19,9 @@ changed step (changed_steps). All of it needs `[journeys] dir` set and a map in 
 `colony journeys run` runs the `by` tests of chosen steps through `[journeys.runners]` and keeps each check's last
 RUNS_KEPT results beside the checks ledger (run_checks), and `colony journeys show` prints each step's colour from them
 (colour, row). `colony fast-check` runs the checks of the steps its card names (card_runs), and `colony batch` those of
-every step its cards name. Python 3.11+ standard library only.
+every step its cards name. A batch's walker walks the paths through its changed steps, each from the persona standing
+at the step before (walk_text), and each step keeps its last walk and the person's last look (record_walks). Python
+3.11+ standard library only.
 """
 from __future__ import annotations
 
@@ -516,11 +518,17 @@ def offer_line(config: dict, body: str) -> str:
 def changes(journeys: list[Journey], paths: list[str]) -> dict[str, str]:
     """Each step the changed `paths` change, by id, with why: a path its `files` match, or a step it `uses` that
     changed, through any number of `uses`."""
-    steps = [step for journey in journeys for step in journey.steps]
     why = {}
-    for step in steps:
+    for step in (step for journey in journeys for step in journey.steps):
         if path := next((p for p in paths if any(matches(p, glob) for glob in step.files)), ""):
             why[step.id] = f"changes {path}"
+    return spread(journeys, why)
+
+
+def spread(journeys: list[Journey], why: dict[str, str]) -> dict[str, str]:
+    """`why` with each step that uses a step in it, through any number of `uses`, saying which."""
+    steps = [step for journey in journeys for step in journey.steps]
+    why = dict(why)
     grew = True
     while grew:
         grew = False
@@ -711,38 +719,31 @@ def colour(step: Step, runs: dict[str, list[dict]], counts) -> str:
     return "green"
 
 
-def row(step: Step, runs: dict[str, list[dict]], counts) -> dict:
+def row(step: Step, runs: dict[str, list[dict]], counts, walks: dict[str, dict] | None = None) -> dict:
     """One step as the show and the dashboard draw it: its id, name, colour, the newest run of its checks' short
-    commit and time, and its count of checks."""
+    commit and time, its count of checks, and its last walk and look (record_walks), each None when it has none."""
     last = max((run for check in step.checks for run in runs.get(check.by, [])[-1:]), key=lambda run: run.get("at", 0),
                default={})
+    mine = (walks or {}).get(step.id) or {}
     return {"id": step.id, "name": step.name, "colour": colour(step, runs, counts),
-            "commit": last.get("commit", "")[:9], "at": last.get("at"), "checks": len(step.checks)}
+            "commit": last.get("commit", "")[:9], "at": last.get("at"), "checks": len(step.checks),
+            **{kind: mine.get(kind) for kind in WALK_KINDS}}
 
 
 def rows(config: dict, root: Path, journeys: list[Journey]) -> list[tuple[Journey, list[dict]]]:
     """Each journey with the row of each of its steps but the retired ones, in the order a walk meets them."""
-    runs = read_runs(config)
-    return [(journey, [row(step, runs, since(root, last_change(root, journeys, step)))
+    runs, walks = read_runs(config), read_walks(config)
+    return [(journey, [row(step, runs, since(root, last_change(root, journeys, step)), walks)
                        for step in journey.order() if step.status != "retired"]) for journey in journeys]
 
 
-def persona(step: Step) -> str:
-    """The persona a step opens as: its `start_as`, else its first check's `runs_as`; "" when it names none."""
-    return step.start_as or next((check.runs_as for check in step.checks if check.runs_as), "")
+def _day(at: float) -> str:
+    return time.strftime("%Y-%m-%d", time.localtime(at))
 
 
-def sign_in_link(settings: Settings, step: Step) -> tuple[str, str]:
-    """The link that opens a step signed in, `[journeys] sign_in` with `{persona}` and `{route}` filled in, and ""
-    for why; or "" and why there is no link: no `sign_in`, no persona or no `route`."""
-    who = persona(step)
-    missing = [why for why, gap in (("[journeys] sign_in is not set", not settings.sign_in),
-                                    ("the step names no start_as or runs_as persona", not who),
-                                    ("the step has no route", not step.route)) if gap]
-    if missing:
-        return "", "; ".join(missing)
-    words = {"persona": urllib.parse.quote(who, safe=""), "route": urllib.parse.quote(step.route, safe="/")}
-    return re.sub(r"\{(persona|route)\}", lambda found: words[found[1]], settings.sign_in), ""
+def seen_text(entry: dict | None) -> str:
+    """A row's last walk or look as `pass on 2026-12-11`, or "" when it has none."""
+    return f"{entry['result']} on {_day(entry['at'])}" if entry else ""
 
 
 def failing_run(step: Step, runs: dict[str, list[dict]]) -> dict:
@@ -753,10 +754,11 @@ def failing_run(step: Step, runs: dict[str, list[dict]]) -> dict:
 
 
 def row_line(found: dict) -> str:
-    """One step's row as a line of text."""
-    when = time.strftime("%Y-%m-%d", time.localtime(found["at"])) if found["at"] else "never run"
+    """One step's row as a line of text, its last walk and look after its checks when it has them."""
+    when = _day(found["at"]) if found["at"] else "never run"
     commit = f"{found['commit']} " if found["commit"] else ""
-    return f"  {found['colour']:<9} {found['id']}  {commit}{when}, {found['checks']} check(s)"
+    seen = "".join(f", last {kind} {seen_text(found[kind])}" for kind in WALK_KINDS if found.get(kind))
+    return f"  {found['colour']:<9} {found['id']}  {commit}{when}, {found['checks']} check(s){seen}"
 
 
 def steps_by_id(journeys: list[Journey], ids: list[str]) -> list[Step]:
@@ -784,6 +786,104 @@ def card_runs(config: dict, root: Path) -> dict[str, dict]:
         return {}
     steps = steps_by_id(journeys, ids)
     return run_checks(config, root, steps) if steps else {}
+
+
+WALK_KINDS = ("walk", "look")  # the walker's walk of a step, and the person's own look (`colony walked`)
+STEP_WALK = re.compile(r"^\W*step\s+([\w.-]+?)\W*\s+(pass|fail)\b", re.I)  # a walk report's `step a.b: pass`
+
+
+def before(journeys: list[Journey], journey: Journey, step: Step) -> Step | None:
+    """The step a walk meets just before `step`: one of its journey that branches to it, or for a branch's first
+    step the step the branch leaves at; None at a journey's start."""
+    order = journey.order()
+    if journey.leaves_at and order and order[0].id == step.id:
+        return next((s for j in journeys for s in j.steps if s.id == journey.leaves_at), None)
+    return next((s for s in order if step.id in s.branches), None)
+
+
+def walk_paths(journeys: list[Journey], ids: list[str]) -> list[tuple[Journey, Step | None, list[Step]]]:
+    """Each run of built steps `ids` names that a walk meets one after another along a journey, with the step
+    before its first (before), for the batch's walker to start at."""
+    paths = []
+    for journey in journeys:
+        run: list[Step] = []
+        for step in [*journey.order(), None]:
+            if step is not None and step.id in ids and step.status == "built":
+                run.append(step)
+            elif run:
+                paths.append((journey, before(journeys, journey, run[0]), run))
+                run = []
+    return paths
+
+
+def journey_start(journeys: list[Journey], journey: Journey) -> str:
+    """Where a walk of `journey` starts: its first step, or for a branch the start of the journey holding the step
+    it leaves at, through any number of branches."""
+    seen = set()
+    while journey.leaves_at and journey.name not in seen:
+        seen.add(journey.name)
+        journey = next((j for j in journeys if any(s.id == journey.leaves_at for s in j.steps)), journey)
+    order = journey.order()
+    return order[0].id if order else ""
+
+
+def sign_in_link(settings: Settings, persona: str, route: str) -> str:
+    """`[journeys] sign_in` with the persona and route filled in, each encoded as one part of a link, so a route's own
+    query, such as `/student?view=setup&step=sources`, stays inside the link's `to`; or the words to do it by hand
+    when it is not set."""
+    if not settings.sign_in:
+        return f"sign in as {persona} and open {route or '/'}"
+    return settings.sign_in.replace("{persona}", urllib.parse.quote(persona, safe="")).replace(
+        "{route}", urllib.parse.quote(route or "/", safe="/"))
+
+
+def walk_text(config: dict, journeys: list[Journey], ids: list[str]) -> str:
+    """The walker prompt's lines on the journey paths through the steps `ids` names (walk_paths): each starts from
+    the sign-in link of the persona standing at the step before it, or from its journey's start when that step has
+    no `start_as`. Empty when no built step lies on a path, so the walk goes by its screens as before."""
+    if not (paths := walk_paths(journeys, ids)):
+        return ""
+    settings = read_settings(config)
+    lines = ["Walk only these journey paths, the steps this batch's cards change, and leave every other step unwalked:"]
+    for journey, start, run in paths:
+        walked = ", ".join(step.id for step in run)
+        if start and start.start_as:
+            lines.append(f"- {journey.name}: open {sign_in_link(settings, start.start_as, start.route)}, as "
+                         f"{start.start_as} standing at {start.id}, then walk {walked}.")
+        else:
+            why = f"no persona stands at {start.id}, the step before {run[0].id}" if start else \
+                f"{run[0].id} starts the journey"
+            lines.append(f"- {journey.name}: {why}, so walk from the journey's start, {journey_start(journeys, journey)}, "
+                         f"through {walked}.")
+    lines.append("After the report's first line, write one line per step walked, as `step <id>: pass` or "
+                 "`step <id>: fail — what happened — screenshot path — likely file`.")
+    return "\n".join(lines)
+
+
+def parse_step_walks(text: str) -> dict[str, str]:
+    """Each `step <id>: pass|fail` line of a walk report after its first line, as {id: result}."""
+    return {found[1]: found[2].lower() for line in text.splitlines()[1:] if (found := STEP_WALK.match(line))}
+
+
+def read_walks(config: dict) -> dict[str, dict]:
+    """Each step's last walk and look, keyed by its id, then by `walk` or `look`."""
+    from colony import wait
+
+    found = wait.read_json(runs_folder(config) / "walks.json", {})
+    return found if isinstance(found, dict) else {}
+
+
+def record_walks(config: dict, kind: str, results: dict[str, str], batch: str) -> None:
+    """Keep each step's newest `kind` of WALK_KINDS, pass or fail, with its time and the batch it came from."""
+    from colony import checks, wait
+
+    folder = runs_folder(config)
+    with checks._locked(folder):
+        found = read_walks(config)
+        for step, result in results.items():
+            mine = found.get(step) if isinstance(found.get(step), dict) else {}
+            found[step] = {**mine, kind: {"result": result, "at": time.time(), "batch": batch}}
+        wait.write_json(folder / "walks.json", found)
 
 
 def map_or_refuse(config: dict, repo: Path) -> list[Journey]:

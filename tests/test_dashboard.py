@@ -1137,18 +1137,30 @@ def test_a_step_links_to_its_sign_in_as_its_persona_at_its_route_or_says_why_not
     [trunk] = dashboard.trails(MAPPED, {})[0]
     sources = trunk.branches["onboarding.modules"][0].spots[0]
     assert sources.link == "http://localhost:4199/as/maya-at-sources?to=/student" and sources.why == ""
-    start = trunk.spots[0]  # its persona is its check's runs_as, maya, and it has no route
-    assert start.link == "" and start.why == "the step has no route"
-    step = journeys.Step("a.b", "j", "p", 1, route="/student?view=setup&step=school",
-                         checks=[journeys.Check("says", runs_as="tomás")])
-    assert journeys.sign_in_link(journeys.Settings(sign_in=SIGN_IN), step) == (
+    start = trunk.spots[0]  # its check runs_as maya, which never stands in for a start_as, and it has no route
+    assert start.link == "" and start.why == "no persona stands at this step; the step has no route"
+    step = journeys.Step("a.b", "j", "p", 1, route="/student?view=setup&step=school", start_as="tomás",
+                         checks=[journeys.Check("says", runs_as="a fresh address")])
+    assert dashboard.step_link(journeys.Settings(sign_in=SIGN_IN), step) == (
         "http://localhost:4199/as/tom%C3%A1s?to=/student%3Fview%3Dsetup%26step%3Dschool", "")
-    assert journeys.sign_in_link(journeys.Settings(), journeys.Step("a.b", "j", "p", 1)) == (
-        "", "[journeys] sign_in is not set; the step names no start_as or runs_as persona; the step has no route")
+    step.start_as = ""
+    assert dashboard.step_link(journeys.Settings(sign_in=SIGN_IN), step) == ("", "no persona stands at this step")
+    assert dashboard.step_link(journeys.Settings(), journeys.Step("a.b", "j", "p", 1)) == (
+        "", "[journeys] sign_in is not set; no persona stands at this step; the step has no route")
     page = dashboard.journeys_html([trunk], "")
     assert ('<a class="j-go" href="http://localhost:4199/as/maya-at-sources?to=/student" rel="noreferrer" '
             'target="_blank"') in page
-    assert '<span class="j-why">No link: the step has no route</span>' in page
+    assert '<span class="j-why">No link: no persona stands at this step; the step has no route</span>' in page
+
+
+def test_a_steps_last_walk_and_look_show_on_it_once_recorded(home, tracked):
+    journeys.record_walks(MAPPED, "walk", {"student.berkeley.sources": "pass"}, "b1")
+    journeys.record_walks(MAPPED, "look", {"student.berkeley.sources": "fail"}, "b1")
+    [trunk] = dashboard.trails(MAPPED, {})[0]
+    sources = trunk.branches["onboarding.modules"][0].spots[0]
+    today = time.strftime("%Y-%m-%d")
+    assert (sources.walk, sources.look) == (f"pass on {today}", f"fail on {today}")
+    assert trunk.spots[0].walk == ""
 
 
 def test_a_steps_second_control_opens_its_failing_output_else_its_open_card(home, tracked):

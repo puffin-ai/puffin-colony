@@ -2147,6 +2147,52 @@ def test_the_settings_refuse_env_areas_that_are_no_check_area(repo, config):
     batch.Batch.from_args(config, batch_args(repo, "11=card/a"))
 
 
+def mapped_batch(repo, config):
+    """A batch of one card naming the Berkeley branch's sources step, with test_journeys' map in its worktree and in
+    the repo, and `[journeys] sign_in` set."""
+    from test_journeys import BRANCH, TRUNK
+
+    config["journeys"] = {"dir": "journeys", "sign_in": "http://localhost:4199/as/{persona}?to={route}"}
+    b = batch.Batch.from_args(config, batch_args(repo, "11=card/a"))
+    for root in (Path(b.wt), repo):
+        (root / "journeys/student").mkdir(parents=True, exist_ok=True)
+        (root / "journeys/first-day.md").write_text(TRUNK)
+        (root / "journeys/student/berkeley.md").write_text(BRANCH.replace('status = "planned"', 'status = "built"'))
+    b.reports.mkdir(parents=True, exist_ok=True)
+    b.state["steps"] = ["student.berkeley.calendar"]
+    return b
+
+
+def test_with_a_map_the_walker_walks_the_changed_steps_paths_from_the_persona_at_the_step_before(repo, config):
+    b = mapped_batch(repo, config)
+    prompt = batch.walker_prompt(b, 1, "abc123", ["web/page.tsx"])
+    assert ("- berkeley-student: open http://localhost:4199/as/maya-at-sources?to=/student, as maya-at-sources "
+            "standing at student.berkeley.sources, then walk student.berkeley.calendar.") in prompt
+    assert "web/page.tsx" not in prompt and re.search(r"\{\w+\}", prompt) is None
+    b.state["steps"] = []  # cards that name no step walk the screens as before
+    assert "Walk only the screens that use these changed files: `web/page.tsx`." in \
+           batch.walker_prompt(b, 1, "abc123", ["web/page.tsx"])
+
+
+def test_the_walkers_step_lines_and_colony_walked_are_recorded_on_the_batchs_steps(repo, config, monkeypatch,
+                                                                                    capsys):
+    from colony import journeys
+
+    b = mapped_batch(repo, config)
+    (b.reports / "walk-1.md").write_text("walk: pass\n\nstep student.berkeley.calendar: pass\nstep start.enter-email: "
+                                         "fail — not this batch's — x.png\n")
+    batch.record_step_walks(b, 1)
+    assert {step: kinds["walk"]["result"] for step, kinds in journeys.read_walks(config).items()} == \
+           {"student.berkeley.calendar": "pass"}
+    b.save()
+    monkeypatch.setattr(batch, "_find_reports", lambda config, name, args=None: b.reports)
+    assert batch.walked(config, Namespace(name="b1", result="fail", what=["the", "week", "is", "empty"],
+                                          repo=str(repo))) == 0
+    assert "recorded as the last look of student.berkeley.calendar" in capsys.readouterr().out
+    look = journeys.read_walks(config)["student.berkeley.calendar"]["look"]
+    assert (look["result"], look["batch"]) == ("fail", "b1")
+
+
 def test_the_walker_walks_only_the_screens_the_changed_files_feed(config):
     config["gate"]["walk_paths"] = ["web/"]
     config["walk"] = {"screens": {"/calendar": ["web/calendar/"], "/settings": ["web/settings/", "web/*.css"]}}
