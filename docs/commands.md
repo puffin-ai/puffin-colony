@@ -166,7 +166,7 @@ See [hackathon.md](hackathon.md#codex-and-other-agents).
 
 | Command | What it does |
 | --- | --- |
-| `colony journeys check` | Reads the journey map under `[journeys] dir` and fails, naming the file, line and step, on a duplicate or missing id, a reused retired id, or a check's `by` that is no file or that no runner runs. See [journeys.md](journeys.md). |
+| `colony journeys check` | Reads the journey map under `[journeys] dir` and fails, naming the file, line and step, on a duplicate or missing id, a reused retired id, a check's `by` that is no file or that no runner runs, and, with `[journeys] routes`, a route no step covers or a built step's route the app no longer has. See [journeys.md](journeys.md). |
 
 ## Guards
 

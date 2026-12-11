@@ -81,6 +81,25 @@ The check reads every journey and fails, naming the file, the line and the step,
 
 A good map ends on `journeys check: <n> journey(s) and <n> step(s) under journeys/ clean`. A repo with no map folder passes with `no map`.
 
+### Route drift
+
+With `[journeys] routes` set, the check runs that command from the repo's top and reads one route per line. It fails on:
+
+- a route the command prints that no step's `route` covers and no `unmapped` entry names, which it prints as `journeys/: <route>: the app has this route and no step's route covers it`;
+- a built step's `route` that no printed route covers, named by its file, line and step. A planned step's route may not exist yet and a retired step's is gone, so neither is held to the list, though a planned step's route still covers a printed one.
+
+Two routes cover each other when they match segment by segment, with the query and fragment left off. A `[name]` segment on either side matches any one segment, `[...name]` matches one or more, and `[[...name]]` matches none or more. So `/as/[name]` covers a step's `/as/maya`, and `/student` covers `/student?view=setup`.
+
+A route no user path needs, such as a page only developers open, goes on an `unmapped` list with its reason. The list can sit in any ```toml block of a map page, a journey's own or a block of its own:
+
+```toml
+unmapped = [
+  { route = "/dev/flags", why = "a developer page" },
+]
+```
+
+Each entry needs a `route` and its `why`. A command that fails or runs past 120 seconds stops the check with its exit code and the end of its output. Without `[journeys] routes` the check skips route drift and says so once.
+
 ## Settings
 
 `[journeys]` in `.colony/colony.toml`:

@@ -190,6 +190,86 @@ def test_a_block_that_does_not_read_or_a_bad_field_fails(repo, capsys):
     assert "onboarding.modules: shot must be a bool" in out
 
 
+ROUTES = "/student\n/as/[name]\n/dev/flags\n"
+
+
+def with_routes(repo: Path, printed: str) -> str:
+    """A `[journeys] routes` command that prints `printed`, one route per line."""
+    write(repo, {"routes.txt": printed})
+    return "cat routes.txt"
+
+
+def test_without_routes_the_check_skips_route_drift_once(repo, capsys):
+    code, out = run(capsys)
+    assert code == 0
+    assert out.count("route drift skipped: [journeys] routes is not set") == 1
+
+
+def test_a_route_no_step_covers_and_no_unmapped_entry_names_fails(repo, capsys):
+    code, out = run(capsys, routes=with_routes(repo, ROUTES))
+    assert code == 1
+    assert "journeys/: /as/[name]: the app has this route and no step's route covers it" in out
+    assert "journeys/: /dev/flags: the app has this route" in out
+    assert "/student:" not in out  # the sources step's route covers it
+
+
+def test_an_unmapped_entry_and_a_step_route_of_the_patterns_shape_cover_their_routes(repo, capsys):
+    broken(repo, "journeys/first-day.md", 'name = "Your week"', 'name = "Your week"\nroute = "/as/maya?to=/week"')
+    write(repo, {"journeys/unmapped.md": '# Unmapped\n\n```toml\n'
+                                         'unmapped = [{ route = "/dev/flags", why = "a developer page" }]\n```\n'})
+    code, out = run(capsys, routes=with_routes(repo, ROUTES))
+    assert code == 0, out
+    assert "journeys check: 2 journey(s) and 5 step(s) under journeys/ clean" in out
+
+
+def test_an_unmapped_list_in_a_journeys_own_block_counts(repo, capsys):
+    broken(repo, "journeys/first-day.md", 'journey = "first-day"',
+           'journey = "first-day"\nunmapped = [{ route = "/as/[name]", why = "the persona page" }, '
+           '{ route = "/dev/flags", why = "a developer page" }]')
+    code, out = run(capsys, routes=with_routes(repo, ROUTES))
+    assert code == 0, out
+
+
+def test_an_unmapped_entry_without_its_why_fails(repo, capsys):
+    write(repo, {"journeys/unmapped.md": '```toml\nunmapped = [{ route = "/dev/flags" }]\n```\n'})
+    code, out = run(capsys, routes=with_routes(repo, ROUTES))
+    assert code == 1
+    assert "journeys/unmapped.md:2: /dev/flags: an unmapped entry needs a `route` and its `why`" in out
+
+
+def test_a_built_step_route_the_command_no_longer_prints_fails(repo, capsys):
+    code, out = run(capsys, routes=with_routes(repo, "/calendar\n"))
+    assert code == 1
+    assert "journeys/student/berkeley.md:" in out
+    assert "student.berkeley.sources: route /student is no route [journeys] routes prints" in out
+
+
+def test_a_planned_steps_route_the_command_does_not_print_passes(repo, capsys):
+    broken(repo, "journeys/student/berkeley.md", 'status = "planned"', 'status = "planned"\nroute = "/student/term"')
+    code, out = run(capsys, routes=with_routes(repo, "/student\n"))
+    assert code == 0, out
+
+
+@pytest.mark.parametrize("pattern,route,same", [
+    ("/as/[name]", "/as/maya", True),
+    ("/as/[name]", "/as", False),
+    ("/student", "/student?view=setup&step=sources", True),
+    ("/student", "/student/term", False),
+    ("/docs/[...slug]", "/docs/a/b", True),
+    ("/docs/[...slug]", "/docs", False),
+    ("/docs/[[...slug]]", "/docs", True),
+    ("/", "/", True),
+])
+def test_a_route_pattern_covers_a_route_of_its_shape(pattern, route, same):
+    assert journeys.covers(pattern, route) is same
+    assert journeys.covers(route, pattern) is same
+
+
+def test_a_routes_command_that_fails_stops_the_check(repo, capsys):
+    with pytest.raises(cli.ColonyError, match="routes failed, exit 3"):
+        run(capsys, routes="exit 3")
+
+
 def test_the_settings_refuse_an_unknown_key():
     with pytest.raises(cli.ColonyError, match="no key 'folder'"):
         journeys.read_settings({"journeys": {"folder": "maps"}})

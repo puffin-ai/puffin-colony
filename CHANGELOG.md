@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- New: `colony journeys check` catches route drift when `[journeys] routes` names a command that prints the app's routes. It fails on a printed route that no step's `route` covers and no map page's `unmapped` list names, and on a built step's `route` the command no longer prints. A route pattern such as `/as/[name]` covers a step route of its shape, and a step route's query is left off. Without `[journeys] routes` the check skips route drift and says so once. [journeys.md](docs/journeys.md#route-drift) states the matching and the `unmapped` list (card #4490).
 - New: `colony journeys check` reads a project's journey map, the fenced TOML blocks of steps in the Markdown pages under `[journeys] dir` (`journeys/` by default), and fails, naming the file, line and step, on a duplicate id, a `branches`, `uses`, `leaves_at` or `returns_to` id the map lacks, a new step reusing a retired id, and a check's `by` that is no file or that no `[journeys.runners]` glob matches. [journeys.md](docs/journeys.md) states the format, the fields and the `[journeys]` settings (card #4487).
 - `colony plan start` and `colony plan done` are no longer refused as rate-limited when a group's lead opens on a host while this computer's share of comment writes is spent. The open request is a comment, and its RateLimited refused the whole command before the plan was written, so a group whose lead had already opened lost its start and could open twice. That group now stays queued, saying why, and the other groups still open (#526, card #4473).
 
