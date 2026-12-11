@@ -970,12 +970,27 @@ def keep_newest_shots(config: dict, ids: list[str]) -> None:
             path.unlink(missing_ok=True)
 
 
+def kept_shots(config: dict, step_id: str) -> list[Path]:
+    """One screenshot per kept commit of a step, the newest commit first, each its desktop and light one first."""
+    order = [f"-{size}-{theme}.png" for size, _ in SHOT_SIZES for theme in SHOT_THEMES]
+    return [min(paths, key=lambda p: order.index(p.name[p.name.index("-"):]))
+            for paths in _shots_by_commit(config, step_id)]
+
+
 def newest_shot(config: dict, step_id: str) -> Path | None:
     """The screenshot a step's dashboard control opens: its newest commit's, desktop and light first."""
-    if not (commits := _shots_by_commit(config, step_id)):
-        return None
-    order = [f"-{size}-{theme}.png" for size, _ in SHOT_SIZES for theme in SHOT_THEMES]
-    return min(commits[0], key=lambda p: order.index(p.name[p.name.index("-"):]))
+    return next(iter(kept_shots(config, step_id)), None)
+
+
+def check_rows(step: Step, runs: dict[str, list[dict]], walks: dict[str, dict]) -> list[dict]:
+    """Each of a step's checks as its panel shows it: what it says, how it is proven (a test, a walk, a look, or
+    nothing yet), and its newest result, pass or fail, with when; a walk or a look reads the step's last one."""
+    found = []
+    for check in step.checks:
+        how = "test" if check.test_path else (check.by or "none")
+        last = (runs.get(check.by) or [{}])[-1] if how == "test" else ((walks.get(step.id) or {}).get(how) or {})
+        found.append({"says": check.says, "how": how, "result": last.get("result") or "", "at": last.get("at")})
+    return found
 
 
 def map_or_refuse(config: dict, repo: Path) -> list[Journey]:

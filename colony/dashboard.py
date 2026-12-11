@@ -10,11 +10,12 @@ The page shows rather than tells, top to bottom, on Puffin's glass look:
    tasks done of all in words and an estimate from progress, and a row per card: what it does (progress.Card.plain),
    its state in words and colour (task_state), its helper's note for that card alone after "now:" (card_note), and
    its number, helper, computer and account in small grey text (asked).
-2b. Journeys, with `[journeys] dir` set and a map in it: each journey as a tree, the trunk down the middle and each
-   branch beside the step it leaves at (trails). Each step shows its name, its count of checks, its colour
-   (journeys.rows), the date and short commit of its last check, and its last walk and look. A click on its name opens
-   `[journeys] sign_in` as its `start_as` persona at its route in a new tab (step_link), and a step with no link says
-   why; its second control opens its failing check's output, else the open card whose `Steps:` line names it.
+2b. Journeys, with `[journeys] dir` set and a map in it: a canvas the page's script draws in plain SVG
+   (journeys_view), each journey as a tree with the trunk down the middle and each branch beside the step it leaves at
+   (trails), which pans, zooms, fits and opens and closes each branch. A click on a step opens its panel: what the user
+   does and what the screen shows, each check with its newest result, its open cards, its last check, walk and look,
+   its kept screenshots, its failing output, and Open in Colony Local, `[journeys] sign_in` as its `start_as` persona
+   at its route (step_link), or why it has no link. Walk mode steps through one journey screen by screen.
 3. Sessions: a panel per computer with its load and helpers against its cap, and in it a tile per lead with a ring of
    its cards done, in flight and left, said in words too, and its live helpers inside, each with what its card does,
    its note for that card, its card number and account, and a bar of its time against its card's prediction, orange
@@ -69,9 +70,9 @@ decisions ledger, saved usage readings) and the team's status comments, the boar
 GitHub. It makes no model call and fetches no usage reading (cli.NO_REFRESH_ENV), and reads GitHub at most once per
 GITHUB_EVERY: one source per read, the stalest first, so each is at most len(SOURCES) minutes old. Like the status
 page, it shows no path on a computer, no command output and no secret. The exceptions are GET /journeys/output,
-which a step's Output control opens: the end of the log Colony kept for that step's failing check, as plain text, read
-only from Colony's own runs folder (Reader.output); and GET /journeys/shot, which its Screenshot control opens: the
-step's newest screenshot, read only from its shots folder there (Reader.shot).
+which a step's panel links: the end of the log Colony kept for that step's failing check, as plain text, read only
+from Colony's own runs folder (Reader.output); and GET /journeys/shot, which its panel and Walk mode show: one of the
+step's kept screenshots by name, else its newest, read only from its shots folder there (Reader.shot).
 """
 from __future__ import annotations
 
@@ -94,7 +95,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from colony import __version__, cli, wait
+from colony import __version__, cli, journeys_view, wait
 
 if TYPE_CHECKING:
     from colony import improve as improve_module
@@ -392,8 +393,9 @@ class Ask:
 
 @dataclass
 class Spot:
-    """One step on the Journeys tree, as journeys.row gives it, with the link that opens it signed in, or why it has
-    none, and its second control: its failing check's output, else its open card."""
+    """One step on the Journeys tree, as journeys.row gives it, with what its panel shows: what the user does and
+    what the screen shows, each check's newest result, its open cards, its kept screenshots, the link that opens it
+    signed in, or why it has none, and its failing check's output."""
 
     id: str
     name: str
@@ -405,9 +407,12 @@ class Spot:
     look: str = ""  # the person's last look (`colony walked`), the same way
     link: str = ""
     why: str = ""  # why it has no link
-    more: str = ""  # Output, or the open card's #n
-    more_link: str = ""
-    shot: bool = False  # it has a screenshot, which its Screenshot control opens (journeys.newest_shot)
+    output: str = ""  # its failing check's output, /journeys/output?step=<id>, when a check failed
+    does: str = ""  # what the user does (the step's user_does)
+    shows: str = ""  # what the screen shows (screen_shows)
+    proofs: list[dict] = field(default_factory=list)  # each check with its newest result (journeys.check_rows)
+    cards: list[int] = field(default_factory=list)  # the open cards whose `Steps:` line names it
+    shots: list[str] = field(default_factory=list)  # its kept screenshots' file names, newest first (kept_shots)
 
 
 @dataclass
@@ -1318,24 +1323,22 @@ def trails(config: dict, cards: dict) -> tuple[list[Trail], str]:
     except (cli.ColonyError, OSError, ValueError):
         return [], "The journey map was not read: run colony journeys check"  # its error text can hold output
     by_id = {step.id: step for journey in found for step in journey.steps}
-    open_cards: dict[str, int] = {}
+    open_cards: dict[str, list[int]] = {}
     for card in sorted(cards.values(), key=lambda card: card.number):
         for step_id in card.steps if card.status != "Done" else ():
-            open_cards.setdefault(step_id, card.number)
-    repo = config["project"].get("repo", "")
+            open_cards.setdefault(step_id, []).append(card.number)
+    walks = journeys.read_walks(config)
 
     def spot(found_row: dict) -> Spot:
         step = by_id[found_row["id"]]
         link, why = step_link(settings, step)
-        more = more_link = ""
-        if journeys.failing_run(step, runs):
-            more, more_link = "Output", "/journeys/output?" + urllib.parse.urlencode({"step": step.id})
-        elif number := open_cards.get(step.id):
-            more, more_link = f"#{number}", issue_url(repo, number)
+        output = ("/journeys/output?" + urllib.parse.urlencode({"step": step.id})
+                  if journeys.failing_run(step, runs) else "")
         return Spot(step.id, found_row["name"], found_row["colour"], found_row["checks"], found_row["commit"],
                     found_row["at"], journeys.seen_text(found_row.get("walk")), journeys.seen_text(found_row.get("look")),
-                    link=link, why=why, more=more, more_link=more_link,
-                    shot=journeys.newest_shot(config, step.id) is not None)
+                    link=link, why=why, output=output, does=step.user_does, shows=step.screen_shows,
+                    proofs=journeys.check_rows(step, runs, walks), cards=open_cards.get(step.id, []),
+                    shots=[path.name for path in journeys.kept_shots(config, step.id)])
 
     made = [(journey, Trail(journey.name, [spot(r) for r in found_rows], journey.leaves_at, journey.returns_to))
             for journey, found_rows in shown]
@@ -1523,16 +1526,17 @@ class Reader:
             return head + str(run.get("why") or "Colony kept no output for this run")
         return head + log.read_bytes()[-OUTPUT_MAX:].decode("utf-8", "replace")
 
-    def shot(self, step_id: str) -> bytes:
-        """The newest screenshot of step `step_id`, for its Screenshot control. Only a step of the map names a folder,
-        and only a file in its shots folder named as journeys.shot_name names it reads."""
+    def shot(self, step_id: str, name: str = "") -> bytes:
+        """A kept screenshot of step `step_id`, the one named `name`, else its newest, for its panel and Walk mode.
+        Only a step of the map names a folder, and only a file journeys.kept_shots lists in it reads."""
         from colony import journeys
 
         found = journeys.load(self.config) or []
         if not any(s.id == step_id for journey in found for s in journey.steps):
             raise cli.ColonyError(f"the journey map has no step {step_id!r}")
-        if (path := journeys.newest_shot(self.config, step_id)) is None:
-            raise cli.ColonyError(f"no screenshot of {step_id} is kept")
+        kept = journeys.kept_shots(self.config, step_id)
+        if (path := next((p for p in kept if not name or p.name == name), None)) is None:
+            raise cli.ColonyError(f"no screenshot of {step_id} is kept" + (f" as {name}" if name else ""))
         return path.read_bytes()
 
     def html(self) -> str:
@@ -1949,33 +1953,10 @@ footer .mark svg{width:16px;height:auto;fill:currentColor}
 .toast{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);max-width:calc(100% - 32px);
 padding:9px 14px;border-radius:var(--radius-md);font-size:13px;display:none;z-index:4;box-shadow:var(--elev-2)}
 .toast.show{display:block}.toast.bad{color:var(--danger)}
-.c-green{--c:var(--success)}.c-red{--c:var(--danger)}.c-unstable{--c:var(--warning)}.c-grey{--c:var(--grey)}
-.c-planned{--c:var(--ink-faint)}.j-legend i{background:var(--c)}
-.j-tree,.j-branch ol{list-style:none;margin:0;padding:0}
-.j-tree{position:relative;margin:6px 0 14px}
-.j-tree::before{content:"";position:absolute;left:50%;top:8px;bottom:8px;width:2px;margin-left:-1px;
-background:var(--line)}
-.j-row{position:relative;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,21rem) minmax(0,1fr);gap:16px;
-align-items:start;margin:8px 0}
-.j-row>.j-spot{grid-column:2;grid-row:1}.j-side{grid-row:1}.j-side.right{grid-column:3}.j-side.left{grid-column:1}
-.j-spot{position:relative;display:flex;flex-direction:column;gap:2px;min-width:0;padding:8px 10px;border-radius:12px;
-background:var(--surface-raised);border:1px solid var(--line);border-left:4px solid var(--c);box-shadow:var(--elev-1)}
-.j-spot.c-planned{border-style:dashed;border-left-style:dashed;box-shadow:none}
-.j-go{color:var(--ink);text-decoration:none;font-size:14px;overflow-wrap:anywhere}
-a.j-go:hover b,a.j-go:focus-visible b{text-decoration:underline}
-.j-dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:var(--c);margin-right:6px}
-.j-meta{font-size:12px;color:var(--ink-muted);overflow-wrap:anywhere}
-.j-why{font-size:12px;color:var(--ink-faint)}
-.j-more{align-self:flex-start;font-size:12px;margin-top:2px}
-.j-branch{padding:8px;border:1px dashed var(--line);border-radius:14px}
-.j-branch ol{display:flex;flex-direction:column;gap:6px}
-.j-head{margin:0 0 6px;font-size:12px;color:var(--ink-muted)}
 @media (max-width:700px){main{padding:0 16px 20px}header{top:6px}.tl .lane,.hours{grid-template-columns:92px
 minmax(0,1fr)}.grp{grid-template-columns:minmax(0,96px) minmax(0,1fr) 46px}.bar{width:56px}
-.hours .axis span.alt{display:none}.h{grid-template-columns:auto minmax(0,1fr) auto}.h .m{display:none}
-.j-tree::before{left:7px}.j-row{grid-template-columns:minmax(0,1fr);gap:6px;padding-left:20px}
-.j-row>.j-spot,.j-side.right,.j-side.left{grid-column:1;grid-row:auto}.j-side{padding-left:14px}}
-""".replace("@LIGHT@", LIGHT)
+.hours .axis span.alt{display:none}.h{grid-template-columns:auto minmax(0,1fr) auto}.h .m{display:none}}
+""".replace("@LIGHT@", LIGHT) + journeys_view.STYLE
 
 SCRIPT = """
 (function(){
@@ -1988,7 +1969,9 @@ t.textContent=fmt(+t.getAttribute('data-at'),t.getAttribute('data-f'))})}
 function swap(text){var fresh=new DOMParser().parseFromString(text,'text/html').querySelector('main');
 var old=document.querySelector('main');if(!fresh||!old)return;
 var open={};document.querySelectorAll('details[id]').forEach(function(d){open[d.id]=d.open});
-old.replaceWith(fresh);
+var map=old.querySelector('#journeys.jv'),fmap=fresh.querySelector('#journeys.jv'),mapData=fmap&&fmap.querySelector('#j-data');
+if(map&&fmap&&mapData){map.querySelector('#j-data').textContent=mapData.textContent;fmap.replaceWith(map)}
+old.replaceWith(fresh);if(map&&fmap&&window.colonyJourneys)window.colonyJourneys.update(mapData.textContent);
 document.querySelectorAll('details[id]').forEach(function(d){if(d.id in open)d.open=open[d.id]});times();shown()}
 function shown(){var t=document.documentElement.getAttribute('data-theme')||'system';
 document.querySelectorAll('button[data-theme-pick]').forEach(function(b){
@@ -2505,64 +2488,9 @@ def improve_html(shown, repo: str, now: float) -> str:
     return f'<section class="box" id="improve"><h2>Improve</h2>{body}</section>'
 
 
-def spot_html(spot: Spot) -> str:
-    """One step: a click on its name opens it signed in, in a new tab, and a line says its colour, the date and
-    commit of its last check, and its last walk and look; a step with no link says why instead."""
-    checks = f"{spot.checks} check{'s' if spot.checks != 1 else ''}"
-    title = f'<i class="j-dot"></i><b>{e(spot.name or spot.id)}</b>, {checks}'
-    if spot.link:
-        head = (f'<a class="j-go" href="{e(spot.link)}" rel="noreferrer" target="_blank" '
-                f'title="Open {e(spot.id)} signed in">{title}</a>')
-    else:
-        head = f'<span class="j-go" title="{e(spot.id)}">{title}</span>'
-    when = time.strftime("%Y-%m-%d", time.localtime(spot.at)) if spot.at else "never checked"
-    colour = "" if spot.colour == "grey" and not spot.at else COLOUR_WORDS.get(spot.colour, spot.colour)
-    meta = " · ".join(part for part in (colour, when, spot.commit,
-                                        f"walk {spot.walk or '–'}", f"look {spot.look or '–'}") if part)
-    body = f'{head}<span class="j-meta">{e(meta)}</span>'
-    if spot.why:
-        body += f'<span class="j-why">No link: {e(spot.why)}</span>'
-    if spot.more:
-        body += f'<a class="j-more" href="{e(spot.more_link)}" rel="noreferrer" target="_blank">{e(spot.more)}</a>'
-    if spot.shot:
-        shot = "/journeys/shot?" + urllib.parse.urlencode({"step": spot.id})
-        body += f'<a class="j-more" href="{e(shot)}" rel="noreferrer" target="_blank">Screenshot</a>'
-    return f'<div class="j-spot c-{e(spot.colour)}" id="step-{e(spot.id)}">{body}</div>'
-
-
-def trail_html(trail: Trail, names: dict[str, str]) -> str:
-    """A journey as a tree: its steps down the middle, each branch beside the step it leaves at, on the right and the
-    left in turn, saying the step it returns to. A phone stacks each branch under its step."""
-    rows, side = [], 0
-    for spot in trail.spots:
-        beside = ""
-        for branch in trail.branches.get(spot.id, []):
-            back = f" · back at {names.get(branch.returns_to, branch.returns_to)}" if branch.returns_to else ""
-            steps = "".join(f"<li>{spot_html(s)}</li>" for s in branch.spots)
-            beside += (f'<div class="j-side {"left" if side % 2 else "right"}"><div class="j-branch"><p class="j-head">'
-                       f'<b>{e(branch.name)}</b>{e(back)}</p><ol>{steps}</ol></div></div>')
-            side += 1
-        rows.append(f'<li class="j-row">{spot_html(spot)}{beside}</li>')
-    return f'<ol class="j-tree">{"".join(rows)}</ol>'
-
-
-def journeys_html(trees: list[Trail], note: str) -> str:
-    """The Journeys view: each journey's tree, its count of steps by colour, and what each colour means."""
-    if note:
-        return f'<section class="box" id="journeys"><h2>Journeys</h2><div class="empty">{e(note)}.</div></section>'
-    spots = [s for trail in trees for s in [*trail.spots, *(s for branches in trail.branches.values()
-                                                             for branch in branches for s in branch.spots)]]
-    names = {s.id: s.name or s.id for s in spots}
-    counted = {colour: sum(s.colour == colour for s in spots) for colour in COLOUR_WORDS}
-    count = " · ".join(f"{n} {colour}" for colour, n in counted.items() if n)
-    body = ""
-    for trail in trees:
-        where = (f" · leaves at {names.get(trail.leaves_at, trail.leaves_at)}" if trail.leaves_at else "")
-        body += f'<h3 class="sub">{e(trail.name)}{e(where)}</h3>{trail_html(trail, names)}'
-    legend = "".join(f'<span><i class="c-{colour}"></i>{e(words)}</span>' for colour, words in COLOUR_WORDS.items())
-    return (f'<section class="box" id="journeys"><h2>Journeys <span class="n">· {len(spots)} steps · {e(count)}'
-            f'</span></h2>{body}<div class="legend j-legend">{legend}<span>A click on a step opens it signed in'
-            "</span></div></section>")
+def journeys_html(trees: list[Trail], note: str, repo: str = "") -> str:
+    """The Journeys view: a playable map of the trees, or why the map did not read (journeys_view)."""
+    return journeys_view.html_of(trees, note, COLOUR_WORDS, repo)
 
 
 def ring_words(ring: Ring) -> str:
@@ -2605,7 +2533,7 @@ def render(view: View) -> str:
         parts.append(f'<a class="banner{" stuck" if stuck else ""}" href="#needs">{e(words)} &#8595;</a>')
     parts.append(asked_html(view.asked))
     if view.journeys or view.journeys_note:
-        parts.append(journeys_html(view.journeys, view.journeys_note))
+        parts.append(journeys_html(view.journeys, view.journeys_note, repo))
     floor_html = "".join(machine_html(m, repo) for m in view.machines)
     parts.append(f'<section id="now"><h2>Sessions</h2><div class="floor">{floor_html}</div>')
     pills = [f'<span class="pill" title="{e(lead)}">{e(words)}</span>' for words, lead in view.pills]
@@ -2637,7 +2565,7 @@ def render(view: View) -> str:
             f"<title>{e(view.project)} · Colony</title><script>{THEME_FIRST}</script><style>{STYLE}</style></head>"
             "<body><main>"
             + "".join(parts) + '</main><div class="toast glass" id="toast" role="status"></div>'
-            + f"<script>{SCRIPT}</script>"
+            + f"<script>{SCRIPT}</script><script>{journeys_view.SCRIPT}</script>"
             "</body></html>")
 
 
@@ -2680,9 +2608,9 @@ def server(reader: Reader, port: int) -> HTTPServer:
                     self.answer(404, str(e).encode(), "text/plain; charset=utf-8")
                 return
             if url.path == "/journeys/shot":
-                step = urllib.parse.parse_qs(url.query).get("step", [""])[0]
+                asked = urllib.parse.parse_qs(url.query)
                 try:
-                    self.answer(200, reader.shot(step), "image/png")
+                    self.answer(200, reader.shot(asked.get("step", [""])[0], asked.get("name", [""])[0]), "image/png")
                 except cli.ColonyError as e:
                     self.answer(404, str(e).encode(), "text/plain; charset=utf-8")
                 return

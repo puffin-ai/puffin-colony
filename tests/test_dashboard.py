@@ -1111,13 +1111,27 @@ def test_the_journeys_view_draws_the_trunk_in_walk_order_with_each_branch_beside
     assert [s.id for s in branch.spots] == ["student.berkeley.sources", "student.berkeley.calendar"]
     assert [s.colour for s in branch.spots] == ["grey", "planned"]
     page = dashboard.render(dashboard.View("demo", "acme/demo", noon(), journeys=trees))
-    drawn = [page.index(f'id="step-{i}"') for i in ("start.enter-email", "onboarding.modules",
-                                                     "student.berkeley.sources", "student.berkeley.calendar",
-                                                     "onboarding.week")]
-    assert drawn == sorted(drawn)  # the branch sits beside Modules, before the trunk goes on to Your week
-    assert "<b>berkeley-student</b> · back at Your week" in page
-    assert "<b>Sources step</b>, 1 check" in page and "<b>Enter email</b>, 1 check" in page
+    found = drawn(page)  # the map the page's script draws: the branch leaves Modules and comes back at Your week
+    assert [(j["leaves_at"], j["returns_to"], j["steps"]) for j in found["journeys"]] == [
+        ("", "", ["start.enter-email", "onboarding.modules", "onboarding.week"]),
+        ("onboarding.modules", "onboarding.week", ["student.berkeley.sources", "student.berkeley.calendar"])]
+    sources = found["steps"]["student.berkeley.sources"]
+    assert (sources["name"], sources["checks"], sources["words"]) == ("Sources step", 1, "not checked since it changed")
     assert 'Journeys <span class="n">· 5 steps · 4 grey · 1 planned</span>' in page
+    assert 'data-jgo="walk"' in page and 'data-jgo="fit"' in page and "data-jdir" not in page
+
+
+def drawn(page: str) -> dict:
+    """The map JSON the Journeys view hands its script."""
+    return json.loads(page.split('<script type="application/json" id="j-data">')[1].split("</script>")[0])
+
+
+def test_the_journeys_data_closes_no_script_whatever_a_step_says(home, tracked):
+    [trunk] = dashboard.trails(MAPPED, {})[0]
+    trunk.spots[0].name = "</script><script>alert(1)</script>"
+    page = dashboard.journeys_html([trunk], "")
+    assert "</script><script>alert(1)" not in page
+    assert drawn(page)["steps"]["start.enter-email"]["name"] == "</script><script>alert(1)</script>"
 
 
 def test_a_branch_whose_step_is_on_no_trunk_is_drawn_after_the_trunks(home, tracked):
@@ -1125,7 +1139,8 @@ def test_a_branch_whose_step_is_on_no_trunk_is_drawn_after_the_trunks(home, trac
                          'leaves_at = "elsewhere"')
     trunk, branch = dashboard.trails(MAPPED, {})[0]
     assert trunk.branches == {} and branch.name == "berkeley-student"
-    assert "berkeley-student · leaves at elsewhere</h3>" in dashboard.journeys_html([trunk, branch], "")
+    assert [(j["name"], j["leaves_at"]) for j in drawn(dashboard.journeys_html([trunk, branch], ""))["journeys"]][1:] \
+        == [("berkeley-student", "elsewhere")]
 
 
 def test_a_project_with_no_map_shows_no_journeys_view(home):
@@ -1147,10 +1162,10 @@ def test_a_step_links_to_its_sign_in_as_its_persona_at_its_route_or_says_why_not
     assert dashboard.step_link(journeys.Settings(sign_in=SIGN_IN), step) == ("", "no persona stands at this step")
     assert dashboard.step_link(journeys.Settings(), journeys.Step("a.b", "j", "p", 1)) == (
         "", "[journeys] sign_in is not set; no persona stands at this step; the step has no route")
-    page = dashboard.journeys_html([trunk], "")
-    assert ('<a class="j-go" href="http://localhost:4199/as/maya-at-sources?to=/student" rel="noreferrer" '
-            'target="_blank"') in page
-    assert '<span class="j-why">No link: no persona stands at this step; the step has no route</span>' in page
+    found = drawn(dashboard.journeys_html([trunk], ""))["steps"]
+    assert found["student.berkeley.sources"]["link"] == "http://localhost:4199/as/maya-at-sources?to=/student"
+    assert (found["start.enter-email"]["link"], found["start.enter-email"]["why"]) == (
+        "", "no persona stands at this step; the step has no route")
 
 
 def test_a_steps_last_walk_and_look_show_on_it_once_recorded(home, tracked):
@@ -1163,7 +1178,7 @@ def test_a_steps_last_walk_and_look_show_on_it_once_recorded(home, tracked):
     assert trunk.spots[0].walk == ""
 
 
-def test_a_steps_second_control_opens_its_failing_output_else_its_open_card(home, tracked):
+def test_a_steps_panel_shows_its_failing_output_its_checks_and_its_open_cards(home, tracked):
     step = test_journeys.berkeley(tracked)
     (tracked / f"{test_journeys.TEST}.fail").write_text("")
     assert journeys.run_checks(MAPPED, tracked, [step])[step.checks[0].by]["result"] == "fail"
@@ -1171,11 +1186,14 @@ def test_a_steps_second_control_opens_its_failing_output_else_its_open_card(home
              3: progress.Card(3, "Week", "Done", steps=["onboarding.week"])}
     [trunk] = dashboard.trails(MAPPED, cards)[0]
     sources = trunk.branches["onboarding.modules"][0].spots[0]
-    assert (sources.colour, sources.more, sources.more_link) == (
-        "red", "Output", "/journeys/output?step=student.berkeley.sources")
+    assert (sources.colour, sources.output, sources.cards) == (
+        "red", "/journeys/output?step=student.berkeley.sources", [7])
+    [proof] = sources.proofs
+    assert (proof["says"], proof["how"], proof["result"]) == (step.checks[0].says, "test", "fail") and proof["at"]
     modules, week = trunk.spots[1:]
-    assert (modules.more, modules.more_link) == ("#7", "https://github.com/acme/demo/issues/7")
-    assert week.more == ""  # its card is done
+    assert dashboard.journeys_view.step_data(modules, dashboard.COLOUR_WORDS, "acme/demo")["cards"] == [
+        {"n": 7, "url": "https://github.com/acme/demo/issues/7"}]
+    assert (modules.output, week.cards) == ("", [])  # nothing of Modules fails, and Week's card is done
     reader = dashboard.Reader(MAPPED)
     assert reader.output(step.id).startswith(f"{step.checks[0].by} failed at ")
     with pytest.raises(cli.ColonyError, match="no step 'nope'"):

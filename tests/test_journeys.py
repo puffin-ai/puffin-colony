@@ -568,25 +568,35 @@ def test_a_step_keeps_the_screenshots_of_its_newest_5_commits_and_opens_the_newe
     (folder / "notes.png").write_bytes(b"other")
     assert journeys.newest_shot(RUN_CONFIG, "a.b") == folder / f"{commits[-1]}-desktop-light.png"
     journeys.keep_newest_shots(RUN_CONFIG, ["a.b", "c.d"])
+    assert journeys.kept_shots(RUN_CONFIG, "a.b") == [folder / f"{c}-desktop-light.png" for c in reversed(commits[2:])]
     assert sorted(path.name for path in folder.iterdir()) == sorted(
         ["notes.png", *(journeys.shot_name(c, size, theme) for c in commits[2:] for size, theme in kinds)])
     assert journeys.newest_shot(RUN_CONFIG, "c.d") is None and journeys.newest_shot(RUN_CONFIG, "..") is None
 
 
-def test_the_dashboards_step_opens_its_newest_screenshot_and_no_other_file(tracked):
+def test_the_dashboards_step_opens_its_kept_screenshots_and_no_other_file(tracked):
     from colony import dashboard
 
     config = {**RUN_CONFIG, "project": {**RUN_CONFIG["project"], "base": "main"}}
     folder = journeys.shots_folder(config, "student.berkeley.sources")
     folder.mkdir(parents=True)
-    (folder / journeys.shot_name("0123456789", "phone", "light")).write_bytes(b"the newest")
+    older, newer = journeys.shot_name("aaaaaaaaa", "desktop", "light"), journeys.shot_name("0123456789", "phone", "light")
+    (folder / older).write_bytes(b"the older")
+    os.utime(folder / older, (1000, 1000))
+    (folder / newer).write_bytes(b"the newest")
+    (folder.parent / "secret.png").write_bytes(b"not a kept shot")
     [trunk] = dashboard.trails(config, {})[0]
     sources = trunk.branches["onboarding.modules"][0].spots[0]
-    assert sources.shot and not trunk.spots[0].shot
-    assert '<a class="j-more" href="/journeys/shot?step=student.berkeley.sources" rel="noreferrer" ' \
-           'target="_blank">Screenshot</a>' in dashboard.journeys_html([trunk], "")
+    assert sources.shots == [newer, older] and trunk.spots[0].shots == []
+    assert dashboard.journeys_view.step_data(sources, {}, "")["shots"] == [
+        f"/journeys/shot?step=student.berkeley.sources&name={newer}",
+        f"/journeys/shot?step=student.berkeley.sources&name={older}"]
     reader = dashboard.Reader(config)
     assert reader.shot("student.berkeley.sources") == b"the newest"
+    assert reader.shot("student.berkeley.sources", older) == b"the older"
+    for name in ("../secret.png", "notes.png"):
+        with pytest.raises(cli.ColonyError, match=f"no screenshot of student.berkeley.sources is kept as {name}"):
+            reader.shot("student.berkeley.sources", name)
     with pytest.raises(cli.ColonyError, match="no step '../checks'"):
         reader.shot("../checks")
     with pytest.raises(cli.ColonyError, match="no screenshot of onboarding.week"):
