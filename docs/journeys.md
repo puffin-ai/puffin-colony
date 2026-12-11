@@ -77,6 +77,7 @@ The check reads every journey and fails, naming the file, the line and the step,
 - a `branches`, `uses`, `leaves_at` or `returns_to` id the map lacks;
 - a new step reusing a retired step's id;
 - a check's `by` whose path is no file;
+- a check's `by` whose test name its file does not hold as plain text. Some runners pass a name no test bears, such as `node --test --test-name-pattern`, which counts the file itself as one passing test, so a renamed or misspelled test would keep its step green;
 - a check's `by` whose file no `[journeys.runners]` glob matches.
 
 A good map ends on `journeys check: <n> journey(s) and <n> step(s) under journeys/ clean`. A repo with no map folder passes with `no map`.
@@ -111,6 +112,37 @@ A step counts as changed by a branch when the branch changes a file its `files` 
 - `colony fast-check`, on a builder's `<helper>/<n>` branch, reads card `n` and fails before any test runs when the branch changes a step the card's line does not name. It names each step and why it changed, and prints the `Steps:` line to put on the card. A card that does not read leaves the line unchecked, with a note.
 
 A card that adds a screen adds its step to the map in the same branch, and names the new id on its `Steps:` line.
+
+## Running the checks
+
+`colony journeys run` runs the `by` tests of chosen built steps through `[journeys.runners]`, from the repo's top:
+
+- `--steps a.b, c.d` runs those steps' checks;
+- `--changed <ref>` runs the checks of the steps changed since the ref, its commits and the uncommitted files, and of each step that `uses` one;
+- `--all` runs every built step's checks.
+
+Each `by` test's file picks its runner, the first glob that matches. Colony fills the runner's `{path}` and `{name}` in, each quoted as one word for the shell that runs it, so `-t {name}` takes a test name with spaces, commas and quotes whole. A runner with `{name}` runs one test per command. A runner without it runs a test file once, and its result stands for every check that names a test in that file. A `walk` or `look` check runs no command here. A check whose test file does not hold its test name, as `colony journeys check` fails it, runs no command either: it is recorded as failed, so its step turns red.
+
+Colony records each check's result, pass or fail, with the commit, the git tree of the files as they were, uncommitted changes included, and the time, in `journeys/runs.json` beside the checks ledger under `~/.colony/<project>/`. It keeps the last 10 runs of each check, and each command's last output in `journeys/logs/`. The run ends on `journeys run: <n> check(s) of <n> step(s) passed`, or names the count that failed and exits 1.
+
+The checks also run at two other times:
+
+- A builder's `colony fast-check` runs the checks of the steps its card's `Steps:` line names, after the line itself passes and before the tests near the change, and fails on a failed one.
+- A lead's `colony batch` runs, in each round whose checks pass, the checks of every step its cards name, in the batch's worktree. A failed one is a check finding for the round's fixers.
+
+## A step's colour
+
+`colony journeys show` prints each journey's steps, in the order a walk meets them, with their colour, their last run's short commit and date, and their count of checks. A step's colour comes from the runs of its test checks at the commit that last changed its files, or of a step it uses, or later:
+
+| Colour | When |
+| --- | --- |
+| `planned` | The step's `status` is `planned`. |
+| `grey` | A check has no `by` yet, the step has no test check, or a test check has not run since the step last changed. |
+| `unstable` | A test check passed and failed on the same code, one tree, within its last 10 runs. |
+| `red` | A test check's last run failed. |
+| `green` | Every test check's last run passed. |
+
+The first row that applies gives the colour. A `walk` or a `look` never turns a step green, because only the tests prove it works. A retired step is left out.
 
 ## Settings
 

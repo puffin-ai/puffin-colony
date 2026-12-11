@@ -2783,9 +2783,41 @@ def gate(b: Batch, r: int, last: bool = False) -> list[Finding]:
     if walk_result not in ("pass", "skipped"):
         failed = parse_walk_failures(walk_text) or unscored or [Finding("", 0, f"the walk failed; read {walk_report}")]
         findings += [f._replace(source="walk") for f in failed]
+    if passed:
+        findings += [f._replace(source="checks") for f in journey_checks(b, r)]
     if passed and (not findings or last):
         findings += [f._replace(source="checks") for f in paid_checks(b, r)]
     return findings + [f._replace(source="checks") for f in check_findings]
+
+
+def journey_checks(b: Batch, r: int) -> list[Finding]:
+    """Run the checks of every step the batch's cards name on their `Steps:` lines in round r, in the batch's
+    worktree, recording each (journeys.run_checks), and return the failed ones as findings. Nothing runs without a
+    map; a card that does not read, a cardless branch and a card for another repo name no step here."""
+    from colony import cards, journeys, wait
+
+    if (mapped := journeys.load(b.config, b.wt)) is None:
+        return []
+    ids = []
+    for card in b.cards:
+        if card_lines.is_cardless(card):
+            continue
+        try:
+            body = json.loads(wait.gh("issue", "view", card, "--repo", b.project["repo"], "--json", "body") or
+                              "{}").get("body") or ""
+        except (cli.ColonyError, ValueError, OSError) as e:
+            print(f"colony batch {b.name}: card {card_lines.label(card)} could not be read, so the checks of its "
+                  f"steps don't run: {e}", flush=True)
+            continue
+        if not cards.elsewhere(b.config, body):
+            ids += [i for i in journeys.steps_named(body) or [] if i not in ids]
+    if not (steps := journeys.steps_by_id(mapped, ids)):
+        return []
+    print(f"colony batch {b.name}: round {r} runs the checks of steps {', '.join(s.id for s in steps)}", flush=True)
+    results = journeys.run_checks(b.config, b.wt, steps)
+    return [Finding(by.split("::", 1)[0], 0, f"failing journey check {by}; "
+                    + (f"its output: {entry['log']}" if entry["log"] else entry.get("why", "")))
+            for by, entry in results.items() if entry["result"] != "pass"]
 
 
 def paid_checks(b: Batch, r: int) -> list[Finding]:
