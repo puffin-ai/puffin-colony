@@ -26,6 +26,8 @@ for i, answer in enumerate(answers):
             answers_path.write_text(json.dumps(answers))
         sys.stdout.write(answer["out"])
         sys.exit(answer["code"])
+if "ItemFieldValue" in words:
+    sys.stdout.write('{"data": {}}')
 """
 CONFIG = {"project": {"name": "demo", "repo": "acme/demo", "base": "dev", "checks": "make check",
                       "worktrees": "~/trees"},
@@ -56,6 +58,17 @@ class Gh:
     def called(self, *words: str) -> list[list[str]]:
         """The calls that start with these words."""
         return [call for call in self.calls() if call[:len(words)] == list(words)]
+
+    def edits(self) -> list[list[tuple[str, str, str | None]]]:
+        """Each field-edit mutation, as its (item, field, value) edits in order, with None for a clear."""
+        found = []
+        for call in self.called("api", "graphql"):
+            fields = dict(arg.split("=", 1) for arg in call[1:] if "=" in arg)
+            if "ItemFieldValue" not in fields.get("query", ""):
+                continue
+            count = sum(1 for name in fields if name[0] == "f" and name[1:].isdigit())
+            found.append([(fields["item"], fields[f"f{i}"], fields.get(f"v{i}")) for i in range(count)])
+        return found
 
 
 @pytest.fixture
@@ -146,14 +159,26 @@ def test_set_adds_the_card_and_sets_each_field_and_stamps_last_update(gh, capsys
 
     assert gh.called("project", "item-add") == [["project", "item-add", "3", "--owner", "acme", "--url",
                                                  "https://github.com/acme/demo/issues/12", "--format", "json"]]
-    edits = gh.called("project", "item-edit")
-    head = ["project", "item-edit", "--project-id", "PVT_3", "--id", "PVTI_12", "--field-id"]
-    assert edits == [head + ["F2", "--single-select-option-id", "F2-1"],
-                     head + ["F4", "--text", "builder-2"],
-                     head + ["F5", "--single-select-option-id", "F5-1"],
-                     head + ["F6", "--text", "2026-11-05 14:05 UTC"]]
+    assert gh.edits() == [[("PVTI_12", "F2", "F2-1"), ("PVTI_12", "F4", "builder-2"), ("PVTI_12", "F5", "F5-1"),
+                           ("PVTI_12", "F6", "2026-11-05 14:05 UTC")]]
+    mutation = next(call for call in gh.called("api", "graphql") if "ItemFieldValue" in " ".join(call))
+    assert "project=PVT_3" in mutation
     assert capsys.readouterr().out.strip() == ("#12 Status=in progress, Helper=builder-2, Size=m, "
                                                "Last update=2026-11-05 14:05 UTC")
+
+
+def test_set_spends_two_writes_however_many_fields_it_sets(gh):
+    # Every field was one `gh project item-edit`, so `board set` with four fields spent six of the login's hourly
+    # comment writes, and `colony card` was refused once this computer's share was spent (#272): the item-add, then
+    # one mutation for every field.
+    gh.answer("project list", LISTED)
+    gh.answer("fields(first", fields_answer(*FULL))
+    gh.answer("project item-add", {"id": "PVTI_12"})
+    args = parse("board", "set", "12", "Status=In progress", "Helper=builder-2", "Lead=ana-lead", "Size=S")
+    assert args.run(CONFIG, args) == 0
+    writes = [call for call in gh.calls() if board.wait.writes(tuple(call))]
+    assert [call[:2] for call in writes] == [["project", "item-add"], ["api", "graphql"]]
+    assert len(gh.edits()[0]) == 5 and not gh.called("project", "item-edit")
 
 
 def test_set_clears_a_field_given_no_value_and_stamps_last_update_on_now(gh):
@@ -162,10 +187,9 @@ def test_set_clears_a_field_given_no_value_and_stamps_last_update_on_now(gh):
     gh.answer("project item-add", {"id": "PVTI_4"})
     args = parse("board", "set", "4", "Helper=", "last_update=now")
     args.run(CONFIG, args)
-    edits = gh.called("project", "item-edit")
-    assert edits[0][-3:] == ["--field-id", "F4", "--clear"]
-    assert edits[1][-2:] == ["--text", "2026-11-05 14:05 UTC"]
-    assert len(edits) == 2
+    assert gh.edits() == [[("PVTI_4", "F4", None), ("PVTI_4", "F6", "2026-11-05 14:05 UTC")]]
+    mutation = next(call for call in gh.called("api", "graphql") if "ItemFieldValue" in " ".join(call))
+    assert "f0: clearProjectV2ItemFieldValue" in " ".join(mutation)
 
 
 @pytest.mark.parametrize("pair, message", [("Colour=red", "no field 'Colour'"),
@@ -176,7 +200,7 @@ def test_set_checks_every_name_and_value_before_it_writes_anything(gh, pair, mes
     args = parse("board", "set", "12", "Helper=builder-2", pair)
     with pytest.raises(cli.ColonyError, match=message):
         args.run(CONFIG, args)
-    assert not gh.called("project", "item-add") and not gh.called("project", "item-edit")
+    assert not gh.called("project", "item-add") and not gh.edits()
 
 
 @pytest.mark.parametrize("word, option, why", [("Ready", "F2-0", False), ("Blocked", "F2-1", True),
@@ -191,8 +215,7 @@ def test_set_takes_a_status_word_the_board_names_otherwise_and_says_which_option
     gh.answer("project item-add", {"id": "PVTI_12"})
     args = parse("board", "set", "12", f"Status={word}")
     assert args.run(CONFIG, args) == 0
-    edits = gh.called("project", "item-edit")
-    assert edits[0][-3:] == ["F2", "--single-select-option-id", option]
+    assert gh.edits()[0][0] == ("PVTI_12", "F2", option)
     out, err = capsys.readouterr()
     assert f"Status={board.STATUS[int(option[-1])]}" in out
     assert f"the board has no Status '{word}', so it sets {board.STATUS[int(option[-1])]}" in err
@@ -205,7 +228,7 @@ def test_set_still_refuses_a_status_word_it_doesnt_know(gh):
     args = parse("board", "set", "12", "Status=Sleeping")
     with pytest.raises(cli.ColonyError, match="Status has no option 'Sleeping': choose from To do, In progress"):
         args.run(CONFIG, args)
-    assert not gh.called("project", "item-add") and not gh.called("project", "item-edit")
+    assert not gh.called("project", "item-add") and not gh.edits()
 
 
 def test_set_puts_a_to_do_word_in_progress_when_the_same_call_gives_the_card_a_helper(gh, capsys):
@@ -215,7 +238,7 @@ def test_set_puts_a_to_do_word_in_progress_when_the_same_call_gives_the_card_a_h
     gh.answer("project item-add", {"id": "PVTI_12"})
     args = parse("board", "set", "12", "Status=Ready", "Helper=builder-2")
     assert args.run(CONFIG, args) == 0
-    assert gh.called("project", "item-edit")[0][-3:] == ["F2", "--single-select-option-id", "F2-1"]
+    assert gh.edits()[0][0] == ("PVTI_12", "F2", "F2-1")
     out, err = capsys.readouterr()
     assert "Status=In progress" in out
     assert "the board has no Status 'Ready', so it sets In progress, since the same call gives the card a helper" in err
@@ -225,7 +248,7 @@ def test_set_prints_the_status_note_only_once_the_writes_went_through(gh, capsys
     gh.answer("project list", LISTED)
     gh.answer("fields(first", fields_answer(*FULL))
     gh.answer("project item-add", {"id": "PVTI_12"})
-    gh.answer("project item-edit", "", code=1)
+    gh.answer("ItemFieldValue", "", code=1)
     args = parse("board", "set", "12", "Status=Blocked")
     with pytest.raises(cli.ColonyError):
         args.run(CONFIG, args)

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A board edit, `colony board set`, `colony card new`, `colony take` and every other change to a card's fields, now spends two of the login's hourly comment writes, its item-add and one mutation that sets every field, not one more for each field. `colony card` was refused as rate-limited once those edits spent this computer's share (#272).
+
 ## 0.19.1, 2026-12-11
 
 The dashboard's Journeys tree becomes a Line map you can play: drag it, zoom it, open and close its branches, open any step's side panel, and walk it step by step. A reused check pass also names the log of the run it reuses.

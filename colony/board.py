@@ -249,21 +249,40 @@ def status_option(value: str, helper: bool = False) -> tuple[str, str]:
     return option, f"the board has no Status {value!r}, so it sets {option}{why}"
 
 
-def edit_args(board: dict, item: str, field: dict, value: str) -> list[str]:
-    """The `gh project item-edit` arguments that set one field of one item, or clear it for an empty value."""
-    cmd = ["project", "item-edit", "--project-id", board["id"], "--id", item, "--field-id", field["id"]]
+def edit_value(field: dict, value: str) -> tuple[str, str] | None:
+    """The ProjectV2FieldValue key and value that set one field, or None to clear it for an empty value."""
     if not value:
-        return [*cmd, "--clear"]
+        return None
     if field.get("dataType") == "SINGLE_SELECT":
         options = field.get("options") or []
         match = next((opt for opt in options if squash(opt["name"]) == squash(value)), None)
         if match is None:
             names = ", ".join(opt["name"] for opt in options)
             raise cli.ColonyError(f"{field['name']} has no option {value!r}: choose from {names}")
-        return [*cmd, "--single-select-option-id", match["id"]]
+        return "singleSelectOptionId", match["id"]
     if field.get("dataType") == "TEXT":
-        return [*cmd, "--text", value]
+        return "text", value
     raise cli.ColonyError(f"{field['name']} is a {field.get('dataType')} field; {cli.NAME} sets text and options")
+
+
+def edit_fields(board: dict, item: str, checked: list[tuple[dict, str]]) -> None:
+    """Set or clear every field of one item in one GraphQL mutation, so a board edit spends one of the login's
+    comment writes, not one a field: a `gh project item-edit` per field spent this computer's share, and `colony
+    card` was refused for it (#272)."""
+    params, parts, variables = ["$project: ID!", "$item: ID!"], [], {"project": board["id"], "item": item}
+    for i, (field, value) in enumerate(checked):
+        params.append(f"$f{i}: ID!")
+        variables[f"f{i}"] = field["id"]
+        ids = f"projectId: $project, itemId: $item, fieldId: $f{i}"
+        edit = edit_value(field, value)
+        if edit is None:
+            parts.append(f"f{i}: clearProjectV2ItemFieldValue(input: {{{ids}}}) {{ clientMutationId }}")
+            continue
+        params.append(f"$v{i}: String!")
+        variables[f"v{i}"] = edit[1]
+        parts.append(f"f{i}: updateProjectV2ItemFieldValue(input: {{{ids}, value: {{{edit[0]}: $v{i}}}}}) "
+                     f"{{ clientMutationId }}")
+    graphql(f"mutation({', '.join(params)}) {{ {' '.join(parts)} }}", **variables)
 
 
 def set_fields(config: dict, card: int, pairs: list[tuple[str, str]]) -> list[tuple[str, str]]:
@@ -296,11 +315,10 @@ def set_fields(config: dict, card: int, pairs: list[tuple[str, str]]) -> list[tu
     url = f"https://github.com/{config['project']['repo']}/issues/{card}"
     checked = [(have[squash(field)], value) for field, value in pairs]
     for field, value in checked:
-        edit_args(board, "", field, value)
+        edit_value(field, value)
     item = json.loads(_gh("project", "item-add", str(board["number"]), "--owner", owner(config), "--url", url,
                           "--format", "json"))["id"]
-    for field, value in checked:
-        _gh(*edit_args(board, item, field, value))
+    edit_fields(board, item, checked)
     for note in notes:  # only once every write went through, so a refused call never claims to have set a Status
         print(f"{cli.NAME}: {note}", file=sys.stderr)
     return [(field["name"], value) for field, value in checked]

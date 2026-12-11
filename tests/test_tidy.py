@@ -84,8 +84,9 @@ def quiet(gh, issues=(), items=(), info=REPO_INFO, reopens=None):  # noqa: F811
 def changes(gh):  # noqa: F811
     """The calls that change something on GitHub."""
     writes = (["issue", "close"], ["issue", "create"], ["issue", "comment"], ["project", "item-archive"],
-              ["project", "item-add"], ["project", "item-edit"])
-    return [call for call in gh.calls() if call[:2] in writes or "PATCH" in call]
+              ["project", "item-add"])
+    return [call for call in gh.calls()
+            if call[:2] in writes or "PATCH" in call or "ItemFieldValue" in " ".join(call)]
 
 
 # colony card new
@@ -136,11 +137,8 @@ def test_card_new_makes_the_issue_and_puts_it_on_the_board_as_to_do_with_its_lea
     derived = "predicted: M, 3 min, 8.0M tokens (from its size: the M default minutes, the M default tokens)"
     assert gh.called("issue", "create") == [["issue", "create", "--repo", "acme/demo", "--title",
                                              "builder-2: the login form", "--body", f"{BODY}\n\n{derived}"]]
-    head = ["project", "item-edit", "--project-id", "PVT_3", "--id", "PVTI_41", "--field-id"]
-    assert gh.called("project", "item-edit") == [head + ["F2", "--single-select-option-id", "F2-0"],
-                                                 head + ["F3", "--text", "ana-lead"],
-                                                 head + ["F5", "--single-select-option-id", "F5-1"],
-                                                 head + ["F6", "--text", "2026-11-05 14:05 UTC"]]
+    assert gh.edits() == [[("PVTI_41", "F2", "F2-0"), ("PVTI_41", "F3", "ana-lead"), ("PVTI_41", "F5", "F5-1"),
+                           ("PVTI_41", "F6", "2026-11-05 14:05 UTC")]]
     assert capsys.readouterr().out.strip().splitlines() == [
         "#41 builder-2: the login form (Status=To do, Lead=ana-lead, Size=M)", derived]
 
