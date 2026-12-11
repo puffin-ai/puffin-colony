@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `colony plan start` and `colony plan done` are no longer refused as rate-limited when a group's lead opens on a host while this computer's share of comment writes is spent. The open request is a comment, and its RateLimited refused the whole command before the plan was written, so a group whose lead had already opened lost its start and could open twice. That group now stays queued, saying why, and the other groups still open (#526, card #4473).
+
 ## 0.18.6, 2026-12-09
 
 Card and board writes no longer lose to status edits, a preview run that dies in its walk still pings the person, a new `colony intent --for` keeps its own end, and a batch fixer's check names every area its change touches.
