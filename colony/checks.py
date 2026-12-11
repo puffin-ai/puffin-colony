@@ -952,7 +952,7 @@ def runner(state_path: str) -> int:
         keys = sorted({batch.failure_key(f) for f in batch.parse_check_failures(text)}) if status == "fail" else []
         record(Path(state["ledger"]), state["key"], {
             "result": status, "kind": state["kind"], "label": state["label"], "commit": state["commit"],
-            "tree": state["tree"], "command": state["command"], "line": last[:300],
+            "tree": state["tree"], "command": state["command"], "line": last[:300], "run": state["id"],
             "seconds": round(state["ended"] - state["started"], 1), "failures": keys})
     if status in ("pass", "fail") and state.get("helper"):  # the run's wait and minutes, as its helper's task's steps
         from colony import improve
@@ -1074,8 +1074,11 @@ def run_scoped(config: dict, root: Path, plan: Plan, *, kind: str, label: str, a
     if not getattr(args, "again", False) and (hit := reusable_pass(config, key)):
         if cleanup:
             batch._git(Path(cleanup["root"]), "worktree", "remove", "--force", cleanup["path"], check=False)
+        # The pass's log shows what it ran, so a session that doubts the reuse reads it instead of running again.
+        log = run_files(runs_dir(config), hit["run"])[1] if hit.get("run") else None
+        shows = f"; its log, {log.as_posix()}, shows each test it ran" if log and log.exists() else ""
         reused = (f"{hit.get('line', '')} (reused: it passed on this same code at {clock(hit.get('at', 0))}, in "
-                  f"{span(hit.get('seconds', 0))}; --again runs it anyway)")
+                  f"{span(hit.get('seconds', 0))}{shows}; --again runs it anyway)")
         print(f"{label}: passed{named}: {reused}")
         return 0
     from colony import recover

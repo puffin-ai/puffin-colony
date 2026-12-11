@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A reused check pass now names the log of the run it reuses, which shows each test that run ran, so a session that doubts the reuse reads the log instead of running the check again with `--again` (#349).
+
 ## 0.19.0, 2026-12-11
 
 Journeys arrive: a project keeps a journey map of its user flows as TOML steps in Markdown pages, cards name the steps they change on a `Steps:` line, `colony journeys check` catches a broken map and route drift, and `colony journeys run` turns each step green or red from its tests. `colony dashboard` draws the map as a tree, a batch walks only the paths through its changed steps, `colony release` replays the changed steps before it opens and runs every gate step with `--full-tree`, and walked steps can keep screenshots outside the repo.

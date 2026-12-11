@@ -631,6 +631,19 @@ def test_a_pass_on_the_same_code_is_reused_and_new_code_or_a_new_env_runs_again(
     assert lines(tmp_path / "count.txt") == ["run"] * 4
 
 
+def test_a_reused_pass_names_the_log_of_the_run_it_reuses(card, config, capsys):
+    """Issue 349: a builder ran a fast check again with --again on code it had passed on, because the reused line
+    did not show what the pass had run. The line now names the pass's log, which holds that run's output."""
+    del config["checks"]
+    config["project"]["fast_check"] = "echo ran the new card test"
+    assert checks.run_fast_check(config, fast_args()) == 0
+    capsys.readouterr()
+    assert checks.run_fast_check(config, fast_args()) == 0
+    line = capsys.readouterr().out.splitlines()[-1]
+    log = re.search(r"its log, (\S+), shows each test it ran", line)
+    assert log, line
+    assert "ran the new card test" in Path(log.group(1)).read_text()
+
 def test_a_check_run_again_on_code_it_passed_on_is_a_colony_bug_with_its_tasks_slowest_step(card, config,
                                                                                              monkeypatch):
     from colony import improve
