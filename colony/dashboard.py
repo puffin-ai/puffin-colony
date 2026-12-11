@@ -413,7 +413,6 @@ class Spot:
     proofs: list[dict] = field(default_factory=list)  # each check with its newest result (journeys.check_rows)
     cards: list[int] = field(default_factory=list)  # the open cards whose `Steps:` line names it
     shots: list[str] = field(default_factory=list)  # its kept screenshots' file names, newest first (kept_shots)
-    goes: list[str] = field(default_factory=list)  # the steps a user can go on to from it (the step's branches)
 
 
 @dataclass
@@ -1339,8 +1338,7 @@ def trails(config: dict, cards: dict) -> tuple[list[Trail], str]:
                     found_row["at"], journeys.seen_text(found_row.get("walk")), journeys.seen_text(found_row.get("look")),
                     link=link, why=why, output=output, does=step.user_does, shows=step.screen_shows,
                     proofs=journeys.check_rows(step, runs, walks), cards=open_cards.get(step.id, []),
-                    shots=[path.name for path in journeys.kept_shots(config, step.id)],
-                    goes=[i for i in step.branches if i in by_id])
+                    shots=[path.name for path in journeys.kept_shots(config, step.id)])
 
     made = [(journey, Trail(journey.name, [spot(r) for r in found_rows], journey.leaves_at, journey.returns_to))
             for journey, found_rows in shown]

@@ -1117,10 +1117,8 @@ def test_the_journeys_view_draws_the_trunk_in_walk_order_with_each_branch_beside
         ("onboarding.modules", "onboarding.week", ["student.berkeley.sources", "student.berkeley.calendar"])]
     sources = found["steps"]["student.berkeley.sources"]
     assert (sources["name"], sources["checks"], sources["words"]) == ("Sources step", 1, "not checked since it changed")
-    assert found["steps"]["onboarding.modules"]["goes"] == ["onboarding.week"]
     assert 'Journeys <span class="n">· 5 steps · 4 grey · 1 planned</span>' in page
-    assert [b in page for b in ('data-jdir="line"', 'data-jdir="cards"', 'data-jdir="rings"', 'data-jgo="walk"',
-                                'data-jgo="fit"')] == [True] * 5
+    assert 'data-jgo="walk"' in page and 'data-jgo="fit"' in page and "data-jdir" not in page
 
 
 def drawn(page: str) -> dict:

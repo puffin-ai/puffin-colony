@@ -175,12 +175,12 @@ A batch whose cards name no built step, or a project without a map, walks the sc
 
 Each step shows its name and its colour from the table above, and a legend says each colour in words. Step ids show only in a step's panel. A count of the steps by colour heads the view.
 
-- Drag pans the canvas, and the wheel, a pinch and the − and + buttons zoom it. Fit shows the whole tree. The control where a branch leaves its step closes and opens that branch.
-- A click on a step opens its panel at the right, a bottom sheet on a phone: what the user does and what the screen shows; each check, green or red, with its last run; the open cards whose `Steps:` line names the step; its last check, walk and look, blank until Colony records them; and its kept screenshots, read only from that step's shots folder at `/journeys/shot?step=<id>&name=<file>`.
+- Drag pans the canvas, and the wheel, a pinch and the − and + buttons zoom it. Fit shows the whole tree with every step's name whole, at desktop and phone width. The control where a branch leaves its step closes and opens that branch.
+- A click or a tap on a step, on its circle or its name, or Enter on a focused step, opens its panel at the right, a bottom sheet on a phone: what the user does and what the screen shows; each check, green or red, with its last run; the open cards whose `Steps:` line names the step; its last check, walk and look, blank until Colony records them; and its kept screenshots, read only from that step's shots folder at `/journeys/shot?step=<id>&name=<file>`.
 - The panel's Open in Colony Local opens `[journeys] sign_in` in a new tab, with `{persona}` filled by the step's `start_as` and `{route}` by its `route`, each URL-encoded, as the walker's links are. A check's `runs_as` never fills it, since it can name no persona whose saved progress stands at the step, such as `a fresh address`. A step with no `sign_in`, no `start_as` or no route shows why instead of a link, such as "no persona stands at this step".
 - When the newest run of one of a step's checks failed, its panel links the output at `/journeys/output?step=<id>` on the dashboard's own address, as plain text: the check, its commit and time, then the end of the log Colony kept, read only from Colony's runs folder.
 - Walk mode shows one journey as slides, a trunk alone or a trunk through one of its branches, with the step's newest screenshot, its name and its colour. Next, Back and the arrow keys move through it, and Escape closes it.
-- The bar switches between three looks of the same map, Line, Cards and Rings, and the browser remembers the pick.
+- The map draws only where a branch leaves its trunk step and returns. A map's `branches` list names no reason a step skips ahead, so the view draws no skip links.
 
 The view reads the map and Colony's own run records, and makes no model call.
 
