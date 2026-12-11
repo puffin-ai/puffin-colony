@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `colony post` and `colony say` send a line that names a path on this computer with the path cut to its file name and a note on stderr naming the path and `--attach`, where they refused it and cost the session a retry (#514).
+
 ## 0.19.1, 2026-12-11
 
 The dashboard's Journeys tree becomes a Line map you can play: drag it, zoom it, open and close its branches, open any step's side panel, and walk it step by step. A reused check pass also names the log of the run it reuses.
