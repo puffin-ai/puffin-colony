@@ -3,6 +3,7 @@ tasks and recalibrated after each finished one; its steps in the history and on 
 refused command, a check rerun and a stuck wait logged as Colony bugs with their slowest step; and a round that files
 one issue per top cause and sends the orchestrator one line."""
 import json
+import math
 import os
 import subprocess
 import time
@@ -592,6 +593,24 @@ def test_a_running_bug_is_never_no_helper_alive_when_github_could_not_be_read(ru
         "#7 (builder-1) runs past 1.5 times its prediction, 4 min against 2 min: stuck on edit past its prediction"]
     # read, with builder-1's status gone from it, the helper is no longer alive
     monkeypatch.setattr(presence, "read", lambda config, comments=None: [])
+    assert [s.name for s in improve.live_sessions(running)] == ["lead-a"]
+
+
+def test_no_session_is_read_as_gone_while_this_computers_status_writes_are_spent(running, monkeypatch):
+    """#453: a lead alive and building was logged as `no lead alive`. Its status edits waited on this computer's
+    write share, so every status went past STATUS_STALE and presence read no one live. Spent writes now mean unknown,
+    as unread GitHub does."""
+    from colony import presence
+
+    monkeypatch.setattr(presence, "everyone", lambda config: ([presence.Status("lead-a", "lead")], [], ""))
+    now = improve.wait.GH_CLOCK.now()
+    share = improve.wait.WRITES_PER_HOUR
+    spent = share - math.ceil(share * improve.wait.STATUS_YIELD)
+    improve.wait.write_json(improve.wait.gh_home() / "gate.json", {"calls": [], "writes": [now - 60] * spent})
+    assert improve.wait.status_writes_spent(now)
+    assert improve.live_sessions(running) is None
+    improve.wait.write_json(improve.wait.gh_home() / "gate.json", {"calls": [], "writes": [now - 60] * (spent - 1)})
+    assert not improve.wait.status_writes_spent(now)
     assert [s.name for s in improve.live_sessions(running)] == ["lead-a"]
 
 
