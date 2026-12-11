@@ -891,10 +891,13 @@ def waiting_check(config: dict, records: list[dict], now: float, factor: float) 
 def live_sessions(config: dict) -> list | None:
     """The live leads and helpers on every computer, or None when they can't be read, so no step is guessed from
     them. GitHub unread counts as unread: presence.everyone then lists only this computer's leads, with a note, and
-    every helper would look gone."""
+    every helper would look gone. So do statuses whose edits wait on the write share: they go stale while their
+    sessions live, and read as `no lead alive` (#453)."""
     from colony import presence
 
     try:
+        if wait.status_writes_spent():
+            return None
         alive, _, note = presence.everyone(config)
         return None if note else list(alive)
     except (cli.ColonyError, OSError, ValueError, KeyError):

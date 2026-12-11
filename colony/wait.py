@@ -853,6 +853,16 @@ def gh_gate(left: float, args: tuple[str, ...] = (), write: bool = False) -> tup
         waited += pause
 
 
+def status_writes_spent(now: float | None = None) -> bool:
+    """Whether a status edit would wait now, on a rate limit or on this computer's write share (gh_gate): then every
+    status here goes past STATUS_STALE while its session lives, so none reads as gone from it (#453)."""
+    now = GH_CLOCK.now() if now is None else now
+    with gh_lock() as path:
+        held = gh_calls(path, now)
+    writes = WRITES_PER_HOUR // (login_computers(now) + bool(held["older"]))
+    return held["until"] > now or len(held["writes"]) >= writes - math.ceil(writes * STATUS_YIELD)
+
+
 def gh_free(stamp: float) -> None:
     """Take a call, and its write, back out of this computer's count: GitHub counts no 304, a conditional read that
     found nothing new, against the login's budget, and a call whose gh never started never reached it (gh)."""

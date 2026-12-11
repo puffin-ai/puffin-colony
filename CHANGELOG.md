@@ -3,6 +3,7 @@
 ## Unreleased
 
 - `colony post` and `colony say` send a line that names a path on this computer with the path cut to its file name and a note on stderr naming the path and `--attach`, where they refused it and cost the session a retry (#514).
+- Self-improve no longer logs `slow task, running: no lead alive` for a lead that is alive while this computer's status writes are spent. Its status edits waited on the computer's write share, so every status went stale and presence read no one live. While a status edit would wait, live sessions now count as unread, as they do when GitHub can't be read (#453).
 - A board write, from `colony board set`, `take`, `post` or `card`, no longer adds a card that is already on the board, and no longer writes a field that already holds its value. It finds the card's item and its values with one read first. These writes had spent about a third of a computer's comment-write share an hour, until `colony card` and `colony take` were refused as rate-limited (#272).
 
 ## 0.19.1, 2026-12-11
