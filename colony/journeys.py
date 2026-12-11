@@ -32,9 +32,9 @@ import re
 import subprocess
 import time
 import tomllib
+import urllib.parse
 from dataclasses import dataclass, field
 from pathlib import Path
-from urllib.parse import quote
 
 from colony import cli, portable
 
@@ -741,12 +741,23 @@ def _day(at: float) -> str:
     return time.strftime("%Y-%m-%d", time.localtime(at))
 
 
+def seen_text(entry: dict | None) -> str:
+    """A row's last walk or look as `pass on 2026-12-11`, or "" when it has none."""
+    return f"{entry['result']} on {_day(entry['at'])}" if entry else ""
+
+
+def failing_run(step: Step, runs: dict[str, list[dict]]) -> dict:
+    """The newest failed run among the newest run of each of a step's checks, with its `by`; {} when none failed."""
+    failed = [{**found[-1], "by": check.by} for check in step.checks
+              if (found := runs.get(check.by, [])) and found[-1].get("result") == "fail"]
+    return max(failed, key=lambda run: run.get("at", 0), default={})
+
+
 def row_line(found: dict) -> str:
     """One step's row as a line of text, its last walk and look after its checks when it has them."""
     when = _day(found["at"]) if found["at"] else "never run"
     commit = f"{found['commit']} " if found["commit"] else ""
-    seen = "".join(f", last {kind} {found[kind]['result']} on {_day(found[kind]['at'])}"
-                   for kind in WALK_KINDS if found.get(kind))
+    seen = "".join(f", last {kind} {seen_text(found[kind])}" for kind in WALK_KINDS if found.get(kind))
     return f"  {found['colour']:<9} {found['id']}  {commit}{when}, {found['checks']} check(s){seen}"
 
 
@@ -822,7 +833,8 @@ def sign_in_link(settings: Settings, persona: str, route: str) -> str:
     when it is not set."""
     if not settings.sign_in:
         return f"sign in as {persona} and open {route or '/'}"
-    return settings.sign_in.replace("{persona}", quote(persona, safe="")).replace("{route}", quote(route or "/", safe="/"))
+    return settings.sign_in.replace("{persona}", urllib.parse.quote(persona, safe="")).replace(
+        "{route}", urllib.parse.quote(route or "/", safe="/"))
 
 
 def walk_text(config: dict, journeys: list[Journey], ids: list[str]) -> str:

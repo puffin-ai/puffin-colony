@@ -152,6 +152,17 @@ After its report's first line, the walker writes one line per step it walked, `s
 
 A batch whose cards name no built step, or a project without a map, walks the screens its changed files feed, as before. A walk or a look never turns a step green, because only the tests prove it works.
 
+## The dashboard's Journeys view
+
+`colony dashboard` shows the map as a tree when `[journeys] dir` is set and holds a map, below What you asked for. Each journey is a tree: the trunk's steps run down the middle in the order a walk meets them, and each branch sits beside the trunk step it leaves at, on the right and the left in turn, saying the step it returns to. A branch whose step is on no trunk follows the trunks. On a phone, each branch stacks under its step.
+
+Each step shows its name and its count of checks, such as "Sources step, 2 checks", its colour from the table above, the date and short commit of its last check, and its last walk and look, blank until Colony records them. A count of the steps by colour heads the view.
+
+- A click on a step's name opens `[journeys] sign_in` in a new tab, with `{persona}` filled by the step's `start_as` and `{route}` by its `route`, each URL-encoded, as the walker's links are. A check's `runs_as` never fills it, since it can name no persona whose saved progress stands at the step, such as `a fresh address`. A step with no `sign_in`, no `start_as` or no route shows "No link:" and why instead of a link, such as "no persona stands at this step".
+- A step's second control opens its failing check's output when the newest run of one of its checks failed, else the open card whose `Steps:` line names it. The output opens at `/journeys/output?step=<id>` on the dashboard's own address, as plain text: the check, its commit and time, then the end of the log Colony kept, read only from Colony's runs folder.
+
+The view reads the map and Colony's own run records, and makes no model call.
+
 ## Settings
 
 `[journeys]` in `.colony/colony.toml`:

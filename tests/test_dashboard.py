@@ -17,7 +17,9 @@ from datetime import UTC, datetime
 
 import pytest
 
-from colony import board, boot, capacity, cli, dashboard, decisions, presence, progress, watch
+import test_journeys
+from colony import board, boot, capacity, cli, dashboard, decisions, journeys, presence, progress, watch
+from test_journeys import repo, tracked  # noqa: F401  (fixtures)
 
 CONFIG = {"project": {"name": "demo", "repo": "acme/demo"}, "accounts": {}, "safety": {"merge_into": ["dev"]}}
 
@@ -1094,3 +1096,98 @@ def test_4303_a_helper_row_with_an_estimate_shows_its_cards_summary_beside_the_t
             '&lt;390 px&gt;</span>') in summed
     assert summed.index("login form on phones") < summed.index('class="plain"') < summed.index('class="tbar')
     assert ">password reset mail</a></b>" in bare and 'class="plain"' not in bare
+
+
+SIGN_IN = "http://localhost:4199/as/{persona}?to={route}"
+MAPPED = {**CONFIG, "journeys": {**test_journeys.RUN_CONFIG["journeys"], "sign_in": SIGN_IN}}
+
+
+def test_the_journeys_view_draws_the_trunk_in_walk_order_with_each_branch_beside_its_step(home, tracked):
+    trees, note = dashboard.trails(MAPPED, {})
+    assert note == ""
+    [trunk] = trees
+    assert [s.id for s in trunk.spots] == ["start.enter-email", "onboarding.modules", "onboarding.week"]
+    [branch] = trunk.branches["onboarding.modules"]
+    assert [s.id for s in branch.spots] == ["student.berkeley.sources", "student.berkeley.calendar"]
+    assert [s.colour for s in branch.spots] == ["grey", "planned"]
+    page = dashboard.render(dashboard.View("demo", "acme/demo", noon(), journeys=trees))
+    drawn = [page.index(f'id="step-{i}"') for i in ("start.enter-email", "onboarding.modules",
+                                                     "student.berkeley.sources", "student.berkeley.calendar",
+                                                     "onboarding.week")]
+    assert drawn == sorted(drawn)  # the branch sits beside Modules, before the trunk goes on to Your week
+    assert "<b>berkeley-student</b> · back at Your week" in page
+    assert "<b>Sources step</b>, 1 check" in page and "<b>Enter email</b>, 1 check" in page
+    assert 'Journeys <span class="n">· 5 steps · 4 grey · 1 planned</span>' in page
+
+
+def test_a_branch_whose_step_is_on_no_trunk_is_drawn_after_the_trunks(home, tracked):
+    test_journeys.broken(tracked, "journeys/student/berkeley.md", 'leaves_at = "onboarding.modules"',
+                         'leaves_at = "elsewhere"')
+    trunk, branch = dashboard.trails(MAPPED, {})[0]
+    assert trunk.branches == {} and branch.name == "berkeley-student"
+    assert "berkeley-student · leaves at elsewhere</h3>" in dashboard.journeys_html([trunk, branch], "")
+
+
+def test_a_project_with_no_map_shows_no_journeys_view(home):
+    assert dashboard.trails(CONFIG, {}) == ([], "")
+    assert 'id="journeys"' not in dashboard.render(dashboard.View("demo", "acme/demo", noon()))
+
+
+def test_a_step_links_to_its_sign_in_as_its_persona_at_its_route_or_says_why_not(home, tracked):
+    [trunk] = dashboard.trails(MAPPED, {})[0]
+    sources = trunk.branches["onboarding.modules"][0].spots[0]
+    assert sources.link == "http://localhost:4199/as/maya-at-sources?to=/student" and sources.why == ""
+    start = trunk.spots[0]  # its check runs_as maya, which never stands in for a start_as, and it has no route
+    assert start.link == "" and start.why == "no persona stands at this step; the step has no route"
+    step = journeys.Step("a.b", "j", "p", 1, route="/student?view=setup&step=school", start_as="tomás",
+                         checks=[journeys.Check("says", runs_as="a fresh address")])
+    assert dashboard.step_link(journeys.Settings(sign_in=SIGN_IN), step) == (
+        "http://localhost:4199/as/tom%C3%A1s?to=/student%3Fview%3Dsetup%26step%3Dschool", "")
+    step.start_as = ""
+    assert dashboard.step_link(journeys.Settings(sign_in=SIGN_IN), step) == ("", "no persona stands at this step")
+    assert dashboard.step_link(journeys.Settings(), journeys.Step("a.b", "j", "p", 1)) == (
+        "", "[journeys] sign_in is not set; no persona stands at this step; the step has no route")
+    page = dashboard.journeys_html([trunk], "")
+    assert ('<a class="j-go" href="http://localhost:4199/as/maya-at-sources?to=/student" rel="noreferrer" '
+            'target="_blank"') in page
+    assert '<span class="j-why">No link: no persona stands at this step; the step has no route</span>' in page
+
+
+def test_a_steps_last_walk_and_look_show_on_it_once_recorded(home, tracked):
+    journeys.record_walks(MAPPED, "walk", {"student.berkeley.sources": "pass"}, "b1")
+    journeys.record_walks(MAPPED, "look", {"student.berkeley.sources": "fail"}, "b1")
+    [trunk] = dashboard.trails(MAPPED, {})[0]
+    sources = trunk.branches["onboarding.modules"][0].spots[0]
+    today = time.strftime("%Y-%m-%d")
+    assert (sources.walk, sources.look) == (f"pass on {today}", f"fail on {today}")
+    assert trunk.spots[0].walk == ""
+
+
+def test_a_steps_second_control_opens_its_failing_output_else_its_open_card(home, tracked):
+    step = test_journeys.berkeley(tracked)
+    (tracked / f"{test_journeys.TEST}.fail").write_text("")
+    assert journeys.run_checks(MAPPED, tracked, [step])[step.checks[0].by]["result"] == "fail"
+    cards = {7: progress.Card(7, "Modules", "In progress", steps=["onboarding.modules", step.id]),
+             3: progress.Card(3, "Week", "Done", steps=["onboarding.week"])}
+    [trunk] = dashboard.trails(MAPPED, cards)[0]
+    sources = trunk.branches["onboarding.modules"][0].spots[0]
+    assert (sources.colour, sources.more, sources.more_link) == (
+        "red", "Output", "/journeys/output?step=student.berkeley.sources")
+    modules, week = trunk.spots[1:]
+    assert (modules.more, modules.more_link) == ("#7", "https://github.com/acme/demo/issues/7")
+    assert week.more == ""  # its card is done
+    reader = dashboard.Reader(MAPPED)
+    assert reader.output(step.id).startswith(f"{step.checks[0].by} failed at ")
+    with pytest.raises(cli.ColonyError, match="no step 'nope'"):
+        reader.output("nope")
+    with pytest.raises(cli.ColonyError, match="no check of onboarding.week failed"):
+        reader.output("onboarding.week")
+
+
+def test_the_output_control_reads_no_file_outside_colonys_runs(home, tracked):
+    step = test_journeys.berkeley(tracked)
+    (tracked / "secret.txt").write_text("not for the page")
+    journeys.record_runs(MAPPED, {step.checks[0].by: {"result": "fail", "commit": "c1", "at": noon(),
+                                                     "log": str(tracked / "secret.txt")}})
+    shown = dashboard.Reader(MAPPED).output(step.id)
+    assert "not for the page" not in shown and shown.endswith("Colony kept no output for this run")

@@ -10,6 +10,11 @@ The page shows rather than tells, top to bottom, on Puffin's glass look:
    tasks done of all in words and an estimate from progress, and a row per card: what it does (progress.Card.plain),
    its state in words and colour (task_state), its helper's note for that card alone after "now:" (card_note), and
    its number, helper, computer and account in small grey text (asked).
+2b. Journeys, with `[journeys] dir` set and a map in it: each journey as a tree, the trunk down the middle and each
+   branch beside the step it leaves at (trails). Each step shows its name, its count of checks, its colour
+   (journeys.rows), the date and short commit of its last check, and its last walk and look. A click on its name opens
+   `[journeys] sign_in` as its `start_as` persona at its route in a new tab (step_link), and a step with no link says
+   why; its second control opens its failing check's output, else the open card whose `Steps:` line names it.
 3. Sessions: a panel per computer with its load and helpers against its cap, and in it a tile per lead with a ring of
    its cards done, in flight and left, said in words too, and its live helpers inside, each with what its card does,
    its note for that card, its card number and account, and a bar of its time against its card's prediction, orange
@@ -63,7 +68,9 @@ It reads only what Colony already writes: the state folder (~/.colony/<project>/
 decisions ledger, saved usage readings) and the team's status comments, the board and the merged pull requests on
 GitHub. It makes no model call and fetches no usage reading (cli.NO_REFRESH_ENV), and reads GitHub at most once per
 GITHUB_EVERY: one source per read, the stalest first, so each is at most len(SOURCES) minutes old. Like the status
-page, it shows no path on a computer, no command output and no secret.
+page, it shows no path on a computer, no command output and no secret. The one exception is GET /journeys/output,
+which a step's Output control opens: the end of the log Colony kept for that step's failing check, as plain text, read
+only from Colony's own runs folder (Reader.output).
 """
 from __future__ import annotations
 
@@ -79,9 +86,11 @@ import secrets
 import subprocess
 import sys
 import time
+import urllib.parse
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from colony import __version__, cli, wait
@@ -120,6 +129,9 @@ IDEAS_SHOWN = 8  # the newest future-work ideas
 SHA = re.compile(r"[0-9a-f]{7,40}")
 LEADING_CARD = re.compile(r"\s*(?:card\s+)?#?(\d+)\s*[:,;-]", re.IGNORECASE)  # a note that starts by naming its card
 TYPE_PREFIX = re.compile(r"\s*[a-z]+(?:\([^)]*\))?!?:\s*")  # a commit's type, such as `feat(dashboard): `
+OUTPUT_MAX = 256 * 1024  # bytes of a failing check's log the Output control shows, its end
+COLOUR_WORDS = {"green": "passing", "red": "failing", "unstable": "passes and fails on one code",
+                "grey": "not checked since it changed", "planned": "planned"}  # each journeys.COLOURS name, in words
 TASK_ORDER = ("you", "blocked", "working", "review", "off", "todo", "done")  # a group's tasks, most urgent first
 
 
@@ -378,6 +390,36 @@ class Ask:
 
 
 @dataclass
+class Spot:
+    """One step on the Journeys tree, as journeys.row gives it, with the link that opens it signed in, or why it has
+    none, and its second control: its failing check's output, else its open card."""
+
+    id: str
+    name: str
+    colour: str  # a journeys.COLOURS name
+    checks: int
+    commit: str = ""
+    at: float | None = None
+    walk: str = ""  # its last persona walk, as `pass on 2026-12-11` (journeys.seen_text), blank when it has none
+    look: str = ""  # the person's last look (`colony walked`), the same way
+    link: str = ""
+    why: str = ""  # why it has no link
+    more: str = ""  # Output, or the open card's #n
+    more_link: str = ""
+
+
+@dataclass
+class Trail:
+    """One journey on the tree: a trunk, with its branches beside the steps they leave at, or a branch."""
+
+    name: str
+    spots: list[Spot]
+    leaves_at: str = ""
+    returns_to: str = ""
+    branches: dict[str, list[Trail]] = field(default_factory=dict)  # by the id of the step each leaves at
+
+
+@dataclass
 class View:
     """What the page shows, gathered once per build."""
 
@@ -411,6 +453,8 @@ class View:
     older_todo: list[Item] = field(default_factory=list)  # To do cards of leads no longer live
     improve: improve_module.Report | None = None  # the Improve panel's report (improve.report), or None
     merge_yes: list[str] = field(default_factory=list)  # merge modes, merge yeses and their approvals (decisions)
+    journeys: list[Trail] = field(default_factory=list)  # the Journeys view's trees (trails)
+    journeys_note: str = ""  # why the journey map shows no tree, when it did not read
 
 
 def issue_url(repo: str, number) -> str:
@@ -1241,6 +1285,70 @@ def lanes(team: dict, cards: dict, held_plans: list[dict], merged: list[dict], s
     return found[:LANES_MAX]
 
 
+def step_link(settings, step) -> tuple[str, str]:
+    """A step's sign-in link as its `start_as` persona at its route (journeys.sign_in_link), and "" for why; or "" and
+    why it has none. A check's `runs_as` never stands in for `start_as`: it can name no persona whose saved progress
+    stands at the step, as Puffin's `a fresh address` does."""
+    from colony import journeys
+
+    missing = [why for why, gap in (("[journeys] sign_in is not set", not settings.sign_in),
+                                    ("no persona stands at this step", not step.start_as),
+                                    ("the step has no route", not step.route)) if gap]
+    return ("", "; ".join(missing)) if missing else (journeys.sign_in_link(settings, step.start_as, step.route), "")
+
+
+def trails(config: dict, cards: dict) -> tuple[list[Trail], str]:
+    """The Journeys view: each trunk in the order a walk meets its steps, each branch beside the trunk step it leaves
+    at, and a branch whose step is on no trunk after them. Each step's link opens `[journeys] sign_in` as its persona
+    at its route (step_link), and its second control opens its failing check's output, else the open card
+    whose `Steps:` line names it. ([], "") when the project has no map, and ([], why) when the map does not read."""
+    from colony import journeys
+
+    if "dir" not in config.get("journeys", {}):
+        return [], ""
+    try:
+        root = cli.repo_root()
+        found = journeys.load(config, root)
+        if found is None:
+            return [], ""
+        settings, runs = journeys.read_settings(config), journeys.read_runs(config)
+        shown = journeys.rows(config, root, found)
+    except (cli.ColonyError, OSError, ValueError):
+        return [], "The journey map was not read: run colony journeys check"  # its error text can hold output
+    by_id = {step.id: step for journey in found for step in journey.steps}
+    open_cards: dict[str, int] = {}
+    for card in sorted(cards.values(), key=lambda card: card.number):
+        for step_id in card.steps if card.status != "Done" else ():
+            open_cards.setdefault(step_id, card.number)
+    repo = config["project"].get("repo", "")
+
+    def spot(found_row: dict) -> Spot:
+        step = by_id[found_row["id"]]
+        link, why = step_link(settings, step)
+        more = more_link = ""
+        if journeys.failing_run(step, runs):
+            more, more_link = "Output", "/journeys/output?" + urllib.parse.urlencode({"step": step.id})
+        elif number := open_cards.get(step.id):
+            more, more_link = f"#{number}", issue_url(repo, number)
+        return Spot(step.id, found_row["name"], found_row["colour"], found_row["checks"], found_row["commit"],
+                    found_row["at"], journeys.seen_text(found_row.get("walk")), journeys.seen_text(found_row.get("look")),
+                    link=link, why=why, more=more, more_link=more_link)
+
+    made = [(journey, Trail(journey.name, [spot(r) for r in found_rows], journey.leaves_at, journey.returns_to))
+            for journey, found_rows in shown]
+    trunks = [trail for journey, trail in made if not journey.is_branch]
+    placed = {s.id: trail for trail in trunks for s in trail.spots}
+    loose = []
+    for journey, trail in made:
+        if not journey.is_branch:
+            continue
+        if home := placed.get(trail.leaves_at):
+            home.branches.setdefault(trail.leaves_at, []).append(trail)
+        else:
+            loose.append(trail)
+    return [*trunks, *loose], ""
+
+
 def plan_groups(held_plans: list[dict], cards: dict) -> list[Group]:
     """Every plan group as a stacked bar of its lead's cards: running first, then drafts, queued, planned, and done
     last. A closed group shows done, whatever the board still holds."""
@@ -1390,7 +1498,27 @@ class Reader:
                     asked(self.config, held_plans, cards, team, self.statuses, words_of(team, s, now), now, owners),
                     old_progress, old_todo, shown_improve,
                     [*decisions.merge_mode_lines(self.config), *decisions.merge_yes_lines(self.config, now),
-                     *decisions.approved_lines(self.config, now)])
+                     *decisions.approved_lines(self.config, now)],
+                    *trails(self.config, cards))
+
+    def output(self, step_id: str) -> str:
+        """The failing check's output of step `step_id`, for its Output control: the check, its commit and time, then
+        the end of the log Colony kept for it, at most OUTPUT_MAX bytes. Only a log in Colony's own runs folder
+        reads, so no address opens any other file."""
+        from colony import journeys
+
+        found = journeys.load(self.config) or []
+        step = next((s for journey in found for s in journey.steps if s.id == step_id), None)
+        if step is None:
+            raise cli.ColonyError(f"the journey map has no step {step_id!r}")
+        run = journeys.failing_run(step, journeys.read_runs(self.config))
+        if not run:
+            raise cli.ColonyError(f"no check of {step_id} failed on its newest run")
+        head = f"{run['by']} failed at {clock(run.get('at') or 0)} on {str(run.get('commit') or '')[:9]}\n\n"
+        log, logs = Path(str(run.get("log") or "")), journeys.runs_folder(self.config) / "logs"
+        if not run.get("log") or log.resolve().parent != logs.resolve() or not log.is_file():
+            return head + str(run.get("why") or "Colony kept no output for this run")
+        return head + log.read_bytes()[-OUTPUT_MAX:].decode("utf-8", "replace")
 
     def html(self) -> str:
         now = self.clock()
@@ -1806,9 +1934,32 @@ footer .mark svg{width:16px;height:auto;fill:currentColor}
 .toast{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);max-width:calc(100% - 32px);
 padding:9px 14px;border-radius:var(--radius-md);font-size:13px;display:none;z-index:4;box-shadow:var(--elev-2)}
 .toast.show{display:block}.toast.bad{color:var(--danger)}
+.c-green{--c:var(--success)}.c-red{--c:var(--danger)}.c-unstable{--c:var(--warning)}.c-grey{--c:var(--grey)}
+.c-planned{--c:var(--ink-faint)}.j-legend i{background:var(--c)}
+.j-tree,.j-branch ol{list-style:none;margin:0;padding:0}
+.j-tree{position:relative;margin:6px 0 14px}
+.j-tree::before{content:"";position:absolute;left:50%;top:8px;bottom:8px;width:2px;margin-left:-1px;
+background:var(--line)}
+.j-row{position:relative;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,21rem) minmax(0,1fr);gap:16px;
+align-items:start;margin:8px 0}
+.j-row>.j-spot{grid-column:2;grid-row:1}.j-side{grid-row:1}.j-side.right{grid-column:3}.j-side.left{grid-column:1}
+.j-spot{position:relative;display:flex;flex-direction:column;gap:2px;min-width:0;padding:8px 10px;border-radius:12px;
+background:var(--surface-raised);border:1px solid var(--line);border-left:4px solid var(--c);box-shadow:var(--elev-1)}
+.j-spot.c-planned{border-style:dashed;border-left-style:dashed;box-shadow:none}
+.j-go{color:var(--ink);text-decoration:none;font-size:14px;overflow-wrap:anywhere}
+a.j-go:hover b,a.j-go:focus-visible b{text-decoration:underline}
+.j-dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:var(--c);margin-right:6px}
+.j-meta{font-size:12px;color:var(--ink-muted);overflow-wrap:anywhere}
+.j-why{font-size:12px;color:var(--ink-faint)}
+.j-more{align-self:flex-start;font-size:12px;margin-top:2px}
+.j-branch{padding:8px;border:1px dashed var(--line);border-radius:14px}
+.j-branch ol{display:flex;flex-direction:column;gap:6px}
+.j-head{margin:0 0 6px;font-size:12px;color:var(--ink-muted)}
 @media (max-width:700px){main{padding:0 16px 20px}header{top:6px}.tl .lane,.hours{grid-template-columns:92px
 minmax(0,1fr)}.grp{grid-template-columns:minmax(0,96px) minmax(0,1fr) 46px}.bar{width:56px}
-.hours .axis span.alt{display:none}.h{grid-template-columns:auto minmax(0,1fr) auto}.h .m{display:none}}
+.hours .axis span.alt{display:none}.h{grid-template-columns:auto minmax(0,1fr) auto}.h .m{display:none}
+.j-tree::before{left:7px}.j-row{grid-template-columns:minmax(0,1fr);gap:6px;padding-left:20px}
+.j-row>.j-spot,.j-side.right,.j-side.left{grid-column:1;grid-row:auto}.j-side{padding-left:14px}}
 """.replace("@LIGHT@", LIGHT)
 
 SCRIPT = """
@@ -2339,6 +2490,63 @@ def improve_html(shown, repo: str, now: float) -> str:
     return f'<section class="box" id="improve"><h2>Improve</h2>{body}</section>'
 
 
+def spot_html(spot: Spot) -> str:
+    """One step: a click on its name opens it signed in, in a new tab, and a line says its colour, the date and
+    commit of its last check, and its last walk and look; a step with no link says why instead."""
+    checks = f"{spot.checks} check{'s' if spot.checks != 1 else ''}"
+    title = f'<i class="j-dot"></i><b>{e(spot.name or spot.id)}</b>, {checks}'
+    if spot.link:
+        head = (f'<a class="j-go" href="{e(spot.link)}" rel="noreferrer" target="_blank" '
+                f'title="Open {e(spot.id)} signed in">{title}</a>')
+    else:
+        head = f'<span class="j-go" title="{e(spot.id)}">{title}</span>'
+    when = time.strftime("%Y-%m-%d", time.localtime(spot.at)) if spot.at else "never checked"
+    colour = "" if spot.colour == "grey" and not spot.at else COLOUR_WORDS.get(spot.colour, spot.colour)
+    meta = " · ".join(part for part in (colour, when, spot.commit,
+                                        f"walk {spot.walk or '–'}", f"look {spot.look or '–'}") if part)
+    body = f'{head}<span class="j-meta">{e(meta)}</span>'
+    if spot.why:
+        body += f'<span class="j-why">No link: {e(spot.why)}</span>'
+    if spot.more:
+        body += f'<a class="j-more" href="{e(spot.more_link)}" rel="noreferrer" target="_blank">{e(spot.more)}</a>'
+    return f'<div class="j-spot c-{e(spot.colour)}" id="step-{e(spot.id)}">{body}</div>'
+
+
+def trail_html(trail: Trail, names: dict[str, str]) -> str:
+    """A journey as a tree: its steps down the middle, each branch beside the step it leaves at, on the right and the
+    left in turn, saying the step it returns to. A phone stacks each branch under its step."""
+    rows, side = [], 0
+    for spot in trail.spots:
+        beside = ""
+        for branch in trail.branches.get(spot.id, []):
+            back = f" · back at {names.get(branch.returns_to, branch.returns_to)}" if branch.returns_to else ""
+            steps = "".join(f"<li>{spot_html(s)}</li>" for s in branch.spots)
+            beside += (f'<div class="j-side {"left" if side % 2 else "right"}"><div class="j-branch"><p class="j-head">'
+                       f'<b>{e(branch.name)}</b>{e(back)}</p><ol>{steps}</ol></div></div>')
+            side += 1
+        rows.append(f'<li class="j-row">{spot_html(spot)}{beside}</li>')
+    return f'<ol class="j-tree">{"".join(rows)}</ol>'
+
+
+def journeys_html(trees: list[Trail], note: str) -> str:
+    """The Journeys view: each journey's tree, its count of steps by colour, and what each colour means."""
+    if note:
+        return f'<section class="box" id="journeys"><h2>Journeys</h2><div class="empty">{e(note)}.</div></section>'
+    spots = [s for trail in trees for s in [*trail.spots, *(s for branches in trail.branches.values()
+                                                             for branch in branches for s in branch.spots)]]
+    names = {s.id: s.name or s.id for s in spots}
+    counted = {colour: sum(s.colour == colour for s in spots) for colour in COLOUR_WORDS}
+    count = " · ".join(f"{n} {colour}" for colour, n in counted.items() if n)
+    body = ""
+    for trail in trees:
+        where = (f" · leaves at {names.get(trail.leaves_at, trail.leaves_at)}" if trail.leaves_at else "")
+        body += f'<h3 class="sub">{e(trail.name)}{e(where)}</h3>{trail_html(trail, names)}'
+    legend = "".join(f'<span><i class="c-{colour}"></i>{e(words)}</span>' for colour, words in COLOUR_WORDS.items())
+    return (f'<section class="box" id="journeys"><h2>Journeys <span class="n">· {len(spots)} steps · {e(count)}'
+            f'</span></h2>{body}<div class="legend j-legend">{legend}<span>A click on a step opens it signed in'
+            "</span></div></section>")
+
+
 def ring_words(ring: Ring) -> str:
     """What an account's ring says beside it: full, stale, no reading, or its week's percent."""
     if ring.level in ("full", "none") or ring.percent is None:
@@ -2378,6 +2586,8 @@ def render(view: View) -> str:
             f", {stuck} session{'s' if stuck != 1 else ''} stuck on a prompt" if stuck else "")
         parts.append(f'<a class="banner{" stuck" if stuck else ""}" href="#needs">{e(words)} &#8595;</a>')
     parts.append(asked_html(view.asked))
+    if view.journeys or view.journeys_note:
+        parts.append(journeys_html(view.journeys, view.journeys_note))
     floor_html = "".join(machine_html(m, repo) for m in view.machines)
     parts.append(f'<section id="now"><h2>Sessions</h2><div class="floor">{floor_html}</div>')
     pills = [f'<span class="pill" title="{e(lead)}">{e(words)}</span>' for words, lead in view.pills]
@@ -2442,6 +2652,14 @@ def server(reader: Reader, port: int) -> HTTPServer:
         def do_GET(self) -> None:
             if self.headers.get("Host", "") not in self.hosts():
                 self.send_error(421, "Misdirected request")
+                return
+            url = urllib.parse.urlsplit(self.path)
+            if url.path == "/journeys/output":
+                step = urllib.parse.parse_qs(url.query).get("step", [""])[0]
+                try:
+                    self.answer(200, reader.output(step).encode(), "text/plain; charset=utf-8")
+                except cli.ColonyError as e:
+                    self.answer(404, str(e).encode(), "text/plain; charset=utf-8")
                 return
             if self.path not in ("/", "/index.html"):
                 self.send_error(404)
@@ -2529,7 +2747,8 @@ def register(sub) -> None:
                        description="Serve a local page at http://127.0.0.1:7777 ([dashboard] port) and open it in the "
                                    "browser: each computer with its leads and helpers (Open brings a session's cmux "
                                    "terminal up), each account's 5-hour and weekly use with its resets and forecast, "
-                                   "what needs you with its details and buttons that answer it, the work done, in "
+                                   "what needs you with its details and buttons that answer it, the journey map as a "
+                                   "tree whose steps open signed in, the work done, in "
                                    "progress and planned, today's timeline, the plan and recent decisions, every item "
                                    "linked to GitHub, refreshing every 30 seconds. Ask about this copies a ready "
                                    "prompt to paste into a Claude session. It runs in the foreground: stop it with "
