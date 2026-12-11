@@ -28,6 +28,7 @@ import re
 import subprocess
 import time
 import tomllib
+import urllib.parse
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -607,6 +608,31 @@ def rows(config: dict, root: Path, journeys: list[Journey]) -> list[tuple[Journe
     runs = read_runs(config)
     return [(journey, [row(step, runs, since(root, last_change(root, journeys, step)))
                        for step in journey.order() if step.status != "retired"]) for journey in journeys]
+
+
+def persona(step: Step) -> str:
+    """The persona a step opens as: its `start_as`, else its first check's `runs_as`; "" when it names none."""
+    return step.start_as or next((check.runs_as for check in step.checks if check.runs_as), "")
+
+
+def sign_in_link(settings: Settings, step: Step) -> tuple[str, str]:
+    """The link that opens a step signed in, `[journeys] sign_in` with `{persona}` and `{route}` filled in, and ""
+    for why; or "" and why there is no link: no `sign_in`, no persona or no `route`."""
+    who = persona(step)
+    missing = [why for why, gap in (("[journeys] sign_in is not set", not settings.sign_in),
+                                    ("the step names no start_as or runs_as persona", not who),
+                                    ("the step has no route", not step.route)) if gap]
+    if missing:
+        return "", "; ".join(missing)
+    words = {"persona": urllib.parse.quote(who, safe=""), "route": urllib.parse.quote(step.route, safe="/")}
+    return re.sub(r"\{(persona|route)\}", lambda found: words[found[1]], settings.sign_in), ""
+
+
+def failing_run(step: Step, runs: dict[str, list[dict]]) -> dict:
+    """The newest failed run among the newest run of each of a step's checks, with its `by`; {} when none failed."""
+    failed = [{**found[-1], "by": check.by} for check in step.checks
+              if (found := runs.get(check.by, [])) and found[-1].get("result") == "fail"]
+    return max(failed, key=lambda run: run.get("at", 0), default={})
 
 
 def row_line(found: dict) -> str:
