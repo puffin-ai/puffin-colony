@@ -165,6 +165,8 @@ With a map, a batch's walker walks only the journey paths through the steps the 
 
 After its report's first line, the walker writes one line per step it walked, `step <id>: pass` or `step <id>: fail — what happened — screenshot path — likely file`, and Colony records each as the step's last walk. `colony walked <batch> pass` or `fail` records the person's answer as the last look of each step the batch changed. Each keeps its date and its batch in `journeys/walks.json`, beside the check runs, and `colony journeys show` prints them after a step's checks, as `last walk pass on 2026-12-11, last look pass on 2026-12-11`.
 
+For each walked step with `shot = true`, the walker's prompt also asks for four screenshots: at 1280 by 800 and at 390 by 844, each in light and in dark. The walker saves them on the computer that walks, under `~/.colony/<project>/checks/journeys/shots/<step id>/`, never in the repo, named by the short commit walked, the size and the theme, such as `0123abcd9-phone-dark.png`. After each walk, Colony keeps the screenshots of each changed step's newest 5 commits and deletes older ones, but leaves a file of any other name. The dashboard's step opens the newest. A screenshot never gates, because picture checks break on fonts and machines.
+
 A batch whose cards name no built step, or a project without a map, walks the screens its changed files feed, as before. A walk or a look never turns a step green, because only the tests prove it works.
 
 ## The dashboard's Journeys view
@@ -175,6 +177,7 @@ Each step shows its name and its count of checks, such as "Sources step, 2 check
 
 - A click on a step's name opens `[journeys] sign_in` in a new tab, with `{persona}` filled by the step's `start_as` and `{route}` by its `route`, each URL-encoded, as the walker's links are. A check's `runs_as` never fills it, since it can name no persona whose saved progress stands at the step, such as `a fresh address`. A step with no `sign_in`, no `start_as` or no route shows "No link:" and why instead of a link, such as "no persona stands at this step".
 - A step's second control opens its failing check's output when the newest run of one of its checks failed, else the open card whose `Steps:` line names it. The output opens at `/journeys/output?step=<id>` on the dashboard's own address, as plain text: the check, its commit and time, then the end of the log Colony kept, read only from Colony's runs folder.
+- A step with a kept screenshot also has a Screenshot control, which opens its newest at `/journeys/shot?step=<id>`, desktop and light first, read only from that step's shots folder.
 
 The view reads the map and Colony's own run records, and makes no model call.
 

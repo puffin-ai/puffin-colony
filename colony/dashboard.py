@@ -68,9 +68,10 @@ It reads only what Colony already writes: the state folder (~/.colony/<project>/
 decisions ledger, saved usage readings) and the team's status comments, the board and the merged pull requests on
 GitHub. It makes no model call and fetches no usage reading (cli.NO_REFRESH_ENV), and reads GitHub at most once per
 GITHUB_EVERY: one source per read, the stalest first, so each is at most len(SOURCES) minutes old. Like the status
-page, it shows no path on a computer, no command output and no secret. The one exception is GET /journeys/output,
+page, it shows no path on a computer, no command output and no secret. The exceptions are GET /journeys/output,
 which a step's Output control opens: the end of the log Colony kept for that step's failing check, as plain text, read
-only from Colony's own runs folder (Reader.output).
+only from Colony's own runs folder (Reader.output); and GET /journeys/shot, which its Screenshot control opens: the
+step's newest screenshot, read only from its shots folder there (Reader.shot).
 """
 from __future__ import annotations
 
@@ -406,6 +407,7 @@ class Spot:
     why: str = ""  # why it has no link
     more: str = ""  # Output, or the open card's #n
     more_link: str = ""
+    shot: bool = False  # it has a screenshot, which its Screenshot control opens (journeys.newest_shot)
 
 
 @dataclass
@@ -1332,7 +1334,8 @@ def trails(config: dict, cards: dict) -> tuple[list[Trail], str]:
             more, more_link = f"#{number}", issue_url(repo, number)
         return Spot(step.id, found_row["name"], found_row["colour"], found_row["checks"], found_row["commit"],
                     found_row["at"], journeys.seen_text(found_row.get("walk")), journeys.seen_text(found_row.get("look")),
-                    link=link, why=why, more=more, more_link=more_link)
+                    link=link, why=why, more=more, more_link=more_link,
+                    shot=journeys.newest_shot(config, step.id) is not None)
 
     made = [(journey, Trail(journey.name, [spot(r) for r in found_rows], journey.leaves_at, journey.returns_to))
             for journey, found_rows in shown]
@@ -1519,6 +1522,18 @@ class Reader:
         if not run.get("log") or log.resolve().parent != logs.resolve() or not log.is_file():
             return head + str(run.get("why") or "Colony kept no output for this run")
         return head + log.read_bytes()[-OUTPUT_MAX:].decode("utf-8", "replace")
+
+    def shot(self, step_id: str) -> bytes:
+        """The newest screenshot of step `step_id`, for its Screenshot control. Only a step of the map names a folder,
+        and only a file in its shots folder named as journeys.shot_name names it reads."""
+        from colony import journeys
+
+        found = journeys.load(self.config) or []
+        if not any(s.id == step_id for journey in found for s in journey.steps):
+            raise cli.ColonyError(f"the journey map has no step {step_id!r}")
+        if (path := journeys.newest_shot(self.config, step_id)) is None:
+            raise cli.ColonyError(f"no screenshot of {step_id} is kept")
+        return path.read_bytes()
 
     def html(self) -> str:
         now = self.clock()
@@ -2509,6 +2524,9 @@ def spot_html(spot: Spot) -> str:
         body += f'<span class="j-why">No link: {e(spot.why)}</span>'
     if spot.more:
         body += f'<a class="j-more" href="{e(spot.more_link)}" rel="noreferrer" target="_blank">{e(spot.more)}</a>'
+    if spot.shot:
+        shot = "/journeys/shot?" + urllib.parse.urlencode({"step": spot.id})
+        body += f'<a class="j-more" href="{e(shot)}" rel="noreferrer" target="_blank">Screenshot</a>'
     return f'<div class="j-spot c-{e(spot.colour)}" id="step-{e(spot.id)}">{body}</div>'
 
 
@@ -2658,6 +2676,13 @@ def server(reader: Reader, port: int) -> HTTPServer:
                 step = urllib.parse.parse_qs(url.query).get("step", [""])[0]
                 try:
                     self.answer(200, reader.output(step).encode(), "text/plain; charset=utf-8")
+                except cli.ColonyError as e:
+                    self.answer(404, str(e).encode(), "text/plain; charset=utf-8")
+                return
+            if url.path == "/journeys/shot":
+                step = urllib.parse.parse_qs(url.query).get("step", [""])[0]
+                try:
+                    self.answer(200, reader.shot(step), "image/png")
                 except cli.ColonyError as e:
                     self.answer(404, str(e).encode(), "text/plain; charset=utf-8")
                 return
