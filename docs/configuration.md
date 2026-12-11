@@ -338,7 +338,7 @@ The journey map and the commands its checks run. See [journeys.md](journeys.md#s
 | Key | Example | What it does |
 | --- | --- | --- |
 | `dir` | `"journeys"` | The map's folder, from the repo root. Default `journeys`. |
-| `routes` | `"python3 tools/list_routes.py"` | A command that prints the app's routes, one per line. |
+| `routes` | `"python3 tools/list_routes.py"` | A command that prints the app's routes, one per line. `colony journeys check` fails on a route no step covers and no `unmapped` entry names, and on a built step's route it no longer prints; without it the check skips route drift. See [journeys.md](journeys.md#route-drift). |
 | `sign_in` | `"http://localhost:3000/as/{persona}?to={route}"` | A link pattern that turns a persona and a route into one sign-in link. |
 | `runners` | `{ "apps/web/**/*.test.tsx" = "npx vitest run {path} -t {name}" }` | Test path glob to the command that runs one test, with `{path}` and `{name}`. `colony journeys check` fails on a check's `by` whose file no glob matches. |
 
