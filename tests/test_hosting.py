@@ -413,7 +413,7 @@ def test_lines_and_stops_for_a_name_two_live_helpers_share_refuse_to_guess_and_a
 
     sent = []
     monkeypatch.setattr(transport, "send", lambda config, to, line, card=None: sent.append(line) or 41)
-    monkeypatch.setattr(messages, "check_lines", lambda *given, **named: None)
+    monkeypatch.setattr(messages, "check_lines", lambda config, args, me, sender, to, said, **named: said)
     monkeypatch.setenv(hosting.cli.SESSION_ENV, "lead")
     # A post reads no status: it goes by what this computer's waits, `colony who` and the stops above found last.
     assert presence.known_clashes(CONFIG) == {"builder-2": [HERE, "Zerzar"]}
