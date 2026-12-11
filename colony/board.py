@@ -55,6 +55,13 @@ ITEMS_QUERY = """query($id: ID!, $cursor: String) { node(id: $id) { ... on Proje
       ... on ProjectV2ItemFieldSingleSelectValue { name field { ... on ProjectV2FieldCommon { name } } }
     } } } } } } }"""
 
+CARD_ITEM_QUERY = """query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) {
+  issue(number: $number) { projectItems(first: 20) { nodes { id isArchived project { id }
+    fieldValues(first: 30) { nodes {
+      ... on ProjectV2ItemFieldTextValue { text field { ... on ProjectV2FieldCommon { id } } }
+      ... on ProjectV2ItemFieldSingleSelectValue { optionId field { ... on ProjectV2FieldCommon { id } } }
+    } } } } } } }"""
+
 
 def utcnow() -> datetime:
     """The time now, in UTC; tests replace it."""
@@ -297,13 +304,34 @@ def set_fields(config: dict, card: int, pairs: list[tuple[str, str]]) -> list[tu
     checked = [(have[squash(field)], value) for field, value in pairs]
     for field, value in checked:
         edit_args(board, "", field, value)
-    item = json.loads(_gh("project", "item-add", str(board["number"]), "--owner", owner(config), "--url", url,
-                          "--format", "json"))["id"]
+    item, held = card_item(config, board, card)
+    if not item:  # an added item may be one the archive gives back with its old values, so each field is written
+        item = json.loads(_gh("project", "item-add", str(board["number"]), "--owner", owner(config), "--url", url,
+                              "--format", "json"))["id"]
     for field, value in checked:
-        _gh(*edit_args(board, item, field, value))
+        args = edit_args(board, item, field, value)
+        if held is None or held.get(field["id"], "") != (args[-1] if value else ""):
+            _gh(*args)
     for note in notes:  # only once every write went through, so a refused call never claims to have set a Status
         print(f"{cli.NAME}: {note}", file=sys.stderr)
     return [(field["name"], value) for field, value in checked]
+
+
+def card_item(config: dict, board: dict, card: int) -> tuple[str, dict[str, str] | None]:
+    """The card's item on the board, by one read, and the value each of its fields holds by field id: a text, or a
+    single select's option id. ("", None) when the card is not on the board, or only in its archive. Each board write
+    used to add the card first, a write even when it was there, and with the field writes that changed nothing these
+    spent the computer's write share until `colony card` and `colony take` were refused (puffin-colony #272)."""
+    repo_owner, name = config["project"]["repo"].split("/", 1)
+    answer = json.loads(_gh("api", "graphql", "-f", f"query={CARD_ITEM_QUERY}", "-f", f"owner={repo_owner}",
+                            "-f", f"name={name}", "-F", f"number={card}") or "{}")
+    issue = ((answer.get("data") or {}).get("repository") or {}).get("issue") or {}
+    for node in (issue.get("projectItems") or {}).get("nodes") or []:
+        if node and not node.get("isArchived") and (node.get("project") or {}).get("id") == board["id"]:
+            values = (node.get("fieldValues") or {}).get("nodes") or []
+            return node["id"], {value["field"]["id"]: value.get("text", value.get("optionId")) or ""
+                                for value in values if value and (value.get("field") or {}).get("id")}
+    return "", None
 
 
 def set_command(config: dict, args) -> int:

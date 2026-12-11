@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A board write, from `colony board set`, `take`, `post` or `card`, no longer adds a card that is already on the board, and no longer writes a field that already holds its value. It finds the card's item and its values with one read first. These writes had spent about a third of a computer's comment-write share an hour, until `colony card` and `colony take` were refused as rate-limited (#272).
 - A reused check pass now names the log of the run it reuses, which shows each test that run ran, so a session that doubts the reuse reads the log instead of running the check again with `--again` (#349).
 
 ## 0.19.0, 2026-12-11
