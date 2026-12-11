@@ -464,6 +464,31 @@ def test_every_group_starts_with_the_plan_and_a_queued_one_opens_by_itself_when_
     assert "api (started, lead ana-api-lead)" in out and "docs (queued for room, place 1 of 1)" in out
 
 
+def test_526_a_spent_comment_share_keeps_a_group_queued_and_never_refuses_the_plan(repo, capsys, launched,
+                                                                                  monkeypatch):
+    """Regression (puffin-colony #526): a group lead bound for a host opens through an open request, a comment, and
+    with this computer's share of comment writes spent its RateLimited refused all of `colony plan start`, before
+    the plan was written, so a group already opened lost its start. Now that group stays queued and the rest go on."""
+    personal('mode = "orchestrator"\n[team]\nmax_leads = 2\n')
+    run(capsys, "plan", "new", "Ship the notes")
+    for name in ("web", "api"):
+        run(capsys, "plan", "group", name, "--folders", f"{name}/", "--done", "it works")
+
+    def open_or_limit(config, args, session, role, prompt, title=""):
+        if title == "demo-web-lead":
+            raise wait.RateLimited("this computer's share of the login's comment writes, 132 an hour, is spent: "
+                                   "retry after 550 s", 550)
+        return launched.append((session, role, title, prompt)) or 0
+
+    monkeypatch.setattr(cli, "launch", open_or_limit)
+    code, out = run(capsys, "plan", "start")
+    assert code == 0 and [t for _, _, t, _ in launched] == ["demo-api-lead"]
+    assert "The lead of task group web did not open (exit 1): it stays queued" in out
+    held = boot.read_plan(CONFIG, "ana-main-lead")
+    web, api = held["groups"]
+    assert not web.get("started") and web.get("queued") and api["lead"] == "ana-api-lead"
+
+
 def board_card(number: int, status: str, lead: str) -> dict:
     """One card as board.items returns it."""
     return {"number": number, "state": "OPEN", "title": f"card {number}", "fields": {"status": status, "lead": lead}}

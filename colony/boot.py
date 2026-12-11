@@ -988,11 +988,17 @@ def group_lead_name(held: dict, group: dict, lead: str) -> str:
 def open_group_lead(config: dict, args, held: dict, group: dict, lead: str) -> int:
     """Open a task group's lead, in a session named `<project>-<group>-lead`, with its folders and brief
     (lead_brief), and mark the group started under that lead's name only once it opened, launch's code 0, which
-    it returns: a host's "not opened", or no answer, leaves the group as it was. The caller writes the plan."""
+    it returns: a host's "not opened", or no answer, leaves the group as it was. An open request GitHub can't take
+    now, such as with this computer's share of comment writes spent, returns 1 the same way, so the plan is still
+    written and the other groups still open. The caller writes the plan."""
     title = f"{config['project']['name']}-{group['name']}-lead"
     ns = argparse.Namespace(person=getattr(args, "person", None), account=getattr(args, "account", None),
                             here=False, dry_run=args.dry_run, hosts=True)
-    code = cli.launch(config, ns, cli.LEAD, "lead", lead_brief(config, held, group), title=title)
+    try:
+        code = cli.launch(config, ns, cli.LEAD, "lead", lead_brief(config, held, group), title=title)
+    except wait.GhError as e:
+        print(f"{title}: its open request was not posted: {e}", file=sys.stderr)
+        return 1
     if not args.dry_run and not code:
         group["started"] = time.time()
         group["lead"] = group_lead_name(held, group, lead)
