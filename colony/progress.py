@@ -17,7 +17,7 @@ import json
 import re
 import sys
 import time
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 
 from colony import cli, wait
@@ -41,6 +41,7 @@ class Card:
     started: float | None = None  # Unix time of the start line
     ended: float | None = None  # Unix time of the done line
     summary: str = ""  # the plain one-line summary its body's `Summary:` line gives (card new --summary)
+    steps: list[str] = field(default_factory=list)  # the journey steps its body's `Steps:` line names
 
     def taken(self, now: float) -> float | None:
         """Minutes from its start line to its done line, or to now; None before it started."""
@@ -89,7 +90,7 @@ def survey(config: dict, lead: str | None = None, read=None) -> list[Card]:
     """The board's cards for a lead, or for every lead with None: To do, In progress, In review and Done. A card whose
     issue is closed counts as Done whatever its Status says, and one closed as not planned is left out. An open card's
     issue is read when it changed since the last reading (`read` is window_of; tests pass their own)."""
-    from colony import board
+    from colony import board, journeys
 
     read = read or window_of
     found = board.find_board(config)
@@ -122,6 +123,7 @@ def survey(config: dict, lead: str | None = None, read=None) -> list[Card]:
             card.predicted, card.started, card.ended = held.get("predicted"), held.get("started"), held.get("ended")
             card.size = card.size or str(held.get("size") or "")
             card.summary = str(held.get("summary") or "")
+            card.steps = journeys.steps_named(str(item.get("body") or "")) or []
         cards.append(card)
     wait.write_json(path, kept)
     return sorted(cards, key=lambda card: (WATCHED.index(card.status), card.number))
