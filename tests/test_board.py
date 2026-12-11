@@ -156,6 +156,43 @@ def test_set_adds_the_card_and_sets_each_field_and_stamps_last_update(gh, capsys
                                                "Last update=2026-11-05 14:05 UTC")
 
 
+def card_item_answer(*items):
+    """The card item query's answer: each item as (id, project id, archived, {field id: text or option id})."""
+    nodes = [{"id": id, "isArchived": archived, "project": {"id": project},
+              "fieldValues": {"nodes": [{"text" if not value.startswith("F") else "optionId": value,
+                                         "field": {"id": field}} for field, value in values.items()]}}
+             for id, project, archived, values in items]
+    return {"data": {"repository": {"issue": {"projectItems": {"nodes": nodes}}}}}
+
+
+def test_set_on_a_card_already_on_the_board_adds_nothing_and_writes_only_the_fields_that_change(gh, capsys):
+    # Each board write added the card first and wrote every field again, writes that changed nothing, until this
+    # computer's write share was spent and `colony card` and `colony take` were refused (puffin-colony #272).
+    gh.answer("project list", LISTED)
+    gh.answer("fields(first", fields_answer(*FULL))
+    gh.answer("projectItems", card_item_answer(("PVTI_OLD", "PVT_9", False, {}),
+                                               ("PVTI_12", "PVT_3", False, {"F2": "F2-1", "F4": "builder-2"})))
+    args = parse("board", "set", "12", "Status=In progress", "Helper=builder-2", "Size=M", "Lead=")
+    assert args.run(CONFIG, args) == 0
+    assert not gh.called("project", "item-add")
+    head = ["project", "item-edit", "--project-id", "PVT_3", "--id", "PVTI_12", "--field-id"]
+    assert gh.called("project", "item-edit") == [head + ["F5", "--single-select-option-id", "F5-1"],
+                                                 head + ["F6", "--text", "2026-11-05 14:05 UTC"]]
+    assert "Status=In progress, Helper=builder-2, Size=M, Lead=(cleared)" in capsys.readouterr().out
+
+
+def test_set_adds_a_card_that_is_only_in_the_boards_archive(gh):
+    gh.answer("project list", LISTED)
+    gh.answer("fields(first", fields_answer(*FULL))
+    gh.answer("projectItems", card_item_answer(("PVTI_12", "PVT_3", True, {"F4": "builder-2"})))
+    gh.answer("project item-add", {"id": "PVTI_12"})
+    args = parse("board", "set", "12", "Helper=builder-2")
+    assert args.run(CONFIG, args) == 0
+    assert len(gh.called("project", "item-add")) == 1
+    assert [edit[-3:] for edit in gh.called("project", "item-edit")] == [["F4", "--text", "builder-2"],
+                                                                         ["F6", "--text", "2026-11-05 14:05 UTC"]]
+
+
 def test_set_clears_a_field_given_no_value_and_stamps_last_update_on_now(gh):
     gh.answer("project list", LISTED)
     gh.answer("fields(first", fields_answer(*FULL))
