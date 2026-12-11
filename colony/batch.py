@@ -1446,15 +1446,15 @@ def walked_steps(b: Batch) -> list[str]:
 
 def walker_prompt(b: Batch, r: int, head: str, changed: list[str]) -> str:
     """Fill the walker template for round r: with a map, the journey paths through the steps the batch changes, each
-    from its start persona's sign-in link (journeys.walk_text); else, or when no built step lies on one, the screens
-    the round's `changed` files feed (screens_text). Then the browser to drive (browser_text), the previous walk
+    from its start persona's sign-in link, with the screenshots of its `shot = true` steps (journeys.walk_text);
+    else, or when no built step lies on one, the screens the round's `changed` files feed (screens_text). Then the browser to drive (browser_text), the previous walk
     report when there is one, and the `[gate] taste` rubric to score each changed screen's screenshots against
     (taste_text)."""
     from colony import journeys
 
     earlier = b.reports / f"walk-{r - 1}.md"
     previous = f"The previous walk report is {earlier}: walk its failed flows first." if r > 1 and earlier.exists() else ""
-    paths = journeys.walk_text(b.config, journeys.load(b.config, b.wt) or [], ids) if (ids := walked_steps(b)) else ""
+    paths = journeys.walk_text(b.config, journeys.load(b.config, b.wt) or [], ids, head) if (ids := walked_steps(b)) else ""
     return fill(cli.package_file("prompts", "walker.md"), walk_checkout=b.walk_wt, head=head, busy=b.wt,
                 cards=_cards_text(b), screens=paths or screens_text(b.config, changed), previous=previous,
                 browser=browser_text(b.config, b.reports, b.name), taste=taste_text(b),
@@ -2202,12 +2202,14 @@ def walk_round(b: Batch, r: int, head: str, changed: list[str]) -> dict | None:
 
 
 def record_step_walks(b: Batch, r: int) -> None:
-    """Record the walker's `step <id>: pass|fail` lines of round r's report as each changed step's last walk."""
+    """Record the walker's `step <id>: pass|fail` lines of round r's report as each changed step's last walk, and keep
+    each changed step's newest screenshots (journeys.keep_newest_shots)."""
     from colony import journeys
 
     report = b.reports / f"walk-{r}.md"
     if not report.exists() or not (ids := walked_steps(b)):
         return
+    journeys.keep_newest_shots(b.config, ids)
     found = {step: result for step, result in journeys.parse_step_walks(report.read_text()).items() if step in ids}
     if found:
         journeys.record_walks(b.config, "walk", found, b.name)

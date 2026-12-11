@@ -1,12 +1,13 @@
 """Tests for `colony journeys check`: each test writes a small journey map into a temporary repo, breaks one rule,
 and reads what the run prints and returns."""
 import json
+import os
 from argparse import Namespace
 from pathlib import Path
 
 import pytest
 
-from colony import cli, journeys
+from colony import checks, cli, journeys
 from test_batch import commit, git
 
 TEST = "web/sources-step.test.tsx"
@@ -536,6 +537,60 @@ def test_a_walk_takes_steps_a_walk_meets_one_after_another_as_one_path_and_a_bra
     # a route's own query stays inside the link's `to`, as Puffin's `/student?view=setup&step=sources` needs
     assert journeys.sign_in_link(journeys.Settings(sign_in=SIGN_IN), "maya at sources", "/student?view=setup&step=a") \
         == "http://localhost:4199/as/maya%20at%20sources?to=/student%3Fview%3Dsetup%26step%3Da"
+
+
+def test_a_shot_step_asks_the_walker_for_each_size_and_theme_named_by_commit_outside_the_repo(repo):
+    mapped = journeys.load(RUN_CONFIG, repo)
+    assert "Screenshot" not in journeys.walk_text(RUN_CONFIG, mapped, ["student.berkeley.sources"], "0123456789ab")
+    next(s for j in mapped for s in j.steps if s.id == "student.berkeley.sources").shot = True
+    folder = journeys.shots_folder(RUN_CONFIG, "student.berkeley.sources")
+    assert folder == checks.colony_home(RUN_CONFIG) / "journeys" / "shots" / "student.berkeley.sources"
+    text = journeys.walk_text(RUN_CONFIG, mapped, ["student.berkeley.sources"], "0123456789ab")
+    assert text.splitlines()[-2:] == [
+        "Screenshot each of these steps once you stand on it, whether it passes or not:",
+        (f"- student.berkeley.sources: screenshot it at 1280 by 800 and at 390 by 844, in light and in dark, and save "
+         f"the four in {folder} as 012345678-desktop-light.png, 012345678-desktop-dark.png, 012345678-phone-light.png "
+         f"and 012345678-phone-dark.png.")]
+    assert "Screenshot" not in journeys.walk_text(RUN_CONFIG, mapped, ["student.berkeley.sources"])  # no commit
+    with pytest.raises(cli.ColonyError, match="names a folder"):
+        journeys.shots_folder(RUN_CONFIG, "..")
+
+
+def test_a_step_keeps_the_screenshots_of_its_newest_5_commits_and_opens_the_newest(repo):
+    folder = journeys.shots_folder(RUN_CONFIG, "a.b")
+    folder.mkdir(parents=True)
+    commits, kinds = [f"{n:07x}aa" for n in range(7)], [("phone", "dark"), ("desktop", "light")]  # oldest first
+    for at, commit_id in enumerate(commits):
+        for size, theme in kinds:
+            path = folder / journeys.shot_name(commit_id, size, theme)
+            path.write_bytes(b"png")
+            os.utime(path, (1000 + at, 1000 + at))
+    (folder / "notes.png").write_bytes(b"other")
+    assert journeys.newest_shot(RUN_CONFIG, "a.b") == folder / f"{commits[-1]}-desktop-light.png"
+    journeys.keep_newest_shots(RUN_CONFIG, ["a.b", "c.d"])
+    assert sorted(path.name for path in folder.iterdir()) == sorted(
+        ["notes.png", *(journeys.shot_name(c, size, theme) for c in commits[2:] for size, theme in kinds)])
+    assert journeys.newest_shot(RUN_CONFIG, "c.d") is None and journeys.newest_shot(RUN_CONFIG, "..") is None
+
+
+def test_the_dashboards_step_opens_its_newest_screenshot_and_no_other_file(tracked):
+    from colony import dashboard
+
+    config = {**RUN_CONFIG, "project": {**RUN_CONFIG["project"], "base": "main"}}
+    folder = journeys.shots_folder(config, "student.berkeley.sources")
+    folder.mkdir(parents=True)
+    (folder / journeys.shot_name("0123456789", "phone", "light")).write_bytes(b"the newest")
+    [trunk] = dashboard.trails(config, {})[0]
+    sources = trunk.branches["onboarding.modules"][0].spots[0]
+    assert sources.shot and not trunk.spots[0].shot
+    assert '<a class="j-more" href="/journeys/shot?step=student.berkeley.sources" rel="noreferrer" ' \
+           'target="_blank">Screenshot</a>' in dashboard.journeys_html([trunk], "")
+    reader = dashboard.Reader(config)
+    assert reader.shot("student.berkeley.sources") == b"the newest"
+    with pytest.raises(cli.ColonyError, match="no step '../checks'"):
+        reader.shot("../checks")
+    with pytest.raises(cli.ColonyError, match="no screenshot of onboarding.week"):
+        reader.shot("onboarding.week")
 
 
 def test_each_steps_last_walk_and_look_is_recorded_and_show_prints_them(tracked, capsys):

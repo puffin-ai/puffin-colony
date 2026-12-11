@@ -837,10 +837,11 @@ def sign_in_link(settings: Settings, persona: str, route: str) -> str:
         "{route}", urllib.parse.quote(route or "/", safe="/"))
 
 
-def walk_text(config: dict, journeys: list[Journey], ids: list[str]) -> str:
+def walk_text(config: dict, journeys: list[Journey], ids: list[str], head: str = "") -> str:
     """The walker prompt's lines on the journey paths through the steps `ids` names (walk_paths): each starts from
     the sign-in link of the persona standing at the step before it, or from its journey's start when that step has
-    no `start_as`. Empty when no built step lies on a path, so the walk goes by its screens as before."""
+    no `start_as`; then the screenshots of the walked `shot = true` steps at commit `head` (shot_text). Empty when
+    no built step lies on a path, so the walk goes by its screens as before."""
     if not (paths := walk_paths(journeys, ids)):
         return ""
     settings = read_settings(config)
@@ -857,6 +858,8 @@ def walk_text(config: dict, journeys: list[Journey], ids: list[str]) -> str:
                          f"through {walked}.")
     lines.append("After the report's first line, write one line per step walked, as `step <id>: pass` or "
                  "`step <id>: fail — what happened — screenshot path — likely file`.")
+    if head and (shots := shot_text(config, [step for _, _, run in paths for step in run], head)):
+        lines.append(shots)
     return "\n".join(lines)
 
 
@@ -884,6 +887,65 @@ def record_walks(config: dict, kind: str, results: dict[str, str], batch: str) -
             mine = found.get(step) if isinstance(found.get(step), dict) else {}
             found[step] = {**mine, kind: {"result": result, "at": time.time(), "batch": batch}}
         wait.write_json(folder / "walks.json", found)
+
+
+SHOT_SIZES = (("desktop", "1280 by 800"), ("phone", "390 by 844"))  # a `shot = true` step's sizes, then themes
+SHOT_THEMES = ("light", "dark")
+SHOTS_KEPT = 5  # the newest commits whose screenshots a step keeps, Serdar's choice of 2026-12-11
+SHOT_NAME = re.compile(r"^([0-9a-f]{7,40})-(desktop|phone)-(light|dark)\.png$")  # shot_name's shape
+
+
+def shots_folder(config: dict, step_id: str) -> Path:
+    """Where this computer keeps a step's screenshots, beside the check runs and never in the repo."""
+    if Path(step_id).name != step_id or step_id in ("", ".", ".."):
+        raise cli.ColonyError(f"no step id names a folder as {step_id!r} does")
+    return runs_folder(config) / "shots" / step_id
+
+
+def shot_name(commit: str, size: str, theme: str) -> str:
+    """A screenshot's file name: the short commit it shows, its size of SHOT_SIZES and its theme."""
+    return f"{commit[:9]}-{size}-{theme}.png"
+
+
+def shot_text(config: dict, steps: list[Step], head: str) -> str:
+    """The walker prompt's line on each walked `shot = true` step: a screenshot at each size and theme, saved in the
+    step's shots folder named by the commit walked (shot_name). Empty when no walked step asks for one."""
+    lines = []
+    for step in (step for step in steps if step.shot):
+        names = [shot_name(head, size, theme) for size, _ in SHOT_SIZES for theme in SHOT_THEMES]
+        lines.append(f"- {step.id}: screenshot it at {' and at '.join(px for _, px in SHOT_SIZES)}, in light and in "
+                     f"dark, and save the four in {shots_folder(config, step.id)} as {', '.join(names[:-1])} and "
+                     f"{names[-1]}.")
+    return "\n".join(["Screenshot each of these steps once you stand on it, whether it passes or not:", *lines]) \
+        if lines else ""
+
+
+def _shots_by_commit(config: dict, step_id: str) -> list[list[Path]]:
+    """A step's screenshots named as shot_name names them, one list per commit, the newest commit first, by the
+    newest file of each; none for an id that names no folder."""
+    try:
+        folder, found = shots_folder(config, step_id), {}
+    except cli.ColonyError:
+        return []
+    for path in folder.iterdir() if folder.is_dir() else ():
+        if (named := SHOT_NAME.match(path.name)) and path.is_file():
+            found.setdefault(named[1], []).append(path)
+    return sorted(found.values(), key=lambda paths: max(p.stat().st_mtime for p in paths), reverse=True)
+
+
+def keep_newest_shots(config: dict, ids: list[str]) -> None:
+    """Delete each step's screenshots but those of its SHOTS_KEPT newest commits. Files of another name stay."""
+    for step_id in ids:
+        for path in (p for paths in _shots_by_commit(config, step_id)[SHOTS_KEPT:] for p in paths):
+            path.unlink(missing_ok=True)
+
+
+def newest_shot(config: dict, step_id: str) -> Path | None:
+    """The screenshot a step's dashboard control opens: its newest commit's, desktop and light first."""
+    if not (commits := _shots_by_commit(config, step_id)):
+        return None
+    order = [f"-{size}-{theme}.png" for size, _ in SHOT_SIZES for theme in SHOT_THEMES]
+    return min(commits[0], key=lambda p: order.index(p.name[p.name.index("-"):]))
 
 
 def map_or_refuse(config: dict, repo: Path) -> list[Journey]:
