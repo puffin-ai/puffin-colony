@@ -3,6 +3,7 @@
 ## Unreleased
 
 - A board write, from `colony board set`, `take`, `post` or `card`, no longer adds a card that is already on the board, and no longer writes a field that already holds its value. It finds the card's item and its values with one read first. These writes had spent about a third of a computer's comment-write share an hour, until `colony card` and `colony take` were refused as rate-limited (#272).
+
 ## 0.19.1, 2026-12-11
 
 The dashboard's Journeys tree becomes a Line map you can play: drag it, zoom it, open and close its branches, open any step's side panel, and walk it step by step. A reused check pass also names the log of the run it reuses.
