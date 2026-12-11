@@ -788,6 +788,9 @@ def test_dry_run_prints_each_plan_and_runs_nothing(world, capsys):
     out = capsys.readouterr().out
     assert "freeze main for every person's leads for 12 hours" in out
     assert "$ gh pr create --repo acme/demo --base prod --head main" in out
+    assert "with a journey map, run the checks of the steps changed since prod" in out
+    assert run(config, dry_run=True, full_tree=True) == 0
+    assert "with a journey map, run every gate step's checks" in capsys.readouterr().out
     assert run(config, dry_run=True, after=True) == 0
     out = capsys.readouterr().out
     assert "lift the release's merge freeze on main" in out
@@ -826,3 +829,141 @@ def test_a_check_command_that_holds_a_secret_stays_out_of_the_description(world)
     body = world.body()
     assert token not in body
     assert "- On this computer, a check whose command looked like it held a secret, so it stays out, passed" in body
+
+
+# The journeys gate
+
+
+GATE_MAP = """# First day
+
+```toml
+journey = "first-day"
+
+[[steps]]
+id = "a.sign-up"
+name = "Sign up"
+files = ["web/a.tsx"]
+branches = ["a.week"]
+
+[[steps.checks]]
+says = "It signs up"
+by = "web/a.test.tsx::signs up"
+
+[[steps]]
+id = "a.week"
+name = "Your week"
+files = ["web/b.tsx"]
+
+[[steps.checks]]
+says = "The week shows"
+by = "web/b.test.tsx::shows the week"
+
+[[steps]]
+id = "a.later"
+name = "Later"
+status = "planned"
+```
+
+```toml
+journey = "minor"
+leaves_at = "a.sign-up"
+returns_to = "a.week"
+gate = "warn"
+
+[[steps]]
+id = "w.extra"
+name = "Extra"
+files = ["web/w.tsx"]
+
+[[steps.checks]]
+says = "The extra shows"
+by = "web/w.test.tsx::shows the extra"
+```
+"""
+MAPPED = {"journeys/first-day.md": GATE_MAP, "web/a.tsx": "a\n", "web/b.tsx": "b\n", "web/w.tsx": "w\n",
+          "web/a.test.tsx": "test('signs up')\n", "web/b.test.tsx": "test('shows the week')\n",
+          "web/w.test.tsx": "test('shows the extra')\n"}
+# The runner logs each test name it runs to RAN, and fails a test file with a `.fail` file beside it.
+GATE_CONFIG = """[journeys]
+dir = "journeys"
+[journeys.runners]
+"web/**/*.test.tsx" = "printf '%s\\\\n' {name} >> RAN && test ! -e {path}.fail"
+"""
+WEEK = "web/b.test.tsx::shows the week"
+
+
+def gated(world, freeze_on: bool = False) -> dict:
+    return world.config(extra=("" if freeze_on else NO_FREEZE) +
+                        GATE_CONFIG.replace("RAN", (world.tmp / "ran.txt").as_posix()))
+
+
+def mapped(world) -> str:
+    """The map and its steps' files, released already: on origin's main and prod alike."""
+    sha = commit(world.clone, MAPPED, "the map")
+    git(world.clone, "push", "-q", "origin", "main", "main:prod")
+    return sha
+
+
+def ran(world) -> list[str]:
+    path = world.tmp / "ran.txt"
+    return path.read_text().splitlines() if path.exists() else []
+
+
+def test_a_red_or_grey_gate_step_stops_the_release_naming_its_check_before_any_freeze(world):
+    from colony import journeys
+
+    mapped(world)
+    world.on_main(commit(world.clone, {"web/a.tsx": "changed\n", "web/a.test.tsx.fail": ""}, "batch 12"))
+    with pytest.raises(cli.ColonyError) as stopped:
+        run(gated(world, freeze_on=True))
+    said = str(stopped.value)
+    assert "a.sign-up is red: web/a.test.tsx::signs up failed" in said
+    assert f"a.week is grey: {WEEK} has not run since the step last changed" in said
+    assert "w.extra" not in said and "a.later" not in said and "colony release --full-tree" in said
+    assert ran(world) == ["signs up"]  # the changed step's check alone
+    assert world.created() == [] and world.holds() == []
+    assert [r["result"] for r in journeys.read_runs(gated(world))["web/a.test.tsx::signs up"]] == ["fail"]
+
+
+def test_full_tree_runs_every_gate_step_and_an_unstable_or_warn_step_is_named_without_stopping(world):
+    from colony import journeys
+
+    mapped(world)
+    head = world.on_main(commit(world.clone, {"web/w.tsx": "changed\n", "web/w.test.tsx.fail": ""}, "batch 12"))
+    config = gated(world)
+    # The week's check failed once before on this same code, so its pass makes it unstable.
+    journeys.record_runs(config, {WEEK: {"result": "fail", "commit": "0" * 40, "at": 1.0,
+                                         "tree": git(world.clone, "rev-parse", "HEAD^{tree}")}})
+    assert run(config, full_tree=True) == 0
+    assert sorted(ran(world)) == ["shows the extra", "shows the week", "signs up"]
+    body = world.body()
+    assert f"- The full tree ran on `{head[:9]}` at " in body and ": all 2 checks passed." in body
+    assert "- Unstable, which does not stop the release, and its card must be open: a.week." in body
+    assert "- Red or grey on a `warn` journey, which does not stop the release: w.extra." in body
+    assert f"- green `a.sign-up` Sign up, last checked on `{head[:7]}`\n" in body
+    assert (f"- red `w.extra` Extra, last checked on `{head[:7]}` (warn): web/w.test.tsx::shows the extra failed"
+            in body)
+    assert "a.later" not in body  # a planned step never gates
+
+
+def test_refresh_runs_the_full_tree_once_at_the_open_releases_head_and_says_when(world):
+    from colony import journeys
+
+    base = mapped(world)
+    config = gated(world)
+    journeys.record_runs(config, {WEEK: {"result": "pass", "commit": base, "tree": "t0", "at": 1.0}})
+    head = world.on_main(commit(world.clone, {"web/a.tsx": "changed\n"}, "batch 12"))
+    assert run(config) == 0
+    assert ran(world) == ["signs up"]  # the week kept the colour of its last run
+    body = world.body()
+    assert f"- The full tree has not run on `{head[:9]}` yet: `colony release --refresh` runs it" in body
+    assert f"- green `a.week` Your week, last checked on `{base[:7]}`" in body
+    world.answer("prs-open-prod.json", [release_pr(19)])
+    assert run(config, refresh=True) == 0
+    assert sorted(ran(world)) == ["shows the week", "signs up", "signs up"]
+    [edit] = [call for call in world.gh_calls() if call[:2] == ["pr", "edit"]]
+    refreshed = edit[edit.index("--body") + 1]
+    assert f"- The full tree ran on `{head[:9]}` at " in refreshed and ": all 2 checks passed." in refreshed
+    assert f"- green `a.week` Your week, last checked on `{head[:7]}`" in refreshed
+    assert run(config, refresh=True) == 0
+    assert len(ran(world)) == 3  # the full tree runs once at a head
