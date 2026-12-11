@@ -1,0 +1,320 @@
+"""`colony journeys check`: read a project's journey map and check it.
+
+The map is a folder of Markdown pages, `[journeys] dir` in .colony/colony.toml, `journeys/` by default. Each page holds
+one or more fenced ```toml blocks, and every block with a `[[steps]]` table is one journey: its `journey` name, a
+branch's `leaves_at` and `returns_to`, an optional `gate`, and its steps, each with its checks. docs/journeys.md states
+the format, the fields and the settings.
+
+The check fails, naming the file and the step, on a block that is no valid TOML, a field of the wrong kind, a duplicate
+id, a `branches`, `uses`, `leaves_at` or `returns_to` id the map lacks, a new step reusing a retired id, a `by` path
+that is no file, and a `by` whose file matches no `[journeys.runners]` glob.
+Python 3.11+ standard library only.
+"""
+from __future__ import annotations
+
+import fnmatch
+import re
+import tomllib
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from colony import cli
+
+DEFAULT_DIR = "journeys"
+STATUSES = ("built", "planned", "retired")
+GATES = ("block", "warn")  # a journey gates a release unless it says warn
+BY_WORDS = ("walk", "look")  # a persona walk, or the person's own look; anything else is a test, `path::name`
+FENCE = "```"
+JOURNEY_KEYS = {"journey": str, "leaves_at": str, "returns_to": str, "gate": str, "steps": list}
+STEP_KEYS = {"id": str, "name": str, "status": str, "user_does": str, "screen_shows": str, "branches": list,
+             "uses": list, "route": str, "start_as": str, "files": list, "shot": bool, "checks": list}
+CHECK_KEYS = {"says": str, "runs_as": str, "by": str}
+
+
+@dataclass
+class Settings:
+    """`[journeys]`: the map's folder, the route command, the sign-in link pattern, and a runner per test path glob."""
+    dir: str = DEFAULT_DIR
+    routes: str = ""
+    sign_in: str = ""
+    runners: dict[str, str] = field(default_factory=dict)
+
+
+@dataclass
+class Check:
+    """One check the user sees: what it says, the persona it runs as, and what proves it."""
+    says: str
+    runs_as: str = ""
+    by: str = ""
+
+    @property
+    def test_path(self) -> str:
+        """The file a test `by` names, `path` of `path::name`; empty for a walk, a look or no `by` yet."""
+        if not self.by or self.by in BY_WORDS:
+            return ""
+        return self.by.split("::", 1)[0].strip()
+
+
+@dataclass
+class Step:
+    """One step of a journey, with where it was read from."""
+    id: str
+    journey: str
+    path: str
+    line: int
+    name: str = ""
+    status: str = "built"
+    user_does: str = ""
+    screen_shows: str = ""
+    branches: list[str] = field(default_factory=list)
+    uses: list[str] = field(default_factory=list)
+    route: str = ""
+    start_as: str = ""
+    files: list[str] = field(default_factory=list)
+    shot: bool = False
+    checks: list[Check] = field(default_factory=list)
+
+
+@dataclass
+class Journey:
+    """One journey: the trunk, or a branch that leaves the map at `leaves_at` and comes back at `returns_to`."""
+    name: str
+    path: str
+    line: int
+    leaves_at: str = ""
+    returns_to: str = ""
+    gate: str = "block"
+    steps: list[Step] = field(default_factory=list)
+
+    @property
+    def is_branch(self) -> bool:
+        return bool(self.leaves_at or self.returns_to)
+
+    def order(self) -> list[Step]:
+        """The steps in the order a walk meets them: from the first step, each step's `branches` in turn, breadth
+        first and inside this journey; a step no branch reaches follows in the page's order."""
+        by_id = {step.id: step for step in self.steps}
+        seen: dict[str, Step] = {}
+        queue = [self.steps[0]] if self.steps else []
+        while queue:
+            step = queue.pop(0)
+            if step.id in seen:
+                continue
+            seen[step.id] = step
+            queue.extend(by_id[i] for i in step.branches if i in by_id and i not in seen)
+        return [*seen.values(), *(step for step in self.steps if step.id not in seen)]
+
+
+@dataclass
+class Problem:
+    """One thing the check fails on: the file, its line, the step (or journey) and what is wrong."""
+    path: str
+    line: int
+    where: str
+    message: str
+
+    def __str__(self) -> str:
+        return f"{self.path}:{self.line}: {self.where}: {self.message}"
+
+
+def read_settings(config: dict) -> Settings:
+    """Read `[journeys]` from colony.toml."""
+    table = config.get("journeys", {})
+    if not isinstance(table, dict):
+        raise cli.ColonyError("[journeys] must be a table")
+    known = {"dir", "routes", "sign_in", "runners"}
+    if unknown := sorted(set(table) - known):
+        raise cli.ColonyError(f"[journeys] has no key {unknown[0]!r}: the keys are {', '.join(sorted(known))}")
+    for key in ("dir", "routes", "sign_in"):
+        if not isinstance(table.get(key, ""), str):
+            raise cli.ColonyError(f"[journeys] {key} must be a string")
+    runners = table.get("runners", {})
+    if not isinstance(runners, dict) or not all(isinstance(v, str) for v in runners.values()):
+        raise cli.ColonyError("[journeys.runners] maps a path glob to a command, such as "
+                              "\"apps/web/**/*.test.tsx\" = \"npx vitest run {path} -t {name}\"")
+    folder = table.get("dir", DEFAULT_DIR).strip().rstrip("/")
+    if not folder:
+        raise cli.ColonyError("[journeys] dir must name a folder, such as \"journeys\"")
+    return Settings(dir=folder, routes=table.get("routes", ""), sign_in=table.get("sign_in", ""), runners=dict(runners))
+
+
+def runner_for(settings: Settings, path: str) -> str:
+    """The command `[journeys.runners]` gives the test file `path`, the first glob that matches; empty when none."""
+    for glob, command in settings.runners.items():
+        if fnmatch.fnmatch(path, glob) or fnmatch.fnmatch(path, glob.replace("**/", "")):
+            return command
+    return ""
+
+
+def blocks(text: str) -> list[tuple[int, str]]:
+    """Each ```toml block of a page that holds a `[[steps]]` table, with the line its first row stands on."""
+    found, lines, start = [], text.splitlines(), None
+    for number, line in enumerate(lines, 1):
+        stripped = line.strip()
+        if start is None and stripped == FENCE + "toml":
+            start = number + 1
+        elif start is not None and stripped.startswith(FENCE):
+            body = "\n".join(lines[start - 1:number - 1])
+            if any(row.strip() == "[[steps]]" for row in body.splitlines()):
+                found.append((start, body))
+            start = None
+    return found
+
+
+def _kind_problems(table: dict, kinds: dict, path: str, line: int, where: str, what: str) -> list[Problem]:
+    """A key the table's kind lacks, or a value of the wrong type; a list must hold strings, or tables for checks."""
+    problems = []
+    for key, value in table.items():
+        if key not in kinds:
+            problems.append(Problem(path, line, where, f"{what} has no field {key!r}: the fields are "
+                                                       f"{', '.join(kinds)}"))
+        elif not isinstance(value, kinds[key]):
+            problems.append(Problem(path, line, where, f"{key} must be a {kinds[key].__name__}"))
+        elif isinstance(value, list) and key not in ("checks", "steps") and not all(isinstance(v, str) for v in value):
+            problems.append(Problem(path, line, where, f"{key} must list strings"))
+    return problems
+
+
+def read_block(path: str, start: int, body: str) -> tuple[Journey | None, list[Problem]]:
+    """One journey from one ```toml block, and the problems its shape has. A step's line is its `[[steps]]` row."""
+    try:
+        data = tomllib.loads(body)
+    except tomllib.TOMLDecodeError as e:
+        at = re.search(r"at line (\d+)", str(e))  # tomllib counts the block's lines; the page's is start + it - 1
+        return None, [Problem(path, start + int(at[1]) - 1 if at else start, "map", f"the toml block does not read: {e}")]
+    name = data.get("journey")
+    if not isinstance(name, str) or not name:
+        return None, [Problem(path, start, "map", "the block names no `journey`")]
+    problems = _kind_problems(data, JOURNEY_KEYS, path, start, name, "a journey")
+    gate = data.get("gate", "block")
+    if gate not in GATES:
+        problems.append(Problem(path, start, name, f"gate must be {' or '.join(GATES)}, not {gate!r}"))
+    journey = Journey(name, path, start, leaves_at=_text(data, "leaves_at"), returns_to=_text(data, "returns_to"),
+                      gate=gate if gate in GATES else "block")
+    rows = [start + i for i, row in enumerate(body.splitlines()) if row.strip() == "[[steps]]"]
+    for raw, line in zip(data.get("steps", []) if isinstance(data.get("steps"), list) else [], rows):
+        step, found = read_step(raw, name, path, line)
+        problems += found
+        if step:
+            journey.steps.append(step)
+    return journey, problems
+
+
+def _text(table: dict, key: str) -> str:
+    value = table.get(key, "")
+    return value if isinstance(value, str) else ""
+
+
+def _strings(table: dict, key: str) -> list[str]:
+    value = table.get(key, [])
+    return [v for v in value if isinstance(v, str)] if isinstance(value, list) else []
+
+
+def read_step(raw: dict, journey: str, path: str, line: int) -> tuple[Step | None, list[Problem]]:
+    """One step from its `[[steps]]` table, and the problems its fields have."""
+    step_id = raw.get("id")
+    if not isinstance(step_id, str) or not step_id:
+        return None, [Problem(path, line, journey, "a step has no `id`")]
+    problems = _kind_problems(raw, STEP_KEYS, path, line, step_id, "a step")
+    status = raw.get("status", "built")
+    if status not in STATUSES:
+        problems.append(Problem(path, line, step_id, f"status must be {', '.join(STATUSES)}, not {status!r}"))
+    step = Step(step_id, journey, path, line, name=_text(raw, "name"), status=status if status in STATUSES else "built",
+                user_does=_text(raw, "user_does"), screen_shows=_text(raw, "screen_shows"),
+                branches=_strings(raw, "branches"), uses=_strings(raw, "uses"), route=_text(raw, "route"),
+                start_as=_text(raw, "start_as"), files=_strings(raw, "files"), shot=raw.get("shot") is True)
+    for check in raw.get("checks", []) if isinstance(raw.get("checks"), list) else []:
+        if not isinstance(check, dict):
+            continue  # _kind_problems named the list's wrong shape
+        problems += _kind_problems(check, CHECK_KEYS, path, line, step_id, "a check")
+        if not _text(check, "says"):
+            problems.append(Problem(path, line, step_id, "a check has no `says`"))
+        step.checks.append(Check(_text(check, "says"), runs_as=_text(check, "runs_as"), by=_text(check, "by")))
+    return step, problems
+
+
+def read_map(repo: Path, settings: Settings) -> tuple[list[Journey], list[Problem]]:
+    """Every journey under `[journeys] dir`, page by page in path order, and the problems their shape has."""
+    journeys, problems = [], []
+    folder = repo / settings.dir
+    for page in sorted(folder.rglob("*.md")) if folder.is_dir() else []:
+        path = page.relative_to(repo).as_posix()
+        for start, body in blocks(page.read_text(encoding="utf-8")):
+            journey, found = read_block(path, start, body)
+            problems += found
+            if journey:
+                journeys.append(journey)
+    return journeys, problems
+
+
+def check_map(journeys: list[Journey], repo: Path, settings: Settings) -> list[Problem]:
+    """The problems across the whole map: a duplicate journey or step id, a retired id a new step reuses, an id the
+    map lacks, and a `by` that is no file or that no runner runs."""
+    problems, steps, named = [], {}, {}
+    for journey in journeys:
+        if journey.name in named:
+            other = named[journey.name]
+            problems.append(Problem(journey.path, journey.line, journey.name,
+                                    f"a second journey of this name; the first is at {other.path}:{other.line}"))
+        named.setdefault(journey.name, journey)
+        for step in journey.steps:
+            first = steps.get(step.id)
+            if first is None:
+                steps[step.id] = step
+            elif "retired" in (first.status, step.status):
+                retired, new = (first, step) if first.status == "retired" else (step, first)
+                problems.append(Problem(new.path, new.line, new.id, f"reuses the retired id of the step at "
+                                                                    f"{retired.path}:{retired.line}: give it a new id"))
+            else:
+                problems.append(Problem(step.path, step.line, step.id,
+                                        f"a duplicate id; the first is at {first.path}:{first.line}"))
+    for journey in journeys:
+        for key in ("leaves_at", "returns_to"):
+            if (target := getattr(journey, key)) and target not in steps:
+                problems.append(Problem(journey.path, journey.line, journey.name,
+                                        f"{key} names {target!r}, a step the map lacks"))
+        for step in journey.steps:
+            for key in ("branches", "uses"):
+                for target in getattr(step, key):
+                    if target not in steps:
+                        problems.append(Problem(step.path, step.line, step.id,
+                                                f"{key} names {target!r}, a step the map lacks"))
+            for check in step.checks:
+                if not (test := check.test_path):
+                    continue
+                if not (repo / test).is_file():
+                    problems.append(Problem(step.path, step.line, step.id, f"a check's by names {test}, no file"))
+                elif not runner_for(settings, test):
+                    problems.append(Problem(step.path, step.line, step.id, f"a check's by names {test}, which no "
+                                                                           "[journeys.runners] glob matches"))
+    return problems
+
+
+def check(config: dict, args) -> int:
+    """`colony journeys check`: print each problem as `path:line: step: what`, and fail when there is one."""
+    settings = read_settings(config)
+    repo = cli.repo_root()
+    if not (repo / settings.dir).is_dir():
+        print(f"journeys check: no map: {settings.dir}/ is no folder ([journeys] dir)")
+        return 0
+    journeys, problems = read_map(repo, settings)
+    problems += check_map(journeys, repo, settings)
+    for problem in problems:
+        print(problem)
+    count = sum(len(journey.steps) for journey in journeys)
+    scope = f"{len(journeys)} journey(s) and {count} step(s) under {settings.dir}/"
+    if problems:
+        print(f"journeys check: {len(problems)} problem(s) across {scope}")
+        return 1
+    print(f"journeys check: {scope} clean")
+    return 0
+
+
+def register(sub) -> None:
+    """cli.py's route to this module: `colony journeys check`."""
+    p = sub.add_parser("journeys", help="the project's journey map: `journeys check` reads it and checks its ids, "
+                                        "branches and checks")
+    inner = p.add_subparsers(dest="journeys_command", metavar="command", required=True)
+    q = inner.add_parser("check", help="fail, naming the file and step, on a duplicate or missing id, a reused "
+                                       "retired id, or a check's `by` that is no file or that no runner runs")
+    q.set_defaults(run=check)

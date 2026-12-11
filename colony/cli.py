@@ -2909,6 +2909,8 @@ def build_parser() -> argparse.ArgumentParser:
     host.add_commands(sub)
     from colony import configs  # config layers and migrations: `colony config`
     configs.register(sub)
+    from colony import journeys  # the project's journey map: `colony journeys check`
+    journeys.register(sub)
 
     p = sub.add_parser("setup", help="set this repo up in a new claude session in this terminal, or --print the "
                                      "setup prompt for a session already open")
