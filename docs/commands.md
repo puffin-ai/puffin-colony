@@ -162,6 +162,12 @@ See [hackathon.md](hackathon.md#codex-and-other-agents).
 | `colony check-docs --strict` | Fails on the checks set to `warn` too. |
 | `colony check-docs --index` | Only rewrites the decision log, `<vault>/decisions.md`. |
 
+## Journeys
+
+| Command | What it does |
+| --- | --- |
+| `colony journeys check` | Reads the journey map under `[journeys] dir` and fails, naming the file, line and step, on a duplicate or missing id, a reused retired id, or a check's `by` that is no file or that no runner runs. See [journeys.md](journeys.md). |
+
 ## Guards
 
 | Command | What it does |

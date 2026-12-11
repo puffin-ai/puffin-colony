@@ -331,6 +331,17 @@ orphans = "warn"
 caps = { living-spec = 25000 }
 ```
 
+## `[journeys]`
+
+The journey map and the commands its checks run. See [journeys.md](journeys.md#settings).
+
+| Key | Example | What it does |
+| --- | --- | --- |
+| `dir` | `"journeys"` | The map's folder, from the repo root. Default `journeys`. |
+| `routes` | `"python3 tools/list_routes.py"` | A command that prints the app's routes, one per line. |
+| `sign_in` | `"http://localhost:3000/as/{persona}?to={route}"` | A link pattern that turns a persona and a route into one sign-in link. |
+| `runners` | `{ "apps/web/**/*.test.tsx" = "npx vitest run {path} -t {name}" }` | Test path glob to the command that runs one test, with `{path}` and `{name}`. `colony journeys check` fails on a check's `by` whose file no glob matches. |
+
 ## `[board]`
 
 | Key | Example | What it does |
