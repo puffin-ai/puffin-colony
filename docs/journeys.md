@@ -144,6 +144,14 @@ The checks also run at two other times:
 
 The first row that applies gives the colour. A `walk` or a `look` never turns a step green, because only the tests prove it works. A retired step is left out.
 
+## Walks and looks
+
+With a map, a batch's walker walks only the journey paths through the steps the batch changes: the steps its cards' `Steps:` lines name, and each step that uses one. Steps a walk meets one after another along a journey make one path. The walker starts each path signed in as the `start_as` persona of the step before the path's first step, through `[journeys] sign_in` filled with that persona and that step's `route`, so its saved progress already stands there. Each is encoded as one part of the link, so a route's own query, such as `/student?view=setup&step=sources`, stays inside it. The step before a branch's first step is the step it leaves at. For a change to `student.berkeley.calendar`, which follows `student.berkeley.sources`, whose `start_as` is `maya-at-sources`, the walker opens `http://localhost:4199/as/maya-at-sources?to=/student` and walks on from there. When that step has no `start_as`, or the path starts a journey, the prompt names the path as walked from the journey's start, which for a branch is the trunk's first step.
+
+After its report's first line, the walker writes one line per step it walked, `step <id>: pass` or `step <id>: fail — what happened — screenshot path — likely file`, and Colony records each as the step's last walk. `colony walked <batch> pass` or `fail` records the person's answer as the last look of each step the batch changed. Each keeps its date and its batch in `journeys/walks.json`, beside the check runs, and `colony journeys show` prints them after a step's checks, as `last walk pass on 2026-12-11, last look pass on 2026-12-11`.
+
+A batch whose cards name no built step, or a project without a map, walks the screens its changed files feed, as before. A walk or a look never turns a step green, because only the tests prove it works.
+
 ## Settings
 
 `[journeys]` in `.colony/colony.toml`:
