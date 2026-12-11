@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- New: a card names the journey steps it changes on a `Steps:` line, or `Steps: none`. With `[journeys] dir` set and a map in it, `colony card new` and `colony take` refuse an id the map lacks, naming the closest ids, and `card new` with no `Steps:` line names the steps its `Folders:` and `Files:` lines draw. `colony fast-check` fails a branch that changes a step, through its `files` or a step it `uses`, that the card's line does not name, and prints the line to add. A project without a map sees no change ([journeys.md](docs/journeys.md#how-cards-name-steps), card #4489).
 - New: `colony journeys check` reads a project's journey map, the fenced TOML blocks of steps in the Markdown pages under `[journeys] dir` (`journeys/` by default), and fails, naming the file, line and step, on a duplicate id, a `branches`, `uses`, `leaves_at` or `returns_to` id the map lacks, a new step reusing a retired id, and a check's `by` that is no file or that no `[journeys.runners]` glob matches. [journeys.md](docs/journeys.md) states the format, the fields and the `[journeys]` settings (card #4487).
 - `colony plan start` and `colony plan done` are no longer refused as rate-limited when a group's lead opens on a host while this computer's share of comment writes is spent. The open request is a comment, and its RateLimited refused the whole command before the plan was written, so a group whose lead had already opened lost its start and could open twice. That group now stays queued, saying why, and the other groups still open (#526, card #4473).
 

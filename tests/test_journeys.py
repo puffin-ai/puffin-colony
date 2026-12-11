@@ -199,3 +199,58 @@ def test_the_settings_refuse_an_unknown_key():
 def test_the_command_is_wired():
     args = cli.build_parser().parse_args(["journeys", "check"])
     assert args.run is journeys.check
+
+
+# A card's Steps: line
+
+MAPPED = {"journeys": {"dir": "journeys", "runners": RUNNERS}, "project": {"repo": "example/demo"}}
+
+
+def test_a_steps_line_names_ids_or_none():
+    assert journeys.steps_named("Folders: web/\nSteps: student.berkeley.sources, `onboarding.week`\n") == [
+        "student.berkeley.sources", "onboarding.week"]
+    assert journeys.steps_named("Steps: none") == []
+    assert journeys.steps_named("Folders: web/") is None
+
+
+def test_a_step_changes_through_its_files_or_a_step_it_uses(repo):
+    broken(repo, "journeys/first-day.md", 'name = "Modules"', 'name = "Modules"\nuses = ["student.berkeley.sources"]')
+    broken(repo, "journeys/first-day.md", 'name = "Your week"', 'name = "Your week"\nuses = ["onboarding.modules"]')
+    found = journeys.load(MAPPED)
+    assert [s.id for s in journeys.changed_steps(found, ["web/sources-step.tsx"])] == [
+        "onboarding.week", "onboarding.modules", "student.berkeley.sources"]
+    assert journeys.changes(found, ["web/sources-step.tsx"])["onboarding.week"] == "uses onboarding.modules, which changed"
+    assert journeys.changed_steps(found, ["docs/guide.md"]) == []
+
+
+def test_card_new_and_take_refuse_an_id_the_map_lacks_naming_the_closest(repo):
+    with pytest.raises(cli.ColonyError, match=r"#9's Steps: line: 'student.berkeley.source' is no step of the map; "
+                                              r"the closest: student.berkeley.sources"):
+        journeys.refuse_unknown(MAPPED, "Folders: web/\nSteps: student.berkeley.source", "#9")
+    journeys.refuse_unknown(MAPPED, "Folders: web/\nSteps: student.berkeley.sources")
+    journeys.refuse_unknown(MAPPED, "Folders: web/\nSteps: none")
+    # A project with no [journeys] dir, and a card for another repo, go unchecked.
+    journeys.refuse_unknown({"project": {"repo": "example/demo"}}, "Folders: web/\nSteps: nothing.here")
+    journeys.refuse_unknown(MAPPED, "Repo: example/other\nFolders: web/\nSteps: nothing.here")
+
+
+def test_card_new_offers_the_steps_its_paths_draw_when_it_names_none(repo):
+    assert journeys.offer_line(MAPPED, "Folders: web/") == (
+        "note: the card has no Steps: line, and its paths draw these steps: student.berkeley.sources. Add "
+        "`Steps: student.berkeley.sources` with the ones it changes, or `Steps: none`")
+    assert journeys.offer_line(MAPPED, "Folders: .colony/\nFiles: web/sources-step.tsx").startswith("note: ")
+    assert journeys.offer_line(MAPPED, "Folders: web/\nSteps: none") == ""
+    assert journeys.offer_line(MAPPED, "Folders: api/") == ""
+
+
+def test_card_new_runs_the_steps_checks(repo, monkeypatch):
+    from colony import cycle, tidy
+
+    monkeypatch.setattr(tidy, "make_card", lambda *args, **kwargs: 21)
+    monkeypatch.setattr(cycle, "derived_prediction", lambda config, size: "")
+    monkeypatch.setattr(cycle, "calibration_line", lambda *args: "")
+    config = {**MAPPED, "features": {}, "project": {"repo": "example/demo", "mode": "startup"}}
+    with pytest.raises(cli.ColonyError, match="'onboarding.wek' is no step"):
+        tidy.new_card(config, "a card", "Folders: web/\nSteps: onboarding.wek", "S", "ana-lead", issues=[])
+    number, lines = tidy.new_card(config, "a card", "Folders: web/", "S", "ana-lead", issues=[])
+    assert number == 21 and any("its paths draw these steps: student.berkeley.sources" in line for line in lines)

@@ -310,6 +310,9 @@ def new_card(config: dict, title: str, body: str, size: str, lead: str, summary:
                               "`Folders: apps/web/, tests/`: `colony take` refuses a card without one")
     if not wait.hack(config):  # a UI card or a redesign carries its Experience brief, and a redesign its directions
         cards.refuse_unbriefed(config, body)
+    from colony import journeys
+
+    journeys.refuse_unknown(config, body)  # a Steps: line names only steps the journey map holds
     title, lead, given = " ".join(title.split()), lead.lower(), body
     body = body if wait.hack(config) else cards.with_directions(config, body)
     body = cards.with_waits(body, list(waits)) if waits else body
@@ -329,6 +332,8 @@ def new_card(config: dict, title: str, body: str, size: str, lead: str, summary:
                      + "".join(f"; #{n} is not open, so it may have landed already" for n in waits
                                if n not in open_numbers))
     lines += cards.prose_lines(body) + cards.overlap_lines(number, cards.overlaps(body, issues or [], skip=number))
+    if offer := journeys.offer_line(config, body):
+        lines.append(offer)
     if calibrated := derived or cycle.calibration_line(config, size, cycle.prediction_of(given)):
         lines.append(calibrated)
     return number, lines

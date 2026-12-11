@@ -1108,6 +1108,12 @@ def run_fast_check(config: dict, args) -> int:
     `not run …`, or `running in the background …` past its budget, and exits 0, 1, NOT_RUN_EXIT or RUNNING_EXIT."""
     validate(config)
     root = cli.repo_root()
+    from colony import journeys  # a step the branch changes that its card's Steps: line misses fails it first
+
+    if unnamed := journeys.unnamed_lines(config, root):
+        print("\n".join(unnamed))
+        print(f"fast check: failed, the card's Steps: line misses {len(unnamed) - 1} changed step(s)")
+        return 1
     plan = fast_plan(config, root, "full" if getattr(args, "full", False) else None)
     return run_scoped(config, root, plan, kind="full" if getattr(args, "full", False) else "fast",
                       label="fast check", args=args)

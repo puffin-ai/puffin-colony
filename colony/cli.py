@@ -2516,6 +2516,9 @@ def take(config: dict, args) -> int:
         raise ColonyError(why)
     cards.refuse_waiting(config, args.card, card.get("body") or "")  # a card whose `Waits for:` cards haven't landed waits
     cards.refuse_unsized(config, args.card, card.get("body") or "")
+    from colony import journeys  # the map can change between the card's writing and its take
+
+    journeys.refuse_unknown(config, card.get("body") or "", f"#{args.card}")
     if config.get("features", {}).get("board", True):
         board.set_fields(config, args.card, [("Status", "In progress"), ("Helper", me)])
         print(f"#{args.card} is yours, {me}: In progress.")

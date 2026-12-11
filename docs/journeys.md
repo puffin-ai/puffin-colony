@@ -81,6 +81,18 @@ The check reads every journey and fails, naming the file, the line and the step,
 
 A good map ends on `journeys check: <n> journey(s) and <n> step(s) under journeys/ clean`. A repo with no map folder passes with `no map`.
 
+## How cards name steps
+
+A card names the steps it changes on a `Steps:` line in its body, beside its `Folders:` line, such as `Steps: student.berkeley.sources, student.berkeley.calnet-sign-in`. A card that changes no step writes `Steps: none`. All of this needs `[journeys] dir` set in `.colony/colony.toml` and a map in that folder; a project without them sees no change. A card whose `Repo:` line names another repo names that repo's steps, so it goes unchecked here.
+
+A step counts as changed by a branch when the branch changes a file its `files` globs match, or when it `uses` a step that changed, through any number of `uses`. A change to `settings.appearance` so changes `onboarding.appearance`, which shows it.
+
+- `colony card new` refuses a step id the map lacks, and names the closest ids. A card with no `Steps:` line gets a note naming the steps whose `files` its `Folders:` and `Files:` lines draw, with the line to add.
+- `colony take` checks the ids again, because the map can change between the card's writing and its take.
+- `colony fast-check`, on a builder's `<helper>/<n>` branch, reads card `n` and fails before any test runs when the branch changes a step the card's line does not name. It names each step and why it changed, and prints the `Steps:` line to put on the card. A card that does not read leaves the line unchecked, with a note.
+
+A card that adds a screen adds its step to the map in the same branch, and names the new id on its `Steps:` line.
+
 ## Settings
 
 `[journeys]` in `.colony/colony.toml`:
