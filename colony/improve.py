@@ -610,7 +610,8 @@ REASONS = (
     ("not-for-you", re.compile(r"\bis for (a )?(leads?|helpers?|builders?)\b")),
     ("turned-off", re.compile(r"is off in \w+ mode")),
     ("rate-limited", re.compile(r"rate-limited, retry after|\bretry after \d+ s\b|GitHub's rate limit")),
-    ("attach", re.compile(r"is public, so anyone could read .*--public|can't be attached|\bis not a file\b")),
+    ("attach", re.compile(r"is public, so anyone could read .*--public|can't be attached|\bis not a file\b|"
+                                r"\bis not an image file\b")),
     ("usage", re.compile(r"\bneeds\b|\btakes\b|\busage\b", re.I)),
 )
 LINE_MAX = 200  # characters of a refusal's first line the history keeps

@@ -1332,8 +1332,12 @@ def test_a_pasted_image_lands_on_the_cards_branch_for_every_helper(home, host, c
     assert "on the branch `card/12`" in comments[0][-1]
     assert not (host / ".colony" / "images").exists()  # the lead's own checkout is untouched
     assert not (home / "trees" / "demo-image-12").exists()  # the throwaway worktree is gone
+    (home / "notes.txt").write_text("notes")
     with pytest.raises(cli.ColonyError, match="is not an image file"):
         cli.image(config, argparse.Namespace(card=12, file=str(home / "notes.txt")))
+    # #546: a path that names no file is told so, with where it was read from, not called a file of another kind
+    with pytest.raises(cli.ColonyError, match=r"Screenshot 2\.png is not a file, from .*: give its path from there"):
+        cli.image(config, argparse.Namespace(card=12, file="Screenshot 2.png"))
 
 
 def test_a_named_leads_card_line_reaches_its_own_helper(home, sized_card, monkeypatch, capsys):
