@@ -125,10 +125,11 @@ Each `by` test's file picks its runner, the first glob that matches. Colony fill
 
 Colony records each check's result, pass or fail, with the commit, the git tree of the files as they were, uncommitted changes included, and the time, in `journeys/runs.json` beside the checks ledger under `~/.colony/<project>/`. It keeps the last 10 runs of each check, and each command's last output in `journeys/logs/`. The run ends on `journeys run: <n> check(s) of <n> step(s) passed`, or names the count that failed and exits 1.
 
-The checks also run at two other times:
+The checks also run at three other times:
 
 - A builder's `colony fast-check` runs the checks of the steps its card's `Steps:` line names, after the line itself passes and before the tests near the change, and fails on a failed one.
 - A lead's `colony batch` runs, in each round whose checks pass, the checks of every step its cards name, in the batch's worktree. A failed one is a check finding for the round's fixers.
+- `colony release` runs the checks of the steps changed since the release branch, and of each step that uses one, before it opens the release pull request, and the whole tree once before production. See [The release gate](#the-release-gate).
 
 ## A step's colour
 
@@ -143,6 +144,20 @@ The checks also run at two other times:
 | `green` | Every test check's last run passed. |
 
 The first row that applies gives the colour. A `walk` or a `look` never turns a step green, because only the tests prove it works. A retired step is left out.
+
+## The release gate
+
+Every built step is a gate step, unless its journey says `gate = "warn"`. A planned step never gates, and a retired one is left out.
+
+Before `colony release` opens the release pull request, it puts Colony's merge worktree at the release's head and runs the checks of the built steps changed since the release branch, and of each step that uses one, as `colony journeys run --changed` does. With `[project] install` set, it installs there first. Every other step keeps the colour of its last run. Then:
+
+- A red or grey gate step stops the release before anything freezes, and the error names each one with its failing check, such as `a.sign-up is red: web/a.test.tsx::signs up failed`.
+- An unstable gate step does not stop it, and the description names it, since its card must be open.
+- A red or grey step of a `warn` journey does not stop it either, and the description names it.
+
+The release's description has a **Journeys gate** section. It lists each built step with its colour, the short commit of its last check, and why it is not green, with `(warn)` on a `warn` journey's step. `colony release --refresh` rewrites the list.
+
+The whole tree runs once before production: every gate step's checks at the release's head. `colony release --full-tree` runs it before the release opens, which also clears a step that is grey only because it never ran. On an open release, `colony release --refresh` runs it by itself when it has not run at the release's head yet, and `--full-tree` runs it again. The section says the full tree's result and when it ran, or that it has not run yet. A partial release, `--only` or `--lead`, gates the branch it cuts, and a stopped one deletes that branch again.
 
 ## Settings
 

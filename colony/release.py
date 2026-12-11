@@ -15,6 +15,13 @@ Before it opens the pull request, it freezes landings on the integration branch 
 (freeze.py), so no merge forces another long run of the release's checks, and it posts one `@all` line that says so
 and names each other lead whose work the release carries.
 
+With a journey map at the release's head (journeys.py), the journeys gate comes first (gate): in Colony's merge
+worktree at that head, it runs the checks of the built steps changed since the release branch and of each step that
+uses one, and stops on a red or grey gate step, a built step of a journey that doesn't say `gate = "warn"`, naming
+each with its failing check (refuse). The description lists every built step with its colour and the commit of its
+last check. `--full-tree` runs every gate step's checks there, and `--refresh` runs them by itself once the release
+is open when they have not run at its head yet, so the whole tree runs once before production.
+
 `colony release --only <n>` (repeatable), or `--lead <name>`, releases a chosen part of the work: it cuts the branch
 `<project>/release-<date>` from the release branch, copies each chosen pull request's change onto it, oldest first,
 and opens the pull request from that branch. The rest stays on the integration branch for a later release, and
@@ -250,6 +257,92 @@ def gather(config: dict, root, found: branches.Names, head: str, picked: set[str
             "checks": check_results(config, root, sha), "partial": picked is not None}
 
 
+# The journeys gate
+
+
+def full_tree(runs: dict[str, list[dict]], gating: list, sha: str) -> dict | None:
+    """The full tree's run at `sha`: how many of the gate steps' test checks passed there and when the last one ran,
+    once each has a run at `sha`; None while one has none."""
+    tests = list(dict.fromkeys(check.by for step in gating for check in step.checks if check.test_path))
+    at_head = [next((run for run in reversed(runs.get(by, [])) if run.get("commit") == sha), None) for by in tests]
+    if None in at_head:
+        return None
+    return {"passed": sum(run.get("result") == "pass" for run in at_head), "of": len(tests),
+            "at": max((run.get("at", 0) for run in at_head), default=0)}
+
+
+def gate(config: dict, root, found: branches.Names, head: str, run: str) -> dict | None:
+    """The journeys gate at `head`, an `origin/<branch>`, read in Colony's merge worktree under the merge lock: each
+    built step's colour, with its journey's `gate`, and the full tree's run there. `run` says which checks run first:
+    "changed" the built steps changed since the release branch and each that uses one, "full" those and every gate
+    step's, "missing" the full tree when it has not run at head yet, and "" none. None when head holds no map."""
+    from colony import journeys
+
+    settings = journeys.read_settings(config)
+    if not batch._git(root, "ls-tree", "-d", head, settings.dir.rstrip("/"), check=False):
+        return None
+    with merge.one_at_a_time(config):
+        wt = merge.worktree(config)
+        merge.ready(root, wt, head.removeprefix("origin/"))
+        mapped = journeys.load(config, wt) or []
+        sha = merge._git(wt, "rev-parse", "HEAD")
+        gating = [step for journey in mapped if journey.gate != "warn" for step in journey.steps
+                  if step.status == "built"]
+        if run == "missing":
+            run = "" if full_tree(journeys.read_runs(config), gating, sha) else "full"
+        steps = journeys.changed_since(mapped, wt, f"origin/{found.release}") if run else []
+        if run == "full":
+            steps += [step for step in gating if step.id not in {s.id for s in steps}]
+        if steps:
+            install = config["project"].get("install")
+            if install and not (installed := merge._shell(install, wt, None))[0]:
+                raise cli.ColonyError(f"the install failed in {wt}, so no journey check ran: {installed[1]}")
+            print(f"{cli.NAME} release: running the journey checks of {len(steps)} step(s) at {sha[:9]}", flush=True)
+            journeys.run_checks(config, wt, steps)
+        rows = journeys.gate_rows(config, wt, mapped)
+        full = full_tree(journeys.read_runs(config), gating, sha)
+    return {"head": sha, "rows": rows, "full": full}
+
+
+def stops(found: dict | None) -> list[str]:
+    """The gate steps that stop a release, red or grey, each with its failing check."""
+    return [f"{r['id']} is {r['colour']}: {r['why']}" for r in (found or {}).get("rows", [])
+            if r["gate"] != "warn" and r["colour"] in ("red", "grey")]
+
+
+def refuse(found: dict, release: str) -> None:
+    """Stop the release on its red or grey gate steps, naming each."""
+    if stopped := stops(found):
+        raise cli.ColonyError(
+            f"the journeys gate stops the release into {release} at {found['head'][:9]}: {'; '.join(stopped)}. Fix "
+            f"each, or run `{cli.NAME} release --full-tree` to run every gate step's checks, then release again")
+
+
+def gate_lines(found: dict) -> list[str]:
+    """The description's Journeys gate section: the full tree's run, the steps that don't stop it, and each step."""
+    from colony import checks
+
+    full, head = found["full"], found["head"][:9]
+    if full is None:
+        lines = [(f"- The full tree has not run on `{head}` yet: `{cli.NAME} release --refresh` runs it before the "
+                  "release reaches production.")]
+    else:
+        result = (f"all {full['of']} checks passed" if full["passed"] == full["of"] else
+                  f"{full['of'] - full['passed']} of {full['of']} checks failed")
+        lines = [f"- The full tree ran on `{head}` at {checks.clock(full['at'])}: {result}."]
+    shaky = [r["id"] for r in found["rows"] if r["gate"] != "warn" and r["colour"] == "unstable"]
+    warned = [r["id"] for r in found["rows"] if r["gate"] == "warn" and r["colour"] in ("red", "grey")]
+    if shaky:
+        lines.append(f"- Unstable, which does not stop the release, and its card must be open: {', '.join(shaky)}.")
+    if warned:
+        lines.append(f"- Red or grey on a `warn` journey, which does not stop the release: {', '.join(warned)}.")
+    for r in found["rows"]:
+        last = f"last checked on `{r['commit'][:7]}`" if r["commit"] else "never checked"
+        why = f": {r['why']}" if r["why"] and r["colour"] != "green" else ""
+        lines.append(f"- {r['colour']} `{r['id']}` {r['name']}, {last}{' (warn)' if r['gate'] == 'warn' else ''}{why}")
+    return lines
+
+
 # The description
 
 
@@ -291,6 +384,8 @@ def body(config: dict, found: branches.Names, carried: dict, theirs: list[dict],
             found_lines = [line for line in found_lines if not line.startswith("  - From its description")]
         lines += ["", f"## {title}", *(found_lines or ["None."])]
     lines += ["", f"## Checks on `{carried['head'][:9]}`", *carried["checks"]]
+    if carried.get("gate"):
+        lines += ["", "## Journeys gate", *gate_lines(carried["gate"])]
     if carried["left"]:
         lines += ["", f"## {LEFT}",
                   *[f"- #{pr['number']} {pr['title']}, from {', '.join(pr['leads'])}" for pr in carried["left"]]]
@@ -457,10 +552,12 @@ def picked_on(root, found: branches.Names, head: str) -> set[str] | None:
     return set(PICKED.findall(text))
 
 
-def refresh(config: dict, root, found: branches.Names, pr: dict) -> str:
-    """Rewrite an open release pull request's description from the work and the checks as they are now."""
+def refresh(config: dict, root, found: branches.Names, pr: dict, full: bool = False) -> str:
+    """Rewrite an open release pull request's description from the work and the checks as they are now, running the
+    journeys' full tree at its head first when it has not run there yet, or again with `full`."""
     head = f"origin/{pr['headRefName']}"
     carried = gather(config, root, found, head, picked_on(root, found, head))
+    carried["gate"] = gate(config, root, found, head, "full" if full else "missing")
     wait.gh("pr", "edit", str(pr["number"]), "--repo", config["project"]["repo"], "--body",
             body(config, found, carried, []))
     return pr["url"]
@@ -529,7 +626,9 @@ def open_release(config: dict, root, found: branches.Names, me: str, mine: froze
     repo, name = config["project"]["repo"], config["project"]["name"]
     already = release_prs(config, found, "open")
     if already:
-        return refresh(config, root, found, already[0]) if args.refresh else already[0]["url"]
+        if args.refresh or args.full_tree:
+            return refresh(config, root, found, already[0], bool(args.full_tree))
+        return already[0]["url"]
     if args.refresh:
         raise cli.ColonyError(f"no release pull request into {found.release} is open: `{cli.NAME} release` opens one")
     if merge._behind(root, f"origin/{found.integration}", f"origin/{found.release}"):
@@ -543,6 +642,12 @@ def open_release(config: dict, root, found: branches.Names, me: str, mine: froze
         chosen = pick(everything, only, lead)
         branch = cut(config, root, found, chosen)
         carried = gather(config, root, found, f"origin/{branch}", {pr["oid"] for pr in chosen})
+        carried["gate"] = gate(config, root, found, f"origin/{branch}", "full" if args.full_tree else "changed")
+        try:
+            refuse(carried["gate"], found.release)
+        except cli.ColonyError:
+            merge._git(root, "push", "origin", "--delete", branch, check=False)  # no pull request will name it
+            raise
         theirs = others(carried["work"], me, mine)
         if theirs:
             warn(config, warning(found.integration, found.release, theirs, me))
@@ -552,6 +657,8 @@ def open_release(config: dict, root, found: branches.Names, me: str, mine: froze
         tell_screens(config, root, carried["work"], url, me, mine)
         return url
     carried = gather(config, root, found, f"origin/{found.integration}")
+    carried["gate"] = gate(config, root, found, f"origin/{found.integration}", "full" if args.full_tree else "changed")
+    refuse(carried["gate"], found.release)  # before the freeze, so a stopped release holds nothing
     theirs = others(carried["work"], me, mine)
     title = f"{name}: release {found.integration} into {found.release}"
     if carried["work"]:
@@ -650,6 +757,14 @@ def watch(config: dict, root, release: str, sleep=time.sleep) -> int:
     return 0 if conclusion == "success" else 1
 
 
+def gate_plan(args, target: str) -> str:
+    """The dry run's line for the journeys gate."""
+    which = ("every gate step's checks" if args.full_tree else
+             f"the checks of the steps changed since {target} and of each step that uses one")
+    return (f"with a journey map, run {which} at the release's head in the merge worktree, and stop on a red or grey "
+            "gate step")
+
+
 def plan(config: dict, found: branches.Names, args) -> str:
     """What the release would run, for --dry-run."""
     repo, source, target = config["project"]["repo"], found.integration, found.release or "<the release branch>"
@@ -667,13 +782,15 @@ def plan(config: dict, found: branches.Names, args) -> str:
                           f"  cut {name}/release-<date> from origin/{target}, and copy {chosen} onto it, oldest "
                           "first: $ git cherry-pick -x -m 1 <merge commit>",
                           f"  $ git push origin <head>:refs/heads/{name}/release-<date>",
+                          f"  {gate_plan(args, target)}",
                           "  draft the description from the chosen work, its migrations, tests and checks",
                           "  $ " + shlex.join(["gh", "pr", "create", "--repo", repo, "--base", target, "--head",
                                                f"{name}/release-<date>"])])
     pr = ["gh", "pr", "create", "--repo", repo, "--base", target, "--head", source]
     lines = [f"{cli.NAME} release: dry run, nothing runs.", "  $ git fetch origin",
              f"  draft the description from the pull requests and commits merged into {source} that {target} lacks: "
-             "what changed, migrations, removed or changed tests, and the checks on its head"]
+             "what changed, migrations, removed or changed tests, and the checks on its head",
+             f"  {gate_plan(args, target)}"]
     if settings(config)["freeze"]:
         lines.append(f"  freeze {source} for every person's leads for {freeze.freeze_hours(config):g} hours, or until "
                      f"`{cli.NAME} release --after`")
@@ -693,7 +810,7 @@ def act(config: dict, args) -> int:
     """One `colony release` (run)."""
     if os.environ.get(cli.SESSION_ENV, "").lower() not in ("", cli.LEAD):
         raise cli.ColonyError("release is for the lead, never a helper")
-    for flag in ("only", "lead", "print", "refresh"):
+    for flag in ("only", "lead", "print", "refresh", "full_tree"):
         if not hasattr(args, flag):
             setattr(args, flag, None)
     if args.dry_run:
@@ -721,6 +838,7 @@ def act(config: dict, args) -> int:
         lead = me if args.lead == "me" else (args.lead or "")
         picked = {pr["oid"] for pr in pick(everything, list(args.only or []), lead)} if args.only or lead else None
         carried = gather(config, root, found, f"origin/{found.integration}", picked)
+        carried["gate"] = gate(config, root, found, f"origin/{found.integration}", "")
         print(body(config, found, carried, others(carried["work"], me, mine)))
         return 0
     url = open_release(config, root, found, me, mine, args)
@@ -746,7 +864,11 @@ def add_commands(sub) -> None:
     p.add_argument("--lead", metavar="NAME", help="release only this lead's merged pull requests; `me` for yours")
     p.add_argument("--print", action="store_true", help="print the drafted description, and open nothing")
     p.add_argument("--refresh", action="store_true",
-                   help="rewrite the open release pull request's description from the work and checks as they are now")
+                   help="rewrite the open release pull request's description from the work and checks as they are "
+                        "now, running the journeys' full tree at its head when it has not run there yet")
+    p.add_argument("--full-tree", action="store_true",
+                   help="run every journey gate step's checks at the release's head, not only the changed steps', "
+                        "before it opens, or on the open release")
     p.add_argument("--dry-run", action="store_true", help="print the plan and run nothing")
     p.set_defaults(run=run)
     for module in (freeze, branches, health, steps, plain):
