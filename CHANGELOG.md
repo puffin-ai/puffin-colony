@@ -3,6 +3,11 @@
 ## Unreleased
 
 - A board write, from `colony board set`, `take`, `post` or `card`, no longer adds a card that is already on the board, and no longer writes a field that already holds its value. It finds the card's item and its values with one read first. These writes had spent about a third of a computer's comment-write share an hour, until `colony card` and `colony take` were refused as rate-limited (#272).
+## 0.19.1, 2026-12-11
+
+The dashboard's Journeys tree becomes a Line map you can play: drag it, zoom it, open and close its branches, open any step's side panel, and walk it step by step. A reused check pass also names the log of the run it reuses.
+
+- New: the dashboard's Journeys tree is a playable Line map, with drag to pan, zoom, branches that open and close, a click, tap or Enter on a step that opens its side panel (does, shows, checks, cards, timing, screenshots, Open in Colony Local), Walk mode, and every label fit whole (#541).
 - A reused check pass now names the log of the run it reuses, which shows each test that run ran, so a session that doubts the reuse reads the log instead of running the check again with `--again` (#349).
 
 ## 0.19.0, 2026-12-11
