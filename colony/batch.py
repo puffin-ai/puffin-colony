@@ -1434,14 +1434,29 @@ def parse_guide(text: str) -> tuple[str, str] | None:
     return (found.group(1).lower(), found.group(2)) if found else None
 
 
+def walked_steps(b: Batch) -> list[str]:
+    """The steps the batch changes, as its walk and `colony walked` take them: those its cards name (card_steps) and
+    each step that uses one; none without a map."""
+    from colony import journeys
+
+    if (mapped := journeys.load(b.config, b.wt)) is None or not (named := card_steps(b)):
+        return []
+    return list(journeys.spread(mapped, dict.fromkeys(named, "named")))
+
+
 def walker_prompt(b: Batch, r: int, head: str, changed: list[str]) -> str:
-    """Fill the walker template for round r: the screens the round's `changed` files feed (screens_text), the
-    browser to drive (browser_text), the previous walk report when there is one, and the `[gate] taste` rubric to
-    score each changed screen's screenshots against (taste_text)."""
+    """Fill the walker template for round r: with a map, the journey paths through the steps the batch changes, each
+    from its start persona's sign-in link (journeys.walk_text); else, or when no built step lies on one, the screens
+    the round's `changed` files feed (screens_text). Then the browser to drive (browser_text), the previous walk
+    report when there is one, and the `[gate] taste` rubric to score each changed screen's screenshots against
+    (taste_text)."""
+    from colony import journeys
+
     earlier = b.reports / f"walk-{r - 1}.md"
     previous = f"The previous walk report is {earlier}: walk its failed flows first." if r > 1 and earlier.exists() else ""
+    paths = journeys.walk_text(b.config, journeys.load(b.config, b.wt) or [], ids) if (ids := walked_steps(b)) else ""
     return fill(cli.package_file("prompts", "walker.md"), walk_checkout=b.walk_wt, head=head, busy=b.wt,
-                cards=_cards_text(b), screens=screens_text(b.config, changed), previous=previous,
+                cards=_cards_text(b), screens=paths or screens_text(b.config, changed), previous=previous,
                 browser=browser_text(b.config, b.reports, b.name), taste=taste_text(b),
                 report=b.reports / f"walk-{r}.md")
 
@@ -1866,7 +1881,21 @@ def walked(config: dict, args) -> int:
     note = f"\n- {what}\n" if what else ""
     (folder / WALKED).write_text(f"walk: {args.result}\n\nThe person walked the screens.\n{note}", newline="\n")
     print(f"colony walked: batch {args.name} has the person's walk: {args.result}")
+    record_look(config, args, folder)
     return 0
+
+
+def record_look(config: dict, args, folder: Path) -> None:
+    """Record the person's pass or fail as the last look of each step the batch changed: those its cards named, kept
+    in its state.json (card_steps), and each step that uses one."""
+    from colony import journeys, wait
+
+    named = wait.read_json(folder / "state.json", {}).get("steps") or []
+    if not named or (mapped := journeys.load(config, _root(config, args))) is None:
+        return
+    ids = list(journeys.spread(mapped, dict.fromkeys(named, "named")))
+    journeys.record_walks(config, "look", dict.fromkeys(ids, args.result), args.name)
+    print(f"colony walked: recorded as the last look of {', '.join(ids)}")
 
 
 def person_waits(b: Batch) -> bool:
@@ -2166,8 +2195,22 @@ def walk_round(b: Batch, r: int, head: str, changed: list[str]) -> dict | None:
             (b.reports / f"walk-{r}.md").write_text(answer, newline="\n")
             return None
     walk_checkout(b, head)
-    return run_agent(b, "walker", walker_prompt(b, r, head, changed), b.walk_wt, f"walk-r{r}", b.reports / f"walk-{r}.md",
-                     parse_walk, add_dirs=[b.reports])
+    result = run_agent(b, "walker", walker_prompt(b, r, head, changed), b.walk_wt, f"walk-r{r}",
+                       b.reports / f"walk-{r}.md", parse_walk, add_dirs=[b.reports])
+    record_step_walks(b, r)
+    return result
+
+
+def record_step_walks(b: Batch, r: int) -> None:
+    """Record the walker's `step <id>: pass|fail` lines of round r's report as each changed step's last walk."""
+    from colony import journeys
+
+    report = b.reports / f"walk-{r}.md"
+    if not report.exists() or not (ids := walked_steps(b)):
+        return
+    found = {step: result for step, result in journeys.parse_step_walks(report.read_text()).items() if step in ids}
+    if found:
+        journeys.record_walks(b.config, "walk", found, b.name)
 
 
 def round_areas(b: Batch, prev: dict | None, changed: list[str]) -> list[str] | None:
@@ -2790,14 +2833,13 @@ def gate(b: Batch, r: int, last: bool = False) -> list[Finding]:
     return findings + [f._replace(source="checks") for f in check_findings]
 
 
-def journey_checks(b: Batch, r: int) -> list[Finding]:
-    """Run the checks of every step the batch's cards name on their `Steps:` lines in round r, in the batch's
-    worktree, recording each (journeys.run_checks), and return the failed ones as findings. Nothing runs without a
-    map; a card that does not read, a cardless branch and a card for another repo name no step here."""
+def card_steps(b: Batch) -> list[str]:
+    """The step ids the batch's cards name on their `Steps:` lines, read once and kept in state.json as `steps`, where
+    `colony walked` finds them. A card that does not read, a cardless branch and a card for another repo name none."""
     from colony import cards, journeys, wait
 
-    if (mapped := journeys.load(b.config, b.wt)) is None:
-        return []
+    if isinstance(b.state.get("steps"), list):
+        return b.state["steps"]
     ids = []
     for card in b.cards:
         if card_lines.is_cardless(card):
@@ -2806,12 +2848,25 @@ def journey_checks(b: Batch, r: int) -> list[Finding]:
             body = json.loads(wait.gh("issue", "view", card, "--repo", b.project["repo"], "--json", "body") or
                               "{}").get("body") or ""
         except (cli.ColonyError, ValueError, OSError) as e:
-            print(f"colony batch {b.name}: card {card_lines.label(card)} could not be read, so the checks of its "
-                  f"steps don't run: {e}", flush=True)
+            print(f"colony batch {b.name}: card {card_lines.label(card)} could not be read, so its steps are neither "
+                  f"checked nor walked: {e}", flush=True)
             continue
         if not cards.elsewhere(b.config, body):
             ids += [i for i in journeys.steps_named(body) or [] if i not in ids]
-    if not (steps := journeys.steps_by_id(mapped, ids)):
+    b.state["steps"] = ids
+    b.save()
+    return ids
+
+
+def journey_checks(b: Batch, r: int) -> list[Finding]:
+    """Run the checks of every step the batch's cards name on their `Steps:` lines in round r, in the batch's
+    worktree, recording each (journeys.run_checks), and return the failed ones as findings. Nothing runs without a
+    map; a card that does not read, a cardless branch and a card for another repo name no step here."""
+    from colony import journeys
+
+    if (mapped := journeys.load(b.config, b.wt)) is None:
+        return []
+    if not (steps := journeys.steps_by_id(mapped, card_steps(b))):
         return []
     print(f"colony batch {b.name}: round {r} runs the checks of steps {', '.join(s.id for s in steps)}", flush=True)
     results = journeys.run_checks(b.config, b.wt, steps)

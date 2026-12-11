@@ -159,13 +159,21 @@ The release's description has a **Journeys gate** section. It lists each built s
 
 The whole tree runs once before production: every gate step's checks at the release's head. `colony release --full-tree` runs it before the release opens, which also clears a step that is grey only because it never ran. On an open release, `colony release --refresh` runs it by itself when it has not run at the release's head yet, and `--full-tree` runs it again. The section says the full tree's result and when it ran, or that it has not run yet. A partial release, `--only` or `--lead`, gates the branch it cuts, and a stopped one deletes that branch again.
 
+## Walks and looks
+
+With a map, a batch's walker walks only the journey paths through the steps the batch changes: the steps its cards' `Steps:` lines name, and each step that uses one. Steps a walk meets one after another along a journey make one path. The walker starts each path signed in as the `start_as` persona of the step before the path's first step, through `[journeys] sign_in` filled with that persona and that step's `route`, so its saved progress already stands there. Each is encoded as one part of the link, so a route's own query, such as `/student?view=setup&step=sources`, stays inside it. The step before a branch's first step is the step it leaves at. For a change to `student.berkeley.calendar`, which follows `student.berkeley.sources`, whose `start_as` is `maya-at-sources`, the walker opens `http://localhost:4199/as/maya-at-sources?to=/student` and walks on from there. When that step has no `start_as`, or the path starts a journey, the prompt names the path as walked from the journey's start, which for a branch is the trunk's first step.
+
+After its report's first line, the walker writes one line per step it walked, `step <id>: pass` or `step <id>: fail — what happened — screenshot path — likely file`, and Colony records each as the step's last walk. `colony walked <batch> pass` or `fail` records the person's answer as the last look of each step the batch changed. Each keeps its date and its batch in `journeys/walks.json`, beside the check runs, and `colony journeys show` prints them after a step's checks, as `last walk pass on 2026-12-11, last look pass on 2026-12-11`.
+
+A batch whose cards name no built step, or a project without a map, walks the screens its changed files feed, as before. A walk or a look never turns a step green, because only the tests prove it works.
+
 ## The dashboard's Journeys view
 
 `colony dashboard` shows the map as a tree when `[journeys] dir` is set and holds a map, below What you asked for. Each journey is a tree: the trunk's steps run down the middle in the order a walk meets them, and each branch sits beside the trunk step it leaves at, on the right and the left in turn, saying the step it returns to. A branch whose step is on no trunk follows the trunks. On a phone, each branch stacks under its step.
 
 Each step shows its name and its count of checks, such as "Sources step, 2 checks", its colour from the table above, the date and short commit of its last check, and its last walk and look, blank until Colony records them. A count of the steps by colour heads the view.
 
-- A click on a step's name opens `[journeys] sign_in` in a new tab, with `{persona}` filled by the step's `start_as`, else its first check's `runs_as`, and `{route}` by its `route`, each URL-encoded. A step with no `sign_in`, no persona or no route shows "No link:" and why instead of a link.
+- A click on a step's name opens `[journeys] sign_in` in a new tab, with `{persona}` filled by the step's `start_as` and `{route}` by its `route`, each URL-encoded, as the walker's links are. A check's `runs_as` never fills it, since it can name no persona whose saved progress stands at the step, such as `a fresh address`. A step with no `sign_in`, no `start_as` or no route shows "No link:" and why instead of a link, such as "no persona stands at this step".
 - A step's second control opens its failing check's output when the newest run of one of its checks failed, else the open card whose `Steps:` line names it. The output opens at `/journeys/output?step=<id>` on the dashboard's own address, as plain text: the check, its commit and time, then the end of the log Colony kept, read only from Colony's runs folder.
 
 The view reads the map and Colony's own run records, and makes no model call.

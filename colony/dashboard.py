@@ -13,7 +13,7 @@ The page shows rather than tells, top to bottom, on Puffin's glass look:
 2b. Journeys, with `[journeys] dir` set and a map in it: each journey as a tree, the trunk down the middle and each
    branch beside the step it leaves at (trails). Each step shows its name, its count of checks, its colour
    (journeys.rows), the date and short commit of its last check, and its last walk and look. A click on its name opens
-   `[journeys] sign_in` as its persona at its route in a new tab (journeys.sign_in_link), and a step with no link says
+   `[journeys] sign_in` as its `start_as` persona at its route in a new tab (step_link), and a step with no link says
    why; its second control opens its failing check's output, else the open card whose `Steps:` line names it.
 3. Sessions: a panel per computer with its load and helpers against its cap, and in it a tile per lead with a ring of
    its cards done, in flight and left, said in words too, and its live helpers inside, each with what its card does,
@@ -400,8 +400,8 @@ class Spot:
     checks: int
     commit: str = ""
     at: float | None = None
-    walk: str = ""  # its last persona walk, blank until Colony records walks
-    look: str = ""  # the person's last look, blank until Colony records looks
+    walk: str = ""  # its last persona walk, as `pass on 2026-12-11` (journeys.seen_text), blank when it has none
+    look: str = ""  # the person's last look (`colony walked`), the same way
     link: str = ""
     why: str = ""  # why it has no link
     more: str = ""  # Output, or the open card's #n
@@ -1285,10 +1285,22 @@ def lanes(team: dict, cards: dict, held_plans: list[dict], merged: list[dict], s
     return found[:LANES_MAX]
 
 
+def step_link(settings, step) -> tuple[str, str]:
+    """A step's sign-in link as its `start_as` persona at its route (journeys.sign_in_link), and "" for why; or "" and
+    why it has none. A check's `runs_as` never stands in for `start_as`: it can name no persona whose saved progress
+    stands at the step, as Puffin's `a fresh address` does."""
+    from colony import journeys
+
+    missing = [why for why, gap in (("[journeys] sign_in is not set", not settings.sign_in),
+                                    ("no persona stands at this step", not step.start_as),
+                                    ("the step has no route", not step.route)) if gap]
+    return ("", "; ".join(missing)) if missing else (journeys.sign_in_link(settings, step.start_as, step.route), "")
+
+
 def trails(config: dict, cards: dict) -> tuple[list[Trail], str]:
     """The Journeys view: each trunk in the order a walk meets its steps, each branch beside the trunk step it leaves
     at, and a branch whose step is on no trunk after them. Each step's link opens `[journeys] sign_in` as its persona
-    at its route (journeys.sign_in_link), and its second control opens its failing check's output, else the open card
+    at its route (step_link), and its second control opens its failing check's output, else the open card
     whose `Steps:` line names it. ([], "") when the project has no map, and ([], why) when the map does not read."""
     from colony import journeys
 
@@ -1312,14 +1324,15 @@ def trails(config: dict, cards: dict) -> tuple[list[Trail], str]:
 
     def spot(found_row: dict) -> Spot:
         step = by_id[found_row["id"]]
-        link, why = journeys.sign_in_link(settings, step)
+        link, why = step_link(settings, step)
         more = more_link = ""
         if journeys.failing_run(step, runs):
             more, more_link = "Output", "/journeys/output?" + urllib.parse.urlencode({"step": step.id})
         elif number := open_cards.get(step.id):
             more, more_link = f"#{number}", issue_url(repo, number)
         return Spot(step.id, found_row["name"], found_row["colour"], found_row["checks"], found_row["commit"],
-                    found_row["at"], link=link, why=why, more=more, more_link=more_link)
+                    found_row["at"], journeys.seen_text(found_row.get("walk")), journeys.seen_text(found_row.get("look")),
+                    link=link, why=why, more=more, more_link=more_link)
 
     made = [(journey, Trail(journey.name, [spot(r) for r in found_rows], journey.leaves_at, journey.returns_to))
             for journey, found_rows in shown]
