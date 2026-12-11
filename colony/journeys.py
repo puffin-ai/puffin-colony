@@ -702,21 +702,30 @@ def unstable(runs: list[dict]) -> bool:
     return any({"pass", "fail"} <= results for results in seen.values())
 
 
-def colour(step: Step, runs: dict[str, list[dict]], counts) -> str:
-    """A step's colour from its checks' runs, as docs/journeys.md's table says. `counts(commit)` says whether a run's
-    commit is the one the step last changed in or later (since): a step whose test check has no such run is grey."""
+def verdict(step: Step, runs: dict[str, list[dict]], counts) -> tuple[str, str]:
+    """A step's colour from its checks' runs, as docs/journeys.md's table says, with why it is not green, naming the
+    check; "" when it is green or planned. `counts(commit)` says whether a run's commit is the one the step last
+    changed in or later (since): a step whose test check has no such run is grey."""
     if step.status == "planned":
-        return "planned"
+        return "planned", ""
     tests = [check.by for check in step.checks if check.test_path]
-    if not tests or any(not check.by for check in step.checks):
-        return "grey"
-    if any(not [run for run in runs.get(by, []) if counts(run.get("commit", ""))] for by in tests):
-        return "grey"
-    if any(unstable(runs.get(by, [])) for by in tests):
-        return "unstable"
-    if any(runs[by][-1].get("result") != "pass" for by in tests):
-        return "red"
-    return "green"
+    if not tests:
+        return "grey", "it has no test check"
+    if untested := next((check for check in step.checks if not check.by), None):
+        return "grey", f"its check \"{untested.says}\" names no test yet"
+    if stale := next((by for by in tests if not [run for run in runs.get(by, []) if counts(run.get("commit", ""))]),
+                     None):
+        return "grey", f"{stale} has not run since the step last changed"
+    if shaky := next((by for by in tests if unstable(runs.get(by, []))), None):
+        return "unstable", f"{shaky} passed and failed on the same code"
+    if failed := next((by for by in tests if runs[by][-1].get("result") != "pass"), None):
+        return "red", f"{failed} failed"
+    return "green", ""
+
+
+def colour(step: Step, runs: dict[str, list[dict]], counts) -> str:
+    """A step's colour (verdict)."""
+    return verdict(step, runs, counts)[0]
 
 
 def row(step: Step, runs: dict[str, list[dict]], counts, walks: dict[str, dict] | None = None) -> dict:
@@ -735,6 +744,17 @@ def rows(config: dict, root: Path, journeys: list[Journey]) -> list[tuple[Journe
     runs, walks = read_runs(config), read_walks(config)
     return [(journey, [row(step, runs, since(root, last_change(root, journeys, step)), walks)
                        for step in journey.order() if step.status != "retired"]) for journey in journeys]
+
+
+def gate_rows(config: dict, root: Path, journeys: list[Journey]) -> list[dict]:
+    """Each built step as a release's gate reads it, in the order a walk meets them: its row, its journey's `gate`,
+    and why it is not green (verdict)."""
+    runs, found = read_runs(config), []
+    for journey in journeys:
+        for step in (step for step in journey.order() if step.status == "built"):
+            counts = since(root, last_change(root, journeys, step))
+            found.append({**row(step, runs, counts), "gate": journey.gate, "why": verdict(step, runs, counts)[1]})
+    return found
 
 
 def _day(at: float) -> str:
@@ -764,6 +784,16 @@ def row_line(found: dict) -> str:
 def steps_by_id(journeys: list[Journey], ids: list[str]) -> list[Step]:
     """The built steps `ids` names, in the map's order; a planned or retired step has no checks to run yet."""
     return [step for journey in journeys for step in journey.steps if step.id in ids and step.status == "built"]
+
+
+def changed_since(journeys: list[Journey], repo: Path, ref: str) -> list[Step]:
+    """The built steps changed since `ref`, by its commits and the uncommitted files, and each step that uses one."""
+    from colony import batch
+
+    fork = batch._git(repo, "merge-base", ref, "HEAD")
+    paths = batch._git(repo, "diff", "--name-only", fork).splitlines()
+    paths += batch._git(repo, "ls-files", "--others", "--exclude-standard").splitlines()
+    return [step for step in changed_steps(journeys, [p for p in paths if p]) if step.status == "built"]
 
 
 def card_text(config: dict, card: int) -> str:
@@ -897,8 +927,6 @@ def map_or_refuse(config: dict, repo: Path) -> list[Journey]:
 def run(config: dict, args) -> int:
     """`colony journeys run`: run and record the checks of the steps --steps names, the steps changed since
     --changed's ref, or --all built steps, and fail when a check fails."""
-    from colony import batch
-
     repo = cli.repo_root()
     journeys = map_or_refuse(config, repo)
     if args.steps:
@@ -907,10 +935,7 @@ def run(config: dict, args) -> int:
             raise cli.ColonyError("; ".join(wrong))
         steps = steps_by_id(journeys, ids)
     elif args.changed:
-        fork = batch._git(repo, "merge-base", args.changed, "HEAD")
-        paths = batch._git(repo, "diff", "--name-only", fork).splitlines()
-        paths += batch._git(repo, "ls-files", "--others", "--exclude-standard").splitlines()
-        steps = [step for step in changed_steps(journeys, [p for p in paths if p]) if step.status == "built"]
+        steps = changed_since(journeys, repo, args.changed)
     else:
         steps = [step for journey in journeys for step in journey.steps if step.status == "built"]
     results = run_checks(config, repo, steps)

@@ -41,6 +41,7 @@ Its description is drafted from the merged work, in these sections:
 - **Migrations.** Each migration a piece of work adds, changes or removes. A file is a migration when its path looks like one, such as `migrations/0002.sql` or `schema.prisma`, or when it matches `[release] migrations`, such as `["db/changes/*"]`.
 - **Tests removed or changed.** Each test file a piece of work removed or changed, and how many it added.
 - **Checks on the release's head.** The code host's checks on the head commit, from any CI, with each failure named and linked. Then the results this computer's ledger keeps for the same commit or the same code. With no result yet, it names the commands that start one.
+- **Journeys gate.** With a journey map, each built step with its colour and the short commit of its last check, and the full tree's result and when it ran. See [journeys.md](journeys.md#the-release-gate).
 - **Left for a later release.** For a partial release, the work that stays behind.
 - **Other leads' work.** Each piece of work another lead made.
 - **After the merge.** What `colony release --after` does next.
@@ -52,6 +53,10 @@ Only a pull request from a branch on the repo itself counts as the release, neve
 `colony release --print` prints the description and opens nothing. `colony release --refresh` rewrites the open release pull request's description from the work and the checks as they are now, for example once CI has finished.
 
 Before it opens the pull request, `colony release` posts one `@all` line that names each other lead whose work the release carries, so any of them can say at once that a piece must wait. The line always fits the 300-character limit. When it would run longer, it drops the leads' names, then lists the first three pull requests and how many more, then cuts the freeze's auto-merge detail to a short note that points to the release pull request, and last gives only the number of pull requests.
+
+### The journeys gate
+
+With a journey map at the release's head, `colony release` first runs the checks of the journey steps changed since the release branch, in Colony's merge worktree at that head, and stops on a red or grey gate step, naming each with its failing check. Nothing is frozen or opened then. An unstable gate step, or a red or grey step of a `gate = "warn"` journey, is named in the description and does not stop it. `colony release --full-tree` runs every gate step's checks, and `colony release --refresh` runs them by itself once the release is open, so the whole tree runs once at the release's head before production. [journeys.md](journeys.md#the-release-gate) says the rules.
 
 ### The screens it ships
 
