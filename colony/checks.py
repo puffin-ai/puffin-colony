@@ -1114,6 +1114,10 @@ def run_fast_check(config: dict, args) -> int:
         print("\n".join(unnamed))
         print(f"fast check: failed, the card's Steps: line misses {len(unnamed) - 1} changed step(s)")
         return 1
+    ran = journeys.card_runs(config, root)  # then the checks of the steps the card names, each recorded
+    if failed := [by for by, entry in ran.items() if entry["result"] != "pass"]:
+        print(f"fast check: failed, {len(failed)} of {len(ran)} check(s) of the card's steps failed: {failed[0]}")
+        return 1
     plan = fast_plan(config, root, "full" if getattr(args, "full", False) else None)
     return run_scoped(config, root, plan, kind="full" if getattr(args, "full", False) else "fast",
                       label="fast check", args=args)

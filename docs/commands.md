@@ -167,7 +167,9 @@ See [hackathon.md](hackathon.md#codex-and-other-agents).
 | Command | What it does |
 | --- | --- |
 | `colony journeys check` | Reads the journey map under `[journeys] dir` and fails, naming the file, line and step, on a duplicate or missing id, a reused retired id, or a check's `by` that is no file or that no runner runs. See [journeys.md](journeys.md). |
-| A card's `Steps:` line | With `[journeys] dir` set and a map in it, `colony card new` and `colony take` refuse a step id the map lacks, naming the closest ids; `card new` with no `Steps:` line names the steps whose `files` its `Folders:` and `Files:` lines draw. `colony fast-check` fails a branch that changes a step, through its `files` or a step it `uses`, that the card's line does not name, and prints the line to add. See [journeys.md](journeys.md#how-cards-name-steps). |
+| `colony journeys run --steps <ids>`, `--changed <ref>` or `--all` | Runs the `by` tests of those steps through `[journeys.runners]`, records each result with its commit, tree and time, keeping the last 10 per check, and fails when one fails. `--changed` takes the steps changed since the ref and the steps that use them. See [journeys.md](journeys.md#running-the-checks). |
+| `colony journeys show` | Prints each journey's steps with their colour, green, red, unstable, grey or planned, their last run's short commit and date, and their count of checks. See [journeys.md](journeys.md#a-steps-colour). |
+| A card's `Steps:` line | With `[journeys] dir` set and a map in it, `colony card new` and `colony take` refuse a step id the map lacks, naming the closest ids; `card new` with no `Steps:` line names the steps whose `files` its `Folders:` and `Files:` lines draw. `colony fast-check` fails a branch that changes a step, through its `files` or a step it `uses`, that the card's line does not name, and prints the line to add, then runs the checks of the steps the line names. See [journeys.md](journeys.md#how-cards-name-steps). |
 
 ## Guards
 

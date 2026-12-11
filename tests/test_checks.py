@@ -228,6 +228,33 @@ def test_a_fast_check_fails_a_changed_step_its_cards_steps_line_does_not_name(ca
     assert capsys.readouterr().out.splitlines()[-1].startswith("fast check: passed for py: ")
 
 
+def test_a_fast_check_runs_and_records_the_checks_of_the_steps_its_card_names(card, config, capsys, tmp_path,
+                                                                            monkeypatch):
+    checked = BOARD_STEP.replace('files = ["src/board.py"]\n', 'files = ["src/board.py"]\n\n[[steps.checks]]\n'
+                                 'says = "The board shows"\nby = "tests/test_board.py::the board shows"\n')
+    git(card, "checkout", "-q", "main")
+    commit(card, {"journeys/board.md": checked, "tests/test_board.py": "def test_x():  # the board shows\n"}, "the map")
+    git(card, "checkout", "-q", "builder-1/7")
+    git(card, "merge", "-q", "main")
+    git(card, "push", "-q", "origin", "main")
+    fail = tmp_path / "fail"
+    config["journeys"] = {"dir": "journeys",
+                          "runners": {"tests/**": f"echo {{name}} >> ../journey.txt && test ! -e '{fail}'"}}
+    monkeypatch.setattr(wait, "gh", lambda *args: "Folders: src/\nSteps: board.view, board.week")
+    commit(card, {"src/board.py": "b2\n"}, "the card")
+    fail.write_text("")
+    assert checks.run_fast_check(config, fast_args()) == 1
+    assert capsys.readouterr().out.splitlines()[-1] == (
+        "fast check: failed, 1 of 1 check(s) of the card's steps failed: tests/test_board.py::the board shows")
+    fail.unlink()
+    assert checks.run_fast_check(config, fast_args()) == 0
+    assert capsys.readouterr().out.splitlines()[-1].startswith("fast check: passed for py: ")
+    assert lines(tmp_path / "journey.txt") == ["the board shows", "the board shows"]
+    from colony import journeys
+
+    assert [r["result"] for r in journeys.read_runs(config)["tests/test_board.py::the board shows"]] == ["fail", "pass"]
+
+
 def test_a_fast_check_first_brings_back_a_service_its_areas_need(card, config, capsys, tmp_path, monkeypatch):
     """Regression (puffin-colony#200): after a restart of the computer the test database stayed down, and the fast
     check failed until someone started it by hand."""

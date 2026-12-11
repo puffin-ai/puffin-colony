@@ -3,6 +3,7 @@ session, and the shell that runs a repo's commands. On macOS and Linux each help
 from __future__ import annotations
 
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -255,6 +256,14 @@ def shell(command: str, env: dict[str, str] | None) -> tuple[str | list[str], bo
             base = env if env is not None else os.environ
             return [bash, "-c", f'eval "${SHELL_COMMAND}"'], False, {**base, SHELL_COMMAND: command}
     return command, True, env
+
+
+def quote(text: str) -> str:
+    """`text` as one word of a repo's shell command, quoted for the shell that runs it (shell): POSIX quoting on macOS
+    and Linux and in Git's bash on Windows, and cmd.exe's quoting on Windows without Git's bash."""
+    if WINDOWS and not git_bash():
+        return subprocess.list2cmdline([text])
+    return shlex.quote(text)
 
 
 def start_group(cmd, **kwargs) -> subprocess.Popen:

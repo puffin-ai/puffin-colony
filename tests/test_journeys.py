@@ -1,11 +1,13 @@
 """Tests for `colony journeys check`: each test writes a small journey map into a temporary repo, breaks one rule,
 and reads what the run prints and returns."""
+import json
 from argparse import Namespace
 from pathlib import Path
 
 import pytest
 
 from colony import cli, journeys
+from test_batch import commit, git
 
 TEST = "web/sources-step.test.tsx"
 RUNNERS = {"web/**/*.test.tsx": "npx vitest run {path} -t {name}"}
@@ -79,7 +81,7 @@ status = "planned"
 def repo(tmp_path, monkeypatch):
     """A repo whose map holds the trunk and the Berkeley branch, and the test file the branch's check names."""
     monkeypatch.setattr(cli, "repo_root", lambda: tmp_path)
-    write(tmp_path, {"journeys/first-day.md": TRUNK, "journeys/student/berkeley.md": BRANCH, TEST: "test()\n"})
+    write(tmp_path, {"journeys/first-day.md": TRUNK, "journeys/student/berkeley.md": BRANCH, TEST: "test('shows the title')\n"})
     return tmp_path
 
 
@@ -174,6 +176,15 @@ def test_a_by_that_is_no_file_fails(repo, capsys):
     assert f"student.berkeley.sources: a check's by names {TEST}, no file" in out
 
 
+def test_a_by_whose_file_does_not_hold_its_test_name_fails(repo, capsys):
+    """A runner can pass a name no test bears, as Puffin's `node --test` counts the file as one passing test, so a
+    renamed test would keep its step green."""
+    broken(repo, "journeys/student/berkeley.md", "::shows the title", "::shows the titel")
+    code, out = run(capsys)
+    assert code == 1 and ("journeys/student/berkeley.md:9: student.berkeley.sources: a check's by names the test "
+                          f"'shows the titel', which {TEST} does not hold") in out
+
+
 def test_a_by_no_runner_matches_fails(repo, capsys):
     code, out = run(capsys, runners={"api/**/*.py": "pytest {path}"})
     assert code == 1
@@ -254,3 +265,154 @@ def test_card_new_runs_the_steps_checks(repo, monkeypatch):
         tidy.new_card(config, "a card", "Folders: web/\nSteps: onboarding.wek", "S", "ana-lead", issues=[])
     number, lines = tidy.new_card(config, "a card", "Folders: web/", "S", "ana-lead", issues=[])
     assert number == 21 and any("its paths draw these steps: student.berkeley.sources" in line for line in lines)
+
+
+# Running the checks and colouring the steps
+
+NAME = "card 3137 each card shows its setup state, \"Incomplete\" when it's half done"
+LOGGED = {"web/**/*.test.tsx": "printf '%s\\n' {name} >> ran.txt && test ! -e {path}.fail"}
+RUN_CONFIG = {"journeys": {"dir": "journeys", "runners": LOGGED}, "project": {"repo": "example/demo", "name": "demo"}}
+
+
+@pytest.fixture
+def tracked(repo, monkeypatch):
+    """The map's repo as a git repo with one commit, whose runner logs each name it runs to ran.txt and fails a test
+    file with a `.fail` file beside it."""
+    for key, value in {"GIT_CONFIG_GLOBAL": str(repo / ".gitconfig"), "GIT_CONFIG_NOSYSTEM": "1",
+                       "GIT_AUTHOR_NAME": "Test", "GIT_AUTHOR_EMAIL": "test@example.test",
+                       "GIT_COMMITTER_NAME": "Test", "GIT_COMMITTER_EMAIL": "test@example.test"}.items():
+        monkeypatch.setenv(key, value)
+    git(repo, "init", "-q", "-b", "main")
+    commit(repo, {".gitignore": "ran.txt\n*.fail\n.gitconfig\n"}, "the map")
+    return repo
+
+
+def berkeley(repo: Path) -> journeys.Step:
+    return next(s for j in journeys.load(RUN_CONFIG, repo) for s in j.steps if s.id == "student.berkeley.sources")
+
+
+def test_a_runner_command_takes_a_name_with_spaces_and_quotes_as_one_word(tracked):
+    import shlex
+
+    command = journeys.fill("cd web && run {path} -t {name}", "web/a b.test.tsx", NAME)
+    assert shlex.split(command)[-3:] == ["web/a b.test.tsx", "-t", NAME]
+    broken(tracked, "journeys/student/berkeley.md", "::shows the title", "::" + NAME.replace('"', '\\"'))
+    (tracked / TEST).write_text(f"test(`{NAME}`)\n")
+    results = journeys.run_checks(RUN_CONFIG, tracked, [berkeley(tracked)])
+    assert (tracked / "ran.txt").read_text().splitlines() == [NAME]
+    assert [entry["result"] for entry in results.values()] == ["pass"]
+
+
+def test_a_name_is_quoted_for_the_shell_windows_runs_a_command_in(monkeypatch):
+    from colony import portable
+
+    monkeypatch.setattr(portable, "WINDOWS", True)
+    monkeypatch.setattr(portable, "git_bash", lambda: "C:/Program Files/Git/bin/bash.exe")
+    assert portable.quote("it's here") == "'it'\"'\"'s here'"  # Git's bash reads POSIX quoting
+    monkeypatch.setattr(portable, "git_bash", lambda: None)
+    assert portable.quote('a "b" c') == '"a \\"b\\" c"'  # cmd.exe's
+
+
+def test_a_run_records_a_test_name_its_file_lacks_as_failed_without_running_it(tracked, capsys):
+    broken(tracked, "journeys/student/berkeley.md", "::shows the title", "::shows the titel")
+    results = journeys.run_checks(RUN_CONFIG, tracked, [berkeley(tracked)])
+    assert results[f"{TEST}::shows the titel"]["result"] == "fail" and not (tracked / "ran.txt").exists()
+    assert capsys.readouterr().out == (f"journeys run: fail {TEST}::shows the titel (not run: {TEST} holds no test "
+                                       "of that name)\n")
+
+
+def test_a_runner_without_a_name_runs_a_file_once_for_all_its_checks():
+    one, two = "web/x.test.tsx::one", "web/x.test.tsx::two"
+    step = journeys.Step("a.b", "j", "p", 1, checks=[journeys.Check("one", by=one), journeys.Check("two", by=two),
+                                                     journeys.Check("walked", by="walk")])
+    per_name = journeys.commands(journeys.Settings(runners={"web/**": "vitest {path} -t {name}"}), [step])
+    assert per_name == {"vitest web/x.test.tsx -t one": [one], "vitest web/x.test.tsx -t two": [two]}
+    per_file = journeys.commands(journeys.Settings(runners={"web/**": "vitest {path}"}), [step])
+    assert per_file == {"vitest web/x.test.tsx": [one, two]}
+
+
+def test_a_run_records_each_result_with_its_code_and_keeps_the_last_ten(tracked):
+    step = berkeley(tracked)
+    for _ in range(11):
+        journeys.run_checks(RUN_CONFIG, tracked, [step])
+    (tracked / f"{TEST}.fail").write_text("")
+    journeys.run_checks(RUN_CONFIG, tracked, [step])
+    kept = journeys.read_runs(RUN_CONFIG)[step.checks[0].by]
+    assert len(kept) == journeys.RUNS_KEPT and [r["result"] for r in kept[-2:]] == ["pass", "fail"]
+    assert kept[-1]["commit"] == git(tracked, "rev-parse", "HEAD") and kept[-1]["tree"]
+    assert kept[-1]["at"] >= kept[0]["at"] and Path(kept[-1]["log"]).is_file()
+
+
+def run_of(result: str, tree: str = "t1", commit_id: str = "c1") -> dict:
+    return {"result": result, "tree": tree, "commit": commit_id, "at": 1.0}
+
+
+BY = "web/x.test.tsx::one"
+
+
+@pytest.mark.parametrize("runs, status, by, expected", [
+    ({}, "planned", BY, "planned"),
+    ({}, "built", "", "grey"),
+    ({}, "built", BY, "grey"),
+    ({BY: [run_of("pass", commit_id="old")]}, "built", BY, "grey"),
+    ({BY: [run_of("fail"), run_of("pass")]}, "built", BY, "unstable"),
+    ({BY: [run_of("fail", "t0"), run_of("pass")]}, "built", BY, "green"),
+    ({BY: [run_of("pass", "t0"), run_of("fail")]}, "built", BY, "red"),
+])
+def test_a_steps_colour_follows_its_checks_runs(runs, status, by, expected):
+    step = journeys.Step("a.b", "j", "p", 1, status=status, checks=[journeys.Check("one", by=by)])
+    assert journeys.colour(step, runs, lambda commit_id: commit_id != "old") == expected
+
+
+def test_a_step_turns_grey_once_its_files_change_after_its_checks_last_run(tracked):
+    def colour() -> str:
+        rows = journeys.rows(RUN_CONFIG, tracked, journeys.load(RUN_CONFIG, tracked))
+        return next(r["colour"] for _, found in rows for r in found if r["id"] == "student.berkeley.sources")
+
+    assert colour() == "grey"
+    journeys.run_checks(RUN_CONFIG, tracked, [berkeley(tracked)])
+    assert colour() == "green"
+    commit(tracked, {"web/sources-step.tsx": "changed\n"}, "the step's screen")
+    assert colour() == "grey"
+    journeys.run_checks(RUN_CONFIG, tracked, [berkeley(tracked)])
+    assert colour() == "green"
+
+
+def test_journeys_run_and_show_run_chosen_steps_and_print_their_colours(tracked, capsys):
+    parse = cli.build_parser().parse_args
+    assert journeys.run(RUN_CONFIG, parse(["journeys", "run", "--steps", "student.berkeley.sources"])) == 0
+    assert capsys.readouterr().out.splitlines()[-1] == "journeys run: 1 check(s) of 1 step(s) passed"
+    with pytest.raises(cli.ColonyError, match="'student.berkeley.source' is no step of the map"):
+        journeys.run(RUN_CONFIG, parse(["journeys", "run", "--steps", "student.berkeley.source"]))
+    assert journeys.run(RUN_CONFIG, parse(["journeys", "run", "--changed", "HEAD"])) == 0
+    assert capsys.readouterr().out == "journeys run: no check to run across 0 step(s)\n"
+    (tracked / "web/sources-step.tsx").write_text("changed\n")
+    (tracked / f"{TEST}.fail").write_text("")
+    assert journeys.run(RUN_CONFIG, parse(["journeys", "run", "--changed", "HEAD"])) == 1
+    assert capsys.readouterr().out.splitlines()[-1] == "journeys run: 1 of 1 check(s) of 1 step(s) failed"
+    args = parse(["journeys", "show"])
+    assert args.run is journeys.show and journeys.show(RUN_CONFIG, args) == 0
+    out = capsys.readouterr().out.splitlines()
+    head = git(tracked, "rev-parse", "--short=9", "HEAD")
+    assert out[0] == "first-day (trunk)" and "  grey      start.enter-email  never run, 1 check(s)" in out
+    assert out[4] == "berkeley-student (branch from onboarding.modules to onboarding.week)"
+    assert out[5].startswith(f"  red       student.berkeley.sources  {head} ") and out[5].endswith(", 1 check(s)")
+    assert out[6] == "  planned   student.berkeley.calendar  never run, 0 check(s)"
+    assert out[-1] == "journeys show: 5 step(s): 0 green, 1 red, 0 unstable, 3 grey, 1 planned"
+
+
+def test_a_batch_runs_the_checks_of_every_step_its_cards_name(tracked, monkeypatch, capsys):
+    from types import SimpleNamespace
+
+    from colony import batch, wait
+
+    bodies = {"4": "Folders: web/\nSteps: student.berkeley.sources", "5": "Repo: example/other\nSteps: elsewhere.x"}
+    monkeypatch.setattr(wait, "gh", lambda *args: json.dumps({"body": bodies[args[2]]}))
+    b = SimpleNamespace(config=RUN_CONFIG, wt=tracked, cards={"4": "builder-1/4", "5": "builder-1/5"}, name="b1",
+                        project=RUN_CONFIG["project"])
+    assert batch.journey_checks(b, 1) == []
+    (tracked / f"{TEST}.fail").write_text("")
+    [finding] = batch.journey_checks(b, 2)
+    assert finding.path == TEST and finding.text.startswith(f"failing journey check {TEST}::shows the title; ")
+    assert "round 2 runs the checks of steps student.berkeley.sources" in capsys.readouterr().out
+    assert [r["result"] for r in journeys.read_runs(RUN_CONFIG)[f"{TEST}::shows the title"]] == ["pass", "fail"]
