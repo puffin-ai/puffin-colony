@@ -201,6 +201,33 @@ def test_a_builders_fast_check_runs_the_tests_for_its_change_and_the_guards_besi
     assert lines(tmp_path / "full.txt") == ["full web py"] and len(lines(tmp_path / "ran.txt")) == 1
 
 
+BOARD_STEP = '# Board\n\n```toml\njourney = "board"\n\n[[steps]]\nid = "board.view"\nfiles = ["src/board.py"]\n' \
+             '\n[[steps]]\nid = "board.week"\nuses = ["board.view"]\n```\n'
+
+
+def test_a_fast_check_fails_a_changed_step_its_cards_steps_line_does_not_name(card, config, capsys, tmp_path,
+                                                                             monkeypatch):
+    git(card, "checkout", "-q", "main")
+    commit(card, {"journeys/board.md": BOARD_STEP}, "the map")
+    git(card, "checkout", "-q", "builder-1/7")
+    git(card, "merge", "-q", "main")
+    git(card, "push", "-q", "origin", "main")
+    config["journeys"] = {"dir": "journeys"}
+    commit(card, {"src/board.py": "b2\n"}, "the card")
+    body = {"text": "Folders: src/\nSteps: board.view"}
+    asked = []
+    monkeypatch.setattr(wait, "gh", lambda *args: asked.append(args) or body["text"])
+    assert checks.run_fast_check(config, fast_args()) == 1
+    out = capsys.readouterr().out.splitlines()
+    assert out == ["step board.week uses board.view, which changed, and #7's Steps: line does not name it",
+                   "add it to the card: `Steps: board.view, board.week`",
+                   "fast check: failed, the card's Steps: line misses 1 changed step(s)"]
+    assert asked[0][:3] == ("issue", "view", "7")
+    body["text"] = "Folders: src/\nSteps: board.view, board.week"
+    assert checks.run_fast_check(config, fast_args()) == 0
+    assert capsys.readouterr().out.splitlines()[-1].startswith("fast check: passed for py: ")
+
+
 def test_a_fast_check_first_brings_back_a_service_its_areas_need(card, config, capsys, tmp_path, monkeypatch):
     """Regression (puffin-colony#200): after a restart of the computer the test database stayed down, and the fast
     check failed until someone started it by hand."""

@@ -157,6 +157,25 @@ def test_take_runs_the_waits_for_check_before_it_marks_the_card(monkeypatch):
     assert seen == [(14, "Folders: src/\nWaits for: #12")]
 
 
+def test_take_checks_the_steps_line_again_before_it_marks_the_card(monkeypatch):
+    seen = []
+    monkeypatch.setenv(cli.SESSION_ENV, "builder-2")
+    monkeypatch.setenv(wait.LEAD_ENV, "ana-lead")
+    monkeypatch.setattr(wait, "gh", lambda *args: json.dumps({"body": "Folders: src/\nSteps: start.enter-mail"}))
+    from colony import folders, journeys, presence
+
+    monkeypatch.setattr(presence, "everyone", lambda config: ([], [], ""))
+    monkeypatch.setattr(folders, "why_not_take", lambda config, alive, lead, card, paths: "")
+    monkeypatch.setattr(cards, "refuse_waiting", lambda *args: None)
+    monkeypatch.setattr(cards, "refuse_unsized", lambda *args: None)
+    monkeypatch.setattr(journeys, "refuse_unknown", lambda config, body, what: seen.append((body, what)) or (
+        _ for _ in ()).throw(cli.ColonyError("no step")))
+    monkeypatch.setattr(board, "set_fields", lambda *args: pytest.fail("the card was marked"))
+    with pytest.raises(cli.ColonyError, match="no step"):
+        cli.take(CONFIG, Namespace(card=14))
+    assert seen == [("Folders: src/\nSteps: start.enter-mail", "#14")]
+
+
 # A card's size
 
 
