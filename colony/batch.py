@@ -3158,12 +3158,14 @@ def card_quality(state: dict, cards: list[str]) -> dict[str, dict]:
 
 def record_quality(b: Batch) -> None:
     """Add each card's quality (card_quality) to its record in the self-improving agent's history, once the pull
-    request opens. A card that isn't a number, such as one in hack mode, has no record."""
+    request opens, and logs a card with repeated fix rounds or a failed walk as a Colony bug (improve.judge_quality). A
+    card that isn't a number, such as one in hack mode, has no record."""
     from colony import improve
 
     for card, quality in card_quality(b.state, list(b.cards)).items():
         if str(card).isdigit():
             improve.quality(b.config, int(card), **quality)
+            improve.judge_quality(b.config, int(card), b.name, quality)
 
 
 def fix_round(b: Batch, r: int, findings: list[Finding]) -> None:

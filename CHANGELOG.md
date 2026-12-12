@@ -3,6 +3,7 @@
 ## Unreleased
 
 - `colony card new` tries its board step once more when GitHub itself fails with a 502, 503 or 504. Before, a 504 there refused the command after the card was made. Self-improve files such a failure as `github-down`; before, a word in GitHub's error page, such as "needs", filed it as `usage` (#272).
+- Self-improve judges cost and quality by itself. A finished task whose measured tokens pass `[improve] bug_factor` times its card's predicted tokens is logged as `costly task: <step>`. A card a fixer worked on in more than one round of a batch is logged as `quality: fix rounds`, and one a walk failed on as `quality: walk failed`, each once per card per batch. A lead whose idle wakes, turns its `colony wait` woke that posted, carded, merged, batched and edited nothing, spent more tokens in the last `[improve] every_minutes` than its work is logged as `idle wakes: lead`, read from its own transcripts with `colony stats`'s token count.
 
 ## 0.19.4, 2026-12-12
 
