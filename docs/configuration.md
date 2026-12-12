@@ -111,6 +111,7 @@ researcher = { model = "claude-opus-5-5", effort = "high" }
 | --- | --- | --- | --- |
 | `rubric` | yes | `["bugs", "security and privacy", "tests", "performance", "accessibility"]` | The reviewer's checklist. Its report gives each item's open count. It is a checklist, not a score. A `docs` item, for docstrings, comments and living-spec lines the batch made untrue, joins it when no item names docs. |
 | `rules` | no | `[".colony/core.md", ".colony/rules/*.md", "CLAUDE.md"]` | The files the reviewer and the retro check against. Setup lists the core, the preset's rules, and your own `CLAUDE.md` and `AGENTS.md`. |
+| `fix_rounds` | no | `2` | The most fixes one finding gets. Each fixer is told the fixes before it that did not hold: what each was told, its commits and the check that still failed. A finding still open after this many fixes stops the batch, so its card goes back to its lead to decide the cause. |
 | `max_rounds` | yes | `3` | The most rounds a batch runs, at most 3. When the last round passes its checks with review or walk findings open, each becomes a card and the PR opens listing them. Failing checks in the last round stop the batch. |
 | `check` | no | `"full"` | What a batch round runs: `"fast"`, `[project] fast_check` for the check areas the round touches, or `"full"`, the whole `[project] checks`. Default `"fast"` in every mode: the whole suites are left to CI and to release time, and `"full"` turns them back on for this project's batches. `colony batch --full` runs the full suite for one batch. |
 | `walk` | yes | `true` | Whether to walk the changed screens in a browser. Set `false` for a repo with no web UI. |
@@ -261,6 +262,7 @@ Optional.
 | --- | --- | --- | --- |
 | `browser` | no | `"agent-browser"` | The walker's browser: `"playwright"`, the Playwright MCP and the default, or `"agent-browser"`, the [agent-browser](https://github.com/vercel-labs/agent-browser) CLI, which the walker runs through Bash with no MCP server loaded. |
 | `screens` | no | `{ "/calendar" = ["apps/web/src/calendar/"] }` | Each screen and the paths that feed it. A round walks only the screens its changed files feed, and the walker traces any other changed `walk_paths` file to its screens. |
+| `model` | no | `"haiku"` | The model a check walk runs on, `"sonnet"` by default, smaller than the walker's own. A walk that scores the `[gate] taste` rubric is a taste pass and keeps the walker role's model. Each round keeps its walk's tokens as `walk_tokens`. |
 | `minutes`, `cost` | no | `27`, `6` | A full walk's minutes and dollars, the yardstick for what a skipped or narrowed walk saved in `minutes.md`. |
 
 ## `[preview]`
@@ -513,7 +515,7 @@ Optional. What one helper, test run and build needs on this computer, and what s
 | `keep_free_gb` | `2` | Memory left for the person and the system, in GB. |
 | `keep_free_disk_gb` | `10` | Below this much free disk where worktrees go, the computer counts as busy. |
 | `busy_load` | `1` | At or past this load per core, the computer counts as busy: no new helper opens, and test runs and builds drop toward one at a time. Times the cores, it is the load limit: past it, a new helper or batch check waits its turn for room. See [capacity.md](capacity.md#the-load-limit). |
-| `min_free_memory_gb` | `3` | Below this much free memory, read at the moment a helper would open, no helper opens on this computer: not a wave's, a queued one's, an `--on` one's or a host's request. A host replies `not opened` with the memory it has free and this floor, whatever its status comment last showed. |
+| `min_free_memory_gb` | `3` | Below this much free memory, read at the moment a helper would open, no helper opens on this computer: not a wave's, a queued one's, an `--on` one's or a host's request. A host replies `not opened` with the memory it has free and this floor, whatever its status comment last showed. While it is under the floor, the host's pass also stops one of its own helpers with no open card each time, the one idle longest, and says why on the coordination issue (standing order p35). |
 | `max_helpers` | `[project] max_builders` | The most helpers on this computer, whatever its size. |
 | `max_tests`, `max_builds` | none | The most test runs or builds at once, whatever the computer's size. |
 
@@ -595,6 +597,7 @@ Optional. The self-improving agent's settings, used while the person's profile h
 - `bug_factor`, 1.5 by default: a task that takes longer than this many times its expected time is a Colony bug, while it runs too. It must be above 1.
 - `every_minutes`, 60 by default: how often the lead's wait runs a round while bugs come in. A batch runs one when it ends, too.
 - `top`, 3 by default: how many of the most frequent causes a round files an issue for.
+- `restarts`, 3 by default: a helper started afresh more times than this in a day is a Colony bug, `helper restarts`.
 - `repo`, `puffin-ai/puffin-colony` by default: the repo, as owner/name, that the issues go to.
 
 ```toml
@@ -625,6 +628,7 @@ What `colony crash-report` and `colony resume` look at. See [safety.md](safety.m
 | Key | Default | What it does |
 | --- | --- | --- |
 | `within_hours` | `24` | How far back both look for sessions that showed life. `--within` overrides it. |
+| `context_window` | `200000` | The tokens a session's context holds. `colony open` continues a builder's last conversation with `claude --resume` when it stopped within `within_hours`, ran for the same lead from the repo's top folder, and holds under half of this, so the builder keeps what it learned instead of rereading the playbook. An open with `--card` starts afresh. |
 
 Both also read the [`[services]`](#services) tables, the same ones `colony services` checks. The crash report names each one whose check fails, judged by its exit code, `expect`, `at_least` and `at_most` within its `timeout`, and `colony resume` runs its `restart`, then its check again. A table with no `restart` is named, for you to start by hand.
 
@@ -646,6 +650,7 @@ Optional. How the team watch, the reporting rhythm, the watchdog and the status 
 | `escalate_minutes` | `60` | A lead or an orchestrator whose wait or hold is this long past due, or that has sat idle with no helper busy and no reason given this long past `idle_minutes`, has its person mentioned on GitHub and an urgent line on the status page. See [watch.md](watch.md#who-hears-a-silent-lead). |
 | `stray_minutes` | `60` | A live helper with no card, waiting or holding for this long while its lead shows no live status, because the lead was stopped or its group is done, is named in `colony who` as one to stop, with the `colony stop` command for it. |
 | `orphan_minutes` | `60` | A helper whose lead has shown no live status for this long, its status gone stale or cleared, is stopped by its own computer's `colony host` at its next report, and the host says so on the coordination issue. One whose folder holds uncommitted work is kept, said once. |
+| `idle_close_minutes` | `30` | A helper with no open card on any lead's board this long, whose last card for its lead is done, is named in its lead's wait in a `done:` line to close, one of standing order p35's reasons. Before then its own `done` line takes its lead's next ready card, or moves it to a live lead of the same person with ready cards and no free helper. |
 | `group_stall_minutes` | `60` | A started plan group, not done, whose lead and helpers have sent no report or intent change for this long, gets one urgent line to its orchestrator and on the status page, unless its lead declared a wait or a hold. See [watch.md](watch.md#a-stalled-group). |
 | `quit_hours` | `24` | A watchdog started without `--stay` ends after this long with no session alive on its computer. |
 

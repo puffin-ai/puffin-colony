@@ -1100,6 +1100,9 @@ def post_plan(config: dict, held: dict) -> None:
 
 
 def plan_done(config: dict, args, lead: str) -> int:
+    """`colony plan done <group>`: mark a task group done and release its folders. Under standing order p35 its lead,
+    when live, takes the next queued group with its helpers (hand_on), and is closed with them only when no group
+    waits; a lead slot that frees starts the next queued group."""
     held = read_plan(config, lead)
     group = next((g for g in (held or {}).get("groups", []) if g["name"] == args.name.lower()), None)
     if group is None:
@@ -1110,7 +1113,9 @@ def plan_done(config: dict, args, lead: str) -> int:
         from colony import folders
 
         folders.release(group["lead"])  # a done group's folders stop counting, even while its lead is kept open
-        close_group(config, group["lead"], getattr(args, "force", False))
+        if not hand_on(config, held, group["lead"], lead):
+            close_group(config, group["lead"], getattr(args, "force", False))
+        write_plan(config, lead, held)
     if queued_groups(held):  # the lead slot this group frees goes to the next queued group at once
         if opened := open_groups(config, args, held, lead):
             print(f"Started {opened} queued group{'s' if opened != 1 else ''} in the lead slot it freed.")
@@ -1122,6 +1127,35 @@ def plan_done(config: dict, args, lead: str) -> int:
     if waiting:
         print(f"Start the next with `{cli.NAME} plan start`: {', '.join(waiting)} wait.")
     return 0
+
+
+def hand_on(config: dict, held: dict, group_lead: str, lead: str) -> bool:
+    """Hand the live lead of a group just done the plan's next queued group, standing order p35's "a finished lead gets
+    the next work in its area": the group starts under that lead's own name, which keeps its session and helpers, its
+    folders are claimed for it (folders.record_claim), and it hears the group in one line. Returns False, handing
+    nothing, when no group is queued or that lead isn't live. The caller writes the plan."""
+    from colony import folders, presence
+
+    queued = queued_groups(held)
+    if not queued:
+        return False
+    try:
+        alive = presence.everyone(config)[0]
+    except (cli.ColonyError, wait.GhError, OSError, ValueError, KeyError):
+        return False
+    if group_lead.lower() not in {s.name.lower() for s in alive if s.kind == "lead"}:
+        return False
+    nxt = queued[0]
+    person = (held.get("person") or lead.split("-", 1)[0]).lower()
+    folders.record_claim(config, alive, group_lead, person, list(nxt["folders"]))
+    nxt["started"], nxt["lead"] = time.time(), group_lead
+    done = " ".join(f"{i}) {text}" for i, text in enumerate(nxt["done"], 1))
+    folders.tell(config, group_lead, f"urgent: next group: task group {nxt['name']} of {lead}'s plan is yours now, "
+                                     f"with your helpers, its folders {', '.join(nxt['folders'])} claimed for you. "
+                                     f"Done when: {done}. `{cli.NAME} plan show --of {lead} --group {nxt['name']}` "
+                                     "shows it", lead)
+    print(f"{group_lead} takes task group {nxt['name']} next, with its helpers (p35).")
+    return True
 
 
 def plan_move(config: dict, args, lead: str) -> int:
