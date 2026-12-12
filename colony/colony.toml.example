@@ -246,6 +246,12 @@ within_hours = 24                  # how far back both look for sessions that sh
 # top = 3                          # how many top causes a round files an issue for
 # repo = "puffin-ai/puffin-colony" # where the issues go
 
+# Research run (docs/cycle.md#the-research-run): optional, and each key shown holds its default.
+# [research]
+# every_days = 14                  # the watchdog opens a researcher this long after the clone's last run; 0 for none
+# topics = ["cost", "caching", "review loops", "model choice"]   # what each run asks about agent orchestration
+# sources = ".colony/research-sources.md"   # a Markdown list of links the person adds to; the researcher reads it first
+
 # Watch (docs/watch.md): optional, and each key shown holds its default.
 # [watch]
 # idle_minutes = 20                # a session doing nothing this long, with no reason given, is idle

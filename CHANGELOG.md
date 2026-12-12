@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A research run every 2 weeks. The watchdog opens a researcher on the newest agent-orchestration practice once `[research] every_days` (14) have passed since the clone's last run, on `[research] topics` (cost, caching, review loops, model choice), reading the links the person adds to `[research] sources`, `.colony/research-sources.md` by default, first. `colony research --due` says when the next run is, and `colony research --check <report>` fails on a finding that binds neither a rule line with its check nor a card. See docs/cycle.md, The research run.
+
 - Self-improve judges cost and quality by itself. A finished task whose measured tokens pass `[improve] bug_factor` times its card's predicted tokens is logged as `costly task: <step>`. A card a fixer worked on in more than one round of a batch is logged as `quality: fix rounds`, and one a walk failed on as `quality: walk failed`, each once per card per batch. A lead whose idle wakes, turns its `colony wait` woke that posted, carded, merged, batched and edited nothing, spent more tokens in the last `[improve] every_minutes` than its work is logged as `idle wakes: lead`, read from its own transcripts with `colony stats`'s token count.
 
 ## 0.19.4, 2026-12-12

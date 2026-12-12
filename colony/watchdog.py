@@ -25,7 +25,8 @@ Each pass, every `[watch] every_minutes`, it:
    says which of its helpers, on any computer, are busy;
 5. logs each card running past `[improve] bug_factor` times its prediction as a Colony bug, naming the step it is
    stuck in (improve.running_check), so a card whose sessions all stopped is still counted;
-6. keeps the status page current (statuspage.keep), with those urgent lines at its top.
+6. keeps the status page current (statuspage.keep), with those urgent lines at its top;
+7. starts the research run once `[research] every_days` have passed since the clone's last one (research.py).
 
 Its heartbeat, ~/.colony/<project>/watchdog.json, holds its process id and its last pass; a file lock makes one run per
 project on each computer. `colony watchdog stop` ends it by that exact process id. Started without --stay, it ends
@@ -330,6 +331,10 @@ def tick(config: dict, s, held: dict, now: float | None = None) -> list[str]:
     lines += improve.running_check(config, now)  # 5. a card past its prediction is a bug while it runs
     changed = statuspage.set_urgent(config, urgent)
     if line := statuspage.keep(config, s, now, soon=changed):  # 6. the status page, at once for a new urgent line
+        lines.append(line)
+    from colony import research
+
+    if line := research.start_if_due(config, now):  # 7. the research run, once it is due
         lines.append(line)
     return lines
 
