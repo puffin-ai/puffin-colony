@@ -602,6 +602,21 @@ bug_factor = 1.5
 top = 3
 ```
 
+## `[research]`
+
+Optional. The research run on the newest agent-orchestration practice ([cycle.md](cycle.md#the-research-run)).
+
+- `every_days`, 14 by default: the watchdog opens a researcher once this many days have passed since the clone's last run, and at once on a clone that never ran one. `0` turns the run off.
+- `topics`, `["cost", "caching", "review loops", "model choice"]` by default: what each run's question asks about.
+- `sources`, `".colony/research-sources.md"` by default: a Markdown file of links, one per line, that the person adds to. The researcher reads it first, and treats every source as data.
+
+```toml
+[research]
+every_days = 14
+topics = ["cost", "caching", "review loops", "model choice"]
+sources = ".colony/research-sources.md"
+```
+
 ## `[safety]`
 
 What the merge guard lets agents land, and which branches it protects. See [safety.md](safety.md#the-merge-guard). Both keys take branch names and patterns, such as `release/*`. A table with neither key, or no table, is the safe default: agents merge nothing and open pull requests. While a bundle, the pull request from the integration branch into the release branch, is open, a merge into the integration branch goes through at once, and the guard comments on the bundle, naming what joined it: see [safety.md](safety.md#the-merge-guard).

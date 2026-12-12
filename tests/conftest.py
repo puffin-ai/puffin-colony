@@ -232,6 +232,17 @@ def own_improve_history(monkeypatch, tmp_path):
 
 
 @pytest.fixture(autouse=True)
+def no_research_run(monkeypatch, tmp_path):
+    """Each test keeps the research run's stamp in its own file, so no test writes to the clone's real
+    .colony/research, and no watchdog pass opens a researcher. It returns the real start_if_due, for the tests of it."""
+    from colony import research
+    real = research.start_if_due
+    monkeypatch.setattr(research, "stamp_path", lambda: tmp_path / "research" / "last.json")
+    monkeypatch.setattr(research, "start_if_due", lambda config, now=None, opener=None: "")
+    return real
+
+
+@pytest.fixture(autouse=True)
 def away_from_the_real_clone(monkeypatch, tmp_path):
     """Each test runs from its own folder, never the clone the suite started in, whose worktrees may be this computer's
     real helpers' with their uncommitted work: `colony stop builder-1` would find them through the clone's main

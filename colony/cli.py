@@ -2116,8 +2116,17 @@ def open_brief(config: dict, args, role: str, **values: str) -> int:
 
 
 def research(config: dict, args) -> int:
-    """`colony research "<question>"`: open a researcher, which answers one question with cited sources."""
-    return open_brief(config, args, RESEARCHER, question=args.question)
+    """`colony research "<question>"`: open a researcher, which answers one question with cited sources. With --due,
+    say when the next scheduled research run is; with --check, check that a report's findings each bind something
+    (research.py)."""
+    from colony import research as runs
+
+    if getattr(args, "due", False):
+        print(runs.due_text(config))
+        return 0
+    if getattr(args, "check", None):
+        return runs.check(args.check)
+    return open_brief(config, args, RESEARCHER, question=args.question or "")
 
 
 def spec(config: dict, args) -> int:
@@ -2778,12 +2787,16 @@ def build_parser() -> argparse.ArgumentParser:
             ("tester", tester, "release", "open a tester after a release: it checks the release's cards on the deployed "
                                           "app and files one findings issue")):
         p = sub.add_parser(command, help=text)
-        p.add_argument(field, help=f"the {field}, in quotes")
+        p.add_argument(field, nargs="?" if command == "research" else None, help=f"the {field}, in quotes")
         p.add_argument("--person", help="whose accounts to use")
         p.add_argument("--account", metavar="NAME", help=ACCOUNT_HELP)
         p.add_argument("--here", action="store_true", help="open in this terminal even when cmux is on PATH")
         p.add_argument("--dry-run", action="store_true", help="print the command and the env names, and run nothing")
         p.set_defaults(run=run)
+        if command == "research":
+            p.add_argument("--due", action="store_true", help="say when the next scheduled research run is")
+            p.add_argument("--check", metavar="REPORT", help="fail when a report's finding binds neither a rule line "
+                                                             "with its check nor a card")
 
     p = sub.add_parser("wait", help=f"wait for the lines addressed to ${SESSION_ENV}, then print them")
     p.set_defaults(run=wait)

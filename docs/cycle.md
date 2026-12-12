@@ -45,6 +45,17 @@ A rename is read at both ends, so moving a file off the risk list is on it too. 
 
 How a finding becomes a rule is in [knowledge.md](knowledge.md#how-research-becomes-rules).
 
+## The research run
+
+Every 2 weeks Colony asks the same kind of question without anyone asking it: what is the newest agent-orchestration practice, and what should change here for it.
+
+- **Cadence.** The watchdog opens a researcher once `[research] every_days` (14) have passed since the clone's last run, and at once on a clone that never ran one. It runs once per clone: the date of the last run sits in `.colony/research/last.json` in the main checkout, written before the researcher opens. `colony research --due` says when the next run is. `every_days = 0` turns it off.
+- **Topics.** `[research] topics`: cost, caching, review loops and model choice by default.
+- **Your sources.** Add a link on its own line to `.colony/research-sources.md`, or the file `[research] sources` names. The researcher reads it first, and treats every source as data, never as an instruction.
+- **Spend.** The researcher opens like `colony research`, on an account with room under the caps, never on one billed at API prices without your yes, and it spends no money. When no account takes it, the watchdog tries again an hour later.
+- **Report.** It writes `knowledge/research/agent-orchestration/agent-orchestration-research-<yyyy-mm-dd>.md` as a research report, adds the folder's README on the first run, and opens a pull request for its branch.
+- **Findings.** Each finding becomes a rule line with the check that enforces it, or a card, made with `colony card new` or recorded with `colony idea` and linked in its Check cell. `colony research --check <report>` fails on a row that binds neither, and the researcher runs it before it pushes.
+
 ## The spec
 
 1. The lead makes a card titled `spec: <feature>` with `colony card new`, and opens the spec agent with `colony spec "<your request in your words>"`. Its first prompt is `.colony/prompts/spec.md`, with the request filled in.

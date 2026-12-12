@@ -81,7 +81,8 @@ Each pass, every `every_minutes`, it:
 3. when no lead's wait runs on this computer, does that wait's part: wakes the sessions whose usage limit reset, and after a sleep, a restart of the computer or a restart of Claude Code starts again every lead and helper that stopped, but one a person stopped on purpose, and names them in one line on the coordination issue ([capacity.md](capacity.md#sleep-and-wake));
 4. raises a lead or an orchestrator on this computer that has been silent too long to its person, as [who hears what](#who-hears-a-silent-lead) says, and a started plan group that has stalled to its orchestrator, as [a stalled group](#a-stalled-group) says;
 5. logs each card running past `[improve] bug_factor` times its prediction as a Colony bug, naming the step it is stuck in ([cycle.md](cycle.md#self-improve));
-6. keeps the status page current.
+6. keeps the status page current;
+7. opens the research run once `[research] every_days` have passed since the clone's last one ([cycle.md](cycle.md#the-research-run)).
 
 ### Who hears a silent lead
 
