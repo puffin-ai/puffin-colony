@@ -798,6 +798,41 @@ def test_a_fixer_that_commits_nothing_stops_the_batch_only_after_the_other_fixes
     assert (b.wt / "a.txt").read_text() == "fixed\n" and git(b.wt, "rev-parse", "HEAD") != head
 
 
+def test_557_a_finding_that_survives_a_fix_goes_to_the_next_fixer_with_its_attempts_and_stops_after_two(
+        repo, config, monkeypatch):
+    """Regression (puffin-colony#557, batch student-autofill-review): one review finding went through 5 fix rounds,
+    each a fresh fixer that knew nothing of the fixes before it, and the batch never stopped to ask why."""
+    b = batch.Batch.from_args(config, batch_args(repo, "11=card/a"))
+    batch.assemble(b)
+    told = []
+
+    def fix_card(b, r, card, items, head):
+        told.append(batch.earlier_text(b, card, items))
+        branch, path = b.fix_names(card, r)
+        batch.add_worktree(b.root, path, "-q", "-b", branch, start=head)
+        commit(path, {"a.txt": f"try {r}\n"}, f"fix: try {r}")
+        return branch, path, ""
+
+    monkeypatch.setattr(batch, "fix_card", fix_card)
+    monkeypatch.setattr(batch, "owner_of", lambda path, cards, wt, start: "11")
+    monkeypatch.setattr(batch, "hold_to_stop_cases", lambda b, r, card, head, path: None)
+    b.state["rounds"] = [{"round": 1}]
+    batch.fix_round(b, 1, [Finding("a.txt", 3, "the total is wrong", "review")])
+    assert told == [""]  # a first fix has nothing before it
+    b.state["rounds"].append({"round": 2})
+    batch.fix_round(b, 2, [Finding("a.txt", 4, "the total is still off by one", "review")])  # worded anew
+    assert "## Earlier fixes that did not hold" in told[1]
+    assert 'round 1\'s fixer was told "the total is wrong" and committed "fix: try 1"' in told[1]
+    b.state["rounds"].append({"round": 3})
+    with pytest.raises(batch.Stop, match=r"^the total is off survived 2 fixes on #11 \(rounds 1, 2\)"):
+        batch.fix_round(b, 3, [Finding("a.txt", 4, "the total is off", "review")])
+    assert len(told) == 2  # no third fixer ran
+    config["gate"]["fix_rounds"] = 3
+    b.state["rounds"][-1] = {"round": 3}
+    batch.fix_round(b, 3, [Finding("a.txt", 4, "the total is off", "review")])  # [gate] fix_rounds allows a third
+    assert "round 2's fixer" in told[2]
+
+
 def test_a_stopped_batch_goes_on_with_resume_in_its_worktree_keeping_its_rounds(repo, config, stubs, capsys,
                                                                                 monkeypatch):
     """Regression (bench trace, rank 1): a stopped batch could only run again as a new full batch, assembling,
@@ -2202,6 +2237,53 @@ def test_the_walker_walks_only_the_screens_the_changed_files_feed(config):
     assert text.startswith("Walk only these screens, which this round's changed files feed: /calendar, /settings.")
     assert "Also walk the screens that use these changed files: `web/lib/words.ts`." in text and "api/app.py" not in text
     assert batch.screens_text(config, ["api/app.py"]).startswith("This round changed no screen file")
+
+
+def test_559_a_one_screen_batch_walks_only_that_screen_on_the_walk_model_and_its_round_keeps_the_walk_tokens(
+        repo, config, stubs, monkeypatch):
+    """Regression (puffin-colony#559): each batch walk on 2026-12-11 cost about 1.5% of an account's week for the
+    screens one card changed, on the walker's own model. A check walk runs on `[walk] model`, smaller by default;
+    a taste pass keeps the walker's model, and the round keeps what the walk spent, so its cost can be judged."""
+    config["walk"] = {"screens": {"/calendar": ["web/calendar/"], "/settings": ["web/settings/"]}}
+    b = batch.Batch.from_args(config, batch_args(repo, "11=card/a"))
+    prompt = batch.walker_prompt(b, 1, "abc123", ["web/settings/page.tsx"])
+    assert "Walk only these screens, which this round's changed files feed: /settings." in prompt
+    assert "/calendar" not in prompt
+    ran = []
+
+    def run_agent(b, role, prompt, cwd, step, report=None, parse=None, add_dirs=(), model=""):
+        ran.append(batch.claude_cmd(b.config, role, prompt, add_dirs, model))
+        return {"usage": {"input_tokens": 10, "cache_read_input_tokens": 9_000, "output_tokens": 990}}
+
+    b.screens = "away"  # the walker walks, with no person asked
+    real_run_agent = batch.run_agent
+    monkeypatch.setattr(batch, "walk_checkout", lambda b, head: None)
+    monkeypatch.setattr(batch, "run_agent", run_agent)
+    model = lambda: ran[-1][ran[-1].index("--model") + 1]  # noqa: E731
+    walked = batch.walk_round(b, 1, "abc123", ["web/settings/page.tsx"])
+    assert model() == batch.WALK_MODEL == "sonnet" and batch.result_tokens(walked) == 10_000
+    config["walk"]["model"] = "haiku"
+    batch.walk_round(b, 1, "abc123", ["web/settings/page.tsx"])
+    assert model() == "haiku"
+    (repo.parent / "taste.md").write_text("- No raw data.\n")
+    config["gate"]["taste"] = str(repo.parent / "taste.md")
+    batch.walk_round(b, 1, "abc123", ["web/settings/page.tsx"])
+    assert model() == "m-walker"  # a taste pass scores how screens look, on the walker's own model
+    del config["gate"]["taste"]
+    monkeypatch.setattr(batch, "run_agent", real_run_agent)  # the batch below runs its reviewer on the stub claude
+
+    def walk_round(b, r, head, changed):
+        (b.reports / f"walk-{r}.md").write_text("walk: pass\n")
+        return {"usage": {"output_tokens": 1_200}}
+
+    monkeypatch.setattr(batch, "walk_round", walk_round)
+    monkeypatch.setattr(batch, "walk_skip", lambda settings, rounds, changed, screens=None: "" if not rounds else
+                        "round 1 walked")
+    (repo / "web").mkdir(exist_ok=True)
+    assert batch.run_batch(config, batch_args(repo, "11=card/a", "12=card/b")) == 0
+    reports = Path(config["project"]["worktrees"]) / "demo-batch-b1" / ".colony" / "reports" / "b1"
+    rounds = json.loads((reports / "state.json").read_text())["rounds"]
+    assert [x["walk_tokens"] for x in rounds] == [1_200, 0]  # round 2 skipped its walk
 
 
 def test_a_walker_on_agent_browser_drives_its_cli_with_no_mcp_server(repo, config, tmp_path):

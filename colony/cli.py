@@ -42,6 +42,9 @@ ORCHESTRATOR = "orchestrator"  # an orchestrator's name is <person>-<area>-orche
 LEAD_PROMPT = "Run `colony` and do what it prints, then read {dir}/playbook.md, {section} section, and start."
 BUILDER_PROMPT = ("Read {dir}/playbook.md, {section} section. You are {builder}. Start the wait. Before you change "
                   "anything on a card, study its files and the pages that decide them.")
+# A builder's prompt when `colony open` continues its last conversation (recover.continuable): it knows the playbook.
+CONTINUE_PROMPT = ("You are {builder}, and `{name} open` continued your last conversation, which still has room. "
+                   "Start the wait again and carry on from your last line.")
 # A small card's first prompt (cards.starts_lean): the card, its paths and their rule lines follow it, so the builder
 # starts with no reading call.
 LEAN_PROMPT = ("You are {builder}, on card #{card}, a small card. Start the wait, run `{name} take {card}` and make "
@@ -1712,8 +1715,11 @@ def warm_prompt(name: str, config: dict, orders: str = "") -> str:
 def open_builder(config: dict, args) -> int:
     """Open a builder on this computer in a new cmux workspace (the lead runs this). A named lead's wait then expects
     its status comment (wait.expect_status). A task group's lead name opens that group's lead instead, or refuses
-    (boot.open_plan_lead)."""
+    (boot.open_plan_lead). A builder whose last session for this lead stopped with its context under half full
+    continues that conversation on its account instead of starting afresh (recover.continuable)."""
     from colony import wait
+
+    from colony import recover
 
     from colony import capacity
 
@@ -1731,6 +1737,10 @@ def open_builder(config: dict, args) -> int:
     if (held := holder(config, args.name, lead)) is not None:
         free_of_held(config, args, held, lead, reserved)
     named_account = getattr(args, "account", None)  # a queued open picks its account once its slot frees
+    card = getattr(args, "card", None)  # an open for a card starts on it afresh, with its lean prompt
+    last = recover.continuable(config, args.name, lead) if card in (None, "") else None
+    if last is not None:  # its conversation lives on its own account, and stays on this computer (hosting.choose)
+        args.resume, args.account = last["id"], recover.account_of(config, last)
     capacity.choose_helper_account(config, args)  # an account under its cap of busy helpers, unless --account
     args.hosts = True  # a host with more room may open it (hosting.choose)
     args.await_host = True  # and then it returns only on the host's word that the helper registered (await_reply)
@@ -1742,6 +1752,8 @@ def open_builder(config: dict, args) -> int:
                                                              "command": f"{NAME} open {args.name}"})
     if lead and not args.dry_run:
         wait.expect_status(config["project"]["name"], lead, args.name)
+    if last is not None:
+        return launch(config, args, args.name, "builder", CONTINUE_PROMPT.format(builder=args.name, name=NAME))
     return launch(config, args, args.name, "builder", builder_prompt(args.name, config, boot.helper_brief(config),
                                                                      card=getattr(args, "card", None)))
 
