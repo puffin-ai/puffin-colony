@@ -2522,8 +2522,13 @@ def take(config: dict, args) -> int:
 
     journeys.refuse_unknown(config, card.get("body") or "", f"#{args.card}")
     if config.get("features", {}).get("board", True):
-        board.set_fields(config, args.card, [("Status", "In progress"), ("Helper", me)])
-        print(f"#{args.card} is yours, {me}: In progress.")
+        mark = [("Status", "In progress"), ("Helper", me)]
+        try:
+            board.set_fields(config, args.card, mark)
+            print(f"#{args.card} is yours, {me}: In progress.")
+        except wait.RateLimited as e:  # its checks passed: only the write budget holds the mark back (board.owe)
+            board.owe(config, args.card, mark)
+            print(f"#{args.card} is yours, {me}: In progress once your wait sends its board mark, as {e}.")
     else:  # a mode with the board off, such as solo, has no board to mark: the claim is the start line's ack
         print(f"#{args.card} is yours, {me}.")
     wait.session_acted(config, args.card)  # the start line for this card is taken: acknowledge it

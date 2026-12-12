@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `colony take` no longer fails when this computer's share of the hour's writes is spent. A card whose checks pass is taken, its board mark (In progress, Helper) is saved, and the helper's next wait poll sets it. Until then, `colony card next` and the lead's wait leave that card out, so no second helper gets it. Before, take was refused, and helpers ran it again 16 times in one batch (#507).
+
 ## 0.19.4, 2026-12-12
 
 `colony dashboard`'s Line tree shows a journey's steps in the order a walk meets them. What you asked for no longer says a group has no tasks before the board has been read. Self-improve stops filing a fix card for each refused `colony open`.
