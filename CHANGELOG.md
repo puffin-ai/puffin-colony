@@ -3,6 +3,7 @@
 ## Unreleased
 
 - `colony dashboard`'s Journeys step panel shows a step's proof in three sections, each under its own heading: Verification (its tests, each pass or fail), Validation (its persona walks and your looks, each with its result) and Cards (the open cards naming it, as links). A section with nothing in it says so in one line instead of disappearing. Before, the panel ran a step's checks of every kind together under Checks, and left out Open cards when none named the step. The panel keeps its see-through glass look (#4566).
+- Self-improve judges cost and quality by itself. A finished task whose measured tokens pass `[improve] bug_factor` times its card's predicted tokens is logged as `costly task: <step>`. A card a fixer worked on in more than one round of a batch is logged as `quality: fix rounds`, and one a walk failed on as `quality: walk failed`, each once per card per batch. A lead whose idle wakes, turns its `colony wait` woke that posted, carded, merged, batched and edited nothing, spent more tokens in the last `[improve] every_minutes` than its work is logged as `idle wakes: lead`, read from its own transcripts with `colony stats`'s token count.
 
 ## 0.19.4, 2026-12-12
 
