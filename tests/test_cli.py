@@ -539,6 +539,39 @@ def test_open_from_a_named_lead_expects_the_helpers_status_and_a_dry_run_does_no
     assert set(json.loads(opened.read_text())) == {"builder-1"}
 
 
+def test_558_open_continues_a_helpers_last_conversation_while_its_context_is_under_half_full(home, host, config,
+                                                                                            monkeypatch):
+    """Regression (puffin-colony#558): builder-1 started 4 fresh conversations on 2026-12-11, each rereading the
+    playbook and its card, though one had used only 94k tokens of its context when it stopped."""
+    from colony import recover, wait
+
+    claude_log = make_stub(home / "bin", "claude")
+    monkeypatch.setattr(cli.sys.stdin, "isatty", lambda: False, raising=False)
+    monkeypatch.setattr(recover, "listed_ids", lambda config: set())  # builder-1 no longer runs
+    folder = home / "first" / "projects" / recover.slug(str(host.resolve()))
+    folder.mkdir(parents=True)
+
+    def stopped_with(context: int) -> None:
+        path = folder / "c-1.jsonl"
+        path.write_text(json.dumps({"type": "assistant", "timestamp": datetime.now(timezone.utc).isoformat(),
+                                    "message": {"usage": {"input_tokens": 10, "cache_read_input_tokens": context}}})
+                        + "\n")
+        wait.write_json(recover.ledger_path("demo", "builder-1"), {
+            "name": "builder-1", "session": "builder-1", "id": "c-1", "account": "first", "lead": "",
+            "transcript": str(path), "seen": time.time() - 600})
+
+    stopped_with(94_000)
+    cli.open_builder(config, builder_args("builder-1", dry_run=False))
+    args = claude_log.read_text().splitlines()
+    assert args[args.index("--resume") + 1] == "c-1"
+    assert "continued your last conversation" in args[-1] and "playbook" not in args[-1]
+    claude_log.unlink()
+    stopped_with(120_000)  # past half of the 200k window: a fresh start, named: its folder holds no usage reading
+    cli.open_builder(config, builder_args("builder-1", dry_run=False, account="first"))
+    args = claude_log.read_text().splitlines()
+    assert "--resume" not in args and "playbook.md" in args[-1]
+
+
 def test_a_background_session_runs_claude_with_bg_and_its_name(home, host, config, monkeypatch):
     claude_log = make_stub(home / "bin", "claude")
     monkeypatch.setattr(cli.sys.stdin, "isatty", lambda: False, raising=False)

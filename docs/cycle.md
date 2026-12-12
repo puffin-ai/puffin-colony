@@ -172,7 +172,7 @@ A card's body names its folders on a `Folders:` line, and, when the lead knows t
 
 ### Cards that wait for others
 
-A card can wait for other cards: its body holds a `Waits for: #12, #13` line. Write it with `colony card new … --waits-for 12,13`, or change it later with `colony card waits <n> 12,13`; `colony card waits <n> ""` clears it. `colony take` refuses a card whose wait isn't over, and names the cards it still waits for.
+A card can wait for other cards: its body holds a `Waits for: #12, #13` line. Write it with `colony card new … --waits-for 12,13`, or change it later with `colony card waits <n> 12,13`; `colony card waits <n> ""` clears it. `colony take` refuses a card whose wait isn't over, and names the cards it still waits for. So does the lead's `start:` line on it, before it is sent, so no helper is handed a card its take would refuse.
 
 A card it waits for has landed when one of these is true:
 
@@ -284,6 +284,7 @@ Each finished task joins the history, so the next prediction counts it. Short ti
 - repeated fix rounds, `quality: fix rounds`: a card a fixer worked on in more than one round of a batch;
 - a failed walk, `quality: walk failed`: a card a walk failed on, by the same rule as its `walk_failed` quality. `colony batch` judges both once its pull request opens, and logs each once per card per batch, so a resumed batch adds none;
 - idle wakes, `idle wakes: lead`: a lead whose idle wakes spent more tokens in the last `every_minutes` (60) than the rest of its work. An idle wake is a turn its background `colony wait` woke that posted no line, made no card, merged nothing, ran no batch, opened, stopped or ran no helpers, changed neither the board nor the plan, claimed, borrowed or lent nothing, committed nothing, opened no pull request and edited no file. The lead's wait checks once each `every_minutes`, from the lead's own transcripts, found by its Claude Code session id, by the same token count as `colony stats`. The bug names both counts. Each check is kept as an `idle` line in the history. A wait run in a stream, `colony wait --follow`, wakes no turn, so it is never counted.
+- helper restarts, `helper restarts`: a helper started afresh more than `restarts` (3) times in a day, counted from its sessions' fresh starts, never a resume or a compaction, once a day per helper. A fresh start rereads the playbook and its card, so `colony open` continues a builder's last conversation while it is under half full ([configuration.md](configuration.md#recover)).
 
 **A card running late.** A card still in progress past `bug_factor` times its prediction is logged as a bug while it runs, so a card that never finishes is counted too. The watchdog checks on every pass, so the check runs even when every session has stopped. The lead's wait checks too. Each card is logged once, even when the watchdog and a lead's wait check it at the same moment, since the bug is written only when the history, read again under its lock, does not hold it yet. Its done line does not count it a second time. Its cause is `slow task, running: <step>`, naming the step the card is stuck in, first match first:
 

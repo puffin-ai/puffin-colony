@@ -56,6 +56,8 @@ LIVE = 180  # seconds: when `claude agents` can't say, a sign of life this recen
 TAIL_BYTES = 256 * 1024  # the end of a transcript read for its last entries
 RESTART_TIMEOUT = 300  # seconds a service's restart command may take; its check takes its own `timeout`
 WORD = re.compile(r"[a-z_]{1,40}")  # an error's code word, such as rate_limit
+CONTEXT_WINDOW = 200_000  # tokens a session's context holds, [recover] context_window
+DAY = 24 * 3600  # seconds the ledger keeps a session's fresh starts for
 ENDED = ("ended", "reason", "stopped", "stopped_by", "error", "error_at", "resumed")  # facts of one stop
 ON_PURPOSE = {"clear": "its conversation was cleared", "logout": "its person logged out",
               "prompt_input_exit": "its person exited it"}  # SessionEnd reasons a person chose
@@ -142,7 +144,9 @@ def typed_by_person(prompt: str) -> bool:
 def note_session(config: dict, event: dict, kind: str, now: float | None = None) -> None:
     """Stamp this session's ledger file from a hook's event. `kind` is "start" for SessionStart, which also records
     the folder the session started in and clears the facts of its last stop, "prompt" for UserPromptSubmit, or
-    "turn" for Stop. A new Claude Code session id under the same name starts the file afresh. A prompt the person
+    "turn" for Stop. A new Claude Code session id under the same name starts the file afresh, though `starts`, the
+    times of the name's fresh starts (SessionStart with source "startup") in the last day, carries over: a helper
+    started more than [improve] restarts times in a day is a bug (improve.helper_restarts). A prompt the person
     typed in a lead or an orchestrator session also stamps `typed`, which tells a batch whether they are at this
     computer (last_typed); the prompt itself is never kept."""
     name = session_name()
@@ -152,12 +156,18 @@ def note_session(config: dict, event: dict, kind: str, now: float | None = None)
     claude = short(event.get("session_id"), 100) or os.environ.get(cli.CLAUDE_SESSION_ENV, "")
     claude = claude if cli.CLAUDE_SESSION_ID.fullmatch(claude) else ""
     transcript, cwd = short(event.get("transcript_path")), short(event.get("cwd"))
+    fresh = kind == "start" and short(event.get("source")) in ("", "startup")
+    starts: list[float] = []
     from colony import presence
 
     def change(entry: dict) -> None:
+        starts[:] = [at for at in entry.get("starts") or [] if isinstance(at, (int, float)) and now - at < DAY]
         if claude and entry.get("id") != claude:
             entry.clear()
             entry.update(id=claude, started=now)
+        if fresh:
+            starts.append(now)
+        entry["starts"] = list(starts)
         if kind == "start":
             for key in ENDED:
                 entry.pop(key, None)
@@ -172,6 +182,10 @@ def note_session(config: dict, event: dict, kind: str, now: float | None = None)
         if kind == "prompt" and cli.lead_named(name) and typed_by_person(str(event.get("prompt") or "")):
             entry["typed"] = now
     update(project_of(config), name, change)
+    if fresh and not cli.lead_named(name):
+        from colony import improve
+
+        improve.helper_restarts(config, name, starts, now)
 
 
 def last_typed(config: dict, person: str = "") -> float:
@@ -381,6 +395,58 @@ def transcript_facts(path: str) -> dict:
     if last["type"] == "assistant" and isinstance(block, dict) and block.get("type") == "tool_use":
         facts["calling"] = str(block.get("name") or "a tool")
     return facts
+
+
+def context_used(path: str) -> int:
+    """The tokens a transcript's context held at its newest model call, read from its end: that call's input, cached
+    and not. 0 when there is no transcript or no call in its end."""
+    file = Path(path) if path else None
+    try:
+        with open(file, "rb") as held:
+            held.seek(max(0, file.stat().st_size - TAIL_BYTES))
+            lines = held.read().decode("utf-8", "replace").splitlines()
+    except (OSError, TypeError):
+        return 0
+    for line in reversed(lines):
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        used = (entry.get("message") or {}).get("usage") if isinstance(entry, dict) and \
+            entry.get("type") == "assistant" and not entry.get("isSidechain") else None
+        if isinstance(used, dict):
+            return int(sum(number(used.get(key)) for key in ("input_tokens", "cache_creation_input_tokens",
+                                                             "cache_read_input_tokens")))
+    return 0
+
+
+def context_window(config: dict) -> float:
+    """The tokens a session's context holds: [recover] context_window, else CONTEXT_WINDOW."""
+    window = config.get("recover", {}).get("context_window", CONTEXT_WINDOW)
+    if isinstance(window, bool) or not isinstance(window, (int, float)) or window <= 0:
+        raise cli.ColonyError(f"[recover] context_window is a number of tokens above 0, not {window!r}")
+    return float(window)
+
+
+def continuable(config: dict, name: str, lead: str, now: float | None = None) -> dict | None:
+    """The ledger entry of `name`'s last session when `colony open` continues it instead of starting afresh, else
+    None: it ran for this lead in this repo's top folder, on an account of this config, within [recover]
+    within_hours, no longer runs, and its context holds under half of [recover] context_window, so the helper keeps
+    what it learned of its cards. builder-1 started 4 fresh conversations on 2026-12-11, one after a session that
+    had used 94k of its context."""
+    now = time.time() if now is None else now
+    entry = wait.read_json(ledger_path(project_of(config), name), None)
+    if not isinstance(entry, dict) or not entry.get("id") or not account_of(config, entry) \
+            or (entry.get("lead") or "") != lead \
+            or Path(entry.get("transcript") or "").parent.name != slug(str(cli.repo_root().resolve())):
+        return None  # `claude --resume` finds a conversation by the folder it opens in, this repo's top
+    facts = transcript_facts(entry.get("transcript", ""))
+    last, _ = last_life(config, {**entry, "name": name}, facts)
+    ids = listed_ids(config)
+    if (entry["id"] in ids if ids is not None else now - last < LIVE) or now - last > within(config, None) * 3600:
+        return None
+    used = context_used(entry.get("transcript", ""))
+    return entry if 0 < used < context_window(config) / 2 else None
 
 
 def listed_ids(config: dict) -> set[str] | None:

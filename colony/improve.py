@@ -34,7 +34,8 @@ repo for the top causes, so a slow or refused path gets fixed instead of repeate
   its predicted ones, `costly task: <step>` (task_done), a card with more than one fix round or a failed walk in a
   batch, `quality: fix rounds` and `quality: walk failed`, once per card per batch (judge_quality), and a lead whose
   idle wakes cost more tokens in the last `every_minutes` than its work, `idle wakes: lead` (idle_check), read from
-  its own transcripts with the one token count `colony stats` uses. A refusal's bug names its command and reason
+  its own transcripts with the one token count `colony stats` uses, and a helper started afresh more than
+  `[improve] restarts` (3) times in a day, `helper restarts`, once a day (helper_restarts). A refusal's bug names its command and reason
   kind, such as `refused: colony post: too-long` (reason_kind), and keeps the refusal's message on one line, cut
   to 200 characters, with the text the agent tried to send, in any shape, and any secret taken out.
 - **Rounds.** After each batch, and in the lead's wait once `[improve] every_minutes` (60) passed while bugs came in,
@@ -67,7 +68,8 @@ from pathlib import Path
 from colony import cli, portable, wait
 
 STEPS = ("open", "startup reading", "edit", "tests", "lock waits", "waiting", "review", "merge", "release", "upgrade")
-DEFAULTS = {"similar": 10, "bug_factor": 1.5, "every_minutes": 60, "top": 3, "repo": "puffin-ai/puffin-colony"}
+DEFAULTS = {"similar": 10, "bug_factor": 1.5, "every_minutes": 60, "top": 3, "restarts": 3,
+            "repo": "puffin-ai/puffin-colony"}
 HISTORY = Path(cli.DIR) / "improve" / "history.jsonl"
 TITLE = "improve: "  # each issue's title: `improve: <cause>`
 CARD_TITLE = "Colony fix: "  # each round's card for its top cause, in the project's repo: `Colony fix: <cause>`
@@ -78,7 +80,7 @@ AFTER_MERGE = {"reopened_at": "reopened", "reverted_at": "reverted"}  # what hap
 
 
 def settings(config: dict) -> dict:
-    """[improve] over its defaults, checked: similar and top whole numbers above 0, bug_factor above 1,
+    """[improve] over its defaults, checked: similar, top and restarts whole numbers above 0, bug_factor above 1,
     every_minutes above 0, and repo as owner/name."""
     table = config.get("improve") or {}
     if not isinstance(table, dict):
@@ -87,10 +89,10 @@ def settings(config: dict) -> dict:
         if key not in DEFAULTS:
             raise cli.ColonyError(f"[improve] has no key {key!r}: its keys are {', '.join(DEFAULTS)}")
     found = {**DEFAULTS, **table}
-    for key in ("similar", "top"):
+    for key in ("similar", "top", "restarts"):
         if isinstance(found[key], bool) or not isinstance(found[key], int):
             raise cli.ColonyError(f"[improve] {key} is a whole number above 0")
-    for key, low in (("similar", 0), ("bug_factor", 1), ("every_minutes", 0), ("top", 0)):
+    for key, low in (("similar", 0), ("bug_factor", 1), ("every_minutes", 0), ("top", 0), ("restarts", 0)):
         value = found[key]
         if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= low:
             raise cli.ColonyError(f"[improve] {key} is a number above {low}")
@@ -1355,6 +1357,28 @@ def idle_check(config: dict, now: float | None = None, session_id: str | None = 
                    "work": work, "what": f"a lead's idle wakes spent {cycle.tokens_text(idle)} tokens against "
                                          f"{cycle.tokens_text(work)} on its work in the last "
                                          f"{cycle.duration_text(every / 60)}", "at": now})
+
+
+@quietly
+def helper_restarts(config: dict, helper: str, starts: list[float], now: float | None = None) -> dict | None:
+    """A helper's fresh start's part (recover.note_session): a helper started afresh more than [improve] restarts
+    times in a day is a bug, `helper restarts`, logged once a day for that helper. Each fresh start rereads the
+    playbook and its card, which builder-1 did 4 times on 2026-12-11."""
+    from colony import cycle
+
+    now = time.time() if now is None else now
+    if len(starts) <= settings(config)["restarts"]:
+        return None
+
+    def logged(records: list[dict]) -> bool:
+        return any(r["kind"] == "bug" and r.get("cause") == "helper restarts" and r.get("helper") == helper
+                   and now - float(r.get("at", 0)) < 24 * 3600 for r in records)
+
+    return append({"kind": "bug", "cause": "helper restarts", "helper": helper, "lead": session(),
+                   "slowest": "startup reading", "starts": len(starts),
+                   "what": f"{helper} started afresh {len(starts)} times in "
+                           f"{cycle.duration_text((now - min(starts)) / 60)}, each rereading its playbook and card",
+                   "at": now}, unless=logged)
 
 
 def hourly(config: dict, now: float | None = None) -> list[str]:

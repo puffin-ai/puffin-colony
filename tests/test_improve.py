@@ -174,9 +174,10 @@ def test_colony_stats_steps_shows_expected_ideal_and_actual_per_step(repo, capsy
 def test_the_settings_come_from_colony_toml_and_are_checked(repo):
     config = config_with(repo, "bug_factor = 2\nsimilar = 10\ntop = 1\nrepo = \"ana/colony\"")
     assert improve.settings(config) == {"similar": 10, "bug_factor": 2, "every_minutes": 60, "top": 1,
-                                        "repo": "ana/colony"}
+                                        "restarts": 3, "repo": "ana/colony"}
     for table, said in (({"budgets": {"S": 5}}, "has no key 'budgets'"), ({"bug_factor": 1}, "bug_factor"),
-                        ({"similar": 2.5}, "similar is a whole number"), ({"repo": "nope"}, "owner/name")):
+                        ({"similar": 2.5}, "similar is a whole number"), ({"repo": "nope"}, "owner/name"),
+                        ({"restarts": 0}, "restarts is a number above 0")):
         with pytest.raises(cli.ColonyError, match=said):
             improve.settings({**config, "improve": table})
 
