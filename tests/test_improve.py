@@ -403,6 +403,21 @@ def test_a_lead_whose_idle_wakes_cost_more_than_its_work_logs_an_idle_wakes_bug(
     assert [r["lead"] for r in kinds("idle")] == ["ana-lead", "bo-lead"]
 
 
+@pytest.mark.parametrize("command", [
+    "colony open builder-3", "colony --here open builder-3", "colony helpers 2 --open", "colony stop builder-3",
+    "colony board set 7 Last_update=now", "colony plan add x", "colony claim", "colony borrow apps/web/ --card 7",
+    "colony lend apps/web/", "git commit -F msg.txt", "gh pr create --body-file pr.md"])
+def test_a_wake_that_runs_a_leads_other_work_counts_as_work_not_idle(command):
+    """A lead's wake that opens or stops helpers, keeps the board or the plan, lends paths, commits or opens a pull
+    request did its work, so its tokens never count as idle."""
+    assert improve.WORK_COMMAND.search(command)
+
+
+def test_a_wake_that_only_reads_stays_idle():
+    for command in ("colony wait", "colony ack", "colony who", "git log --oneline -3", "gh pr view 7", "colony report x"):
+        assert not improve.WORK_COMMAND.search(command), command
+
+
 def test_an_idle_check_with_no_session_id_or_outside_a_checkout_reads_nothing_and_says_nothing(
         repo, home, monkeypatch, capsys, tmp_path):
     """Regression (#560's CI): a lead's wait outside a git checkout said "self-improve logged nothing: … not in a git

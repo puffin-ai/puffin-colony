@@ -1248,7 +1248,9 @@ def run_round(config: dict, label: str, now: float | None = None, dry_run: bool 
 
 WAKE = re.compile(r"<task-notification>.*?<tool-use-id>([^<\s]+)</tool-use-id>", re.DOTALL)
 WORK_TOOLS = frozenset({"Edit", "MultiEdit", "Write", "NotebookEdit"})  # an edit
-WORK_COMMAND = re.compile(r"\b(?:colony\s+(?:post|say|answer|card|idea|merge|land|batch)|git\s+merge|gh\s+pr\s+merge)\b")
+WORK_COMMAND = re.compile(  # a line, a card, a merge or a batch, and running the helpers, the board or the plan
+    r"\b(?:colony\s+(?:--\S+\s+)*(?:post|say|answer|card|idea|merge|land|batch|open|helpers|stop|board|plan|claim"
+    r"|borrow|lend)|git\s+(?:merge|commit)|gh\s+pr\s+(?:merge|create))\b")
 
 
 def text_of(content) -> str:
@@ -1262,7 +1264,9 @@ def text_of(content) -> str:
 def wake_turns(files: list[Path]) -> list[tuple]:
     """The turns a lead's `colony wait` woke in its main transcripts, each (start, end, worked): from the notice that
     a background `colony wait` ended, matched by its tool use id, to the last entry before the next prompt or notice;
-    it worked when it posted a line, made a card, merged, ran a batch or edited a file (WORK_COMMAND, WORK_TOOLS). A
+    it worked when it posted a line, made a card, merged, ran a batch, opened, stopped or ran helpers, changed the
+    board or the plan, claimed, borrowed or lent paths, committed, opened a pull request or edited a file
+    (WORK_COMMAND, WORK_TOOLS). A
     wait run in a stream, `colony wait --follow`, wakes no turn here."""
     from colony import cycle
 
