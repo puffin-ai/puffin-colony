@@ -478,7 +478,7 @@ Optional, usually in `colony.local.toml`, since it is one computer's. Every Colo
 | --- | --- | --- |
 | `calls_per_minute` | `60` | The most `gh` calls this computer makes in any 60 seconds, however much of the login's budget is left. |
 | `read_ttl` | `15` | Seconds a read's copy serves every session on this computer. `0` shares none. |
-| `max_wait` | `60` | The longest one call waits, in seconds, for the budget or a rate limit, before it fails with `rate-limited, retry after N s`. |
+| `max_wait` | `60` | The longest one call waits, in seconds, for the budget or a rate limit, before it fails with `rate-limited, retry after N s`. `colony dashboard` never waits: a read that would fails at once, and the page shows the last good reading. |
 
 ```toml
 [github]

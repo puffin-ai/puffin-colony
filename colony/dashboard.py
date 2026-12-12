@@ -1417,6 +1417,9 @@ class Reader:
 
         os.environ[cli.NO_REFRESH_ENV] = "1"  # this process fetches no usage reading: it shows the saved ones
         capacity.HELD_ONLY = True
+        # One request thread builds the page, so a GitHub read never waits on this computer's budget or a rate limit:
+        # one that would fails at once, and the page shows the last good reading. Each waited up to 60 s (#4549).
+        wait.GITHUB["max_wait"] = 0
         self.config, self.clock = config, clock
         self.viewer = (viewer or "").lower()  # the person the page is for: "" shows everything as theirs
         self.owners = Owners(self.viewer, {}, (), config)

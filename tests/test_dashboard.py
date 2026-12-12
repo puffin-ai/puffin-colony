@@ -18,7 +18,7 @@ from datetime import UTC, datetime
 import pytest
 
 import test_journeys
-from colony import board, boot, capacity, cli, dashboard, decisions, journeys, presence, progress, watch
+from colony import board, boot, capacity, cli, dashboard, decisions, journeys, presence, progress, wait, watch
 from test_journeys import repo, tracked  # noqa: F401  (fixtures)
 
 CONFIG = {"project": {"name": "demo", "repo": "acme/demo"}, "accounts": {}, "safety": {"merge_into": ["dev"]}}
@@ -31,6 +31,7 @@ def home(tmp_path, monkeypatch):
     monkeypatch.setenv(cli.NO_REFRESH_ENV, "")  # noted, so the Reader's own setting is undone after the test
     monkeypatch.delenv(cli.NO_REFRESH_ENV)
     monkeypatch.setattr(capacity, "HELD_ONLY", False)  # undone after the test too
+    monkeypatch.setitem(wait.GITHUB, "max_wait", wait.GITHUB["max_wait"])  # and the Reader's max_wait
     monkeypatch.setattr(presence, "computer", lambda: "pc-2")
     monkeypatch.setattr(decisions, "comment", lambda *a, **k: pytest.fail("a test posted on GitHub"))
     for name in watch.CMUX_ENV.values():
@@ -356,6 +357,20 @@ def test_a_refused_post_is_answered_only_after_its_body_is_read(home, monkeypatc
     finally:
         httpd.shutdown()
         httpd.server_close()
+
+
+def test_a_github_read_never_sleeps_on_the_request_thread(home, monkeypatch):
+    """The dashboard answered nothing for minutes: its one request thread built the page, and each GitHub read slept in
+    this computer's gate, up to [github] max_wait a call. A read that would wait now fails at once, and the page
+    shows the last good reading."""
+    now, slept = noon(), []
+    reader = dashboard.Reader(CONFIG, clock=lambda: now)
+    monkeypatch.setattr(wait, "GH_SHARED", True)
+    monkeypatch.setattr(wait, "GH_CLOCK", types.SimpleNamespace(now=time.time, sleep=slept.append))
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: pytest.fail("a read that would wait reached GitHub"))
+    wait.write_json(wait.gh_home() / "calls.json", {"calls": [], "until": time.time() + 30})  # a rate limit for 30 s
+    reader.read("merged", now)
+    assert slept == [] and "merged" in reader.failed
 
 
 def test_a_post_without_the_pages_token_or_from_another_origin_is_refused_and_changes_nothing(home, monkeypatch):
