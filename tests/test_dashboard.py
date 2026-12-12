@@ -1219,7 +1219,7 @@ def test_a_steps_panel_shows_its_failing_output_its_checks_and_its_open_cards(ho
     [proof] = sources.proofs
     assert (proof["says"], proof["how"], proof["result"]) == (step.checks[0].says, "test", "fail") and proof["at"]
     modules, week = trunk.spots[1:]
-    assert dashboard.journeys_view.step_data(modules, dashboard.COLOUR_WORDS, "acme/demo")["cards"] == [
+    assert dashboard.journeys_view.step_data(modules, dashboard.COLOUR_WORDS, "acme/demo")["sections"][2]["items"] == [
         {"n": 7, "url": "https://github.com/acme/demo/issues/7"}]
     assert (modules.output, week.cards) == ("", [])  # nothing of Modules fails, and Week's card is done
     reader = dashboard.Reader(MAPPED)
