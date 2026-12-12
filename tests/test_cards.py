@@ -636,6 +636,18 @@ def test_card_next_start_skips_a_card_another_live_helper_holds(gh, lead_env, ca
         "#14 is ready, but builder-3, its Helper, holds it, so it stays with that helper", "#15 started for builder-2"]
 
 
+def test_card_next_leaves_out_a_card_a_take_owes_its_board_mark(gh, lead_env, capsys):  # noqa: F811
+    gh.answer("project list", LISTED)
+    gh.answer("items(first", items_answer(node(14, "To do", "the login form"), node(15, "To do", "the export button")))
+    board.owe(CONFIG, 14, [("Status", "In progress"), ("Helper", "builder-2")])  # its take met a spent write share
+    args = parse("card", "next")
+    assert args.run(CONFIG, args) == 0
+    assert capsys.readouterr().out.splitlines() == ["ready: #15 the export button"]
+    args = parse("card", "next", "--start")  # before, #14 still read To do, so it went to a second helper
+    assert args.run(CONFIG, args) == 0
+    assert lead_env == [(15, "builder-2")]
+
+
 def test_card_next_start_hands_the_card_to_a_warm_helper_still_priming_before_any_new_one_opens(  # noqa: F811
         gh, lead_env, monkeypatch, capsys):
     from colony import capacity

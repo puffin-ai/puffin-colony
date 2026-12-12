@@ -11,12 +11,13 @@ login needs the project scope: `gh auth refresh -s project`.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import re
 import sys
 from datetime import datetime, timezone
 
-from colony import cli, wait
+from colony import cli, portable, wait
 
 STATUS = ("To do", "In progress", "In review", "Done")
 # Words agents give for a Status the board names otherwise, such as `Status=Ready` when a lead hands out a card or
@@ -36,6 +37,7 @@ DONE = "Done"
 # and Size, and every `colony board set` stamps Last update, so a helper's progress is a stamp that wakes no one.
 FIELDS = {"Status": STATUS, "Lead": None, "Helper": None, "Size": SIZES, "Last update": None}
 LAST_UPDATE = "Last update"
+OWED = "owed-marks"  # the board marks a spent write share held back from `colony take` (owe)
 UPDATE_FORMAT = "%Y-%m-%d %H:%M UTC"
 READ_FORMATS = (UPDATE_FORMAT, "%Y-%m-%d %H:%M", "%Y-%m-%dT%H:%M:%SZ", "%Y-%m-%dT%H:%MZ")
 COLORS = ("GRAY", "BLUE", "YELLOW", "GREEN", "ORANGE", "RED", "PINK", "PURPLE")
@@ -315,6 +317,53 @@ def set_fields(config: dict, card: int, pairs: list[tuple[str, str]]) -> list[tu
     for note in notes:  # only once every write went through, so a refused call never claims to have set a Status
         print(f"{cli.NAME}: {note}", file=sys.stderr)
     return [(field["name"], value) for field, value in checked]
+
+
+@contextlib.contextmanager
+def owed_lock(config: dict):
+    """Hold the owed marks' file lock, so a take saving one and a wait sending them never lose either."""
+    lock = wait.state_path(config["project"]["name"], OWED).with_suffix(".lock")
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    with open(lock, "a") as handle, portable.lock(handle):
+        yield
+
+
+def owed(config: dict) -> dict[int, list[list[str]]]:
+    """The board marks this computer owes, {card: [[field, value], ...]}: each one `colony take` saved when the
+    computer's write share was spent (owe), until a wait sends it (send_owed)."""
+    held = wait.read_json(wait.state_path(config["project"]["name"], OWED), {})
+    return {int(card): pairs for card, pairs in held.items() if card.isdigit() and isinstance(pairs, list)} \
+        if isinstance(held, dict) else {}
+
+
+def owe(config: dict, card: int, pairs: list[tuple[str, str]]) -> None:
+    """Save card `card`'s mark for the next wait to send: `colony take` was refused 16 times in one batch while the
+    hour's comment writes were spent, though its checks had passed (puffin-colony #507)."""
+    with owed_lock(config):
+        held = owed(config) | {int(card): [list(pair) for pair in pairs]}
+        wait.write_json(wait.state_path(config["project"]["name"], OWED), {str(n): p for n, p in held.items()})
+
+
+def send_owed(config: dict) -> int:
+    """Set each owed mark on the board, oldest first, and return how many went. The first refused stays, with every
+    later one, for the next wait poll. It never raises."""
+    sent = []
+    try:
+        with owed_lock(config):
+            held = owed(config)
+            for card, pairs in held.items():
+                try:
+                    set_fields(config, card, [tuple(pair) for pair in pairs])
+                except cli.ColonyError as e:
+                    print(f"{cli.NAME}: #{card}'s board mark waits for the next try: {e}", file=sys.stderr)
+                    break
+                sent.append(card)
+            if sent:
+                wait.write_json(wait.state_path(config["project"]["name"], OWED),
+                                {str(n): p for n, p in held.items() if n not in sent})
+    except (OSError, ValueError) as e:
+        print(f"{cli.NAME}: the owed board marks were not sent: {e}", file=sys.stderr)
+    return len(sent)
 
 
 def card_item(config: dict, board: dict, card: int) -> tuple[str, dict[str, str] | None]:

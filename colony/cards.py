@@ -796,9 +796,12 @@ class Queue:
 
 
 def queue_of(config: dict, items: list[dict], lead: str) -> Queue:
-    """The lead's queue: its open To do cards on the board, split into the ready and the waiting."""
+    """The lead's queue: its open To do cards on the board, split into the ready and the waiting. A card a helper
+    took while the write budget held its mark back (board.owe) reads To do until a wait sends it, so it is left out."""
     queue = Queue(view=Landing(config, items))
+    taken = board.owed(config)
     todo = sorted((item for item in items if board.is_open_card(item) and item.get("number")
+                   and item["number"] not in taken
                    and board.field_value(item, "Lead").lower() == lead and status_is(item, TO_DO)), key=number_of)
     for item in todo:
         deps = waits_for(item.get("body") or "")

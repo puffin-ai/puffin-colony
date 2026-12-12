@@ -2101,9 +2101,12 @@ def run(config: dict, args, clock=None) -> int:
         raise cli.ColonyError("gh is not on PATH")
     repo, project, cards = config["project"]["repo"], config["project"]["name"], getattr(args, "waiting_on", None)
     follow = bool(getattr(args, "follow", False))
-    from colony import guards, presence, profile
+    from colony import board, guards, presence, profile
 
-    outbox = functools.partial(guards.flush_outbox, config)
+    def outbox() -> None:  # the hooks' lines that failed to post, and the board marks a take owes (board.owe)
+        guards.flush_outbox(config)
+        board.send_owed(config)
+
     orders = profile.watcher(config, me)  # a change to the standing orders ends the wait at once (profile.py)
     from colony import capacity  # a usage limit that reset, the account it runs on, sleep, services, the computer
 

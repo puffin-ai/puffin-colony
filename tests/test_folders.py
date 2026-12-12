@@ -119,6 +119,31 @@ def test_take_in_solo_mode_takes_the_card_with_no_board(home, host, github, monk
     assert looked == [] and "board init" not in out
 
 
+def test_take_with_the_write_share_spent_saves_its_board_mark_and_the_wait_sends_it(home, config, github,
+                                                                                   monkeypatch, capsys):
+    from colony import board
+
+    marked, spent = [], [True]
+
+    def set_fields(config, card, pairs):
+        if spent[0]:
+            raise wait.RateLimited("this computer's share of the login's comment writes is spent: retry after 77 s", 77)
+        marked.append((card, list(pairs)))
+    monkeypatch.setattr(board, "set_fields", set_fields)
+    github.add(lead(name="ana-main-lead", folders=["apps/"]))
+    as_helper(monkeypatch, "builder-1", "ana-main-lead")
+    card_says(monkeypatch, github, "Folders: apps/web/")
+    assert take(config, 3) == 0  # before, it was refused, and helpers ran take again 16 times in one batch (#507)
+    out = capsys.readouterr().out
+    assert "#3 is yours, builder-1: In progress once your wait sends its board mark" in out and "-b builder-1/3" in out
+    mark = [["Status", "In progress"], ["Helper", "builder-1"]]
+    assert board.owed(config) == {3: mark}
+    assert board.send_owed(config) == 0 and board.owed(config) == {3: mark}  # still spent: it waits
+    spent[0] = False
+    assert board.send_owed(config) == 1 and marked == [(3, [tuple(pair) for pair in mark])]
+    assert board.owed(config) == {}
+
+
 def test_take_with_the_board_on_and_none_made_still_says_to_make_it(home, config, github, monkeypatch):
     no_board_made(monkeypatch)
     github.add(lead(name="ana-main-lead", folders=["apps/"]))
