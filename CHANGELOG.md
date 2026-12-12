@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Colony checks that `[journeys] sign_in` uses the app's own host. Reading `[journeys]` refuses a `sign_in` whose host differs from the new `app` key, and `colony journeys check` fails when the persona page redirects to another host. Each refusal names both hosts. Before, a link on `localhost` that redirected to an app on `127.0.0.1` lost its session cookie, so the dashboard's Open in Colony Local landed on the app's sign-in screen instead of the step (#4565).
+- Self-improve judges cost and quality by itself. A finished task whose measured tokens pass `[improve] bug_factor` times its card's predicted tokens is logged as `costly task: <step>`. A card a fixer worked on in more than one round of a batch is logged as `quality: fix rounds`, and one a walk failed on as `quality: walk failed`, each once per card per batch. A lead whose idle wakes, turns its `colony wait` woke that posted, carded, merged, batched and edited nothing, spent more tokens in the last `[improve] every_minutes` than its work is logged as `idle wakes: lead`, read from its own transcripts with `colony stats`'s token count.
 
 ## 0.19.4, 2026-12-12
 
