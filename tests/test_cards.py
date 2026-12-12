@@ -81,6 +81,45 @@ def test_card_overlaps_lists_every_pair_of_open_cards_that_plan_to_touch_the_sam
     assert "2 overlapping pairs" in out
 
 
+DOWN = ('gh project item-add failed: non-200 OK status code: 504 Gateway Timeout body: "<!DOCTYPE html>\\r\\n<!--'
+        '\\r\\n\\r\\nHello future GitHubber! I bet you\'re here to rem')
+
+
+def test_a_new_cards_board_step_tries_once_more_when_github_itself_fails(monkeypatch):
+    """puffin-ai/puffin-colony#272: GitHub's 504 on the board step failed `colony card new` after it made the card,
+    and the refusal was filed as a usage mistake. Every board write is safe to repeat, so a 5xx gets one more try,
+    and one that fails again is filed as github-down."""
+    from colony import improve
+
+    monkeypatch.setattr(board, "need_board", lambda config: {"number": 3, "id": "PVT_3", "url": ""})
+    monkeypatch.setattr(board, "items", lambda found: [])
+    monkeypatch.setattr(wait, "gh", lambda *args, **kwargs: "https://github.com/acme/demo/issues/4448")
+    tries = []
+
+    def set_fields(*failures):
+        def run(config, number, pairs):
+            tries.append(number)
+            if len(tries) <= len(failures):
+                raise failures[len(tries) - 1]
+            return pairs
+        return run
+    monkeypatch.setattr(board, "set_fields", set_fields(wait.GhError(DOWN)))
+    assert tidy.make_card(CONFIG, "a card", "Folders: src/", "S", "ana-lead", issues=[]) == 4448
+    assert tries == [4448, 4448]
+    # GitHub down twice: the card is made, and the refusal says so, as github-down.
+    tries.clear()
+    monkeypatch.setattr(board, "set_fields", set_fields(wait.GhError(DOWN), wait.GhError(DOWN)))
+    with pytest.raises(cli.ColonyError, match="made #4448, but the board didn't take it: gh project item-add") as e:
+        tidy.make_card(CONFIG, "a card", "Folders: src/", "S", "ana-lead", issues=[])
+    assert tries == [4448, 4448] and improve.reason_kind(str(e.value)) == "github-down"
+    # Any other failure, such as a missing field, is refused at once.
+    tries.clear()
+    monkeypatch.setattr(board, "set_fields", set_fields(cli.ColonyError("the board has no field 'Size'")))
+    with pytest.raises(cli.ColonyError, match="made #4448, but the board didn't take it: the board has no field"):
+        tidy.make_card(CONFIG, "a card", "Folders: src/", "S", "ana-lead", issues=[])
+    assert tries == [4448]
+
+
 # What a card waits for
 
 

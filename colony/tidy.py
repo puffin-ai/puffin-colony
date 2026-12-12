@@ -276,10 +276,13 @@ def make_card(config: dict, title: str, body: str, size: str, lead: str, capped:
         cards.refuse_reserved(named, cards.reserved(on, lead, alive), "no card made")
     number = issue_number(wait.gh("issue", "create", "--repo", repo, "--title", title, "--body", body))
     if found:
-        try:
-            board.set_fields(config, number, [("Status", "To do"), ("Lead", lead), ("Size", size)])
-        except cli.ColonyError as e:
-            raise cli.ColonyError(f"made #{number}, but the board didn't take it: {e}") from None
+        for again in (True, False):  # each board write is safe to repeat, so GitHub's own failure gets one more try
+            try:
+                board.set_fields(config, number, [("Status", "To do"), ("Lead", lead), ("Size", size)])
+                break
+            except cli.ColonyError as e:
+                if not (again and isinstance(e, wait.GhError) and wait.GH_DOWN.search(str(e))):
+                    raise cli.ColonyError(f"made #{number}, but the board didn't take it: {e}") from None
     return number
 
 
