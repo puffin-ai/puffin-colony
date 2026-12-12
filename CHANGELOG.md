@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Self-improve gives `colony open`'s room and queue refusals their own kinds, so they no longer file a `refused: colony open: other` fix card each round. No room on any computer or account is `no-room`, a plan group that has not started is `waiting`, and an unknown host is `unknown-name` (#432).
+
 ## 0.19.2, 2026-12-11
 
 A live lead is no longer reported as gone while this computer's GitHub status writes are spent. A screenshot path that names no file is told so, and board writes skip what the board already holds.

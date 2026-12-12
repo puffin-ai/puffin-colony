@@ -599,12 +599,15 @@ REASONS = (
     ("no-session", re.compile(r"is not set: this is not a|^set \w+ to this session's name")),
     ("unknown-name", re.compile(r"needs another session's name|takes a session's name|no session (named|called)|"
                                 r"unknown (name|session|helper)|no such (session|helper|lead)|names no login|"
-                                r"is not @<login>|no live or registered session is named|is the window title", re.I)),
+                                r"is not @<login>|no live or registered session is named|is the window title|"
+                                r"no live host named", re.I)),
     ("not-your-card", re.compile(r"outside (your|its|the) lead|outside [\w.-]+'s folders|, which [\w.-]+ holds:|"
                                  r"not your card|another lead's|names no folders", re.I)),
     ("wrong-kind", re.compile(r"starts with .*, and this one starts")),
     ("unsized", re.compile(r"has no size, so nobody can judge")),
-    ("waiting", re.compile(r"waits for #\d+.*not landed")),
+    ("no-room", re.compile(r"no account has room for one more helper|runs its most helpers, \d+, and no live host has "
+                           r"room")),
+    ("waiting", re.compile(r"waits for #\d+.*not landed|plan hasn't started yet")),
     ("frozen", re.compile(r"\bis paused: .*A fix gets through once it is named")),
     ("unchecked", re.compile(r"fast check (failed|did not run), as its done line says")),
     ("not-for-you", re.compile(r"\bis for (a )?(leads?|helpers?|builders?)\b")),
