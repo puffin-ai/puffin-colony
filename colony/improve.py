@@ -30,7 +30,11 @@ repo for the top causes, so a slow or refused path gets fixed instead of repeate
   accounts for counts as `edit`.
 - **Bugs.** Each of these counts as a Colony bug, logged with the slowest step of its task: a task past
   `[improve] bug_factor` (1.5) times its prediction, a refused `colony` command, a check run again with `--again` on code
-  it passed on, and a stuck wait, which the lead's `stale:` line names. A refusal's bug names its command and reason
+  it passed on, a stuck wait, which the lead's `stale:` line names, a task whose measured tokens pass bug_factor times
+  its predicted ones, `costly task: <step>` (task_done), a card with more than one fix round or a failed walk in a
+  batch, `quality: fix rounds` and `quality: walk failed`, once per card per batch (judge_quality), and a lead whose
+  idle wakes cost more tokens in the last `every_minutes` than its work, `idle wakes: lead` (idle_check), read from
+  its own transcripts with the one token count `colony stats` uses. A refusal's bug names its command and reason
   kind, such as `refused: colony post: too-long` (reason_kind), and keeps the refusal's message on one line, cut
   to 200 characters, with the text the agent tried to send, in any shape, and any secret taken out.
 - **Rounds.** After each batch, and in the lead's wait once `[improve] every_minutes` (60) passed while bugs came in,
@@ -374,8 +378,10 @@ def card_branch(opened: dict) -> str | None:
 def task_done(config: dict, card: int | None, now: float | None = None) -> dict | None:
     """A helper's `done` line's part: the task ends now. Its minutes by step land in the history, what no step
     accounts for as `edit`, with its features as its own branch's diff gives them (card_branch), wherever the line is
-    posted from, and that branch, so the next prediction counts it and waiting_check knows a card with none here; and a
-    task past bug_factor times its expected time is a bug, with its slowest step."""
+    posted from, and that branch, so the next prediction counts it and waiting_check knows a card with none here; a
+    task past bug_factor times its expected time is a bug, with its slowest step; and so is one whose measured tokens
+    pass bug_factor times its card's predicted tokens, `costly task`. A task with no predicted tokens, or only
+    predicted ones, is never costly: nothing was measured to judge."""
     from colony import cycle, predict
 
     now = time.time() if now is None else now
@@ -409,6 +415,13 @@ def task_done(config: dict, card: int | None, now: float | None = None) -> dict 
         append({"kind": "bug", "cause": f"slow task: {top}", "card": opened["card"], "slowest": top,
                 "what": f"a {tier} task took {cycle.duration_text(minutes)} against its expected "
                         f"{cycle.duration_text(total)}, {cycle.duration_text(steps[top])} of it on {top}", "at": now})
+    predicted = opened.get("predicted_tokens")
+    if how == "measured" and predicted and tokens > settings(config)["bug_factor"] * float(predicted):
+        top = task["slowest"]
+        append({"kind": "bug", "cause": f"costly task: {top}", "card": opened["card"], "slowest": top,
+                "tokens": tokens, "predicted_tokens": predicted,
+                "what": f"a {tier} task spent {cycle.tokens_text(tokens)} tokens against its predicted "
+                        f"{cycle.tokens_text(float(predicted))}, its slowest step {top}", "at": now})
     return task
 
 
@@ -525,6 +538,34 @@ def quality(config: dict, card: int, now: float | None = None, **fields) -> dict
     if now is None:
         now = cycle.moment(fields[key]).timestamp() if key else time.time()
     return append({"kind": "quality", "card": int(card), **fields, "at": now})
+
+
+QUALITY_BUGS = (("quality: fix rounds", lambda found: int(found.get("fix_rounds") or 0) > 1,
+                 lambda found: f"a fixer worked on the card in {int(found['fix_rounds'])} rounds of one batch"),
+                ("quality: walk failed", lambda found: bool(found.get("walk_failed")),
+                 lambda found: "a walk failed on the card in its batch"))
+
+
+@quietly
+def judge_quality(config: dict, card: int, batch: str, found: dict, now: float | None = None) -> list[dict]:
+    """`colony batch`'s part, beside its quality (batch.record_quality): a card a fixer worked on in more than one
+    round is a bug, `quality: fix rounds`, and one a walk failed on is too, `quality: walk failed`, each with the
+    slowest step of the card's newest task. Each is logged once per card per batch, so a resumed batch that records
+    its quality again adds none."""
+    records = read()
+    task = next((r for r in reversed(records) if r["kind"] == "task" and r.get("card") == int(card)), None)
+    top = (task or {}).get("slowest", "")
+    logged = []
+    for cause, judged, what in QUALITY_BUGS:
+        if not judged(found):
+            continue
+        record = {"kind": "bug", "cause": cause, "card": int(card), "batch": batch, "slowest": top,
+                  "what": what(found), "at": time.time() if now is None else now}
+        if (added := append(record, unless=lambda rs, c=cause: any(
+                r["kind"] == "bug" and r.get("cause") == c and r.get("card") == int(card) and r.get("batch") == batch
+                for r in rs))) is not None:
+            logged.append(added)
+    return logged
 
 
 def quality_of(records: list[dict], task: dict) -> dict:
@@ -1202,13 +1243,117 @@ def run_round(config: dict, label: str, now: float | None = None, dry_run: bool 
     return [line]
 
 
+# A lead's idle wakes: turns its `colony wait` woke that did no work
+
+
+WAKE = re.compile(r"<task-notification>.*?<tool-use-id>([^<\s]+)</tool-use-id>", re.DOTALL)
+WORK_TOOLS = frozenset({"Edit", "MultiEdit", "Write", "NotebookEdit"})  # an edit
+WORK_COMMAND = re.compile(r"\b(?:colony\s+(?:post|say|answer|card|idea|merge|land|batch)|git\s+merge|gh\s+pr\s+merge)\b")
+
+
+def text_of(content) -> str:
+    """A transcript message's text: a string, or its text blocks joined, tool results left out."""
+    if isinstance(content, list):
+        return " ".join(block.get("text", "") for block in content if isinstance(block, dict)
+                        and block.get("type") == "text")
+    return content if isinstance(content, str) else ""
+
+
+def wake_turns(files: list[Path]) -> list[tuple]:
+    """The turns a lead's `colony wait` woke in its main transcripts, each (start, end, worked): from the notice that
+    a background `colony wait` ended, matched by its tool use id, to the last entry before the next prompt or notice;
+    it worked when it posted a line, made a card, merged, ran a batch or edited a file (WORK_COMMAND, WORK_TOOLS). A
+    wait run in a stream, `colony wait --follow`, wakes no turn here."""
+    from colony import cycle
+
+    turns = []
+    for path in files:
+        if path.parent.name == "subagents":
+            continue
+        waits: set[str] = set()
+        turn = None
+        with path.open(encoding="utf-8", errors="replace") as lines:
+            for raw in lines:
+                try:
+                    entry = json.loads(raw)
+                except ValueError:
+                    continue
+                if not isinstance(entry, dict) or not entry.get("timestamp"):
+                    continue
+                at, content = cycle.moment(entry["timestamp"]), (entry.get("message") or {}).get("content")
+                if entry.get("type") == "user" and (text := text_of(content)):  # a prompt or a notice starts a turn
+                    if turn:
+                        turns.append(tuple(turn))
+                    found = WAKE.search(text)
+                    turn = [at, at, False] if found and found[1] in waits else None
+                    continue
+                for block in content if entry.get("type") == "assistant" and isinstance(content, list) else []:
+                    if not isinstance(block, dict) or block.get("type") != "tool_use":
+                        continue
+                    command = str((block.get("input") or {}).get("command") or "")
+                    if block.get("name") == "Bash" and re.search(r"\bcolony\s+wait\b", command):
+                        waits.add(str(block.get("id")))
+                    if turn and (block.get("name") in WORK_TOOLS or WORK_COMMAND.search(command)):
+                        turn[2] = True
+                if turn:
+                    turn[1] = at
+        if turn:
+            turns.append(tuple(turn))
+    return turns
+
+
+def idle_wakes(config: dict, lead: str, start, end, session_id: str = "", homes=None, root=None) -> tuple[float, float]:
+    """A lead's tokens between start and end, as (idle, work): `idle` its wake turns that did no work spent
+    (wake_turns), `work` the rest, both by the one count `colony stats` uses (cycle.measure) on the lead's own
+    transcripts (cycle.transcripts, by its Claude Code session id)."""
+    from colony import capacity, cycle
+
+    homes = homes if homes is not None else \
+        list(dict.fromkeys([*cycle.account_homes(config), Path(capacity.session_folder(config)).expanduser()]))
+    files = cycle.transcripts(lead, homes, root or cycle.main_root(), start, session_id)
+    idle = sum(cycle.measure(files, max(begin, start), min(finish, end)).tokens
+               for begin, finish, worked in wake_turns(files) if not worked and finish >= start and begin <= end)
+    return float(idle), float(cycle.measure(files, start, end).tokens - idle)
+
+
+@quietly
+def idle_check(config: dict, now: float | None = None, session_id: str | None = None) -> dict | None:
+    """The lead's wait's part, once each [improve] every_minutes: a lead whose idle wakes cost more tokens in the last
+    window than its work did is a bug, `idle wakes: lead`, with both counts. Each check is kept as an `idle` record,
+    so the next waits for the window to pass; one the lead's two waits race to write is kept once."""
+    from datetime import datetime, timezone
+
+    from colony import cycle
+
+    lead, now = session(), time.time() if now is None else now
+    every = float(settings(config)["every_minutes"]) * 60
+
+    def checked(records: list[dict]) -> bool:
+        return any(r["kind"] == "idle" and r.get("lead") == lead and now - float(r.get("at", 0)) < every
+                   for r in records)
+
+    if not lead or checked(read()):
+        return None
+    session_id = os.environ.get(cli.CLAUDE_SESSION_ENV, "") if session_id is None else session_id
+    idle, work = idle_wakes(config, lead, datetime.fromtimestamp(now - every, timezone.utc),
+                            datetime.fromtimestamp(now, timezone.utc), session_id)
+    if append({"kind": "idle", "lead": lead, "idle": idle, "work": work, "at": now}, unless=checked) is None \
+            or idle <= work:
+        return None
+    return append({"kind": "bug", "cause": "idle wakes: lead", "lead": lead, "slowest": "waiting", "idle": idle,
+                   "work": work, "what": f"a lead's idle wakes spent {cycle.tokens_text(idle)} tokens against "
+                                         f"{cycle.tokens_text(work)} on its work in the last "
+                                         f"{cycle.duration_text(every / 60)}", "at": now})
+
+
 def hourly(config: dict, now: float | None = None) -> list[str]:
-    """The lead's wait's part, with its stale check: a round once [improve] every_minutes passed since the last one
-    and bugs came in. It never raises."""
+    """The lead's wait's part, with its stale check: the idle wake check (idle_check), then a round once [improve]
+    every_minutes passed since the last one and bugs came in. It never raises."""
     now = time.time() if now is None else now
     try:
         if not enabled(config):
             return []
+        idle_check(config, now)
         records = read()
         bugs = since_round(records)
         if not bugs:

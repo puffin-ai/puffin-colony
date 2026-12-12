@@ -279,7 +279,11 @@ Each finished task joins the history, so the next prediction counts it. Short ti
 - a task past `bug_factor` (1.5) times its expected time;
 - a refused `colony` command;
 - a check run again with `--again` on code it already passed on;
-- a stuck wait, which is a `stale:` line in the lead's wait. A card already logged as `slow task, running` since it opened is not logged again, because that bug already names the step the card is stuck in.
+- a stuck wait, which is a `stale:` line in the lead's wait. A card already logged as `slow task, running` since it opened is not logged again, because that bug already names the step the card is stuck in;
+- a costly task, `costly task: <step>`: a finished task whose measured tokens pass `bug_factor` times the tokens its card's prediction line names. The bug names both counts. A task with no predicted tokens, or with no measured ones, is never costly;
+- repeated fix rounds, `quality: fix rounds`: a card a fixer worked on in more than one round of a batch;
+- a failed walk, `quality: walk failed`: a card a walk failed on, by the same rule as its `walk_failed` quality. `colony batch` judges both once its pull request opens, and logs each once per card per batch, so a resumed batch adds none;
+- idle wakes, `idle wakes: lead`: a lead whose idle wakes spent more tokens in the last `every_minutes` (60) than the rest of its work. An idle wake is a turn its background `colony wait` woke that posted no line, made no card, merged nothing, ran no batch and edited no file. The lead's wait checks once each `every_minutes`, from the lead's own transcripts, found by its Claude Code session id, by the same token count as `colony stats`. The bug names both counts. Each check is kept as an `idle` line in the history. A wait run in a stream, `colony wait --follow`, wakes no turn, so it is never counted.
 
 **A card running late.** A card still in progress past `bug_factor` times its prediction is logged as a bug while it runs, so a card that never finishes is counted too. The watchdog checks on every pass, so the check runs even when every session has stopped. The lead's wait checks too. Each card is logged once, even when the watchdog and a lead's wait check it at the same moment, since the bug is written only when the history, read again under its lock, does not hold it yet. Its done line does not count it a second time. Its cause is `slow task, running: <step>`, naming the step the card is stuck in, first match first:
 

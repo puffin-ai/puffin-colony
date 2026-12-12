@@ -737,16 +737,17 @@ def first_prompts(path: Path):
                 yield content
 
 
-def transcripts(builder: str, homes: Iterable[Path], root: Path, since: datetime) -> list[Path]:
+def transcripts(builder: str, homes: Iterable[Path], root: Path, since: datetime, session: str = "") -> list[Path]:
     """A builder's transcripts in each account folder: the main files that started in the repo and whose first
-    prompts say `You are <builder>`, written since the window opened, with their subagents' files."""
+    prompts say `You are <builder>`, or that are `session`'s own, its Claude Code session id, as for a lead, whose
+    first prompt names no one, written since the window opened, with their subagents' files."""
     named = re.compile(rf"\bYou are {re.escape(builder)}(?![\w-])")
     found = []
     for home in homes:
         for main in sorted((Path(home) / "projects" / project_folder(root)).glob("*.jsonl")):
             if datetime.fromtimestamp(main.stat().st_mtime, timezone.utc) < since:
                 continue
-            if any(named.search(prompt) for prompt in first_prompts(main)):
+            if (session and main.stem == session) or any(named.search(prompt) for prompt in first_prompts(main)):
                 found += [main, *sorted((main.parent / main.stem / "subagents").glob("*.jsonl"))]
     return found
 
