@@ -993,6 +993,14 @@ def test_a_refusal_line_is_cut_to_200_characters_with_its_secrets_taken_out(repo
     ("a batch into dev is paused: dev is frozen by hand (release #3968 waits for Serdar's merge), by "
      "serdar-colony-lead since 15:26 UTC, until 2026-12-08 15:26 UTC. A fix gets through once it is named: `col",
      "frozen"),
+    # puffin-ai/puffin-colony#432: colony open's `other` refusals were its room and queue guards
+    ("no account has room for one more helper before its window resets: 4 helpers on engineering, its lead's own "
+     "account, would leave the lead less than 10% of its 5-hour window before it resets at 05:00 UTC", "no-room"),
+    ("builder-5 did not open: this computer runs its most helpers, 3, and no live host has room: stop a finished "
+     "helper with `colony stop <name>`, or queue it with `colony <text> --card 4465 --queue`", "no-room"),
+    ("<text>did not open: task group windows of serdar-orchestrator's plan hasn't started yet: `colony plan` shows "
+     "its place in the queue for room, and `colony plan start` starts it", "waiting"),
+    ("no live host named Zerzar: `colony who` lists the live hosts", "unknown-name"),
     ("something else went wrong", "other"),
 ])
 def test_each_refusal_gets_its_reason_kind(message, kind):
