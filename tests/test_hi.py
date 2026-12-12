@@ -1003,6 +1003,34 @@ def test_the_wait_loop_beats_and_keeps_the_status_at_each_poll(home, monkeypatch
     assert beats == [1] and statuses == [1]
 
 
+def test_a_lead_keeps_its_heartbeat_while_a_poll_waits_on_github(home, monkeypatch):
+    """#552: a poll waiting on this computer's GitHub share outlasted HEARTBEAT_FRESH, and the loop beats only between
+    polls, so a live lead read as `no lead alive`. The heartbeat now runs on its own while the poll waits."""
+    beats = []
+
+    def slow_poll(repo, state, me, *_):
+        time.sleep(0.5)  # stands in for gh_gate's sleep on a spent share
+        state["pending"].append(["for lead: hi", True])
+    monkeypatch.setattr(wait, "BEAT_EVERY", 0.05, raising=False)
+    monkeypatch.setattr(wait, "poll", slow_poll)
+    me = wait.Session(name=cli.LEAD, names=frozenset({cli.LEAD}))
+    assert wait.wait("acme/demo", "demo", me, heartbeat=lambda: beats.append(1)) == 0
+    assert len(beats) >= 4
+
+
+def test_a_lead_taken_between_polls_ends_the_wait_at_its_next_beat(home):
+    calls = []
+
+    def taken():
+        calls.append(1)
+        raise wait.LeadTaken("ana-lead holds the lead")
+    pacer = wait.Pacer(taken, every=0.01)
+    pacer.thread.join(5)
+    with pytest.raises(wait.LeadTaken):
+        pacer()
+    assert calls == [1]  # the loop's beat raises what the thread met, and writes nothing more
+
+
 def test_a_heartbeat_that_fails_to_write_never_stops_the_wait(home, monkeypatch, capsys):
     def broken():
         raise OSError("disk full")

@@ -61,6 +61,7 @@ import hashlib
 import math
 import random
 import signal
+import threading
 from collections import Counter
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
@@ -115,6 +116,7 @@ CLOCK = SimpleNamespace(now=time.monotonic, sleep=time.sleep)  # the time a wait
 
 LEAD_ENV = f"{cli.NAME.upper()}_LEAD"  # the lead's name a lead and its helpers carry, such as ana-engine-lead
 HEARTBEAT_FRESH = 120  # a lead's heartbeat under 2 minutes old is alive; older, any session may take the lead
+BEAT_EVERY = HEARTBEAT_FRESH / 4  # how often a lead's wait refreshes its heartbeat on its own thread (Pacer)
 CLAUDE_PID_ENV = "CLAUDE_PID"  # Claude Code gives each command its session's process id
 TOKEN_ENV = f"{cli.NAME.upper()}_LEAD_TOKEN"  # which claim a lead's session holds, so its wait refreshes its own beat
 SILENT_AFTER = 5 * 60  # a helper opened with open or join posts its status comment within this long
@@ -415,6 +417,38 @@ def keep_beat(heartbeat) -> None:
         heartbeat()
     except (OSError, ValueError) as e:
         print(f"{cli.NAME} wait: the heartbeat was not written: {e}", file=sys.stderr)
+
+
+class Pacer:
+    """A lead's heartbeat that also runs every BEAT_EVERY seconds on its own thread, until `stop`. The loop beats only
+    between polls, and a poll or an outbox post can wait on GitHub's budget or rate limit far past HEARTBEAT_FRESH:
+    the live lead then read as gone, to `colony` and to self-improve's `no lead alive` (#552). A LeadTaken the thread
+    meets ends its beats and goes up at the loop's next call, so the wait still ends on it."""
+
+    def __init__(self, heartbeat, every: float = BEAT_EVERY):
+        self.heartbeat, self.every, self.taken = heartbeat, every, None
+        self.stopped = threading.Event()
+        self.thread = threading.Thread(target=self.run, name="colony-heartbeat", daemon=True)
+        self.thread.start()
+
+    def __call__(self) -> None:
+        if self.taken is not None:
+            raise self.taken
+        self.heartbeat()
+
+    def run(self) -> None:
+        while not self.stopped.wait(self.every):
+            try:
+                self.heartbeat()
+            except LeadTaken as e:
+                self.taken = e
+                return
+            except (OSError, ValueError) as e:
+                print(f"{cli.NAME} wait: the heartbeat was not written: {e}", file=sys.stderr)
+
+    def stop(self) -> None:
+        self.stopped.set()
+        self.thread.join(self.every + 5)
 
 
 def mentions(text: str) -> set[str]:
@@ -1772,7 +1806,8 @@ def wait(repo: str, project: str, me: Session, digest: float = DIGEST_MINUTES * 
     when one can't wait. Gathered lines stay in the state file until they print. `stale`, the lead's stale-card check
     (stale_check), runs at the start and at each digest, within its interval.
     A gathered line the prompt hook showed from the unread cache meanwhile never prints (drop_shown). `heartbeat`, the
-    lead's, runs at each poll (beat); a LeadTaken from it ends the wait, and any other failure goes to stderr.
+    lead's, runs at each poll (beat) and every BEAT_EVERY seconds between (Pacer); a LeadTaken from it ends the wait,
+    and any other failure goes to stderr.
     `outbox` posts the hooks' lines that failed to post (guards.flush_outbox) at each poll, and never raises. `silent`,
     the lead's silent_check and every session's standing-orders check (profile.watcher), gathers lines that can't
     wait at each poll, and so does `starts`, the lead's check of its unacknowledged start lines (messages.start_check).
@@ -1786,9 +1821,10 @@ def wait(repo: str, project: str, me: Session, digest: float = DIGEST_MINUTES * 
     clock = clock or CLOCK
     name = state_name(me.name)
     listener = claim_listener(project, name, follow)  # first, so an older wait for this session stops before the read
+    pacer = Pacer(heartbeat, BEAT_EVERY) if heartbeat is not None else None
     try:
         with stop_on_terminate():
-            return _wait(repo, project, me, digest, clock, stale, heartbeat, status, outbox, silent, freeze, follow,
+            return _wait(repo, project, me, digest, clock, stale, pacer, status, outbox, silent, freeze, follow,
                          starts, listener, redirect)
     except Stopped:
         if still_listening(project, name, listener):
@@ -1797,6 +1833,8 @@ def wait(repo: str, project: str, me: Session, digest: float = DIGEST_MINUTES * 
             print(REPLACED.format(name=cli.NAME, me=me.name), flush=True)
         return 0
     finally:
+        if pacer is not None:
+            pacer.stop()
         waits.forget(project)
 
 
