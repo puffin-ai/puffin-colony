@@ -33,6 +33,7 @@ import subprocess
 import time
 import tomllib
 import urllib.parse
+from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -116,18 +117,38 @@ class Journey:
         return bool(self.leaves_at or self.returns_to)
 
     def order(self) -> list[Step]:
-        """The steps in the order a walk meets them: from the first step, each step's `branches` in turn, breadth
-        first and inside this journey; a step no branch reaches follows in the page's order."""
+        """The steps in the order a walk meets them, from the map's edges: each step after every step whose `branches`
+        lead to it from the first step, inside this journey, and steps that come out even in the page's order. A
+        fallback, such as Skip on an early step, so waits for the steps the main path takes first. An edge
+        back to a step the path already passed, a loop such as Back, orders nothing. A step no branch reaches follows
+        in the page's order."""
         by_id = {step.id: step for step in self.steps}
-        seen: dict[str, Step] = {}
-        queue = [self.steps[0]] if self.steps else []
-        while queue:
-            step = queue.pop(0)
-            if step.id in seen:
-                continue
-            seen[step.id] = step
-            queue.extend(by_id[i] for i in step.branches if i in by_id and i not in seen)
-        return [*seen.values(), *(step for step in self.steps if step.id not in seen)]
+        place = {step.id: n for n, step in enumerate(self.steps)}
+        edges: dict[str, list[str]] = {}
+        open_: set[str] = set()
+
+        def follow(step: Step) -> None:
+            edges[step.id] = []
+            open_.add(step.id)
+            for to in step.branches:
+                if to in by_id and to not in open_:  # an edge into a step the path is still in loops back
+                    edges[step.id].append(to)
+                    if to not in edges:
+                        follow(by_id[to])
+            open_.discard(step.id)
+
+        if self.steps:
+            follow(self.steps[0])
+        into = Counter(to for outs in edges.values() for to in outs)
+        ready, met = [self.steps[0].id] if self.steps else [], []
+        while ready:
+            ready.sort(key=place.__getitem__)
+            met.append(ready.pop(0))
+            for to in edges[met[-1]]:
+                into[to] -= 1
+                if not into[to]:
+                    ready.append(to)
+        return [*(by_id[i] for i in met), *(step for step in self.steps if step.id not in edges)]
 
 
 @dataclass

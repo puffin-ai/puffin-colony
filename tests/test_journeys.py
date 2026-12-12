@@ -130,6 +130,24 @@ def test_the_order_follows_the_branches_and_keeps_unreached_steps_last(repo):
     assert [s.id for s in lone.order()] == ["a", "b"]
 
 
+def test_a_fallback_step_follows_the_main_path_that_also_leads_to_it_and_a_loop_back_orders_nothing():
+    """The dashboard drew Welcome before the waiting screen, and a no-term fallback before the read it falls back
+    from: a walk breadth first met each through an early edge, sign-up's or Skip's, before the steps that lead to
+    it too. Each step now follows every step that leads to it, and Back, an edge to a step passed, orders nothing."""
+    def journey(edges: dict[str, list[str]]) -> journeys.Journey:
+        return journeys.Journey("j", "x.md", 1, steps=[journeys.Step(i, "j", "x.md", n, branches=to)
+                                                       for n, (i, to) in enumerate(edges.items())])
+
+    trunk = journey({"enter-email": ["enter-code", "sign-up"], "enter-code": ["sign-up", "welcome"],
+                     "sign-up": ["enter-email", "welcome", "wait"], "wait": ["admitted"], "admitted": ["welcome"],
+                     "welcome": ["connect-calendar"], "connect-calendar": []})
+    assert [s.id for s in trunk.order()] == ["enter-email", "enter-code", "sign-up", "wait", "admitted", "welcome",
+                                             "connect-calendar"]
+    branch = journey({"school": ["sources"], "sources": ["sign-in", "calendar"], "sign-in": ["read", "sources"],
+                      "read": ["calendar", "courses"], "calendar": ["courses"], "courses": []})
+    assert [s.id for s in branch.order()] == ["school", "sources", "sign-in", "read", "calendar", "courses"]
+
+
 def test_a_good_map_passes(repo, capsys):
     code, out = run(capsys)
     assert code == 0

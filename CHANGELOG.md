@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `colony dashboard`'s Line tree and `colony journeys show` and `walk` order a journey's steps by its edges. Each step comes after every step that leads to it, so a fallback such as Skip, or Welcome after sign-up, no longer comes before the main path that also leads there. Before, the order was breadth-first.
+- `colony dashboard`'s What you asked for says "tasks not read yet" until the board's cards have been read once. Before, every group said "no tasks yet" while the board went unread, as on a fresh dashboard or while GitHub's budget was spent.
+
 ## 0.19.3, 2026-12-12
 
 `colony dashboard` answers again while a GitHub rate limit holds, and `colony post` and `colony say` send a line that names a local path with the path cut to its file name instead of refusing it.
