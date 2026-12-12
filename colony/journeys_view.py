@@ -5,8 +5,9 @@ The map is a transit line: each step a station, the trunk down the middle and ea
 leaves at, joining the trunk again at the step it returns to. The canvas fills the view: drag pans it, the wheel, a
 pinch and the − and + buttons zoom it, and Fit shows the whole tree with every label whole. Each branch opens and closes
 at the step it leaves at. A click, a tap or Enter on a step opens its side panel (a bottom sheet on a phone): what the
-user does and what the screen shows, each check green or red with its last run, the step's open cards, its last check,
-walk and look, its kept screenshots, and Open in Colony Local, signed in at that step. Walk mode steps through one
+user does and what the screen shows; three sections, Verification (its tests, each green or red with its last run),
+Validation (its persona walks and the person's looks) and Cards (its open cards), each saying so when empty
+(sections); its last check, walk and look, its kept screenshots, and Open in Colony Local, signed in at that step. Walk mode steps through one
 journey screen by screen, with Next, Back and the arrow keys. Step ids stay out of the map and show only in a panel. The
 view keeps its pan, zoom, open branches, panel and walk when the page's refresh swaps the body in. Python 3.11+
 standard library only.
@@ -26,14 +27,30 @@ def shot_url(step_id: str, name: str) -> str:
     return "/journeys/shot?" + urllib.parse.urlencode({"step": step_id, "name": name})
 
 
+def sections(spot: Spot, cards: list[dict]) -> list[dict]:
+    """The panel's three sections, in order, each with its heading, its rows and the line it shows with none:
+    Verification, the step's tests; Validation, its persona walks and the person's looks; and Cards, the open cards
+    naming it. A row is what it says, how it is proven, and its newest result and time, or a card's link."""
+    tests = [p for p in spot.proofs if p["how"] not in ("walk", "look")]
+    walks = [p for p in spot.proofs if p["how"] in ("walk", "look")]
+    for how, last in (("walk", spot.walk), ("look", spot.look)):
+        if last and not any(p["how"] == how for p in walks):
+            walks.append({"says": "Last persona walk" if how == "walk" else "Your last look", "how": how,
+                          "result": last.split(" ", 1)[0], "at": None, "note": last})
+    return [{"title": "Verification", "rows": tests, "empty": "No test checks this step yet."},
+            {"title": "Validation", "rows": walks, "empty": "No persona walk or look of this step yet."},
+            {"title": "Cards", "rows": [{"says": f"#{c['n']}", "url": c["url"]} for c in cards],
+             "empty": "No open card names this step."}]
+
+
 def step_data(spot: Spot, colour_words: dict[str, str], repo: str) -> dict:
     """One step as the script reads it: everything its node, panel and slide show."""
+    cards = [{"n": n, "url": f"https://github.com/{repo}/issues/{n}" if repo else ""} for n in spot.cards]
     return {"id": spot.id, "name": spot.name or spot.id, "colour": spot.colour,
             "words": colour_words.get(spot.colour, spot.colour), "checks": spot.checks, "commit": spot.commit,
             "at": spot.at, "walk": spot.walk, "look": spot.look, "link": spot.link, "why": spot.why,
             "output": spot.output, "does": spot.does, "shows": spot.shows, "proofs": spot.proofs,
-            "cards": [{"n": n, "url": f"https://github.com/{repo}/issues/{n}" if repo else ""} for n in spot.cards],
-            "shots": [shot_url(spot.id, name) for name in spot.shots]}
+            "cards": cards, "sections": sections(spot, cards), "shots": [shot_url(spot.id, name) for name in spot.shots]}
 
 
 def data(trees: list[Trail], colour_words: dict[str, str], repo: str) -> dict:
@@ -127,6 +144,7 @@ outline:2px solid var(--ink);outline-offset:1px}
 .jp-check{display:grid;grid-template-columns:auto 1fr;gap:2px 8px;align-items:baseline;padding:6px 0;
 border-top:1px solid var(--line-subtle);font-size:13px}.jp-check i{transform:translateY(1px)}
 .jp-check small{grid-column:2;color:var(--ink-faint);font-size:11.5px}
+.jp-empty{font-size:12.5px;color:var(--ink-faint);padding:6px 0;border-top:1px solid var(--line-subtle)}
 .jp-cards{display:flex;gap:6px;flex-wrap:wrap}.jp-cards a{font-size:12px;padding:2px 9px;border-radius:var(--radius-full);
 background:var(--surface-raised);box-shadow:inset 0 0 0 1px var(--glass-edge)}
 .jp-times{display:grid;grid-template-columns:auto 1fr;gap:3px 12px;font-size:12.5px;margin:0}
@@ -284,13 +302,14 @@ else sec.appendChild(el('div',{'class':'jp-noshot',text:'No screenshot kept yet:
 if(s.does||s.shows){var w=el('div',{'class':'jp-sec'},[el('h4',{text:'The step'})]);
 if(s.does)w.appendChild(el('p',{},[el('b',{text:'The user'}),document.createTextNode(s.does)]));
 if(s.shows)w.appendChild(el('p',{},[el('b',{text:'The screen shows'}),document.createTextNode(s.shows)]));box.appendChild(w)}
-var cs=el('div',{'class':'jp-sec'},[el('h4',{text:'Checks · '+s.proofs.length})]);
-s.proofs.forEach(function(c){var how={test:'Test',walk:'Persona walk',look:'Your look',none:'No proof yet'}[c.how]||c.how;
-var last=c.result?(c.result==='pass'?'passed ':'failed ')+day(c.at):(c.how==='none'?'names no test yet':'not run yet');
+// Verification, Validation and Cards, each under its own heading, with its empty line when it has no row.
+s.sections.forEach(function(sc){var cs=el('div',{'class':'jp-sec','data-jsec':sc.title},[el('h4',{text:sc.title+' · '+sc.rows.length})]);
+if(!sc.rows.length)cs.appendChild(el('div',{'class':'jp-empty',text:sc.empty}));
+else if(sc.title==='Cards'){var cc=el('div',{'class':'jp-cards'});sc.rows.forEach(function(c){cc.appendChild(el(c.url?'a':'span',{href:c.url||null,target:c.url?'_blank':null,rel:'noreferrer',text:c.says}))});cs.appendChild(cc)}
+else sc.rows.forEach(function(c){var how={test:'Test',walk:'Persona walk',look:'Your look',none:'No proof yet'}[c.how]||c.how;
+var last=c.note||(c.result?(c.result==='pass'?'passed ':'failed ')+day(c.at):(c.how==='none'?'names no test yet':'not run yet'));
 cs.appendChild(el('div',{'class':'jp-check'},[el('i',{style:'--c:'+res(c.result)}),el('span',{text:c.says}),el('small',{text:how+' · '+last})]))});
-if(s.output)cs.appendChild(el('a',{href:s.output,target:'_blank',rel:'noreferrer',text:'The failing check’s output'}));box.appendChild(cs);
-if(s.cards.length){var cc=el('div',{'class':'jp-cards'});s.cards.forEach(function(c){cc.appendChild(el(c.url?'a':'span',{href:c.url||null,target:c.url?'_blank':null,rel:'noreferrer',text:'#'+c.n}))});
-box.appendChild(el('div',{'class':'jp-sec'},[el('h4',{text:'Open cards'}),cc]))}
+if(sc.title==='Verification'&&s.output)cs.appendChild(el('a',{href:s.output,target:'_blank',rel:'noreferrer',text:'The failing check’s output'}));box.appendChild(cs)});
 var tm=el('dl',{'class':'jp-times'});[['Last check',s.at?day(s.at)+(s.commit?' · '+s.commit:''):'never'],['Last walk',s.walk||'none'],['Last look',s.look||'none']]
 .forEach(function(r){tm.appendChild(el('dt',{text:r[0]}));tm.appendChild(el('dd',{text:r[1]}))});
 box.appendChild(el('div',{'class':'jp-sec'},[el('h4',{text:'Timing'}),tm]));box.appendChild(el('div',{'class':'jp-id',text:s.id}))}

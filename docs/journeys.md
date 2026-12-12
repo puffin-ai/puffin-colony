@@ -161,7 +161,7 @@ The whole tree runs once before production: every gate step's checks at the rele
 
 ## Walks and looks
 
-With a map, a batch's walker walks only the journey paths through the steps the batch changes: the steps its cards' `Steps:` lines name, and each step that uses one. Steps a walk meets one after another along a journey make one path. The walker starts each path signed in as the `start_as` persona of the step before the path's first step, through `[journeys] sign_in` filled with that persona and that step's `route`, so its saved progress already stands there. Each is encoded as one part of the link, so a route's own query, such as `/student?view=setup&step=sources`, stays inside it. The step before a branch's first step is the step it leaves at. For a change to `student.berkeley.calendar`, which follows `student.berkeley.sources`, whose `start_as` is `maya-at-sources`, the walker opens `http://localhost:4199/as/maya-at-sources?to=/student` and walks on from there. When that step has no `start_as`, or the path starts a journey, the prompt names the path as walked from the journey's start, which for a branch is the trunk's first step.
+With a map, a batch's walker walks only the journey paths through the steps the batch changes: the steps its cards' `Steps:` lines name, and each step that uses one. Steps a walk meets one after another along a journey make one path. The walker starts each path signed in as the `start_as` persona of the step before the path's first step, through `[journeys] sign_in` filled with that persona and that step's `route`, so its saved progress already stands there. Each is encoded as one part of the link, so a route's own query, such as `/student?view=setup&step=sources`, stays inside it. The step before a branch's first step is the step it leaves at. For a change to `student.berkeley.calendar`, which follows `student.berkeley.sources`, whose `start_as` is `maya-at-sources`, the walker opens `http://127.0.0.1:4199/as/maya-at-sources?to=/student` and walks on from there. When that step has no `start_as`, or the path starts a journey, the prompt names the path as walked from the journey's start, which for a branch is the trunk's first step.
 
 After its report's first line, the walker writes one line per step it walked, `step <id>: pass` or `step <id>: fail — what happened — screenshot path — likely file`, and Colony records each as the step's last walk. `colony walked <batch> pass` or `fail` records the person's answer as the last look of each step the batch changed. Each keeps its date and its batch in `journeys/walks.json`, beside the check runs, and `colony journeys show` prints them after a step's checks, as `last walk pass on 2026-12-11, last look pass on 2026-12-11`.
 
@@ -176,7 +176,7 @@ A batch whose cards name no built step, or a project without a map, walks the sc
 Each step shows its name and its colour from the table above, and a legend says each colour in words. Step ids show only in a step's panel. A count of the steps by colour heads the view.
 
 - Drag pans the canvas, and the wheel, a pinch and the − and + buttons zoom it. Fit shows the whole tree with every step's name whole, at desktop and phone width. The control where a branch leaves its step closes and opens that branch.
-- A click or a tap on a step, on its circle or its name, or Enter on a focused step, opens its panel at the right, a bottom sheet on a phone: what the user does and what the screen shows; each check, green or red, with its last run; the open cards whose `Steps:` line names the step; its last check, walk and look, blank until Colony records them; and its kept screenshots, read only from that step's shots folder at `/journeys/shot?step=<id>&name=<file>`.
+- A click or a tap on a step, on its circle or its name, or Enter on a focused step, opens its panel at the right, a bottom sheet on a phone: what the user does and what the screen shows; then three sections, each under its own heading. Verification lists the step's tests, each green or red with its last run. Validation lists its persona walks and the person's looks, each with its result. Cards lists the open cards whose `Steps:` line names the step, as links. A section with nothing in it says so in one line, such as "No open card names this step.", and never disappears. After them come its last check, walk and look, blank until Colony records them; and its kept screenshots, read only from that step's shots folder at `/journeys/shot?step=<id>&name=<file>`.
 - The panel's Open in Colony Local opens `[journeys] sign_in` in a new tab, with `{persona}` filled by the step's `start_as` and `{route}` by its `route`, each URL-encoded, as the walker's links are. A check's `runs_as` never fills it, since it can name no persona whose saved progress stands at the step, such as `a fresh address`. A step with no `sign_in`, no `start_as` or no route shows why instead of a link, such as "no persona stands at this step".
 - When the newest run of one of a step's checks failed, its panel links the output at `/journeys/output?step=<id>` on the dashboard's own address, as plain text: the check, its commit and time, then the end of the log Colony kept, read only from Colony's runs folder.
 - Walk mode shows one journey as slides, a trunk alone or a trunk through one of its branches, with the step's newest screenshot, its name and its colour. Next, Back and the arrow keys move through it, and Escape closes it.
@@ -192,14 +192,21 @@ The view reads the map and Colony's own run records, and makes no model call.
 | --- | --- | --- |
 | `dir` | `"journeys"` | The map's folder, from the repo's top. |
 | `routes` | none | A command that prints the app's routes, one per line, which the route drift check reads. |
-| `sign_in` | none | A link pattern with `{persona}` and `{route}`, which turns a step's persona and route into one sign-in link. |
+| `sign_in` | none | A link pattern with `{persona}` and `{route}`, which turns a step's persona and route into one sign-in link. It must use the app's own host, as the sign-in host check below says. |
+| `app` | none | The app's local address, such as `http://127.0.0.1:4160`. Colony refuses a `sign_in` on another host. |
 | `runners` | none | A table of test path glob to the command that runs one test, with `{path}` and `{name}`. Every test a `by` names must match one glob. |
+
+The sign-in link must use the app's own host. The persona page sets the session cookie on the host the link opens, and a browser sends a cookie only to that host, whatever its port. `localhost` and `127.0.0.1` count as two hosts. A link on `localhost` that redirects to an app on `127.0.0.1` lands signed out, on the app's sign-in screen instead of the step. Colony checks this in two places:
+
+- Reading `[journeys]` refuses a `sign_in` whose host differs from `app`'s, with a line naming both hosts.
+- `colony journeys check` opens `sign_in` as the map's first `start_as` persona without following the redirect. It fails when the persona page sends the browser to another host, and names both hosts. When the page doesn't answer, the check prints that it skipped this look and goes on.
 
 ```toml
 [journeys]
 dir = "knowledge/wiki/journeys"
 routes = "python3 tools/list_routes.py"
 sign_in = "http://localhost:3000/as/{persona}?to={route}"
+app = "http://localhost:3000"
 
 [journeys.runners]
 "apps/web/**/*.test.tsx" = "npx vitest run {path} -t {name}"

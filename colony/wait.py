@@ -658,6 +658,8 @@ GH_CLOCK = SimpleNamespace(now=time.time, sleep=time.sleep)  # what the gate rea
 BACKOFF = 5.0  # the first wait after a rate limit with no reset time, doubled at each limit in a row
 BACKOFF_MAX = 300.0
 GH_RATE = re.compile(r"rate limit|secondary rate|abuse detection|HTTP 429", re.I)  # gh's words for either limit
+GH_DOWN = re.compile(r"(?:HTTP|status code:) 50[234]\b|Bad Gateway|Service Unavailable|Gateway Timeout",
+                     re.I)  # GitHub's own failure, which passes: only a call that is safe to repeat retries it
 GH_READS = {"issue": {"view", "list", "status"}, "pr": {"view", "list", "checks", "status", "diff"},
             "project": {"view", "list", "item-list", "field-list"}, "run": {"view", "list"},
             "repo": {"view"}, "label": {"list"}, "release": {"view", "list"}}
