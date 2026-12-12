@@ -489,6 +489,34 @@ def test_526_a_spent_comment_share_keeps_a_group_queued_and_never_refuses_the_pl
     assert not web.get("started") and web.get("queued") and api["lead"] == "ana-api-lead"
 
 
+def test_4286_a_live_lead_whose_group_is_done_takes_the_next_queued_group_with_its_helpers(repo, capsys, launched,
+                                                                                          monkeypatch):
+    """#4286, standing order p35: a finished lead gets the next work in its area. `plan done` closed a live group lead
+    and its helpers and opened a fresh lead for the next queued group; the live lead now takes that group under its
+    own name, its folders claimed for it, and hears it in one line, and nothing closes."""
+    from colony import folders, presence
+
+    personal('mode = "orchestrator"\n[team]\nmax_leads = 1\n')
+    run(capsys, "plan", "new", "Ship the notes")
+    for name in ("web", "api", "docs"):
+        run(capsys, "plan", "group", name, "--folders", f"{name}/", "--done", "it works")
+    run(capsys, "plan", "start")
+    told = []
+    monkeypatch.setattr(presence, "everyone", lambda config, now=None: (
+        [presence.Status("ana-web-lead", "lead", person="ana")], [], ""))
+    monkeypatch.setattr(folders, "tell", lambda config, to, sentence, sender, card=None: told.append((to, sentence)))
+    launched.clear()
+    code, out = run(capsys, "plan", "done", "web")
+    assert CLOSED == [] and launched == []  # the live lead stays, and no fresh one opens
+    assert "ana-web-lead takes task group api next, with its helpers (p35)." in out
+    assert presence.claimed("ana-web-lead") == ["api/"]
+    assert told == [("ana-web-lead", "urgent: next group: task group api of ana-main-lead's plan is yours now, with "
+                                     "your helpers, its folders api/ claimed for you. Done when: 1) it works. `colony "
+                                     "plan show --of ana-main-lead --group api` shows it")]
+    code, out = run(capsys, "plan", "show")
+    assert "api (started, lead ana-web-lead)" in out and "docs (queued for room, place 1 of 1)" in out
+
+
 def board_card(number: int, status: str, lead: str) -> dict:
     """One card as board.items returns it."""
     return {"number": number, "state": "OPEN", "title": f"card {number}", "fields": {"status": status, "lead": lead}}
