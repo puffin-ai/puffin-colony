@@ -1048,17 +1048,35 @@ def test_a_line_outside_an_agent_session_carries_no_note(home, monkeypatch):
                                       # A line, a line and column, or an anchor after the path (audit, Job B finding 5)
                                       "see {here}/report.md:12", "fixed {here}/Desktop/x.txt:167, tests pass",
                                       "notes in ({here}/report.md#L4)", "at {here}/T/run.log:3:9."])
-def test_a_line_naming_a_path_on_this_computer_is_refused(home, monkeypatch, tmp_path, sentence):
+def test_a_line_naming_a_path_on_this_computer_goes_with_the_file_name_alone(home, monkeypatch, tmp_path, capsys,
+                                                                             sentence):
     """A path under ~/, or an absolute path that names a file or folder on this computer, which a session on another
-    computer can't read."""
+    computer can't read, goes as its file name, with a note that names the path and --attach. A refusal cost the
+    session a retry (puffin-colony#514)."""
     for name in ("report.md", "Desktop/x.txt", "T/run.log"):
         (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / name).write_text("x\n")
     monkeypatch.setenv(cli.SESSION_ENV, "lead")
-    with pytest.raises(cli.ColonyError, match="where .* doesn't exist: send the file's text with --attach"):
-        wait.post(CONFIG, Namespace(card=41, to="builder-2", sentence=f"answer: {sentence.format(here=tmp_path)}",
-                                    urgent=False))
-    assert home == []
+    assert wait.post(CONFIG, Namespace(card=41, to="builder-2", sentence=f"answer: {sentence.format(here=tmp_path)}",
+                                       urgent=False)) == 0
+    [body] = bodies(home)
+    assert str(tmp_path) not in body and "~/" not in body
+    assert "doesn't exist, so it names it as" in capsys.readouterr().err
+
+
+def test_a_lead_says_a_line_naming_a_screenshot_on_this_computer_with_its_file_name(home, monkeypatch, tmp_path,
+                                                                                   capsys):
+    """Regression (puffin-colony#514): `colony say` refused a line naming a scratchpad screenshot, its top cause of
+    refusals, where the line can go with the file's name and a note on how to send the file."""
+    shot = tmp_path / "scratchpad" / "4529" / "courses-desktop.png"
+    shot.parent.mkdir(parents=True)
+    shot.write_bytes(b"png")
+    monkeypatch.setenv(cli.SESSION_ENV, "lead")
+    monkeypatch.setenv(cli.PERSON_ENV, "ana")
+    learn(comment(1, presence.body(presence.Status("sam-orchestrator", "lead", "sam", at=1.0))))
+    assert wait.say(CONFIG, Namespace(person=None, to="sam-orchestrator", sentence=f"the shot is {shot}.")) == 0
+    assert bodies(home)[-1].startswith("for sam-orchestrator: the shot is courses-desktop.png. (from ")
+    assert f"--attach {shot}" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("sentence", ["fix src/app.ts", "the API is /api/login", "https://example.com/tmp/a.md",

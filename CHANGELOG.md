@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Self-improve gives `colony open`'s room and queue refusals their own kinds, so they no longer file a `refused: colony open: other` fix card each round. No room on any computer or account is `no-room`, a plan group that has not started is `waiting`, and an unknown host is `unknown-name` (#432).
+- `colony post` and `colony say` send a line that names a path on this computer with the path cut to its file name and a note on stderr naming the path and `--attach`, where they refused it and cost the session a retry (#514).
 
 ## 0.19.2, 2026-12-11
 

@@ -16,7 +16,8 @@
   `stop:` to the helper, a start on the card for another helper, the card closing, or `colony stop` ending the
   helper's session ends a start's resends.
 - **No local paths.** A line reaches sessions on other computers, so a line that names a path on this computer, such
-  as /tmp/notes.md or ~/x, is refused: attach the file with --attach, which puts its text on GitHub (check_paths).
+  as /tmp/notes.md or ~/x, goes with the path cut to its file name and a note on stderr: attach the file with
+  --attach, which puts its text on GitHub (check_paths).
 - **Redelivery.** Each wait records the lines it printed in ~/.colony/<project>/<session>-delivered.json. After a
   session compacts its conversation or starts again, the SessionStart hook shows the ones printed since the session's
   last `colony ack`, within [messages] redeliver_minutes (redeliver_text).
@@ -240,16 +241,23 @@ def check_holder(config: dict, me: str, sender: str) -> None:
 # No local paths
 
 
-def check_paths(config: dict, said: list[str]) -> None:
-    """Refuse a sentence that names a path on this computer, which a session on another computer can't read:
-    attach the file instead. [messages] refuse_local_paths = false turns it off."""
+def check_paths(config: dict, said: list[str]) -> list[str]:
+    """The sentences with each path on this computer, which a session on another computer can't read, cut to its
+    file name, with a note on stderr for each: attach the file to send its text. A refusal here cost the session a
+    retry (puffin-colony#514). [messages] refuse_local_paths = false sends the paths as they are."""
     if not setting(config, "refuse_local_paths", True):
-        return
+        return said
+    kept = []
     for sentence in said:
-        found = local_path(sentence)
-        if found:
-            raise cli.ColonyError(f"a line reaches sessions on other computers, where {found} doesn't exist: send "
-                                  f"the file's text with --attach {found}, or name a path in the repo")
+        while found := local_path(sentence):
+            name = Path(found).name or found.strip("/~")
+            if name == found:
+                break
+            sentence = sentence.replace(found, name)
+            print(f"{cli.NAME}: a line reaches sessions on other computers, where {found} doesn't exist, so it "
+                  f"names it as {name}: send the file's text with --attach {found}", file=sys.stderr)
+        kept.append(sentence)
+    return kept
 
 
 def local_path(sentence: str) -> str:
@@ -273,11 +281,14 @@ def local_path(sentence: str) -> str:
     return ""
 
 
-def check_lines(config: dict, args, me: str, sender: str, to: str, said: list[str], own_lead: bool = False) -> None:
-    """Every check a post or say runs before it posts: no local path, a known name, and the lead's own claim."""
-    check_paths(config, said)
+def check_lines(config: dict, args, me: str, sender: str, to: str, said: list[str],
+                own_lead: bool = False) -> list[str]:
+    """Every check a post or say runs before it posts: a known name and the lead's own claim. Returns the sentences
+    with their local paths cut to file names (check_paths)."""
+    said = check_paths(config, said)
     check_name(config, args, me, sender, to, own_lead)
     check_holder(config, me, sender)
+    return said
 
 
 # The comment: lines, attachment and the sender's note
