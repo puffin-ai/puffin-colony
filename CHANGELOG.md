@@ -11,6 +11,7 @@
 - A batch stops repeating a fix that doesn't hold. Each fixer is told the earlier fixes of its findings that did not hold, with what each was told, its commits and the check that still failed, and a finding still open after `[gate] fix_rounds` (2) fixes stops the batch, so its card goes back to its lead. One finding went through 5 fresh fixers before (#557).
 - `colony open` continues a builder's last conversation with `claude --resume` when it stopped for the same lead within `[recover] within_hours` and holds under half of `[recover] context_window` (200000), instead of starting afresh. A helper started afresh more than `[improve] restarts` (3) times in a day is logged as `helper restarts` (#558).
 - A check walk runs on `[walk] model`, `sonnet` by default, while a walk that scores the `[gate] taste` rubric keeps the walker's model, and each round keeps its walk's tokens as `walk_tokens` (#559).
+- A live lead no longer reads as gone while its wait waits on GitHub. The wait wrote the lead's heartbeat only between polls, and a poll or an outbox post that waited on this computer's GitHub share or a rate limit outlasted the heartbeat's 2 minutes, so `colony` and self-improve's `slow task, running: no lead alive` saw no lead. A lead's 7-hour-old wait was found asleep with a 7-minute-old heartbeat. The wait now refreshes the heartbeat every 30 seconds on its own thread, and a lead taken meanwhile still ends the wait (#552).
 
 ## 0.19.4, 2026-12-12
 
