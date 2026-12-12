@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `colony post` and `colony say` send a line that names a path on this computer with the path cut to its file name and a note on stderr naming the path and `--attach`, where they refused it and cost the session a retry (#514).
+
 ## 0.19.2, 2026-12-11
 
 A live lead is no longer reported as gone while this computer's GitHub status writes are spent. A screenshot path that names no file is told so, and board writes skip what the board already holds.

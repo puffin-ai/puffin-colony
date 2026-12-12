@@ -2347,7 +2347,7 @@ def say(config: dict, args) -> int:
         to = f"@{ALL}"
     elif to == me or not cli.SESSION_NAME.fullmatch(to):
         raise cli.ColonyError(f"say needs another lead's name, such as sam-lead, or @login (you are {me})")
-    messages.check_lines(config, args, cli.LEAD, me, to, said)
+    said = messages.check_lines(config, args, cli.LEAD, me, to, said)
     lines = [compose(to, sentence, me) for sentence in said]
     if getattr(args, "dry_run", False):
         code = dry_post(lines, f"#{board_number(config)}" if hack(config) else "the coordination issue")
@@ -2427,7 +2427,7 @@ def post(config: dict, args) -> int:
     for sentence in said:  # each line of a comment is read on its own, so each sentence names its kind
         tidy.check_kind(me == cli.LEAD, to, sentence)
     said = lines
-    messages.check_lines(config, args, me, sender, to, said, own_lead=own_lead)
+    said = messages.check_lines(config, args, me, sender, to, said, own_lead=own_lead)
     on = getattr(args, "on", None)
     if not to.startswith("@"):  # two live helpers with one name: never guess which one the line is for
         from colony import presence
