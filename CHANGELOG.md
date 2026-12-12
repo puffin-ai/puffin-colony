@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.19.5, 2026-12-12
+
+`colony take` works while the hour's GitHub writes are spent, and a live lead no longer reads as gone while its wait waits on GitHub. A batch stops repeating a fix that doesn't hold, a builder picks up its last conversation instead of starting afresh, and the dashboard's step panel shows Verification, Validation and Cards apart.
+
 - `colony take` no longer fails when this computer's share of the hour's writes is spent. A card whose checks pass is taken, its board mark (In progress, Helper) is saved, and the helper's next wait poll sets it. Until then, `colony card next` and the lead's wait leave that card out, so no second helper gets it. Before, take was refused, and helpers ran it again 16 times in one batch (#507).
 - `colony card new` tries its board step once more when GitHub itself fails with a 502, 503 or 504. Before, a 504 there refused the command after the card was made. Self-improve files such a failure as `github-down`; before, a word in GitHub's error page, such as "needs", filed it as `usage` (#272).
 - Colony checks that `[journeys] sign_in` uses the app's own host. Reading `[journeys]` refuses a `sign_in` whose host differs from the new `app` key, and `colony journeys check` fails when the persona page redirects to another host. Each refusal names both hosts. Before, a link on `localhost` that redirected to an app on `127.0.0.1` lost its session cookie, so the dashboard's Open in Colony Local landed on the app's sign-in screen instead of the step (#4565).

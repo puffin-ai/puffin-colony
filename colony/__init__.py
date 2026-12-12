@@ -1,3 +1,3 @@
 """Puffin Colony: Claude Code as a team's whole software life cycle, behind one command."""
 
-__version__ = "0.19.4"
+__version__ = "0.19.5"
