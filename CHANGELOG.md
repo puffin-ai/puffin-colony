@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Self-improve judges cost and quality by itself. A finished task whose measured tokens pass `[improve] bug_factor` times its card's predicted tokens is logged as `costly task: <step>`. A card a fixer worked on in more than one round of a batch is logged as `quality: fix rounds`, and one a walk failed on as `quality: walk failed`, each once per card per batch. A lead whose idle wakes, turns its `colony wait` woke that posted, carded, merged, batched and edited nothing, spent more tokens in the last `[improve] every_minutes` than its work is logged as `idle wakes: lead`, read from its own transcripts with `colony stats`'s token count.
+
 ## 0.19.4, 2026-12-12
 
 `colony dashboard`'s Line tree shows a journey's steps in the order a walk meets them. What you asked for no longer says a group has no tasks before the board has been read. Self-improve stops filing a fix card for each refused `colony open`.
