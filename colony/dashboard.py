@@ -389,6 +389,7 @@ class Ask:
     total: int = 0
     estimate: str = ""
     tasks: list[Task] = field(default_factory=list)
+    read: bool = True  # False while the board's cards have no good reading, so no count stands for them
 
 
 @dataclass
@@ -1046,10 +1047,11 @@ def group_goal(group: dict) -> str:
 
 
 def asked(config: dict, held_plans: list[dict], cards: dict, team: dict, statuses: list, words: dict, now: float,
-          owners: Owners) -> list[Ask]:
+          owners: Owners, cards_read: bool = True) -> list[Ask]:
     """What you asked for: a panel per task group of the viewer's plans, not done, with its goal, its tasks done of
     all, an estimate from progress, and a row per card. A plan of a lead that is itself a group's lead is a part of that
-    group, so its groups show no panel of their own."""
+    group, so its groups show no panel of their own. Without `cards_read`, a good reading of the board's cards, a
+    group says its tasks are not read yet, not that it has none."""
     from colony import decisions, presence, progress
 
     repo, here = config["project"]["repo"], presence.computer()
@@ -1085,7 +1087,9 @@ def asked(config: dict, held_plans: list[dict], cards: dict, team: dict, statuse
             tasks.sort(key=lambda t: (TASK_ORDER.index(t.state), t.number))
             done = len([c for c in mine if c.status == "Done"])
             est = progress.estimate(mine, progress.helpers_on(mine), now) if mine else None
-            if not mine:
+            if not cards_read:
+                estimate = "the board's cards are read within a few minutes"
+            elif not mine:
                 estimate = "no task on the board yet"
             elif done == len(mine):
                 estimate = "all done"
@@ -1095,7 +1099,8 @@ def asked(config: dict, held_plans: list[dict], cards: dict, team: dict, statuse
                 estimate = "no estimate yet: its tasks carry no prediction"
             state = "draft" if g.get("draft") and not g.get("approved") else \
                 "running" if g.get("started") else "queued" if g.get("queued") else "planned"
-            found.append(Ask(group_goal(g), str(g.get("name") or ""), state, done, len(mine), estimate, tasks))
+            found.append(Ask(group_goal(g), str(g.get("name") or ""), state, done, len(mine), estimate, tasks,
+                             cards_read))
     return found
 
 
@@ -1429,6 +1434,7 @@ class Reader:
         self.team: dict = {}
         self.read_at = {name: 0.0 for name in SOURCES}
         self.failed: dict[str, float] = {}  # the sources whose last reading failed, and when
+        self.read_well: set[str] = set()  # the sources read well at least once
         self.github_at = self.forced_at = float("-inf")
         self.good_at = 0.0  # when a GitHub source was last read well
         self.page, self.page_at = "", float("-inf")
@@ -1472,6 +1478,7 @@ class Reader:
             else:
                 self.merged = merged_today(self.config, now)
             self.failed.pop(source, None)
+            self.read_well.add(source)
             self.good_at = now
         except (cli.ColonyError, OSError, ValueError, KeyError):
             self.failed[source] = now  # why stays off the page: an error's text can hold a command's output
@@ -1504,7 +1511,8 @@ class Reader:
                      for pr in self.merged if isinstance(pr.get("number"), int)],
                     decided(self.config, now, owners), notes, self.token, accounts_of(self.config, self.statuses, now),
                     done, commits(self.config), progress, todo, found_ideas, ideas_link, self.good_at, others,
-                    asked(self.config, held_plans, cards, team, self.statuses, words_of(team, s, now), now, owners),
+                    asked(self.config, held_plans, cards, team, self.statuses, words_of(team, s, now), now, owners,
+                          "cards" in self.read_well),
                     old_progress, old_todo, shown_improve,
                     [*decisions.merge_mode_lines(self.config), *decisions.merge_yes_lines(self.config, now),
                      *decisions.approved_lines(self.config, now)],
@@ -2270,7 +2278,8 @@ def asked_html(asks: list[Ask]) -> str:
 
     panels = []
     for a in asks:
-        count = (f"{a.done} of {a.total} task{'s' if a.total != 1 else ''} done" if a.total else "no tasks yet")
+        count = ("tasks not read yet" if not a.read else
+                 f"{a.done} of {a.total} task{'s' if a.total != 1 else ''} done" if a.total else "no tasks yet")
         state = "" if a.state == "running" else f'<span class="gst">{e(a.state)}</span>'
         tasks = "".join(task(t) for t in a.tasks)
         panels.append(f'<div class="ask box" title="{e(a.name)}"><div class="ahead"><h3>{e(a.goal)}</h3>{state}</div>'

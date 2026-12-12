@@ -773,6 +773,19 @@ def test_what_you_asked_for_shows_each_group_in_plain_words_with_each_tasks_own_
     assert "1 of 6 done" in web_tile  # the ring in words
 
 
+def test_a_group_whose_cards_were_never_read_says_its_tasks_are_not_read_yet(home, monkeypatch):
+    """Every panel said `no tasks yet` though each group had landed many cards: the board's cards had no good reading
+    yet, as on a fresh dashboard or while GitHub's budget is spent, and an empty list read as no tasks."""
+    now = noon()
+    fixture_team(monkeypatch, now)
+    monkeypatch.setattr(progress, "cards_or_note", lambda config: ([], "Progress: unknown, because the board was "
+                                                                       "not read: rate-limited, retry after 60 s"))
+    asked = part(built(dashboard.Reader(CONFIG, clock=lambda: now), now, 3), "asked")
+    assert asked.count('<div class="ask box"') >= 1
+    assert asked.count("<b>tasks not read yet</b>") == asked.count('<div class="ask box"')
+    assert "no tasks yet" not in asked and "no task on the board yet" not in asked
+
+
 def test_stopped_helpers_and_cards_no_one_holds_fold_away_and_a_moved_lead_shows_once(home, monkeypatch):
     now = noon()
     fixture_team(monkeypatch, now, extra=[

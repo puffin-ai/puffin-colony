@@ -51,7 +51,7 @@ by = "apps/web/src/features/student/_components/setup/sources-step.test.tsx::sho
 | `status` | `built`, the default, `planned` or `retired`. A step the app drops is marked `retired` and keeps its id, and no new step may take that id. |
 | `user_does` | What the user does, in one sentence. |
 | `screen_shows` | What the screen shows, in the app's own words. |
-| `branches` | The steps this one can lead to, by id. The order a walk meets a journey's steps follows them, from its first step. |
+| `branches` | The steps this one can lead to, by id. They set the order a walk meets a journey's steps: from its first step, each step comes after every step that leads to it, so a fallback such as Skip comes after the main path that also leads there. An edge back to a step already passed, such as Back, orders nothing. |
 | `uses` | The shared steps this one shows inside it, by id, so a change to a shared step marks this one changed too. |
 | `route` | The address the step's screen opens at. |
 | `start_as` | The persona whose saved progress stands at this step. |
