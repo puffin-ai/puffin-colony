@@ -3,6 +3,7 @@
 ## Unreleased
 
 - `colony take` no longer fails when this computer's share of the hour's writes is spent. A card whose checks pass is taken, its board mark (In progress, Helper) is saved, and the helper's next wait poll sets it. Until then, `colony card next` and the lead's wait leave that card out, so no second helper gets it. Before, take was refused, and helpers ran it again 16 times in one batch (#507).
+- Self-improve judges cost and quality by itself. A finished task whose measured tokens pass `[improve] bug_factor` times its card's predicted tokens is logged as `costly task: <step>`. A card a fixer worked on in more than one round of a batch is logged as `quality: fix rounds`, and one a walk failed on as `quality: walk failed`, each once per card per batch. A lead whose idle wakes, turns its `colony wait` woke that posted, carded, merged, batched and edited nothing, spent more tokens in the last `[improve] every_minutes` than its work is logged as `idle wakes: lead`, read from its own transcripts with `colony stats`'s token count.
 
 ## 0.19.4, 2026-12-12
 

@@ -13,7 +13,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from colony import batch, cli, cycle, folders, improve, predict, profile, statuspage, tidy, watch
+from colony import batch, cli, cycle, folders, improve, predict, profile, statuspage, tidy, wait, watch
 
 T0 = 1_800_000_000.0
 CONFIG = """[project]
@@ -287,6 +287,35 @@ def test_a_card_with_no_transcript_on_this_computer_has_its_predicted_tokens_or_
     assert improve.tokens_words(bare) == "none recorded"
 
 
+def spent(home: Path, name: str, at: float, tokens: int) -> None:
+    """A helper's transcript that spent `tokens` a minute after `at`."""
+    folder = home / "main" / "projects" / cycle.project_folder(cycle.main_root())
+    folder.mkdir(parents=True, exist_ok=True)
+    lines = [{"type": "user", "timestamp": stamp(at), "message": {"content": f"You are {name}."}},
+             {"type": "assistant", "timestamp": stamp(at + 60), "requestId": f"r-{name}",
+              "message": {"id": f"m-{name}", "usage": {"input_tokens": tokens}}}]
+    (folder / f"{name}.jsonl").write_text("\n".join(json.dumps(line) for line in lines) + "\n", encoding="utf-8")
+
+
+def test_a_task_whose_measured_tokens_pass_its_prediction_is_a_costly_task_bug(repo, home, monkeypatch):
+    config = config_with(repo)
+    start = time.time() - 600
+    for card, name, tokens, line in ((7, "builder-1", 4_000_000, "predicted: S, 2 min, 2M tokens"),
+                                     (8, "builder-2", 2_500_000, "predicted: S, 2 min, 2M tokens"),  # under 1.5x
+                                     (9, "builder-3", 9_000_000, "predicted: S, 2 min"),  # no predicted tokens
+                                     (10, "builder-4", 0, "predicted: S, 2 min, 1M tokens")):  # none measured
+        monkeypatch.setenv(cli.SESSION_ENV, name)
+        if tokens:
+            spent(home, name, start, tokens)
+        improve.task_open(config, card, line + "\nFiles: src/a.py", now=start)
+        improve.task_done(config, card, now=start + 90)
+    costly = [b for b in kinds("bug") if b["cause"].startswith("costly task")]
+    assert [(b["cause"], b["card"], b["tokens"], b["predicted_tokens"]) for b in costly] == \
+        [("costly task: edit", 7, 4_000_000.0, 2_000_000.0)]
+    assert "4.0M tokens against its predicted 2.0M" in costly[0]["what"]
+
+
+
 def test_a_rounds_issue_names_the_tokens_of_each_task_its_cause_came_from(repo, github, monkeypatch):
     config = config_with(repo)
     monkeypatch.setattr(improve, "orchestrator", lambda config: "")
@@ -323,6 +352,85 @@ def test_each_quality_field_joins_the_finished_task_it_follows_and_shows_beside_
     out = run(capsys, "improve")[1]
     assert "| Card | Tier | Time | Quality | Tokens | Expected |" in out
     assert "| #7 | S | 3 min | 2 open in review, 1 fix round, walk failed |" in out
+
+
+def test_a_batch_logs_repeated_fix_rounds_and_a_failed_walk_as_bugs_once_per_card(repo):
+    config = config_with(repo)
+    finish(config, 7, 1)
+    finish(config, 8, 1, start=T0 + 100)
+    rounds = [{"open": 2, "fixed": ["7", "8"]}, {"fixed": ["7"], "walk": "fail", "by_card": {"7": {"walk": 1}}}]
+    b = SimpleNamespace(state={"rounds": rounds}, cards=["7", "8"], config=config, name="b1")
+    batch.record_quality(b)
+    batch.record_quality(b)  # a resumed batch records its quality again: no second bug
+    found = sorted((r["cause"], r["card"], r["batch"]) for r in kinds("bug") if r["cause"].startswith("quality"))
+    assert found == [("quality: fix rounds", 7, "b1"), ("quality: walk failed", 7, "b1")]  # 8 had one fix round
+    assert improve.judge_quality(config, 7, "b2", {"fix_rounds": 1, "walk_failed": False}) == []
+    assert len(improve.judge_quality(config, 7, "b2", {"fix_rounds": 3})) == 1  # the next batch counts again
+
+
+def test_a_lead_whose_idle_wakes_cost_more_than_its_work_logs_an_idle_wakes_bug(repo, home, monkeypatch):
+    config = config_with(repo)
+    monkeypatch.setenv(wait.LEAD_ENV, "ana-lead")
+    start = time.time() - 1300
+    folder = home / "main" / "projects" / cycle.project_folder(cycle.main_root())
+    folder.mkdir(parents=True)
+
+    def said(at: float, n: int, tokens: int, command: str) -> dict:
+        return {"type": "assistant", "timestamp": stamp(start + at), "requestId": f"r{n}",
+                "message": {"id": f"m{n}", "usage": {"input_tokens": tokens},
+                            "content": [{"type": "tool_use", "id": f"t{n}", "name": "Bash",
+                                         "input": {"command": command}}]}}
+
+    def woke(at: float, n: int) -> dict:
+        return {"type": "user", "timestamp": stamp(start + at),
+                "message": {"content": f"<task-notification>\n<tool-use-id>t{n}</tool-use-id>\n<status>completed"
+                                       "</status>\n</task-notification>"}}
+
+    lines = [{"type": "user", "timestamp": stamp(start), "message": {"content": "Run `colony` and start."}},
+             said(10, 1, 10_000, "colony wait"),
+             woke(600, 1), said(610, 2, 300_000, "colony wait"),  # woke, read nothing worth doing, waits again
+             woke(1200, 2), said(1210, 3, 50_000, "colony post 7 builder-1 'answer: yes'"),
+             said(1220, 4, 20_000, "colony wait")]
+    (folder / "lead-session.jsonl").write_text("\n".join(json.dumps(line) for line in lines) + "\n", encoding="utf-8")
+    logged = improve.idle_check(config, now=start + 1300, session_id="lead-session")
+    assert (logged["cause"], logged["lead"], logged["idle"], logged["work"]) == \
+        ("idle wakes: lead", "ana-lead", 300_000.0, 80_000.0)
+    assert "300K tokens against 80K on its work in the last 60 min" in logged["what"]
+    assert improve.idle_check(config, now=start + 1400, session_id="lead-session") is None  # checked this hour
+    assert [r["kind"] for r in improve.read()] == ["idle", "bug"]
+    monkeypatch.setenv(wait.LEAD_ENV, "bo-lead")  # another lead's session: no transcript of its own, no bug
+    assert improve.idle_check(config, now=start + 1400, session_id="other") is None
+    assert [r["lead"] for r in kinds("idle")] == ["ana-lead", "bo-lead"]
+
+
+@pytest.mark.parametrize("command", [
+    "colony open builder-3", "colony --here open builder-3", "colony helpers 2 --open", "colony stop builder-3",
+    "colony board set 7 Last_update=now", "colony plan add x", "colony claim", "colony borrow apps/web/ --card 7",
+    "colony lend apps/web/", "git commit -F msg.txt", "gh pr create --body-file pr.md"])
+def test_a_wake_that_runs_a_leads_other_work_counts_as_work_not_idle(command):
+    """A lead's wake that opens or stops helpers, keeps the board or the plan, lends paths, commits or opens a pull
+    request did its work, so its tokens never count as idle."""
+    assert improve.WORK_COMMAND.search(command)
+
+
+def test_a_wake_that_only_reads_stays_idle():
+    for command in ("colony wait", "colony ack", "colony who", "git log --oneline -3", "gh pr view 7", "colony report x"):
+        assert not improve.WORK_COMMAND.search(command), command
+
+
+def test_an_idle_check_with_no_session_id_or_outside_a_checkout_reads_nothing_and_says_nothing(
+        repo, home, monkeypatch, capsys, tmp_path):
+    """Regression (#560's CI): a lead's wait outside a git checkout said "self-improve logged nothing: … not in a git
+    checkout" on stderr at each stale check, since the idle check looked for the repo's transcripts folder."""
+    config = config_with(repo)
+    monkeypatch.setenv(wait.LEAD_ENV, "ana-lead")
+    assert improve.idle_check(config, now=time.time(), session_id="") is None  # no id, no transcript of its own
+    assert kinds("idle") == []
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(cycle, "main_root", lambda: (_ for _ in ()).throw(cli.ColonyError("not in a git checkout")))
+    assert improve.idle_wakes(config, "ana-lead", datetime.now(timezone.utc), datetime.now(timezone.utc),
+                              "lead-session") == (0.0, 0.0)
+    assert capsys.readouterr().err == ""
 
 
 def test_a_reopen_after_merge_is_added_later_to_the_same_cards_record_once(repo):
@@ -446,7 +554,7 @@ def test_a_batch_records_each_cards_review_open_count_fix_rounds_and_failed_walk
     assert batch.card_quality({"rounds": [round_record(1, "skipped")]}, ["12"]) == \
         {"12": {"fix_rounds": 0, "walk_failed": False}}  # no reviewer ran: no open count
     finish(config, 12, 3, start=time.time() - 600)  # done before the batch, which records at the real time
-    batch.record_quality(SimpleNamespace(config=config, cards={"12": "builder-1/12", "demo": "x"}, state=one))
+    batch.record_quality(SimpleNamespace(config=config, name="b1", cards={"12": "builder-1/12", "demo": "x"}, state=one))
     # two cards in the batch: #12's open count is the review findings routed to it
     assert improve.card_quality(improve.read(), 12) == {"review_open": 2, "fix_rounds": 1, "walk_failed": True}
     assert all(r.get("card") != "demo" for r in improve.read())
