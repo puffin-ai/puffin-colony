@@ -635,7 +635,12 @@ def accounts_here(config: dict, person: str) -> list[tuple[str, str]]:
 
 def mine(config: dict, args, name: str, kind: str, lead: str = "") -> Status:
     """This session's status now: its person, this computer, its account, its accounts' room, and its folders, a
-    helper's being its lead's. Stale readings are fetched first (cli.refresh_usage)."""
+    helper's being its lead's: the lead it moved to since it opened, when it moved (wait.moved_lead). Stale readings
+    are fetched first (cli.refresh_usage)."""
+    if kind == "helper" and lead:
+        from colony import wait
+
+        lead = wait.moved_lead(config["project"]["name"], name, lead.lower())
     person = cli.person_of(config, args)
     accounts = accounts_here(config, person)
     cli.refresh_usage([folder for _, folder in accounts])

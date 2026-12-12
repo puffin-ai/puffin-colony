@@ -465,6 +465,31 @@ def test_a_session_name_that_isnt_one_never_becomes_a_ledger_file(config, monkey
     assert not recover.folder("demo", recover.LEDGER).exists()
 
 
+def test_558_a_helper_started_afresh_more_than_restarts_times_a_day_logs_one_bug(config, monkeypatch):
+    """Regression (puffin-colony#558): builder-1 started afresh 4 times on 2026-12-11 and no bug said so. A resumed
+    or compacted session is no fresh start, and a lead's starts are the person's own."""
+    from colony import improve
+
+    monkeypatch.setattr(improve, "enabled", lambda config: True)
+    bugs = lambda: [r for r in improve.read() if r.get("cause") == "helper restarts"]  # noqa: E731
+    as_session(monkeypatch, "builder-1", lead="ana-main-lead")
+    for at, claude in enumerate(("c-1", "c-2", "c-3")):
+        recover.note_session(config, {"session_id": claude, "source": "startup"}, "start", now=NOW + at)
+        recover.note_session(config, {"session_id": claude, "source": "resume"}, "start", now=NOW + at)
+    assert entry(config, "builder-1")["starts"] == [NOW, NOW + 1, NOW + 2] and bugs() == []  # 3 is [improve] restarts
+    recover.note_session(config, {"session_id": "c-4", "source": "startup"}, "start", now=NOW + 3)
+    [bug] = bugs()
+    assert (bug["helper"], bug["starts"], bug["lead"]) == ("builder-1", 4, "ana-main-lead")
+    recover.note_session(config, {"session_id": "c-5", "source": "startup"}, "start", now=NOW + 4)
+    assert len(bugs()) == 1  # once a day
+    recover.note_session(config, {"session_id": "c-6", "source": "startup"}, "start", now=NOW + 2 * 24 * 3600)
+    assert entry(config, "builder-1")["starts"] == [NOW + 2 * 24 * 3600]  # a day's starts only
+    as_session(monkeypatch, "ana-main-lead", lead="ana-main-lead")
+    for at in range(5):
+        recover.note_session(config, {"session_id": f"l-{at}", "source": "startup"}, "start", now=NOW + at)
+    assert all(bug["helper"] != "ana-main-lead" for bug in bugs())
+
+
 def test_resume_keeps_a_session_the_ledger_holds_no_id_for(crashed, config, opened, capsys):
     ledger("builder-1", crashed + 20, id="")
     assert recover.resume(config, resume_args()) == 1

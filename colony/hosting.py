@@ -56,6 +56,7 @@ import sys
 import time
 import uuid
 from collections.abc import Callable
+from datetime import datetime
 from pathlib import Path
 
 from colony import cli, portable, wait
@@ -914,6 +915,7 @@ def stop_orphans(config: dict, alive: list | None = None, gone: list | None = No
         seen.add(name)
         entry = opened.get(name) if isinstance(opened.get(name), dict) else {}
         lead = str((agent.get("env") or {}).get(wait.LEAD_ENV) or entry.get("lead") or "").lower()
+        lead = wait.moved_lead(project, name, lead) if lead else lead  # a helper that moved serves its new lead
         if not lead or lead not in since or now - since[lead] < limit:
             continue
         minutes = int((now - since[lead]) // 60)
@@ -936,6 +938,47 @@ def stop_orphans(config: dict, alive: list | None = None, gone: list | None = No
         lines.append(text)
     wait.write_json(wait.state_path(project, ORPHANS), {name: lead for name, lead in told.items() if name in seen})
     return lines
+
+
+def stop_for_memory(config: dict, items: list[dict] | None = None, now: float | None = None) -> list[str]:
+    """The host's pass under standing order p35, which closes a helper when its computer is short of memory, longest
+    idle first: while this computer's free memory is under [machine] min_free_memory_gb (capacity.memory_floor), stop
+    one of its own helpers that holds no open card on the board, the one idle longest: since its last card closed,
+    else since Colony opened it (capacity.remember_opened). One a pass, so the next pass reads the memory again; a
+    helper kept for its uncommitted work makes way for the next. The stop says why in one line on the coordination
+    issue. Returns the lines."""
+    from colony import board, capacity, cards, presence, stop
+
+    why = capacity.memory_floor(config)
+    if not why:
+        return []
+    now = time.time() if now is None else now
+    if items is None:
+        found = board.find_board(config) if cards.takes_next(config) else None
+        items = board.items(found) if found is not None else []
+    held = {cards.card_helper(item) for item in items if board.is_open_card(item)}
+    project, here = config["project"]["name"], presence.computer()
+    opened = capacity.read(project, "opened")
+    idle = []
+    for agent in cli.running_sessions(config):
+        name = capacity.short(config, agent)
+        if not name or capacity.is_lead(name) or name in held:
+            continue
+        closed = [datetime.fromisoformat(item["closedAt"].replace("Z", "+00:00")).timestamp() for item in items
+                  if item.get("closedAt") and cards.card_helper(item) == name]
+        entry = opened.get(name) if isinstance(opened.get(name), dict) else {}
+        idle.append((max(closed) if closed else float(entry.get("at") or now), name))
+    for since, name in sorted(idle):
+        try:
+            stopped, _ = stop.close(config, [name], missing_ok=True)
+        except (cli.ColonyError, OSError, ValueError):
+            continue
+        if stopped:
+            text = f"{presence.host_name(here)} stopped {name} on {here}: {why}, and {name} has had no card for " \
+                   f"{int((now - since) // 60)} minutes, the longest of its helpers here (p35)"
+            post(config, text)
+            return [text]
+    return []
 
 
 # The lead's side
