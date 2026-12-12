@@ -3,6 +3,7 @@
 ## Unreleased
 
 - `colony post` and `colony say` send a line that names a path on this computer with the path cut to its file name and a note on stderr naming the path and `--attach`, where they refused it and cost the session a retry (#514).
+- `colony dashboard` answers again while this computer's GitHub budget waits or a rate limit holds. Its one request thread built the page and each GitHub read slept in the gate, up to `[github] max_wait` (60 s) a call, so a page waited minutes and a browser gave up. The dashboard's reads now never wait: one that would fails at once and the page shows the last good reading, with its note.
 
 ## 0.19.2, 2026-12-11
 
