@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.19.4, 2026-12-12
+
+`colony dashboard`'s Line tree shows a journey's steps in the order a walk meets them. What you asked for no longer says a group has no tasks before the board has been read. Self-improve stops filing a fix card for each refused `colony open`.
+
 - `colony dashboard`'s Line tree and `colony journeys show` and `walk` order a journey's steps by its edges. Each step comes after every step that leads to it, so a fallback such as Skip, or Welcome after sign-up, no longer comes before the main path that also leads there. Before, the order was breadth-first.
 - `colony dashboard`'s What you asked for says "tasks not read yet" until the board's cards have been read once. Before, every group said "no tasks yet" while the board went unread, as on a fresh dashboard or while GitHub's budget was spent.
 - Self-improve gives `colony open`'s room and queue refusals their own kinds, so they no longer file a `refused: colony open: other` fix card each round. No room on any computer or account is `no-room`, a plan group that has not started is `waiting`, and an unknown host is `unknown-name` (#432).
