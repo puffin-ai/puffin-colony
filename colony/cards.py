@@ -609,13 +609,19 @@ def refuse_unsized(config: dict, number: int, body: str) -> None:
     print(f"#{number} {line}")
 
 
-def refuse_waiting(config: dict, number: int, body: str) -> None:
-    """Refuse to take card `number` while a card its `Waits for:` line names hasn't landed, for `colony take`."""
+def refuse_waiting(config: dict, number: int, body: str, lead: bool = False) -> None:
+    """Refuse to take card `number` while a card its `Waits for:` line names hasn't landed, for `colony take`, and
+    the lead's `start:` line on it, before it is sent (`lead`), so no helper is handed a card its take refuses."""
     deps = waits_for(body)
     if not deps:
         return
     view = Landing(config, [])
     still = [dep for dep in deps if view.state(dep) != LANDED]
+    if still and lead:
+        raise cli.ColonyError(f"card #{number} waits for {refs(still)}, which {'has' if len(still) == 1 else 'have'} "
+                              f"not landed, so its helper's take would refuse it: start it once "
+                              f"{'it lands' if len(still) == 1 else 'they land'}, or clear the wait first with "
+                              f"`{cli.NAME} card waits {number} \"\"`")
     if still:
         raise cli.ColonyError(f"card #{number} waits for {refs(still)}, which {'has' if len(still) == 1 else 'have'} "
                               f"not landed: your lead starts it once {'it lands' if len(still) == 1 else 'they land'}, "
