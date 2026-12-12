@@ -113,6 +113,7 @@ SAVED = re.compile(r"^(\d{1,2}:\d{2})\s+saved\s+(\S+)\s+(\d+(?:\.\d+)?)(?:\s+\$(
 EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"  # git's empty tree: a diff from it holds every file
 TEST_PATH = re.compile(r"(^|/)(tests?|__tests__|e2e)/|(^|/)test_[^/]*\.py$|_test\.py$|\.(test|spec)\.[cm]?[jt]sx?$")
 MAX_ROUNDS = 3  # the most rounds a batch runs; [gate] max_rounds may lower it
+FIX_ROUNDS = 2  # [gate] fix_rounds: the fixes one finding gets on one card before the batch stops on it
 TIMING = re.compile(r"time\s?out|timed out|time limit|deadline exceeded", re.I)  # a failure the load may have caused
 SECTION = re.compile(r"^\s*([=_-])\1{2,}(.*?)[=_-]*\s*$")  # a section header, such as `=== short test summary info ===`
 DETAIL = re.compile(r"^\s*(E\s|→|\w*Error\b)")  # a failure's detail line: pytest's `E`, vitest's `→`, an `Error:`
@@ -137,6 +138,7 @@ RATE_LIMIT_GRACE = 300  # seconds an agent may wait on its account's rate limit 
 STALL_SECONDS = 1200  # an agent that prints nothing this long has hung, and its run ends as failed
 FIXER_SILENT_SECONDS = 300  # a fixer with no output and no new commit this long is stopped, and its round goes on
 BROWSERS = ("playwright", "agent-browser")  # [walk] browser
+WALK_MODEL = "sonnet"  # [walk] model: a check walk's model, smaller than a taste pass's (walk_model)
 
 
 class Finding(NamedTuple):
@@ -874,13 +876,31 @@ def browser_text(config: dict, reports: Path, name: str) -> str:
     return "Drive the browser through the Playwright MCP tools."
 
 
-def claude_cmd(config: dict, role: str, prompt: str, add_dirs=()) -> list[str]:
-    """Build the headless `claude -p` command for one role, with its model, effort and optional agent. It streams its
-    events as JSON lines, which run_agent watches for a rate limit. The guide (guide_round) runs on the walker's model
-    and effort, with no agent, whose own steps would close the browser. A walker or guide on agent-browser loads no
-    MCP servers and may run `agent-browser` without asking."""
+def walk_model(b: Batch) -> str:
+    """The walker's model for this batch's walks: a walk that scores the `[gate] taste` rubric is a taste pass, on the
+    walker role's own model (""); any other walk checks flows, on `[walk] model`, WALK_MODEL by default. Each check
+    walk on the walker's model cost about 1.5% of an account's week for one card's screens (puffin-colony#559)."""
+    if taste_rubric(b) is not None:
+        return ""
+    return str(b.config.get("walk", {}).get("model") or WALK_MODEL)
+
+
+def result_tokens(data: dict | None) -> int:
+    """The tokens a headless claude run's result line says it spent, input, cached and output, by the same fields as
+    the one token count (cycle.measure); 0 when it names none."""
+    used = (data or {}).get("usage")
+    return int(sum(float(used.get(key) or 0) for key in ("input_tokens", "cache_creation_input_tokens",
+                                                         "cache_read_input_tokens", "output_tokens"))) \
+        if isinstance(used, dict) else 0
+
+
+def claude_cmd(config: dict, role: str, prompt: str, add_dirs=(), model: str = "") -> list[str]:
+    """Build the headless `claude -p` command for one role, with its model, or `model` in its place, effort and
+    optional agent. It streams its events as JSON lines, which run_agent watches for a rate limit. The guide
+    (guide_round) runs on the walker's model and effort, with no agent, whose own steps would close the browser. A
+    walker or guide on agent-browser loads no MCP servers and may run `agent-browser` without asking."""
     settings = config["roles"]["walker" if role == "guide" else role]
-    cmd = ["claude", "-p", prompt, "--model", settings["model"], "--effort", settings["effort"],
+    cmd = ["claude", "-p", prompt, "--model", model or settings["model"], "--effort", settings["effort"],
            "--permission-mode", "auto", "--output-format", "stream-json", "--verbose"]
     if settings.get("agent") and role != "guide":
         cmd += ["--agent", settings["agent"]]
@@ -1484,8 +1504,9 @@ def fixer_check(b: Batch, items: list[Finding], checkout: Path | None = None) ->
     return checks
 
 
-def fixer_prompt(b: Batch, r: int, items: list[Finding], checkout: Path, branch: str) -> str:
-    """Fill the fixer template with one card's findings and its check (fixer_check). With the walk on, the fixer
+def fixer_prompt(b: Batch, r: int, items: list[Finding], checkout: Path, branch: str, earlier: str = "") -> str:
+    """Fill the fixer template with one card's findings and its check (fixer_check), and `earlier`, what the batch's
+    earlier fixes of the same findings tried and how they failed (earlier_text). With the walk on, the fixer
     leaves the screens to the next round's walk, since a fixer's worktree runs no stack, unless no later round walks:
     the screen checks are `later`, or the walker walks `once` and a round has walked already (walk_skip)."""
     lines = []
@@ -1497,9 +1518,10 @@ def fixer_prompt(b: Batch, r: int, items: list[Finding], checkout: Path, branch:
     browser = ("Leave the screens to the next round's browser walk: start no stack or browser, and say in one line "
                "that the walk covers it." if b.config["gate"].get("walk") and not walked else
                "Then check the flow yourself in a browser at phone width 390×844, with touch input.")
-    return fill(cli.package_file("prompts", "fixer.md"), project=b.tag, checkout=checkout, branch=branch, round=r,
-                batch=b.name, reports=b.reports, findings="\n".join(lines), checks=fixer_check(b, items, checkout),
-                trailer=b.trailer, browser=browser)
+    prompt = fill(cli.package_file("prompts", "fixer.md"), project=b.tag, checkout=checkout, branch=branch, round=r,
+                  batch=b.name, reports=b.reports, findings="\n".join(lines), checks=fixer_check(b, items, checkout),
+                  trailer=b.trailer, browser=browser)
+    return f"{prompt}\n\n{earlier}" if earlier else prompt
 
 
 # The run
@@ -1582,13 +1604,14 @@ def switch_account(b: Batch, name: str, step: str) -> None:
 
 
 def run_agent(b: Batch, role: str, prompt: str, cwd: Path, step: str, report: Path | None = None,
-              parse=None, add_dirs=(), silent: float | None = None, moved=None, label: str | None = None) -> dict:
+              parse=None, add_dirs=(), silent: float | None = None, moved=None, label: str | None = None,
+              model: str = "") -> dict:
     """Run one headless claude session, watching its stream (watch_agent), and record its minutes and cost. It runs
     once more when it fails, stalls or leaves no valid report. When its account hits the rate limit, it runs again
     on the next account with room (switch_account), and that run is not one of its two tries. With `silent`, a run
     with no output, and no progress moved() sees, for that many seconds is stopped and raises Silent, with no retry.
-    `label` names its log and minutes line, `step` by default."""
-    cmd = claude_cmd(b.config, role, prompt, add_dirs)
+    `label` names its log and minutes line, `step` by default, and `model` runs it on a model other than its role's."""
+    cmd = claude_cmd(b.config, role, prompt, add_dirs, model)
     attempt, label = 1, label or step
     while True:
         account = b.account[0]
@@ -2196,7 +2219,7 @@ def walk_round(b: Batch, r: int, head: str, changed: list[str]) -> dict | None:
             return None
     walk_checkout(b, head)
     result = run_agent(b, "walker", walker_prompt(b, r, head, changed), b.walk_wt, f"walk-r{r}",
-                       b.reports / f"walk-{r}.md", parse_walk, add_dirs=[b.reports])
+                       b.reports / f"walk-{r}.md", parse_walk, add_dirs=[b.reports], model=walk_model(b))
     record_step_walks(b, r)
     return result
 
@@ -2804,7 +2827,7 @@ def gate(b: Batch, r: int, last: bool = False) -> list[Finding]:
         else "pass"
     screens = round_walk_screens(b.config, b.state["rounds"], changed)
     b.state["rounds"].append({"round": r, "head": head, "open": open_count if b.review else "skipped", "walk": walk_result,
-                              "screens": screens,
+                              "screens": screens, "walk_tokens": result_tokens(walked),
                               "checks": checks, "checks_cmd": cmd if ran else "", "checks_line": line,
                               "checks_signature": signature, "areas": areas,
                               "failed_areas": failed_areas(b, areas, check_findings),
@@ -3060,7 +3083,8 @@ def check_fix(b: Batch, r: int, card: str, cmd: str, path: Path) -> str:
 
 
 def fix_card(b: Batch, r: int, card: str, items: list[Finding], head: str) -> tuple[str, Path, str]:
-    """Cut one card's fix branch from the batch head, run its fixer there, and return the branch once it holds a commit,
+    """Cut one card's fix branch from the batch head, run its fixer there, with what the batch's earlier fixes of the
+    same findings tried (earlier_text), and return the branch once it holds a commit,
     with its worktree and what still fails its check. A fixer with no output and no new commit for
     FIXER_SILENT_SECONDS is stopped. One stopped so before its first commit starts again at once in the same worktree,
     with its edits, once; stopped so again, or after a commit, it raises Silent. Colony then runs the fixer's own check
@@ -3078,7 +3102,7 @@ def fix_card(b: Batch, r: int, card: str, items: list[Finding], head: str) -> tu
         changed, seen[0] = now != seen[0], now
         return changed
 
-    step, prompt = f"fix-r{r}-{card}", fixer_prompt(b, r, items, path, branch)
+    step, prompt = f"fix-r{r}-{card}", fixer_prompt(b, r, items, path, branch, earlier_text(b, card, items))
     try:
         run_agent(b, "fixer", prompt, path, step, add_dirs=[b.reports], silent=FIXER_SILENT_SECONDS, moved=moved)
     except Silent as e:
@@ -3168,6 +3192,43 @@ def record_quality(b: Batch) -> None:
             improve.judge_quality(b.config, int(card), b.name, quality)
 
 
+def finding_key(finding: Finding) -> str:
+    """What makes a finding of a later round the same one: the test it names, else its source and the file it is in,
+    since a reviewer words the same problem anew each round, else its text without durations."""
+    if test_id(finding):
+        return test_id(finding)
+    return f"{finding.source}:{finding.path}" if finding.path else " ".join(DURATION.sub("", finding.text).lower().split())
+
+
+def earlier_tries(b: Batch, card: str, finding: Finding) -> list[dict]:
+    """The batch's earlier fixes of this finding on this card, oldest first: each round's `tries` record for the card
+    (fix_round) whose findings hold its key (finding_key), with that round's number."""
+    key = finding_key(finding)
+    return [{"round": x.get("round"), **x["tries"][card]} for x in b.state.get("rounds", [])[:-1]
+            if key in ((x.get("tries") or {}).get(card) or {}).get("keys", [])]
+
+
+def earlier_text(b: Batch, card: str, items: list[Finding]) -> str:
+    """The fixer prompt's part on the findings an earlier round's fixer already tried: for each, what each fix
+    committed, what it was told then, and what still fails it now, so the next fixer takes another route instead of
+    repeating a fix blind (puffin-colony#557). Empty when no finding was tried before."""
+    lines = []
+    for f in items:
+        for t in earlier_tries(b, card, f):
+            commits = "; ".join(f'"{c}"' for c in t.get("commits") or []) or "nothing"
+            told = "; ".join(t.get("findings") or [])
+            check = f" Its own check then failed: {t['failing']}." if t.get("failing") else ""
+            lines.append(f"- {f.text}: round {t['round']}'s fixer was told \"{told}\" and committed {commits}.{check} "
+                         f"The round reports {b.reports}/review-{t['round'] + 1}.md and walk-{t['round'] + 1}.md show it "
+                         "still open.")
+    if not lines:
+        return ""
+    return "\n".join(["## Earlier fixes that did not hold", "",
+                      "An earlier round's fixer already tried these findings, and they are still open. Read what it "
+                      "changed (`git log -p` on this branch) and why it did not hold before you start, and fix the "
+                      "cause another way; say in your commit why this fix differs.", "", *lines])
+
+
 def fix_round(b: Batch, r: int, findings: list[Finding]) -> None:
     """Route the findings to their cards, run one fixer per card in parallel, and merge every fix branch into the batch.
     A fixer stopped as silent (fix_card) has the edits it left uncommitted committed on its branch (keep_edits), and
@@ -3177,11 +3238,26 @@ def fix_round(b: Batch, r: int, findings: list[Finding]) -> None:
     open. A fix that changes a check `[gate] stop_cases` names merges only once that check's stop cases still hold
     (hold_to_stop_cases); a held one merges nothing, and its findings stay open. The round's record names each stopped fixer and each held
     fix for the reports (stopped_lines, held_lines). A fixer that stops the batch, such as one that committed nothing,
-    stops it only once every other fix has merged, so a resumed batch keeps them."""
+    stops it only once every other fix has merged, so a resumed batch keeps them.
+
+    Each card's findings are kept in the round's record as its `tries`, with what its fixer committed and what still
+    failed its check, and the next fixer of the same finding gets them (earlier_text). A finding `[gate] fix_rounds`
+    (2) fixes already failed to close on its card stops the batch before a third, naming it, so the batch's lead
+    decides instead of a fresh fixer repeating the fix to the last round (puffin-colony#557)."""
     head = b.git("rev-parse", "HEAD")
     groups = route(b, findings)
+    most = int(b.config["gate"].get("fix_rounds", FIX_ROUNDS))
+    for card, items in groups.items():
+        for f in items:
+            if len(tried := earlier_tries(b, card, f)) >= most:
+                rounds = ", ".join(str(t["round"]) for t in tried)
+                raise Stop(f"{f.text} survived {len(tried)} fixes on {card_lines.label(card)} (rounds {rounds}), so no "
+                           f"fixer tries it again: the card goes back to its lead to decide the cause")
     with b.lock:
         b.state["rounds"][-1]["fixed"] = sorted(groups)
+        b.state["rounds"][-1]["tries"] = {card: {"keys": [finding_key(f) for f in items],
+                                                 "findings": [f.text for f in items], "commits": [], "failing": ""}
+                                          for card, items in groups.items()}
         b.save()
     fixed, stops, merged = [], [], []
     with futures.ThreadPoolExecutor(max_workers=len(groups)) as pool:
@@ -3210,6 +3286,10 @@ def fix_round(b: Batch, r: int, findings: list[Finding]) -> None:
                 print(f"colony batch {b.name}: the fixer for {card_lines.label(card)} in round {r} was stopped: {e}. The round goes on, and "
                       f"its {len(groups[card])} findings stay open.", flush=True)
     for card, branch, path, failing in fixed:
+        with b.lock:
+            b.state["rounds"][-1]["tries"][card].update(
+                commits=_git(path, "log", "--format=%s", f"{head}..HEAD", check=False).splitlines(), failing=failing)
+            b.save()
         if failing:
             log = b.reports / f"fix-check-r{r}-{card}.log"
             b.state["rounds"][-1].setdefault("held_fixers", []).append(
@@ -3576,7 +3656,8 @@ def plan(b: Batch) -> str:
     if settings.get("walk"):
         lines.append("  walker, when a round touches " + ", ".join(settings.get("walk_paths") or ["any file"])
                      + f", on {walk_browser(b.config)}: $ "
-                     + shlex.join(claude_cmd(b.config, "walker", "<walker prompt>", [b.reports])))
+                     + shlex.join(claude_cmd(b.config, "walker", "<walker prompt>", [b.reports],
+                                                walk_model(b))))
     done = ["the fast check passes" if fast else "checks pass", *(["open: 0"] if b.review else []),
             "walk pass or skipped"]
     rounds = min(int(settings.get("max_rounds", MAX_ROUNDS)), MAX_ROUNDS)

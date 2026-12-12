@@ -111,6 +111,7 @@ researcher = { model = "claude-opus-5-5", effort = "high" }
 | --- | --- | --- | --- |
 | `rubric` | yes | `["bugs", "security and privacy", "tests", "performance", "accessibility"]` | The reviewer's checklist. Its report gives each item's open count. It is a checklist, not a score. A `docs` item, for docstrings, comments and living-spec lines the batch made untrue, joins it when no item names docs. |
 | `rules` | no | `[".colony/core.md", ".colony/rules/*.md", "CLAUDE.md"]` | The files the reviewer and the retro check against. Setup lists the core, the preset's rules, and your own `CLAUDE.md` and `AGENTS.md`. |
+| `fix_rounds` | no | `2` | The most fixes one finding gets. Each fixer is told the fixes before it that did not hold: what each was told, its commits and the check that still failed. A finding still open after this many fixes stops the batch, so its card goes back to its lead to decide the cause. |
 | `max_rounds` | yes | `3` | The most rounds a batch runs, at most 3. When the last round passes its checks with review or walk findings open, each becomes a card and the PR opens listing them. Failing checks in the last round stop the batch. |
 | `check` | no | `"full"` | What a batch round runs: `"fast"`, `[project] fast_check` for the check areas the round touches, or `"full"`, the whole `[project] checks`. Default `"fast"` in every mode: the whole suites are left to CI and to release time, and `"full"` turns them back on for this project's batches. `colony batch --full` runs the full suite for one batch. |
 | `walk` | yes | `true` | Whether to walk the changed screens in a browser. Set `false` for a repo with no web UI. |
@@ -261,6 +262,7 @@ Optional.
 | --- | --- | --- | --- |
 | `browser` | no | `"agent-browser"` | The walker's browser: `"playwright"`, the Playwright MCP and the default, or `"agent-browser"`, the [agent-browser](https://github.com/vercel-labs/agent-browser) CLI, which the walker runs through Bash with no MCP server loaded. |
 | `screens` | no | `{ "/calendar" = ["apps/web/src/calendar/"] }` | Each screen and the paths that feed it. A round walks only the screens its changed files feed, and the walker traces any other changed `walk_paths` file to its screens. |
+| `model` | no | `"haiku"` | The model a check walk runs on, `"sonnet"` by default, smaller than the walker's own. A walk that scores the `[gate] taste` rubric is a taste pass and keeps the walker role's model. Each round keeps its walk's tokens as `walk_tokens`. |
 | `minutes`, `cost` | no | `27`, `6` | A full walk's minutes and dollars, the yardstick for what a skipped or narrowed walk saved in `minutes.md`. |
 
 ## `[preview]`
@@ -594,6 +596,7 @@ Optional. The self-improving agent's settings, used while the person's profile h
 - `bug_factor`, 1.5 by default: a task that takes longer than this many times its expected time is a Colony bug, while it runs too. It must be above 1.
 - `every_minutes`, 60 by default: how often the lead's wait runs a round while bugs come in. A batch runs one when it ends, too.
 - `top`, 3 by default: how many of the most frequent causes a round files an issue for.
+- `restarts`, 3 by default: a helper started afresh more times than this in a day is a Colony bug, `helper restarts`.
 - `repo`, `puffin-ai/puffin-colony` by default: the repo, as owner/name, that the issues go to.
 
 ```toml
@@ -624,6 +627,7 @@ What `colony crash-report` and `colony resume` look at. See [safety.md](safety.m
 | Key | Default | What it does |
 | --- | --- | --- |
 | `within_hours` | `24` | How far back both look for sessions that showed life. `--within` overrides it. |
+| `context_window` | `200000` | The tokens a session's context holds. `colony open` continues a builder's last conversation with `claude --resume` when it stopped within `within_hours`, ran for the same lead from the repo's top folder, and holds under half of this, so the builder keeps what it learned instead of rereading the playbook. An open with `--card` starts afresh. |
 
 Both also read the [`[services]`](#services) tables, the same ones `colony services` checks. The crash report names each one whose check fails, judged by its exit code, `expect`, `at_least` and `at_most` within its `timeout`, and `colony resume` runs its `restart`, then its check again. A table with no `restart` is named, for you to start by hand.
 

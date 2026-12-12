@@ -3,6 +3,9 @@
 ## Unreleased
 
 - Self-improve judges cost and quality by itself. A finished task whose measured tokens pass `[improve] bug_factor` times its card's predicted tokens is logged as `costly task: <step>`. A card a fixer worked on in more than one round of a batch is logged as `quality: fix rounds`, and one a walk failed on as `quality: walk failed`, each once per card per batch. A lead whose idle wakes, turns its `colony wait` woke that posted, carded, merged, batched and edited nothing, spent more tokens in the last `[improve] every_minutes` than its work is logged as `idle wakes: lead`, read from its own transcripts with `colony stats`'s token count.
+- A batch stops repeating a fix that doesn't hold. Each fixer is told the earlier fixes of its findings that did not hold, with what each was told, its commits and the check that still failed, and a finding still open after `[gate] fix_rounds` (2) fixes stops the batch, so its card goes back to its lead. One finding went through 5 fresh fixers before (#557).
+- `colony open` continues a builder's last conversation with `claude --resume` when it stopped for the same lead within `[recover] within_hours` and holds under half of `[recover] context_window` (200000), instead of starting afresh. A helper started afresh more than `[improve] restarts` (3) times in a day is logged as `helper restarts` (#558).
+- A check walk runs on `[walk] model`, `sonnet` by default, while a walk that scores the `[gate] taste` rubric keeps the walker's model, and each round keeps its walk's tokens as `walk_tokens` (#559).
 
 ## 0.19.4, 2026-12-12
 
