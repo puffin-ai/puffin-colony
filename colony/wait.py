@@ -2462,9 +2462,10 @@ def post(config: dict, args) -> int:
         return person_warning(config, to, said, dry_post(lines, where))
     starts = me == cli.LEAD and not to.startswith("@") and any(START.match(sentence) for sentence in said)
     if starts and card is not None and not on_board:
-        # a start hands the card out: one with no size is refused, before anything is sent
+        # a start hands the card out: one with no size, or one still waiting, is refused, before anything is sent
         found = gh("issue", "view", str(card), "--repo", config["project"]["repo"], "--json", "body")
         cards.refuse_unsized(config, int(card), json.loads(found or "{}").get("body") or "")
+        cards.refuse_waiting(config, int(card), json.loads(found or "{}").get("body") or "", lead=True)
         warn_take(config, int(card), json.loads(found or "{}").get("body") or "", to, args)
     from colony import hosting  # a card [placement] keeps off the helper's system goes to another helper
 

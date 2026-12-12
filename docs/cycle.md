@@ -172,7 +172,7 @@ A card's body names its folders on a `Folders:` line, and, when the lead knows t
 
 ### Cards that wait for others
 
-A card can wait for other cards: its body holds a `Waits for: #12, #13` line. Write it with `colony card new … --waits-for 12,13`, or change it later with `colony card waits <n> 12,13`; `colony card waits <n> ""` clears it. `colony take` refuses a card whose wait isn't over, and names the cards it still waits for.
+A card can wait for other cards: its body holds a `Waits for: #12, #13` line. Write it with `colony card new … --waits-for 12,13`, or change it later with `colony card waits <n> 12,13`; `colony card waits <n> ""` clears it. `colony take` refuses a card whose wait isn't over, and names the cards it still waits for. So does the lead's `start:` line on it, before it is sent, so no helper is handed a card its take would refuse.
 
 A card it waits for has landed when one of these is true:
 

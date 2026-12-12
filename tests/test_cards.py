@@ -217,6 +217,29 @@ def test_a_card_with_no_size_is_never_handed_out_by_take_or_a_start_line(monkeyp
         wait.post(CONFIG, args)
 
 
+def test_a_leads_start_line_on_a_card_still_waiting_is_refused_before_it_is_sent(monkeypatch):
+    """#381: a start line went out on a card whose `Waits for:` card hadn't landed, and its helper's take refused it,
+    so the lead hears the refusal instead, with the command that clears the wait."""
+    sized_board(monkeypatch, "S")
+    bodies = {"14": "Folders: src/\npredicted: S, 20 min\nWaits for: #12"}
+
+    def gh(*args):
+        if args[:2] == ("issue", "view"):
+            return json.dumps(bodies.get(args[2]) and {"body": bodies[args[2]]} or {"state": "OPEN", "stateReason": None})
+        return "[]"
+    monkeypatch.setattr(wait, "gh", gh)
+    monkeypatch.setattr(wait, "warn_take", lambda *args: None)
+    monkeypatch.setattr(transport, "send", lambda *args, **kwargs: pytest.fail("the start was sent"))
+    monkeypatch.setenv(cli.SESSION_ENV, cli.LEAD)
+    monkeypatch.setenv(wait.LEAD_ENV, "ana-lead")
+    args = Namespace(card=14, to="builder-2", sentence="start: this card", urgent=False, person=None, attach=None,
+                     nudge=False, allow_unknown=False, public=False, private=False)
+    with pytest.raises(cli.ColonyError, match=r"card #14 waits for #12, which has not landed, so its helper's take "
+                                              r"would refuse it: start it once it lands, or clear the wait first "
+                                              r"with `colony card waits 14 \"\"`"):
+        wait.post(CONFIG, args)
+
+
 def test_a_start_line_runs_takes_folder_check_as_a_warning(monkeypatch):
     """#276: the lead hears that its helper's take will refuse the card before the start line goes out."""
     sized_board(monkeypatch, "S")

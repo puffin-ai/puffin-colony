@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A lead's `start:` line on a card whose `Waits for:` cards haven't landed is refused before it is sent, and names the command that clears the wait. Before, it went out and the helper's `colony take` refused the card, which self-improve logged as `refused: colony take: waiting` (#381).
+
 ## 0.19.4, 2026-12-12
 
 `colony dashboard`'s Line tree shows a journey's steps in the order a walk meets them. What you asked for no longer says a group has no tasks before the board has been read. Self-improve stops filing a fix card for each refused `colony open`.
