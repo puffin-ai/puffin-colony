@@ -615,6 +615,13 @@ REASONS = (
     ("rate-limited", re.compile(r"rate-limited, retry after|\bretry after \d+ s\b|GitHub's rate limit")),
     ("attach", re.compile(r"is public, so anyone could read .*--public|can't be attached|\bis not a file\b|"
                                 r"\bis not an image file\b")),
+    ("full", re.compile(r"\[limits\] open_cards_per_lead is \d+")),
+    ("reserved", re.compile(r"\bis reserved for [\w.-]+, whose card #\d+ names it")),
+    ("no-helper", re.compile(r"no helper of yours is free")),
+    ("duplicate", re.compile(r"instead of opening a duplicate|\bleads it already$")),
+    ("no-folders", re.compile(r"names the folders it touches on a `Folders:` line")),
+    ("unknown-step", re.compile(r"\bis no step of the map\b")),
+    ("github-down", re.compile(r"\bHTTP 5\d\d\b")),
     ("usage", re.compile(r"\bneeds\b|\btakes\b|\busage\b", re.I)),
 )
 LINE_MAX = 200  # characters of a refusal's first line the history keeps

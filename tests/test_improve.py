@@ -1001,6 +1001,20 @@ def test_a_refusal_line_is_cut_to_200_characters_with_its_secrets_taken_out(repo
     ("<text>did not open: task group windows of serdar-orchestrator's plan hasn't started yet: `colony plan` shows "
      "its place in the queue for room, and `colony plan start` starts it", "waiting"),
     ("no live host named Zerzar: `colony who` lists the live hosts", "unknown-name"),
+    # puffin-ai/puffin-colony#444: colony card's `other` refusals were its card limit, reserved names and queue
+    ("serdar-onboarding-finish-lead has 25 open cards, and [limits] open_cards_per_lead is 25: close or finish one "
+     "first", "full"),
+    ("<text> has 39 open cards, and [limits] open_cards_per_lead is 25: close or finish one first", "full"),
+    ("no card made: builder is reserved for serdar-create-everywhere-lead, whose card #4401 names it, until that "
+     "card closes or its helper stops: name builder-1 instead", "reserved"),
+    ("#3812 is next, and no helper of yours is free: open one with `colony helpers 1 --open`, or name one with "
+     "--helper", "no-helper"),
+    ("#4101 is already open as '<text>': add to it instead of opening a duplicate", "duplicate"),
+    ("<text> leads it already", "duplicate"),
+    ("a card's --body names the folders it touches on a `Folders:` line, such as `Folders: apps/web/, tests/`: "
+     "`colony take` refuses a card without one", "no-folders"),
+    ("the card's Steps: line: '<text>' is no step of the map; '<text>' is no step of the map", "unknown-step"),
+    ("gh issue list failed: HTTP 504: 504 Gateway Timeout (https://api.github.com/graphql)", "github-down"),
     ("something else went wrong", "other"),
 ])
 def test_each_refusal_gets_its_reason_kind(message, kind):
