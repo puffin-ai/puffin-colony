@@ -235,6 +235,47 @@ def test_without_routes_the_check_skips_route_drift_once(repo, capsys):
     assert out.count("route drift skipped: [journeys] routes is not set") == 1
 
 
+@pytest.fixture
+def persona_page():
+    """A persona page on 127.0.0.1 that signs in and redirects to the app at 127.0.0.1, as Puffin's does; its port."""
+    import http.server
+    import threading
+
+    class Page(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(302)
+            self.send_header("Set-Cookie", "session=s; Path=/")
+            self.send_header("Location", "http://127.0.0.1:4160/student")
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), Page)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield server.server_address[1]
+    server.shutdown()
+
+
+def test_a_sign_in_link_on_another_host_than_its_persona_page_sends_the_browser_to_fails(repo, capsys,
+                                                                                          persona_page):
+    code, out = run(capsys, sign_in=f"http://localhost:{persona_page}/as/{{persona}}?to={{route}}")
+    assert code == 1
+    assert ("[journeys]: sign_in opens localhost but the persona page sends the browser to 127.0.0.1, so the session "
+            "cookie never reaches the app: use 127.0.0.1 in sign_in") in out
+    code, out = run(capsys, sign_in=f"http://127.0.0.1:{persona_page}/as/{{persona}}?to={{route}}")
+    assert (code, "sign_in" in out) == (0, False)
+
+
+def test_a_sign_in_link_on_another_host_than_the_app_is_refused_and_an_unanswered_one_is_skipped(repo, capsys):
+    with pytest.raises(cli.ColonyError, match="sign_in opens localhost but the app is at 127.0.0.1"):
+        journeys.read_settings({"journeys": {"sign_in": SIGN_IN, "app": "http://127.0.0.1:4160"}})
+    assert journeys.read_settings({"journeys": {"sign_in": SIGN_IN, "app": "http://localhost:4160"}}).app
+    code, out = run(capsys, sign_in="http://127.0.0.1:1/as/{persona}?to={route}")
+    assert code == 0 and "sign-in host check skipped: http://127.0.0.1:1/as/maya-at-sources?to=/student did not " \
+                         "answer" in out
+
+
 def test_a_route_no_step_covers_and_no_unmapped_entry_names_fails(repo, capsys):
     code, out = run(capsys, routes=with_routes(repo, ROUTES))
     assert code == 1

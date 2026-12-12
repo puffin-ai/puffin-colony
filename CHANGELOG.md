@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Colony checks that `[journeys] sign_in` uses the app's own host. Reading `[journeys]` refuses a `sign_in` whose host differs from the new `app` key, and `colony journeys check` fails when the persona page redirects to another host. Each refusal names both hosts. Before, a link on `localhost` that redirected to an app on `127.0.0.1` lost its session cookie, so the dashboard's Open in Colony Local landed on the app's sign-in screen instead of the step (#4565).
+
 ## 0.19.4, 2026-12-12
 
 `colony dashboard`'s Line tree shows a journey's steps in the order a walk meets them. What you asked for no longer says a group has no tasks before the board has been read. Self-improve stops filing a fix card for each refused `colony open`.

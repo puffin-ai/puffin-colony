@@ -161,7 +161,7 @@ The whole tree runs once before production: every gate step's checks at the rele
 
 ## Walks and looks
 
-With a map, a batch's walker walks only the journey paths through the steps the batch changes: the steps its cards' `Steps:` lines name, and each step that uses one. Steps a walk meets one after another along a journey make one path. The walker starts each path signed in as the `start_as` persona of the step before the path's first step, through `[journeys] sign_in` filled with that persona and that step's `route`, so its saved progress already stands there. Each is encoded as one part of the link, so a route's own query, such as `/student?view=setup&step=sources`, stays inside it. The step before a branch's first step is the step it leaves at. For a change to `student.berkeley.calendar`, which follows `student.berkeley.sources`, whose `start_as` is `maya-at-sources`, the walker opens `http://localhost:4199/as/maya-at-sources?to=/student` and walks on from there. When that step has no `start_as`, or the path starts a journey, the prompt names the path as walked from the journey's start, which for a branch is the trunk's first step.
+With a map, a batch's walker walks only the journey paths through the steps the batch changes: the steps its cards' `Steps:` lines name, and each step that uses one. Steps a walk meets one after another along a journey make one path. The walker starts each path signed in as the `start_as` persona of the step before the path's first step, through `[journeys] sign_in` filled with that persona and that step's `route`, so its saved progress already stands there. Each is encoded as one part of the link, so a route's own query, such as `/student?view=setup&step=sources`, stays inside it. The step before a branch's first step is the step it leaves at. For a change to `student.berkeley.calendar`, which follows `student.berkeley.sources`, whose `start_as` is `maya-at-sources`, the walker opens `http://127.0.0.1:4199/as/maya-at-sources?to=/student` and walks on from there. When that step has no `start_as`, or the path starts a journey, the prompt names the path as walked from the journey's start, which for a branch is the trunk's first step.
 
 After its report's first line, the walker writes one line per step it walked, `step <id>: pass` or `step <id>: fail — what happened — screenshot path — likely file`, and Colony records each as the step's last walk. `colony walked <batch> pass` or `fail` records the person's answer as the last look of each step the batch changed. Each keeps its date and its batch in `journeys/walks.json`, beside the check runs, and `colony journeys show` prints them after a step's checks, as `last walk pass on 2026-12-11, last look pass on 2026-12-11`.
 
@@ -192,14 +192,21 @@ The view reads the map and Colony's own run records, and makes no model call.
 | --- | --- | --- |
 | `dir` | `"journeys"` | The map's folder, from the repo's top. |
 | `routes` | none | A command that prints the app's routes, one per line, which the route drift check reads. |
-| `sign_in` | none | A link pattern with `{persona}` and `{route}`, which turns a step's persona and route into one sign-in link. |
+| `sign_in` | none | A link pattern with `{persona}` and `{route}`, which turns a step's persona and route into one sign-in link. It must use the app's own host, as the sign-in host check below says. |
+| `app` | none | The app's local address, such as `http://127.0.0.1:4160`. Colony refuses a `sign_in` on another host. |
 | `runners` | none | A table of test path glob to the command that runs one test, with `{path}` and `{name}`. Every test a `by` names must match one glob. |
+
+The sign-in link must use the app's own host. The persona page sets the session cookie on the host the link opens, and a browser sends a cookie only to that host, whatever its port. `localhost` and `127.0.0.1` count as two hosts. A link on `localhost` that redirects to an app on `127.0.0.1` lands signed out, on the app's sign-in screen instead of the step. Colony checks this in two places:
+
+- Reading `[journeys]` refuses a `sign_in` whose host differs from `app`'s, with a line naming both hosts.
+- `colony journeys check` opens `sign_in` as the map's first `start_as` persona without following the redirect. It fails when the persona page sends the browser to another host, and names both hosts. When the page doesn't answer, the check prints that it skipped this look and goes on.
 
 ```toml
 [journeys]
 dir = "knowledge/wiki/journeys"
 routes = "python3 tools/list_routes.py"
 sign_in = "http://localhost:3000/as/{persona}?to={route}"
+app = "http://localhost:3000"
 
 [journeys.runners]
 "apps/web/**/*.test.tsx" = "npx vitest run {path} -t {name}"

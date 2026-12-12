@@ -28,6 +28,7 @@ from __future__ import annotations
 import difflib
 import fnmatch
 import hashlib
+import http.client
 import re
 import subprocess
 import time
@@ -50,14 +51,17 @@ STEP_KEYS = {"id": str, "name": str, "status": str, "user_does": str, "screen_sh
 CHECK_KEYS = {"says": str, "runs_as": str, "by": str}
 UNMAPPED_KEYS = {"route": str, "why": str}
 ROUTES_TIMEOUT = 120  # seconds the `[journeys] routes` command may take
+PROBE_TIMEOUT = 5  # seconds `journeys check` waits on the persona page
 
 
 @dataclass
 class Settings:
-    """`[journeys]`: the map's folder, the route command, the sign-in link pattern, and a runner per test path glob."""
+    """`[journeys]`: the map's folder, the route command, the sign-in link pattern, the app's local address, and a
+    runner per test path glob."""
     dir: str = DEFAULT_DIR
     routes: str = ""
     sign_in: str = ""
+    app: str = ""
     runners: dict[str, str] = field(default_factory=dict)
 
 
@@ -178,10 +182,10 @@ def read_settings(config: dict) -> Settings:
     table = config.get("journeys", {})
     if not isinstance(table, dict):
         raise cli.ColonyError("[journeys] must be a table")
-    known = {"dir", "routes", "sign_in", "runners"}
+    known = {"dir", "routes", "sign_in", "app", "runners"}
     if unknown := sorted(set(table) - known):
         raise cli.ColonyError(f"[journeys] has no key {unknown[0]!r}: the keys are {', '.join(sorted(known))}")
-    for key in ("dir", "routes", "sign_in"):
+    for key in ("dir", "routes", "sign_in", "app"):
         if not isinstance(table.get(key, ""), str):
             raise cli.ColonyError(f"[journeys] {key} must be a string")
     runners = table.get("runners", {})
@@ -191,7 +195,48 @@ def read_settings(config: dict) -> Settings:
     folder = table.get("dir", DEFAULT_DIR).strip().rstrip("/")
     if not folder:
         raise cli.ColonyError("[journeys] dir must name a folder, such as \"journeys\"")
-    return Settings(dir=folder, routes=table.get("routes", ""), sign_in=table.get("sign_in", ""), runners=dict(runners))
+    sign_in, app = table.get("sign_in", ""), table.get("app", "")
+    if sign_in and app and (why := host_mismatch(sign_in, app, "app is at")):
+        raise cli.ColonyError(f"[journeys] {why}")
+    return Settings(dir=folder, routes=table.get("routes", ""), sign_in=sign_in, app=app, runners=dict(runners))
+
+
+def host_of(link: str) -> str:
+    """A link's host name without its port: the part a browser keys a cookie by."""
+    return (urllib.parse.urlsplit(link).hostname or "").lower()
+
+
+def host_mismatch(sign_in: str, other: str, what: str) -> str:
+    """Why the sign-in link `sign_in` can't sign a browser in to the app at `other`, or "" when they share a host: the
+    persona page sets its session cookie on its own host, and a browser sends it to no other, so `localhost` and
+    `127.0.0.1` differ."""
+    ours, theirs = host_of(sign_in), host_of(other)
+    if not theirs or ours == theirs:
+        return ""
+    return (f"sign_in opens {ours} but the {what} {theirs}, so the session cookie never reaches the app: use "
+            f"{theirs} in sign_in")
+
+
+def probe_sign_in(settings: Settings, journeys: list[Journey]) -> str:
+    """`journeys check`'s live look at the sign-in link: open it as the map's first `start_as` persona without
+    following the redirect, and say why when its persona page sends the browser to another host (host_mismatch); ""
+    when it shares the host or sends it nowhere, and a note starting `skipped` when the page doesn't answer."""
+    step = next((s for journey in journeys for s in journey.steps if s.start_as), None)
+    if not settings.sign_in or step is None:
+        return ""
+    link = sign_in_link(settings, step.start_as, step.route)
+    parts = urllib.parse.urlsplit(link)
+    kind = http.client.HTTPSConnection if parts.scheme == "https" else http.client.HTTPConnection
+    try:
+        connection = kind(parts.netloc, timeout=PROBE_TIMEOUT)
+        connection.request("GET", parts.path + (f"?{parts.query}" if parts.query else ""))
+        location = connection.getresponse().getheader("Location") or ""
+        connection.close()
+    except (OSError, http.client.HTTPException) as error:
+        return f"skipped: {link} did not answer ({error})"
+    if not location:
+        return ""
+    return host_mismatch(link, urllib.parse.urljoin(link, location), "persona page sends the browser to")
 
 
 def matches(path: str, glob: str) -> bool:
@@ -1070,6 +1115,10 @@ def check(config: dict, args) -> int:
         return 0
     journeys, problems = read_map(repo, settings)
     problems += check_map(journeys, repo, settings)
+    if (probed := probe_sign_in(settings, journeys)).startswith("skipped"):
+        print(f"journeys check: sign-in host check {probed}")
+    elif probed:
+        problems.append(Problem(".colony/colony.toml", 0, "[journeys]", probed))
     if settings.routes:
         unmapped, found = read_unmapped(repo, settings)
         problems += found + check_routes(journeys, unmapped, list_routes(repo, settings.routes), settings)
