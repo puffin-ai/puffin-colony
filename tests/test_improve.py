@@ -403,6 +403,21 @@ def test_a_lead_whose_idle_wakes_cost_more_than_its_work_logs_an_idle_wakes_bug(
     assert [r["lead"] for r in kinds("idle")] == ["ana-lead", "bo-lead"]
 
 
+def test_an_idle_check_with_no_session_id_or_outside_a_checkout_reads_nothing_and_says_nothing(
+        repo, home, monkeypatch, capsys, tmp_path):
+    """Regression (#560's CI): a lead's wait outside a git checkout said "self-improve logged nothing: … not in a git
+    checkout" on stderr at each stale check, since the idle check looked for the repo's transcripts folder."""
+    config = config_with(repo)
+    monkeypatch.setenv(wait.LEAD_ENV, "ana-lead")
+    assert improve.idle_check(config, now=time.time(), session_id="") is None  # no id, no transcript of its own
+    assert kinds("idle") == []
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(cycle, "main_root", lambda: (_ for _ in ()).throw(cli.ColonyError("not in a git checkout")))
+    assert improve.idle_wakes(config, "ana-lead", datetime.now(timezone.utc), datetime.now(timezone.utc),
+                              "lead-session") == (0.0, 0.0)
+    assert capsys.readouterr().err == ""
+
+
 def test_a_reopen_after_merge_is_added_later_to_the_same_cards_record_once(repo):
     config = config_with(repo)
     finish(config, 7, 3)

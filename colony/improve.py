@@ -1305,12 +1305,18 @@ def wake_turns(files: list[Path]) -> list[tuple]:
 def idle_wakes(config: dict, lead: str, start, end, session_id: str = "", homes=None, root=None) -> tuple[float, float]:
     """A lead's tokens between start and end, as (idle, work): `idle` its wake turns that did no work spent
     (wake_turns), `work` the rest, both by the one count `colony stats` uses (cycle.measure) on the lead's own
-    transcripts (cycle.transcripts, by its Claude Code session id)."""
+    transcripts (cycle.transcripts, by its Claude Code session id). A wait outside a git checkout has no
+    transcripts to read, so both are 0: it once said so on stderr at every stale check."""
     from colony import capacity, cycle
 
+    if root is None:
+        try:
+            root = cycle.main_root()
+        except cli.ColonyError:
+            return 0.0, 0.0
     homes = homes if homes is not None else \
         list(dict.fromkeys([*cycle.account_homes(config), Path(capacity.session_folder(config)).expanduser()]))
-    files = cycle.transcripts(lead, homes, root or cycle.main_root(), start, session_id)
+    files = cycle.transcripts(lead, homes, root, start, session_id)
     idle = sum(cycle.measure(files, max(begin, start), min(finish, end)).tokens
                for begin, finish, worked in wake_turns(files) if not worked and finish >= start and begin <= end)
     return float(idle), float(cycle.measure(files, start, end).tokens - idle)
@@ -1332,9 +1338,9 @@ def idle_check(config: dict, now: float | None = None, session_id: str | None = 
         return any(r["kind"] == "idle" and r.get("lead") == lead and now - float(r.get("at", 0)) < every
                    for r in records)
 
-    if not lead or checked(read()):
-        return None
     session_id = os.environ.get(cli.CLAUDE_SESSION_ENV, "") if session_id is None else session_id
+    if not lead or not session_id or checked(read()):  # a lead's transcripts are found by its session id alone
+        return None
     idle, work = idle_wakes(config, lead, datetime.fromtimestamp(now - every, timezone.utc),
                             datetime.fromtimestamp(now, timezone.utc), session_id)
     if append({"kind": "idle", "lead": lead, "idle": idle, "work": work, "at": now}, unless=checked) is None \
