@@ -977,6 +977,9 @@ def test_a_refusal_line_is_cut_to_200_characters_with_its_secrets_taken_out(repo
     ("acme/demo is public, so anyone could read notes.md: add --public to share it", "attach"),
     ("<text> is not a file", "attach"),
     ("<text> is not text, so it can't be attached: share it with a link", "attach"),
+    # puffin-ai/puffin-colony#546: colony image's refusals were its top `other` cause
+    ("<text> is not an image file (.png, .jpg, .jpeg, .gif, .webp, .heic, .svg)", "attach"),
+    ("<text> is not a file, from /home/sam/demo: give its path from there, or its full path", "attach"),
     # puffin-ai/puffin-colony#386: colony post's newest `other` refusals were check_name's
     ("no live or registered session is named <text>: did you mean puffin-builder-19 or puffin-builder-10? `colony "
      "who` lists the live ones; for a session opening right now, send again with --allow-unknown", "unknown-name"),

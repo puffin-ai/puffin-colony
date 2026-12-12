@@ -2445,7 +2445,9 @@ def image_targets(card: int, files: list[str]) -> dict[str, Path]:
     given: dict[str, str] = {}  # each target's name, without case, -> the file the caller gave for it
     for file in files:
         source = Path(file).expanduser()
-        if not source.is_file() or source.suffix.lower() not in IMAGE_TYPES:
+        if not source.is_file():  # a path that names nothing from here, told apart from a file of another kind (#546)
+            raise ColonyError(f"{file} is not a file, from {Path.cwd()}: give its path from there, or its full path")
+        if source.suffix.lower() not in IMAGE_TYPES:
             raise ColonyError(f"{file} is not an image file ({', '.join(IMAGE_TYPES)})")
         if source.stat().st_size > IMAGE_LIMIT:
             raise ColonyError(f"{file} is over {IMAGE_LIMIT // 1_000_000} MB: save a smaller copy")
