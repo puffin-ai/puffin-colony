@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `colony dashboard`'s Journeys step panel shows a step's proof in three sections, each under its own heading: Verification (its tests, each pass or fail), Validation (its persona walks and your looks, each with its result) and Cards (the open cards naming it, as links). A section with nothing in it says so in one line instead of disappearing. Before, the panel ran a step's checks of every kind together under Checks, and left out Open cards when none named the step. The panel keeps its see-through glass look (#4566).
+
 ## 0.19.4, 2026-12-12
 
 `colony dashboard`'s Line tree shows a journey's steps in the order a walk meets them. What you asked for no longer says a group has no tasks before the board has been read. Self-improve stops filing a fix card for each refused `colony open`.
