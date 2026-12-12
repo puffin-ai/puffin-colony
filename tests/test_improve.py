@@ -1001,6 +1001,11 @@ def test_a_refusal_line_is_cut_to_200_characters_with_its_secrets_taken_out(repo
     ("<text>did not open: task group windows of serdar-orchestrator's plan hasn't started yet: `colony plan` shows "
      "its place in the queue for room, and `colony plan start` starts it", "waiting"),
     ("no live host named Zerzar: `colony who` lists the live hosts", "unknown-name"),
+    # puffin-ai/puffin-colony#272: GitHub's 504 page was filed as `usage`, by a word such as "needs" in its HTML
+    ("made #4448, but the board didn't take it: gh project item-add failed: non-200 OK status code: 504 Gateway "
+     "Timeout body: \"<!DOCTYPE html> ... this page needs", "github-down"),
+    ("gh issue view failed: HTTP 502: Bad Gateway (https://api.github.com/graphql)", "github-down"),
+    ("made #502, but the board didn't take it: the board has no field 'Size'", "other"),
     ("something else went wrong", "other"),
 ])
 def test_each_refusal_gets_its_reason_kind(message, kind):

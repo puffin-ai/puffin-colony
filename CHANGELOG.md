@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `colony card new` tries its board step once more when GitHub itself fails with a 502, 503 or 504. Before, a 504 there refused the command after the card was made. Self-improve files such a failure as `github-down`; before, a word in GitHub's error page, such as "needs", filed it as `usage` (#272).
+
 ## 0.19.4, 2026-12-12
 
 `colony dashboard`'s Line tree shows a journey's steps in the order a walk meets them. What you asked for no longer says a group has no tasks before the board has been read. Self-improve stops filing a fix card for each refused `colony open`.
