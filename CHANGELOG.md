@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Self-improve gives `colony open`'s room and queue refusals their own kinds, so they no longer file a `refused: colony open: other` fix card each round. No room on any computer or account is `no-room`, a plan group that has not started is `waiting`, and an unknown host is `unknown-name` (#432).
+
 ## 0.19.3, 2026-12-12
 
 `colony dashboard` answers again while a GitHub rate limit holds, and `colony post` and `colony say` send a line that names a local path with the path cut to its file name instead of refusing it.
