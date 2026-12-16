@@ -909,7 +909,7 @@ def ran(world) -> list[str]:
     return path.read_text().splitlines() if path.exists() else []
 
 
-def test_a_red_or_grey_gate_step_stops_the_release_naming_its_check_before_any_freeze(world):
+def test_an_unproven_gate_step_stops_the_release_naming_its_check_before_any_freeze(world):
     from colony import journeys
 
     mapped(world)
@@ -917,31 +917,31 @@ def test_a_red_or_grey_gate_step_stops_the_release_naming_its_check_before_any_f
     with pytest.raises(cli.ColonyError) as stopped:
         run(gated(world, freeze_on=True))
     said = str(stopped.value)
-    assert "a.sign-up is red: web/a.test.tsx::signs up failed" in said
-    assert f"a.week is grey: {WEEK} has not run since the step last changed" in said
+    assert "a.sign-up is failing: web/a.test.tsx::signs up failed" in said
+    assert f"a.week is unobserved: {WEEK} has never run" in said
     assert "w.extra" not in said and "a.later" not in said and "colony release --full-tree" in said
     assert ran(world) == ["signs up"]  # the changed step's check alone
     assert world.created() == [] and world.holds() == []
     assert [r["result"] for r in journeys.read_runs(gated(world))["web/a.test.tsx::signs up"]] == ["fail"]
 
 
-def test_full_tree_runs_every_gate_step_and_an_unstable_or_warn_step_is_named_without_stopping(world):
+def test_full_tree_runs_every_gate_step_and_an_intermittent_or_warn_step_is_named_without_stopping(world):
     from colony import journeys
 
     mapped(world)
     head = world.on_main(commit(world.clone, {"web/w.tsx": "changed\n", "web/w.test.tsx.fail": ""}, "batch 12"))
     config = gated(world)
-    # The week's check failed once before on this same code, so its pass makes it unstable.
+    # The week's check failed once before on this same code, so its pass makes it intermittent.
     journeys.record_runs(config, {WEEK: {"result": "fail", "commit": "0" * 40, "at": 1.0,
                                          "tree": git(world.clone, "rev-parse", "HEAD^{tree}")}})
     assert run(config, full_tree=True) == 0
     assert sorted(ran(world)) == ["shows the extra", "shows the week", "signs up"]
     body = world.body()
     assert f"- The full tree ran on `{head[:9]}` at " in body and ": all 2 checks passed." in body
-    assert "- Unstable, which does not stop the release, and its card must be open: a.week." in body
-    assert "- Red or grey on a `warn` journey, which does not stop the release: w.extra." in body
-    assert f"- green `a.sign-up` Sign up, last checked on `{head[:7]}`\n" in body
-    assert (f"- red `w.extra` Extra, last checked on `{head[:7]}` (warn): web/w.test.tsx::shows the extra failed"
+    assert "- Intermittent, which does not stop the release, and its card must be open: a.week." in body
+    assert "- Not verified on a `warn` journey, which does not stop the release: w.extra." in body
+    assert f"- verified `a.sign-up` Sign up, last checked on `{head[:7]}`\n" in body
+    assert (f"- failing `w.extra` Extra, last checked on `{head[:7]}` (warn): web/w.test.tsx::shows the extra failed"
             in body)
     assert "a.later" not in body  # a planned step never gates
 
@@ -954,16 +954,16 @@ def test_refresh_runs_the_full_tree_once_at_the_open_releases_head_and_says_when
     journeys.record_runs(config, {WEEK: {"result": "pass", "commit": base, "tree": "t0", "at": 1.0}})
     head = world.on_main(commit(world.clone, {"web/a.tsx": "changed\n"}, "batch 12"))
     assert run(config) == 0
-    assert ran(world) == ["signs up"]  # the week kept the colour of its last run
+    assert ran(world) == ["signs up"]  # the week kept the state of its last run
     body = world.body()
     assert f"- The full tree has not run on `{head[:9]}` yet: `colony release --refresh` runs it" in body
-    assert f"- green `a.week` Your week, last checked on `{base[:7]}`" in body
+    assert f"- verified `a.week` Your week, last checked on `{base[:7]}`" in body
     world.answer("prs-open-prod.json", [release_pr(19)])
     assert run(config, refresh=True) == 0
     assert sorted(ran(world)) == ["shows the week", "signs up", "signs up"]
     [edit] = [call for call in world.gh_calls() if call[:2] == ["pr", "edit"]]
     refreshed = edit[edit.index("--body") + 1]
     assert f"- The full tree ran on `{head[:9]}` at " in refreshed and ": all 2 checks passed." in refreshed
-    assert f"- green `a.week` Your week, last checked on `{head[:7]}`" in refreshed
+    assert f"- verified `a.week` Your week, last checked on `{head[:7]}`" in refreshed
     assert run(config, refresh=True) == 0
     assert len(ran(world)) == 3  # the full tree runs once at a head

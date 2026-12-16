@@ -13,12 +13,12 @@ step's `route` the command no longer prints.
 
 A card names the steps it changes on a `Steps:` line, or writes `Steps: none`. `colony card new` and `colony take`
 refuse an id the map lacks (refuse_unknown), and `colony fast-check` fails a branch that changes a step its card's line
-does not name (unnamed_lines). A step counts as changed when a changed file matches its `files`, or when it `uses` a
-changed step (changed_steps). All of it needs `[journeys] dir` set and a map in it; every other project sees no change.
+does not name (unnamed_lines). A step counts as changed when a changed file matches its `files` or one of its checks' test files, or when it
+`uses` a changed step (changed_steps). All of it needs `[journeys] dir` set and a map in it; every other project sees no change.
 
 `colony journeys run` runs the `by` tests of chosen steps through `[journeys.runners]` and keeps each check's last
-RUNS_KEPT results beside the checks ledger (run_checks), and `colony journeys show` prints each step's colour from them
-(colour, row). `colony fast-check` runs the checks of the steps its card names (card_runs), and `colony batch` those of
+RUNS_KEPT results beside the checks ledger (run_checks), and `colony journeys show` prints each step's state from them
+(verdict, row). `colony fast-check` runs the checks of the steps its card names (card_runs), and `colony batch` those of
 every step its cards name. A batch's walker walks the paths through its changed steps, each from the persona standing
 at the step before (walk_text), and each step keeps its last walk and the person's last look (record_walks). Python
 3.11+ standard library only.
@@ -103,6 +103,12 @@ class Step:
     files: list[str] = field(default_factory=list)
     shot: bool = False
     checks: list[Check] = field(default_factory=list)
+
+    @property
+    def inputs(self) -> list[str]:
+        """The step's `files` and the test file of each of its checks: a change to a test expires its evidence just as
+        a change to the screen does."""
+        return self.files + [check.test_path for check in self.checks if check.test_path]
 
 
 @dataclass
@@ -574,7 +580,7 @@ def offer_line(config: dict, body: str) -> str:
         return ""
     planned = cards.planned_paths(body)
     ids = [step.id for journey in journeys for step in journey.steps
-           if any(touches(glob, path) for glob in step.files for path in planned)]
+           if any(touches(glob, path) for glob in step.inputs for path in planned)]
     if not ids:
         return ""
     return (f"note: the card has no Steps: line, and its paths draw these steps: {', '.join(ids)}. Add "
@@ -582,11 +588,11 @@ def offer_line(config: dict, body: str) -> str:
 
 
 def changes(journeys: list[Journey], paths: list[str]) -> dict[str, str]:
-    """Each step the changed `paths` change, by id, with why: a path its `files` match, or a step it `uses` that
-    changed, through any number of `uses`."""
+    """Each step the changed `paths` change, by id, with why: a path its inputs match (its `files` or its checks' test
+    files), or a step it `uses` that changed, through any number of `uses`."""
     why = {}
     for step in (step for journey in journeys for step in journey.steps):
-        if path := next((p for p in paths if any(matches(p, glob) for glob in step.files)), ""):
+        if path := next((p for p in paths if any(matches(p, glob) for glob in step.inputs)), ""):
             why[step.id] = f"changes {path}"
     return spread(journeys, why)
 
@@ -606,7 +612,7 @@ def spread(journeys: list[Journey], why: dict[str, str]) -> dict[str, str]:
 
 
 def changed_steps(journeys: list[Journey], paths: list[str]) -> list[Step]:
-    """The steps a change to `paths` changes, in the map's order: a path its `files` match, or a changed step it
+    """The steps a change to `paths` changes, in the map's order: a path its inputs match, or a changed step it
     `uses`. Cards 3, 5 and 6 of Journeys build on it."""
     why = changes(journeys, paths)
     return [step for journey in journeys for step in journey.steps if step.id in why]
@@ -645,7 +651,11 @@ def unnamed_lines(config: dict, root: Path) -> list[str]:
 
 
 RUNS_KEPT = 10  # the newest runs each check keeps
-COLOURS = ("green", "red", "unstable", "grey", "planned")
+# A step's state, as the map, `journeys show` and a release read it (verdict). Each but planned says what its checks'
+# runs prove; only a run on a committed, clean tree counts.
+STATES = ("verified", "failing", "blocked", "intermittent", "stale", "unobserved", "planned")
+SHOWN = {"unobserved": "never observed"}  # a state's words where a person reads them, when they are not its name
+UNPROVEN = ("failing", "blocked", "stale", "unobserved")  # the states that stop a release on a gate step
 PLACEHOLDER = re.compile(r"\{(path|name)\}")
 
 
@@ -701,16 +711,29 @@ def commands(settings: Settings, steps: list[Step], skip: frozenset = frozenset(
 
 def run_checks(config: dict, root: Path, steps: list[Step]) -> dict[str, dict]:
     """Run the `by` tests of `steps` through `[journeys.runners]` in `root`, keep each run's output in a log, record
-    each result with the code's commit, tree and time (record_runs), and return the results by `by`. A check whose
-    file does not hold its test name (holds_name) is recorded failed without running, since its runner could pass it."""
+    each result with the code's commit, tree, time and whether the code held uncommitted changes (dirty_code), and
+    return the results by `by`. A check whose test file is missing, or that no runner runs, is recorded blocked
+    without running, naming what is missing, since a runner may ignore its `{path}` and pass; one whose file does not
+    hold its test name (holds_name) is recorded failed without running, since its runner could pass it."""
     from colony import checks, portable
 
-    settings, (commit, tree, dirty) = read_settings(config), checks.code_id(root)
+    settings, (commit, tree, _) = read_settings(config), checks.code_id(root)
+    dirty = dirty_code(root)
+    if dirty and steps:
+        print("journeys run: the checkout holds uncommitted changes, so these runs count as no step's evidence",
+              flush=True)
     logs = runs_folder(config) / "logs"
     logs.mkdir(parents=True, exist_ok=True)
     results = {}
     for check in (c for step in steps for c in step.checks if c.test_path and c.by not in results):
-        if (root / check.test_path).is_file() and not holds_name(root, check):
+        missing = (f"the test file {check.test_path} is missing" if not (root / check.test_path).is_file() else
+                   f"no [journeys.runners] glob matches {check.test_path}" if not runner_for(settings, check.test_path)
+                   else "")
+        if missing:
+            print(f"journeys run: blocked {check.by} (not run: {missing})", flush=True)
+            results[check.by] = {"result": "blocked", "commit": commit, "tree": tree, "dirty": dirty,
+                                 "at": time.time(), "log": "", "why": missing}
+        elif not holds_name(root, check):
             print(f"journeys run: fail {check.by} (not run: {check.test_path} holds no test of that name)", flush=True)
             results[check.by] = {"result": "fail", "commit": commit, "tree": tree, "dirty": dirty, "at": time.time(),
                                  "log": "", "why": "its file holds no test of that name"}
@@ -728,21 +751,30 @@ def run_checks(config: dict, root: Path, steps: list[Step]) -> dict[str, dict]:
     return results
 
 
+def dirty_code(root: Path) -> bool:
+    """Whether the checkout holds uncommitted changes outside a batch's reports folder, which a batch writes into the
+    worktree it checks: a run on such code proves nothing about any commit, so it is no step's evidence (verdict)."""
+    from colony import batch
+
+    return bool(batch._git(root, "status", "--porcelain", "--", ".", f":(exclude){batch.REPORTS}", check=False))
+
+
 def used_files(journeys: list[Journey], step: Step) -> list[str]:
-    """The `files` globs of a step and of each step it uses, through any number of `uses`."""
+    """The inputs of a step and of each step it uses, through any number of `uses`: their `files` globs and their
+    checks' test files."""
     by_id = {s.id: s for journey in journeys for s in journey.steps}
     globs, seen, queue = [], set(), [step.id]
     while queue:
         if (current := by_id.get(queue.pop(0))) is None or current.id in seen:
             continue
         seen.add(current.id)
-        globs += [glob for glob in current.files if glob not in globs]
+        globs += [glob for glob in current.inputs if glob not in globs]
         queue += current.uses
     return globs
 
 
 def last_change(root: Path, journeys: list[Journey], step: Step) -> str:
-    """The newest commit that changed a file of the step or of a step it uses; "" when none did."""
+    """The newest commit that changed an input of the step or of a step it uses; "" when none did."""
     globs = used_files(journeys, step)
     if not globs:
         return ""
@@ -751,7 +783,7 @@ def last_change(root: Path, journeys: list[Journey], step: Step) -> str:
 
 
 def since(root: Path, commit: str):
-    """Whether a run's commit is `commit` or comes after it, for colour; every run counts when `commit` is ""."""
+    """Whether a run's commit is `commit` or comes after it, for verdict; every run counts when `commit` is ""."""
     def counts(run_commit: str) -> bool:
         if not commit:
             return True
@@ -769,34 +801,43 @@ def unstable(runs: list[dict]) -> bool:
 
 
 def verdict(step: Step, runs: dict[str, list[dict]], counts) -> tuple[str, str]:
-    """A step's colour from its checks' runs, as docs/journeys.md's table says, with why it is not green, naming the
-    check; "" when it is green or planned. `counts(commit)` says whether a run's commit is the one the step last
-    changed in or later (since): a step whose test check has no such run is grey."""
+    """A step's state (STATES) from its checks' runs, as docs/journeys.md's table says, with why it is not verified,
+    naming the check; "" when it is verified or planned. Only a run on a committed, clean tree counts (run_checks
+    records `dirty`): a test check with no such run leaves its step never observed (`unobserved`), and one whose
+    counted runs all came before the step last changed, as `counts(commit)` says (since), leaves it stale. A check
+    whose newest counted run could not run is blocked, before any other result is read."""
     if step.status == "planned":
         return "planned", ""
     tests = [check.by for check in step.checks if check.test_path]
     if not tests:
-        return "grey", "it has no test check"
+        return "unobserved", "it has no test check"
     if untested := next((check for check in step.checks if not check.by), None):
-        return "grey", f"its check \"{untested.says}\" names no test yet"
-    if stale := next((by for by in tests if not [run for run in runs.get(by, []) if counts(run.get("commit", ""))]),
-                     None):
-        return "grey", f"{stale} has not run since the step last changed"
-    if shaky := next((by for by in tests if unstable(runs.get(by, []))), None):
-        return "unstable", f"{shaky} passed and failed on the same code"
-    if failed := next((by for by in tests if runs[by][-1].get("result") != "pass"), None):
-        return "red", f"{failed} failed"
-    return "green", ""
+        return "unobserved", f"its check \"{untested.says}\" names no test yet"
+    clean = {by: [run for run in runs.get(by, []) if not run.get("dirty")] for by in tests}
+    if never := next((by for by in tests if not clean[by]), None):
+        return "unobserved", (f"{never} ran only on uncommitted changes" if runs.get(never) else
+                              f"{never} has never run")
+    fresh = {by: [run for run in clean[by] if counts(run.get("commit", ""))] for by in tests}
+    if stale := next((by for by in tests if not fresh[by]), None):
+        return "stale", f"{stale} has not run since the step last changed"
+    if blocked := next((by for by in tests if fresh[by][-1].get("result") == "blocked"), None):
+        return "blocked", f"{blocked} could not run: {fresh[blocked][-1].get('why') or 'no reason recorded'}"
+    if shaky := next((by for by in tests if unstable(clean[by])), None):
+        return "intermittent", f"{shaky} passed and failed on the same code"
+    if failed := next((by for by in tests if fresh[by][-1].get("result") != "pass"), None):
+        return "failing", f"{failed} failed"
+    return "verified", ""
 
 
 def colour(step: Step, runs: dict[str, list[dict]], counts) -> str:
-    """A step's colour (verdict)."""
+    """A step's state (verdict), the colour the map draws it in."""
     return verdict(step, runs, counts)[0]
 
 
 def row(step: Step, runs: dict[str, list[dict]], counts, walks: dict[str, dict] | None = None) -> dict:
-    """One step as the show and the dashboard draw it: its id, name, colour, the newest run of its checks' short
-    commit and time, its count of checks, and its last walk and look (record_walks), each None when it has none."""
+    """One step as the show and the dashboard draw it: its id, name, state (as `colour`), the newest run of its
+    checks' short commit and time, its count of checks, and its last walk and look (record_walks), each None when it
+    has none."""
     last = max((run for check in step.checks for run in runs.get(check.by, [])[-1:]), key=lambda run: run.get("at", 0),
                default={})
     mine = (walks or {}).get(step.id) or {}
@@ -814,7 +855,7 @@ def rows(config: dict, root: Path, journeys: list[Journey]) -> list[tuple[Journe
 
 def gate_rows(config: dict, root: Path, journeys: list[Journey]) -> list[dict]:
     """Each built step as a release's gate reads it, in the order a walk meets them: its row, its journey's `gate`,
-    and why it is not green (verdict)."""
+    and why it is not verified (verdict)."""
     runs, found = read_runs(config), []
     for journey in journeys:
         for step in (step for step in journey.order() if step.status == "built"):
@@ -844,7 +885,8 @@ def row_line(found: dict) -> str:
     when = _day(found["at"]) if found["at"] else "never run"
     commit = f"{found['commit']} " if found["commit"] else ""
     seen = "".join(f", last {kind} {seen_text(found[kind])}" for kind in WALK_KINDS if found.get(kind))
-    return f"  {found['colour']:<9} {found['id']}  {commit}{when}, {found['checks']} check(s){seen}"
+    state = SHOWN.get(found["colour"], found["colour"])
+    return f"  {state:<14} {found['id']}  {commit}{when}, {found['checks']} check(s){seen}"
 
 
 def steps_by_id(journeys: list[Journey], ids: list[str]) -> list[Step]:
@@ -1092,17 +1134,18 @@ def run(config: dict, args) -> int:
 
 
 def show(config: dict, args) -> int:
-    """`colony journeys show`: each journey's steps with their colour, last run and count of checks."""
+    """`colony journeys show`: each journey's steps with their state, last run and count of checks."""
     repo = cli.repo_root()
     journeys = map_or_refuse(config, repo)
-    counted = {name: 0 for name in COLOURS}
+    counted = {name: 0 for name in STATES}
     for journey, found in rows(config, repo, journeys):
         where = f"branch from {journey.leaves_at} to {journey.returns_to}" if journey.is_branch else "trunk"
         print(f"{journey.name} ({where})")
         for step in found:
             counted[step["colour"]] += 1
             print(row_line(step))
-    print(f"journeys show: {sum(counted.values())} step(s): " + ", ".join(f"{n} {name}" for name, n in counted.items()))
+    print(f"journeys show: {sum(counted.values())} step(s): "
+          + ", ".join(f"{n} {SHOWN.get(name, name)}" for name, n in counted.items()))
     return 0
 
 

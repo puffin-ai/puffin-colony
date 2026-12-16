@@ -2895,7 +2895,7 @@ def journey_checks(b: Batch, r: int) -> list[Finding]:
         return []
     print(f"colony batch {b.name}: round {r} runs the checks of steps {', '.join(s.id for s in steps)}", flush=True)
     results = journeys.run_checks(b.config, b.wt, steps)
-    return [Finding(by.split("::", 1)[0], 0, f"failing journey check {by}; "
+    return [Finding(by.split("::", 1)[0], 0, f"{'blocked' if entry['result'] == 'blocked' else 'failing'} journey check {by}; "
                     + (f"its output: {entry['log']}" if entry["log"] else entry.get("why", "")))
             for by, entry in results.items() if entry["result"] != "pass"]
 

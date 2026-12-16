@@ -1137,15 +1137,15 @@ def test_the_journeys_view_draws_the_trunk_in_walk_order_with_each_branch_beside
     assert [s.id for s in trunk.spots] == ["start.enter-email", "onboarding.modules", "onboarding.week"]
     [branch] = trunk.branches["onboarding.modules"]
     assert [s.id for s in branch.spots] == ["student.berkeley.sources", "student.berkeley.calendar"]
-    assert [s.colour for s in branch.spots] == ["grey", "planned"]
+    assert [s.colour for s in branch.spots] == ["unobserved", "planned"]
     page = dashboard.render(dashboard.View("demo", "acme/demo", noon(), journeys=trees))
     found = drawn(page)  # the map the page's script draws: the branch leaves Modules and comes back at Your week
     assert [(j["leaves_at"], j["returns_to"], j["steps"]) for j in found["journeys"]] == [
         ("", "", ["start.enter-email", "onboarding.modules", "onboarding.week"]),
         ("onboarding.modules", "onboarding.week", ["student.berkeley.sources", "student.berkeley.calendar"])]
     sources = found["steps"]["student.berkeley.sources"]
-    assert (sources["name"], sources["checks"], sources["words"]) == ("Sources step", 1, "not checked since it changed")
-    assert 'Journeys <span class="n">· 5 steps · 4 grey · 1 planned</span>' in page
+    assert (sources["name"], sources["checks"], sources["words"]) == ("Sources step", 1, "never observed")
+    assert 'Journeys <span class="n">· 5 steps · 4 never observed · 1 planned</span>' in page
     assert 'data-jgo="walk"' in page and 'data-jgo="fit"' in page and "data-jdir" not in page
 
 
@@ -1215,7 +1215,7 @@ def test_a_steps_panel_shows_its_failing_output_its_checks_and_its_open_cards(ho
     [trunk] = dashboard.trails(MAPPED, cards)[0]
     sources = trunk.branches["onboarding.modules"][0].spots[0]
     assert (sources.colour, sources.output, sources.cards) == (
-        "red", "/journeys/output?step=student.berkeley.sources", [7])
+        "failing", "/journeys/output?step=student.berkeley.sources", [7])
     [proof] = sources.proofs
     assert (proof["says"], proof["how"], proof["result"]) == (step.checks[0].says, "test", "fail") and proof["at"]
     modules, week = trunk.spots[1:]
