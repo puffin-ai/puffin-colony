@@ -36,7 +36,7 @@ their away mode, `colony checks away-mode`, and asks no one. `away` has the walk
 walks nothing and puts each changed screen on the later list the person walks when back (later_add), and
 `colony walked` takes a batch's screens off it. The walker's `once` walks one time, and no later round walks again,
 even after a failed walk; `loop` walks again after a failed walk until one passes (walk_skip).
-A batch runs at most MAX_ROUNDS rounds: after the last, each finding still open becomes a card the pull request lists, while failing checks still stop it (carry_over). An agent that hits its account's rate limit, a 429 that lasts
+A batch runs at most MAX_ROUNDS rounds: after the last, each finding still open becomes a card the pull request lists, while failing checks or a failing walk still stop it (carry_over, walk_overridden). An agent that hits its account's rate limit, a 429 that lasts
 RATE_LIMIT_GRACE seconds or a message that gives up on it, is stopped and its step runs again on the person's next
 account with room (run_agent). Ctrl-C or SIGTERM, or Ctrl-Break on Windows, stops every agent, check and rerun the
 batch has running, each in its own process group, and ends the batch at once (stop_on_signal). However a batch ends,
@@ -3499,7 +3499,8 @@ def pr_body(b: Batch) -> str:
            *carried, ""] if carried else []),
         "## Open problems by round", " → ".join(str(x["open"]) for x in rounds), "",
         "| Round | Open | Walk | Checks |", "| --- | --- | --- | --- |",
-        *[f"| {x['round']} | {x['open']} | {x['walk']} | {x['checks']} |" for x in rounds], "",
+        *[f"| {x['round']} | {x['open']} | {x['walk']}{' (the person passed it)' if x.get('walk_override') else ''} "
+          f"| {x['checks']} |" for x in rounds], "",
         "## Checks", *[checks_line(x) for x in rounds], "",
         "## Paid checks", *paid_lines(b), "",
         *(["## Account switches", *[f"- {s['at']} {s['step']} hit the rate limit on {s['from']}, and ran again on "
@@ -3667,7 +3668,7 @@ def plan(b: Batch) -> str:
         lines.append("  fixers, in parallel: $ " + shlex.join(claude_cmd(b.config, "fixer", "<fixer prompt>", [b.reports])))
     lines += [f"  rounds: at most {rounds}; done at {', '.join(done)}"
               + ("" if b.checks_only else f"; after round {rounds}, each finding still open becomes a card and the PR "
-                 "opens, unless the checks fail"),
+                 "opens, unless the checks or the walk fail"),
               "  an agent on a rate-limited account runs again on the person's next account with room",
               "  done: $ " + shlex.join(push_cmd(b)),
               "        $ " + shlex.join(pr_cmd(b, b.reports / "pr.md")), "", "Prompts for round 1:", ""]
@@ -3771,24 +3772,71 @@ def note_remote_database(b: Batch) -> None:
                         "as runs pile up; give the checks a database of their own")
 
 
+WALK_STOP = "walk failing"  # how a last round's failed walk starts its stop reason, which readers match
+
+
+def finish(b: Batch, r: int, rounds: int, findings: list[Finding]) -> int:
+    """Open the pull request after round r: done when no finding is open, or, after the last round, with each
+    finding still open made a card of its own (carry_over) that the pull request lists."""
+    if findings:
+        route(b, findings)
+        carry_over(b, r, findings)
+    url = open_pr(b)
+    record_quality(b)
+    if not findings:
+        print(f"colony batch {b.name}: done in round {r}. {url} {land(b, url, later_opened(b, url))}".rstrip())
+        return 0
+    waiting = later_opened(b, url)
+    left = land(b, url, f"round {r} left {len(findings)} findings open, now cards"
+                + (f", and {waiting}" if waiting else ""))
+    print(f"colony batch {b.name}: round {r} of {rounds} left {len(findings)} findings open, now cards "
+          f"the pull request lists. {url} {left}".rstrip())
+    return 0
+
+
+def walk_overridden(b: Batch) -> list[Finding] | None:
+    """The findings a resumed batch opens its pull request with, when its last round stopped only on a failing walk
+    (run_rounds) and the person has since passed that walk with `colony walked <name> pass`: the round's other
+    findings, which become cards. None when there is no such pass, or when the cards gained commits since that
+    round, so the next round checks and walks the new code; the pass is then used up, since it judged older code."""
+    blocked, answer = b.state.get("walk_blocked") or {}, b.reports / WALKED
+    r = len(b.state["rounds"])
+    if blocked.get("round") != r or not answer.exists() or parse_walk(answer.read_text()) != "pass":
+        return None
+    moved = [path for path in b.git("diff", "--name-only", f"{b.state['rounds'][-1]['head']}..HEAD").splitlines()
+             if not path.startswith(f"{REPORTS}/")]
+    if moved:
+        answer.unlink()
+        print(f"colony batch {b.name}: the person's walk passed round {r}, but the cards changed since "
+              f"({moved[0]}), so the next round walks the new code", flush=True)
+        return None
+    answer.replace(b.reports / f"walked-{r}.md")
+    b.state["rounds"][-1]["walk_override"] = "pass, by the person"
+    b.state.pop("walk_blocked")
+    b.save()
+    print(f"colony batch {b.name}: the person's walk passes round {r}'s failed walk, so the pull request opens",
+          flush=True)
+    return [Finding(*f) for f in blocked.get("findings") or []]
+
+
 def run_rounds(b: Batch) -> int:
     """Assemble the cards, or go on with a stopped batch (resume), then gate and fix round by round, at most MAX_ROUNDS
     rounds from there, until the PR opens or a stop rule fires. When the last round passes its checks with findings
-    still open, each becomes a card (carry_over) and the PR opens listing them; failing checks in the last round stop
-    the batch. However it ends, no step stays marked running in state.json."""
+    still open, each becomes a card (carry_over) and the PR opens listing them; failing checks or a failing walk in
+    the last round stop the batch, and a resume after the person passed that walk opens the PR (walk_overridden).
+    However it ends, no step stays marked running in state.json."""
     rounds = min(int(b.config["gate"].get("max_rounds", MAX_ROUNDS)), MAX_ROUNDS)
     try:
         resume(b) if b.resume else assemble(b)
         note_remote_database(b)
         first = len(b.state["rounds"]) + 1
         rounds = first + rounds - 1  # the last round's number
+        if b.resume and (overridden := walk_overridden(b)) is not None:
+            return finish(b, len(b.state["rounds"]), len(b.state["rounds"]), overridden)
         for r in range(first, rounds + 1):
             findings = gate(b, r, last=r == rounds)
             if not findings:
-                url = open_pr(b)
-                record_quality(b)
-                print(f"colony batch {b.name}: done in round {r}. {url} {land(b, url, later_opened(b, url))}".rstrip())
-                return 0
+                return finish(b, r, rounds, findings)
             if b.checks_only:
                 raise Stop(f"the fast check failed, and --fast runs no fixers: {findings[0].text}")
             if b.tiny:
@@ -3801,16 +3849,12 @@ def run_rounds(b: Batch) -> int:
                 if failing:
                     raise Stop(f"round {r} of {rounds} still fails its checks ({failing[0].text}), and a failing "
                                "check blocks the pull request")
-                route(b, findings)
-                carry_over(b, r, findings)
-                url = open_pr(b)
-                record_quality(b)
-                waiting = later_opened(b, url)
-                left = land(b, url, f"round {r} left {len(findings)} findings open, now cards"
-                            + (f", and {waiting}" if waiting else ""))
-                print(f"colony batch {b.name}: round {r} of {rounds} left {len(findings)} findings open, now cards "
-                      f"the pull request lists. {url} {left}".rstrip())
-                return 0
+                if walk := [f for f in findings if f.source == "walk"]:
+                    b.state["walk_blocked"] = {"round": r, "findings": [list(f) for f in findings if f not in walk]}
+                    raise Stop(f"{WALK_STOP} in round {r} of {rounds} ({walk[0].text}), and a failing walk blocks the "
+                               f"pull request. The person's `{cli.NAME} walked {b.name} pass` overrides it, and "
+                               f"`{cli.NAME} batch --resume --name {b.name}` then opens the pull request")
+                return finish(b, r, rounds, findings)
             fix_round(b, r, findings)
     except Refused as stop:
         # never `stopped:`, which tells the lead to make a card of the cause and resume: a refusal stopped nothing

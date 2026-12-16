@@ -237,9 +237,10 @@ A batch stops, and doesn't open a PR, when:
 - a fixer commits nothing, once every other fixer's commits in that round have merged, so `--resume` goes on with them;
 - a merge conflicts outside the generated files;
 - the checks still fail in the last round;
+- the walk still fails in the last round, until the person overrides it: `colony walked <batch> pass`, then `colony batch --resume` with the same name and cards, opens the PR with no new round when the cards have not changed;
 - an agent fails twice, or leaves no valid report twice.
 
-A batch runs at most 3 rounds, fewer when `max_rounds` says so. When the last round passes its checks with review or walk findings still open, each finding becomes a card of its own, and the PR opens listing them. A failing check still stops the batch.
+A batch runs at most 3 rounds, fewer when `max_rounds` says so. When the last round passes its checks and its walk with review findings still open, each finding becomes a card of its own, and the PR opens listing them. A failing check or a failing walk still stops the batch.
 
 When an agent's account hits its rate limit and none of the person's other accounts has room, the batch stops, naming the account.
 
@@ -247,7 +248,7 @@ On a stop, it commits its reports to the batch branch and prints `stopped: <why>
 
 ## 9. The pull request
 
-When a round passes, or the last round leaves only review and walk findings, the batch:
+When a round passes, or the last round leaves only review findings, the batch:
 
 1. writes the PR body to `pr.md` and commits the round reports;
 2. pushes the batch branch, and only that branch;

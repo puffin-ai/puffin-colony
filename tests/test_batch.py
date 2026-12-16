@@ -2337,6 +2337,40 @@ def test_a_check_that_still_fails_in_the_last_round_stops_the_batch(repo, config
     assert git(repo.parent / "origin.git", "branch", "--list", "demo/*") == ""
 
 
+def test_a_walk_that_still_fails_in_the_last_round_stops_the_batch_until_the_person_passes_it(repo, config, stubs,
+                                                                                                 capsys, monkeypatch):
+    """Regression (gate census: 12 batches ended `result: done` on a failed walk): the last round's walk findings went
+    to cards and the pull request opened, so a failing walk never blocked anything."""
+    monkeypatch.setenv("COLONY_STUB_MODE", "clean")
+    monkeypatch.setattr(batch, "walk_skip", lambda settings, rounds, changed, screens=None: "")
+
+    def walk_round(b, r, head, changed):  # every round's walker fails on #12's file
+        (b.reports / f"walk-{r}.md").write_text("walk: fail\nform: fail\nform — the save does nothing — "
+                                                "shots/form.png — b.txt:1\n")
+
+    monkeypatch.setattr(batch, "walk_round", walk_round)
+    assert batch.run_batch(config, batch_args(repo, "11=card/a", "12=card/b")) == 1
+    out = capsys.readouterr().out
+    assert "walk failing in round 3 of 3 (form — the save does nothing" in out
+    assert "The person's `colony walked b1 pass` overrides it" in out
+    assert gh_beyond_done_lines(stubs) == ""  # no push, no pull request
+    reports = Path(config["project"]["worktrees"]) / "demo-batch-b1" / ".colony" / "reports" / "b1"
+    assert (reports / "result.md").read_text().startswith("result: stopped: walk failing in round 3 of 3")
+    reviews = stubs["claude"].read_text().count("You are the fresh batch reviewer")
+    monkeypatch.setattr(batch, "_find_reports", lambda config, name, args=None: reports)
+    assert batch.walked(config, Namespace(name="b1", result="pass", what=[], repo=str(repo))) == 0
+    capsys.readouterr()
+    assert batch.run_batch(config, Namespace(**{**vars(batch_args(repo, "11=card/a", "12=card/b")), "resume": True})) == 0
+    out = capsys.readouterr().out
+    assert "the person's walk passes round 3's failed walk, so the pull request opens" in out and "done in round 3" in out
+    assert "pr\ncreate" in stubs["gh"].read_text()
+    assert stubs["claude"].read_text().count("You are the fresh batch reviewer") == reviews  # no round ran again
+    state = json.loads((reports / "state.json").read_text())
+    assert len(state["rounds"]) == 3 and state["rounds"][-1]["walk_override"] and state["result"] == "done"
+    assert (reports / "walked-3.md").exists() and not (reports / batch.WALKED).exists()
+    assert "| 3 | 0 | fail (the person passed it) |" in (reports / "pr.md").read_text()
+
+
 def test_a_fix_that_fails_its_own_check_goes_back_to_its_fixer_once_and_then_is_held(repo, config, stubs, capsys):
     """Regression (#207): a fixer handed in a fix whose own check had failed, and the next round's checks failed
     on it."""
