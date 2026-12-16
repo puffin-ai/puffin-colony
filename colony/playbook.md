@@ -95,7 +95,7 @@ Standing orders are the rules and settings a session follows without being told 
 - **Setup, once.** When the prompt hook says the person has no personal profile yet, ask the questions `colony profile setup` prints, in one message, and write the answers with `colony profile setup --set <key>=<value> ...`. Never ask them again.
 - **Learn from corrections.** When the person corrects how you work, offer once to keep it as a standing order, and on a yes run `colony prefer add "<the rule, in one sentence>" --correction`. `colony prefer list` shows the rules, and `colony prefer remove <ref>` drops one. `colony profile import` offers the preferences the person already gave their agent tool, each added only after their yes.
 - **Between people,** such as a line to another person's lead, the team profile alone binds: your person's own orders are theirs.
-- **A helper** follows the orders its prompt hook or its lead gives it, asks its lead when one is unclear, and never changes a profile.
+- **A helper** follows the orders its first prompt carries from its lead, and each change its wait or prompt hook shows, asks its lead when one is unclear, and never changes a profile.
 
 ## Starting a session
 

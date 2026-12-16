@@ -1142,9 +1142,11 @@ def session_id() -> str:
 
 
 def change_lines(config: dict, me: str, full: bool = False) -> list[str]:
-    """The orders session `me` hasn't seen: with `full`, the whole set once per Claude Code session (the prompt
-    hook, when a session starts), and after that each change as `now:` and `no longer:` lines. The record of what
-    the session saw is shared with its wait, so a change shows once."""
+    """The orders session `me` hasn't seen: with `full`, for a lead, the whole set once per Claude Code session (the
+    prompt hook, when a session starts), and after that each change as `now:` and `no longer:` lines. A helper's
+    first prompt already carries its lead's orders (boot.helper_brief), with the lead's mode and the person's
+    approvals and on any computer, so its hook records the set at start and shows only the changes after. The record
+    of what the session saw is shared with its wait, so a change shows once."""
     from colony import wait
 
     project = (config.get("project") or {}).get("name")
@@ -1160,7 +1162,7 @@ def change_lines(config: dict, me: str, full: bool = False) -> list[str]:
     out: list[str] = []
     starting = bool(sid) and (seen is None or seen.get("session") != sid)
     if starting:
-        out = render(profile, role).splitlines() if lines else []
+        out = render(profile, role).splitlines() if lines and role == "lead" else []
     elif seen is not None:
         old = [line for line in seen.get("orders") or [] if isinstance(line, str)]
         moved = [*(f"- now: {line}" for line in lines if line not in old),
@@ -1246,7 +1248,7 @@ def setup_nudge(config: dict, me: str) -> list[str]:
 
 
 def hook_lines(config: dict, me: str, prompt: str = "") -> list[str]:
-    """What the prompt hook adds for session `me`: the orders when it starts and any change since, and for a lead,
+    """What the prompt hook adds for session `me`: a lead's orders when it starts, any change since, and for a lead,
     the one-time setup reminder and a correction reminder. It never raises."""
     try:
         lines = change_lines(config, me, full=True)

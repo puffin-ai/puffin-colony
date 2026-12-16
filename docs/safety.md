@@ -37,7 +37,7 @@ In Hack and Solo, a prompt hook also runs when you send a prompt. It prints the 
 
 A posting hook's line that `gh` can't post waits in `~/.colony/<project>/outbox.json`. The next hook run, or the next poll of any wait on the computer, posts it first, so it is never lost. A line behind others still waiting goes to the end, so the lines keep their order. The prompt hook also prints one line, at most once a day per session, when the session runs without `CLAUDE_CODE_RETRY_WATCHDOG=1`.
 
-The prompt hook also shows a session its standing orders once when it starts, and any change to them since. For a lead, it adds a one-time reminder when its person has no personal profile yet, and a reminder to offer a correction as a standing order when the person's message reads like one. See [profiles.md](profiles.md#live-changes).
+The prompt hook also shows a lead its standing orders once when it starts, and any session each change to them since; a helper's orders come once, in its first prompt. For a lead, it adds a one-time reminder when its person has no personal profile yet, and a reminder to offer a correction as a standing order when the person's message reads like one. See [profiles.md](profiles.md#live-changes).
 
 The wait guard is a standalone script, copied to `.colony/hooks/wait_guard.py`, and runs with any `python3` from 3.9 on. The push, merge, kill and file guards live in the same script, and run in every session in the repo, your own among them. The other hooks run only in a Colony session, one with `$COLONY_SESSION` set, and do nothing in your own sessions.
 

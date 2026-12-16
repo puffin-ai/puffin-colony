@@ -153,7 +153,7 @@ When you correct a lead, it offers once to keep the correction as a standing ord
 
 ## Live changes
 
-A change reaches the sessions already running, not only new ones. When a session starts, the prompt hook shows its standing orders once. After that, each session's `colony wait` looks at the profiles every minute, and a change ends the wait at once with the orders that are new and the ones that no longer apply. A session without a running wait sees the change before its next prompt. A change shows once: the hook and the wait share what each session has seen.
+A change reaches the sessions already running, not only new ones. When a lead's session starts, the prompt hook shows its standing orders once; a helper's first prompt already carries its lead's orders, so its hook only records them. After that, each session's `colony wait` looks at the profiles every minute, and a change ends the wait at once with the orders that are new and the ones that no longer apply. A session without a running wait sees the change before its next prompt. A change shows once: the hook and the wait share what each session has seen.
 
 ## Many people, one team
 
