@@ -41,7 +41,8 @@ provider_dollars = 0
 """
 ENV_NAMES = ("COLONY_SESSION COLONY_PERSON COLONY_ACCOUNT CLAUDE_CONFIG_DIR CLAUDE_CODE_RETRY_WATCHDOG "
              "CLAUDE_CODE_RETRY_WATCHDOG_MAX_WAIT_MS CLAUDE_CODE_AUTO_COMPACT_WINDOW")
-LEAD_PROMPT = "'Run `colony` and do what it prints, then read .colony/playbook.md, Lead section, and start.'"
+LEAD_PROMPT = ("'Run `colony` and do what it prints, then read .colony/playbook.md, Lead section, and start. "
+               "Reproduce a bug report yourself, under the conditions the reporter had, before you make its card.'")
 
 
 SETTINGS_FLAG = re.compile(r" --settings '[^']*'")
@@ -55,7 +56,8 @@ def no_settings(out: str) -> str:
 def builder_prompt(name):
     """A builder's first prompt as the dry run quotes it, with the line that renames the session to its name."""
     return shlex.quote(f"Read .colony/playbook.md, Builder section. You are {name}. Start the wait. "
-                       "Before you change anything on a card, study its files and the pages that decide them. "
+                       "Before you change anything on a card, study its files and the pages that decide them. A bug card "
+                       "starts with the diagnosing-bugs skill: reproduce the bug before you edit. "
                        f"Rename this session in the app's sidebar to {name}, with the app's own rename tool when you "
                        "have one; when you have none, skip this quietly.")
 
@@ -875,3 +877,26 @@ def test_a_small_cards_first_prompt_carries_only_the_card_its_paths_and_their_ru
     assert "load when you open their files: .claude/rules/accessibility.md\n" in lean  # never database.md
     assert cli.builder_prompt("builder-2", config, card=42) == cli.builder_prompt("builder-2", config)  # size M
 
+
+
+def test_a_bug_card_never_starts_lean_however_small(monkeypatch):
+    """The onboarding saga: a builder on a small bug card read only the card's files, so the cause, elsewhere in
+    the repo, was never found. A bug card, by its title, a `Kind: bug` line or a `Reproduce:` line, gets the usual
+    prompt, which sends it to the diagnosing-bugs skill."""
+    from colony import cards, wait
+
+    small = "Folders: apps/web/\npredicted: S, 10 min"
+    found = {41: {"title": "builder-2: fix: the week never drafts", "body": small},
+             42: {"title": "bug: the week never drafts", "body": small},
+             43: {"title": "builder-2: the week never drafts", "body": f"Kind: bug\n{small}"},
+             44: {"title": "builder-2: the week", "body": f"Reproduce: pytest tests/test_week.py\n{small}"},
+             45: {"title": "builder-2: the fix list", "body": small}}
+    monkeypatch.setattr(wait, "gh", lambda *args: json.dumps(found[int(args[2])]))
+    config = {"project": {"repo": "acme/demo", "name": "demo"}}
+    usual = cli.builder_prompt("builder-2", config)
+    assert "diagnosing-bugs skill" in usual
+    for card in (41, 42, 43, 44):
+        assert cli.builder_prompt("builder-2", config, card=card) == usual, card
+    assert cards.starts_lean(small, title="builder-2: the fix list")
+    assert not cards.is_bug("Colony fix: stuck wait", "")  # a self-improve card's title is not a bug title
+    assert cards.is_bug("builder-2: fix(web): the label", "") and cards.is_bug("Bug: x", "")

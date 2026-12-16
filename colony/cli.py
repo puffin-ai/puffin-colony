@@ -39,9 +39,11 @@ CLAUDE_SESSION_ENV = "CLAUDE_CODE_SESSION_ID"  # Claude Code gives each command 
 CLAUDE_SESSION_ID = re.compile(r"[A-Za-z0-9-]{1,100}")
 LEAD = "lead"
 ORCHESTRATOR = "orchestrator"  # an orchestrator's name is <person>-<area>-orchestrator, and it runs as a lead
-LEAD_PROMPT = "Run `colony` and do what it prints, then read {dir}/playbook.md, {section} section, and start."
+LEAD_PROMPT = ("Run `colony` and do what it prints, then read {dir}/playbook.md, {section} section, and start. "
+               "Reproduce a bug report yourself, under the conditions the reporter had, before you make its card.")
 BUILDER_PROMPT = ("Read {dir}/playbook.md, {section} section. You are {builder}. Start the wait. Before you change "
-                  "anything on a card, study its files and the pages that decide them.")
+                  "anything on a card, study its files and the pages that decide them. A bug card starts with the "
+                  "diagnosing-bugs skill: reproduce the bug before you edit.")
 # A builder's prompt when `colony open` continues its last conversation (recover.continuable): it knows the playbook.
 CONTINUE_PROMPT = ("You are {builder}, and `{name} open` continued your last conversation, which still has room. "
                    "Start the wait again and carry on from your last line.")
@@ -1685,7 +1687,7 @@ def builder_prompt(name: str, config: dict, orders: str = "", card=None) -> str:
     """A builder's first prompt, with the standing orders its lead passes it (boot.helper_brief) after it. Opened for
     a small card (`colony open <name> --card <n>`, cards.starts_lean), it is the lean prompt instead: the card's body,
     its paths and the rule lines that bind them (cards.lean_brief), with no playbook to read first. A card that can't
-    be read, or isn't small, gets the usual prompt."""
+    be read, isn't small, or is a bug card, gets the usual prompt."""
     if card not in (None, "") and mode(config) != "hack":
         from colony import cards, wait
 
@@ -1697,7 +1699,7 @@ def builder_prompt(name: str, config: dict, orders: str = "", card=None) -> str:
                   file=sys.stderr)
             found = {}
         body = found.get("body") or ""
-        if found and cards.starts_lean(body):
+        if found and cards.starts_lean(body, title=found.get("title") or ""):
             prompt = LEAN_PROMPT.format(builder=name, card=card, name=NAME, dir=DIR)
             brief = cards.lean_brief(repo_root(), int(card), found.get("title") or "", body)
             return with_orders(f"{prompt}\n\n{brief}", orders)

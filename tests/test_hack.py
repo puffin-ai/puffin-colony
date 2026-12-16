@@ -436,7 +436,8 @@ def test_a_hack_lead_and_builder_open_on_the_hack_section(tmp_path, monkeypatch)
     assert cli.section(hack, "Lead") == "Hack" and cli.section({"project": {}}, "Lead") == "Lead"
     assert cli.builder_prompt("builder-1", hack) == \
         ("Read .colony/playbook.md, Hack section. You are builder-1. Start the wait. Before you change anything on a "
-         "card, study its files and the pages that decide them.")
+         "card, study its files and the pages that decide them. A bug card starts with the diagnosing-bugs skill: "
+         "reproduce the bug before you edit.")
     assert cli.builder_prompt("builder-1", {"project": {"mode": "solo"}}).startswith(
         "Read .colony/playbook.md, Builder section.")
 
