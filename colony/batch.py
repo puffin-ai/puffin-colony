@@ -2434,6 +2434,30 @@ def rerun_stray_type_errors(b: Batch, r: int, cmd: str, output: str, log: Path, 
     return code, log.read_text(errors="replace").split(marker, 1)[1], line
 
 
+TEST_COUNT = re.compile(r"\b\d+ (?:passed|failed|tests?)\b")  # a runner's count line, such as `412 passed, 3 skipped`
+
+
+def checks_facts(b: Batch, where: str = "", minutes: float | None = None, output: str = "", last: str = "",
+                 log: str = "") -> list[str]:
+    """checks-<round>.md's lines under its result line, so a reader with only the tracked reports can tell what ran:
+    the commit and tree it ran on, where it ran and how long it took, the runner's own count line when its output has
+    one apart from the result line, and where its log stays, since no log is committed. `where` is a host's name, or
+    "" for this computer."""
+    from colony import presence
+
+    sha, tree = ((b.git("rev-parse", "HEAD", "HEAD^{tree}") or "").split() + ["?", "?"])[:2]
+    here = presence.computer()
+    lines = [f"- commit {sha} (tree {tree})"]
+    if minutes is not None:
+        lines.append(f"- ran on {where or f'this computer ({here})'} in {minutes:.1f} minutes")
+    count = next((line.strip(" =") for line in reversed(output.splitlines()) if TEST_COUNT.search(line)), "")
+    if count and count not in last:
+        lines.append(f"- tests: {count}")
+    if log:
+        lines.append(f"- log: `{log}` on {where or here}, not committed")
+    return lines
+
+
 def run_checks(b: Batch, r: int, cmd: str, proc: subprocess.Popen, log: Path, started: float, clock: str,
                watcher: threading.Thread | None = None, cap: float = 0, env: dict | None = None):
     """Wait for the round's background checks, run them once more when they failed only on type errors outside the
@@ -2471,7 +2495,8 @@ def run_checks(b: Batch, r: int, cmd: str, proc: subprocess.Popen, log: Path, st
     if passed and code == 0 and ran_nothing(output):
         last = f"{ONLY_NOT_RUN}{last}"
     status = ("not run" if last.startswith(ONLY_NOT_RUN) else "pass") if passed else "fail"
-    summary = [f"checks: {status}", "", f"`{cmd}` exited {code}: {last}", ""]
+    summary = [f"checks: {status}", "", f"`{cmd}` exited {code}: {last}", "",
+               *checks_facts(b, "", minutes, output, last, log.name)]
     alone = ([again] if again else []) + [f"- passed alone on a rerun, so not counted: {test}" for test in cleared]
     (b.reports / f"checks-{r}.md").write_text("\n".join(summary + alone + [f"- {f.text}" for f in failures]) + "\n",
                                               newline="\n")
@@ -2824,11 +2849,13 @@ def gate(b: Batch, r: int, last: bool = False) -> list[Finding]:
             line = (f"reused: passed on this same code at {scoped.clock(reused.get('at', 0))}: "
                     f"{reused.get('line', '')}")
             passed, check_findings, check_minutes = True, [], 0.0
-            (b.reports / f"checks-{r}.md").write_text(f"checks: pass\n\n`{cmd}` {line}\n", newline="\n")
+            (b.reports / f"checks-{r}.md").write_text("\n".join(["checks: pass", "", f"`{cmd}` {line}", "",
+                                                                 *checks_facts(b)]) + "\n", newline="\n")
             b.saved(f"checks-r{r}", float(reused.get("seconds") or 0) / 60)
         elif proc is None:
             passed, line, check_findings, check_minutes = True, "skipped: the change touches no check area", [], 0.0
-            (b.reports / f"checks-{r}.md").write_text(f"checks: skipped\n\n{line}\n", newline="\n")
+            (b.reports / f"checks-{r}.md").write_text("\n".join(["checks: skipped", "", line, "", *checks_facts(b)])
+                                                      + "\n", newline="\n")
         else:
             passed, line, check_findings, check_minutes = run_checks(b, r, cmd, proc, log, started, clock, watcher,
                                                                      cap, slot_env)

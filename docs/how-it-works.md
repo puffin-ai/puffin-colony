@@ -299,7 +299,7 @@ Solo is one lead with cards and builders, as above, and a gate of the checks and
 | `knowledge/` | The vault, its page types in `.types/`, and the decision log `decisions.md` |
 | `.colony/suppressions.json`, `.colony/hooks/` | The suppressions record and the wait guard |
 | `.claude/settings.json`, `.claude/skills/`, `.claude/rules/`, `.mcp.json` | The hooks, skills, rule links and MCPs, merged with yours |
-| `.colony/reports/<batch>/` | Each batch's reports: `review-N.md`, `walk-N.md`, `checks-N.md`, `minutes.md`, `result.md`, `pr.md`, and `retro.md`. Only the `.md` files are committed. |
+| `.colony/reports/<batch>/` | Each batch's reports: `review-N.md`, `walk-N.md`, `checks-N.md`, `minutes.md`, `result.md`, `pr.md`, and `retro.md`. Only the `.md` files are committed. `checks-N.md` holds the round's command and its last line, the commit and tree it ran on, the computer that ran it and its minutes, the runner's count line, such as `412 passed, 3 skipped`, when that is not the last line, and where its log stays, since no log is committed. |
 | `<worktrees>/<project>-batch-<batch>` | The batch worktree, where the checks run |
 | `<worktrees>/<project>-batch-<batch>-walk` | The walker's worktree, detached at each round's head |
 | `<worktrees>/<project>-fix-<batch>-<card>-r<round>` | A fixer's worktree, removed after its merge |

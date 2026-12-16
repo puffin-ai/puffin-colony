@@ -2187,6 +2187,24 @@ def test_a_change_outside_every_area_whose_check_says_not_run_is_taken_by_the_ba
     assert batch.unchecked(f"done, builder-1/7 pushed, {out.splitlines()[-1]}") == "did not run"
 
 
+def test_a_rounds_checks_report_names_its_commit_tree_computer_minutes_count_and_log(repo, config, stubs,
+                                                                                     monkeypatch):
+    monkeypatch.setenv("COLONY_STUB_MODE", "clean")
+    monkeypatch.setenv("COLONY_COMPUTER", "test-mac")
+    config["project"]["checks"] = "echo '==== 3 passed, 1 skipped in 0.20s ===='; echo all done"
+    assert batch.run_batch(config, batch_args(repo, "11=card/a")) == 0
+    wt = Path(config["project"]["worktrees"]) / "demo-batch-b1"
+    reports = wt / ".colony" / "reports" / "b1"
+    head = json.loads((reports / "state.json").read_text())["rounds"][0]["head"]
+    report = (reports / "checks-1.md").read_text()
+    assert report.startswith("checks: pass\n\n`echo '==== 3 passed, 1 skipped in 0.20s ===='; echo all done` exited 0: "
+                             "all done\n")
+    assert f"- commit {head} (tree {git(wt, 'rev-parse', head + '^{tree}')})\n" in report
+    assert re.search(r"^- ran on this computer \(test-mac\) in \d+\.\d minutes$", report, re.M)
+    assert "- tests: 3 passed, 1 skipped in 0.20s\n" in report
+    assert "- log: `checks-1.log` on test-mac, not committed\n" in report
+
+
 def test_a_batch_round_whose_checks_only_say_not_run_reports_not_run_not_pass(repo, config, stubs, tmp_path):
     (tmp_path / "nothing.log").write_text(NOTHING_RAN)
     config["project"]["checks"] = f"cat {(tmp_path / 'nothing.log').as_posix()}"
