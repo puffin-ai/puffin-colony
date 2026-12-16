@@ -987,6 +987,46 @@ def test_a_wait_behind_the_shared_copy_reads_its_own_gap_and_leaves_the_copy_to_
     assert [line for line, _ in two["pending"]] == ["#7 for builder-2: start: the export (from lead)"]
 
 
+def stamp(at: float) -> str:
+    return time.strftime(wait.STAMP, time.gmtime(at))
+
+
+def fresh_copy(now: float, comments: list[dict], **over) -> None:
+    """The waits' shared copy of the feed as one just fetched it, read to its end, from an hour before `now`."""
+    wait.write_json(wait.copy_path("acme/demo"), {"from": stamp(now - 3600), "since": stamp(now), "etag": 'W/"e"',
+                                                  "full": False, "fetched": time.time(), "comments": comments} | over)
+
+
+def test_an_issues_comments_come_from_its_last_whole_read_and_the_shared_copy_while_it_holds_every_change(
+        tmp_path, monkeypatch):
+    from colony import presence
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(wait, "SHARED_POLL", True)
+    now, reads = time.time(), []
+    gone = comment(1, "a lead's status gone two hours", stamp(now - 7200), issue=5)
+    status = comment(2, "a status, edited 5 minutes ago", stamp(now - 300), issue=5)
+
+    def gh(*args, **_):
+        reads.append(args)
+        return "\n".join(json.dumps(item) for item in (gone, status))
+    monkeypatch.setattr(wait, "gh", gh)
+    assert [c["body"] for c in presence.issue_comments("acme/demo", 5)] == [gone["body"], status["body"]]
+    assert len(reads) == 1  # no copy yet: the issue is read whole
+    fresh_copy(now, [comment(2, "the status, edited now", stamp(now), issue=5),
+                     comment(3, "a new line on the issue", stamp(now), issue=5),
+                     comment(4, "a line on card #9", stamp(now), issue=9)])
+    assert [c["body"] for c in presence.issue_comments("acme/demo", 5)] == \
+        [gone["body"], "the status, edited now", "a new line on the issue"]
+    assert len(reads) == 1  # the gone status kept from the whole read, the changes from the copy: no call
+    for short in ({"fetched": time.time() - wait.COPY_FRESH},  # no wait here keeps it fresh
+                  {"full": True},  # a further page waits
+                  {"from": stamp(now + 3600)}):  # it holds nothing from as far back as the last whole read
+        fresh_copy(now, [], **short)
+        presence.issue_comments("acme/demo", 5)
+    assert len(reads) == 4
+
+
 def test_a_rate_limited_read_waits_for_githubs_reset_and_never_gives_up(gh, monkeypatch, capsys):
     calls = []
 

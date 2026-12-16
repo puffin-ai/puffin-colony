@@ -445,12 +445,34 @@ def where(config: dict, within: float = 600) -> int:
 
 
 def issue_comments(repo: str, number: int) -> list[dict]:
-    """Every comment on one issue, oldest first. gh prints one comment per line (`--jq '.[]'`), each a whole JSON
-    object, so no text inside a comment, such as a board post's "[Ana's Claude] [merged]", can cut the reading."""
+    """Every comment on one issue, oldest first. With no call when it can: this computer's last whole read of the
+    issue, with what changed on it since from the waits' shared copy of the repo's comments (wait.copy_since), which
+    says so only when it holds every change since that read. Else the issue is read whole, and kept for the next
+    reader as of a time early enough for its read copy and the two clocks (wait.OPEN_MARGIN). The statuses, the
+    hosts' requests and replies, and the moved notes are read this way, every minute or so from several checks of
+    each session, which made the paginated read of the coordination issue one of the commonest calls. gh prints one
+    comment per line (`--jq '.[]'`), each a whole JSON object, so no text inside a comment, such as a board post's
+    "[Ana's Claude] [merged]", can cut the reading."""
     from colony import wait
 
+    path = wait.copy_path(repo, f"-issue-{number}")
+    kept = wait.read_json(path, None) if wait.SHARED_POLL else None
+    if isinstance(kept, dict) and isinstance(kept.get("since"), str) and isinstance(kept.get("comments"), list):
+        changed = wait.copy_since(repo, kept["since"])
+        if changed is not None:
+            by_id = {comment["id"]: comment for comment in kept["comments"]
+                     if isinstance(comment, dict) and "id" in comment}
+            for comment in changed:
+                if str(comment.get("issue_url", "")).endswith(f"/issues/{number}") and "id" in comment and \
+                        str(comment.get("updated_at", "")) >= str(by_id.get(comment["id"], {}).get("updated_at", "")):
+                    by_id[comment["id"]] = comment
+            return [by_id[key] for key in sorted(by_id)]
+    since = time.strftime(wait.STAMP, time.gmtime(time.time() - wait.GITHUB["read_ttl"] - wait.OPEN_MARGIN))
     out = wait.gh("api", "--paginate", f"repos/{repo}/issues/{number}/comments?per_page=100", "--jq", ".[]")
-    return [json.loads(line) for line in out.splitlines() if line.strip()]
+    comments = [json.loads(line) for line in out.splitlines() if line.strip()]
+    if wait.SHARED_POLL:
+        wait.note_json(path, {"since": since, "comments": [wait.slim(comment) for comment in comments]})
+    return comments
 
 
 def read_comments(config: dict) -> list[dict]:

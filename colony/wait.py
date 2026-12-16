@@ -1554,13 +1554,39 @@ def slim(comment: dict) -> dict:
                                   if comment.get("user") else {})
 
 
+def copy_path(repo: str, name: str = "") -> Path:
+    """The shared copy of the repo's comment feed (shared_comments), or with `name` a file kept beside it, such as
+    one issue's last whole read (presence.issue_comments)."""
+    return Path.home() / f".{cli.NAME}" / "polls" / f"{re.sub(r'[^A-Za-z0-9_.-]', '_', repo)}{name}.json"
+
+
+COPY_FRESH = 60  # seconds the shared copy serves a reader that isn't a wait (copy_since)
+
+
+def copy_since(repo: str, since: str) -> list | None:
+    """The comments changed at or after `since`, a GitHub time (STAMP), from the shared copy alone, with no call; or
+    None when the copy can't say all of them. Each fetch of the copy asks GitHub for what changed after the last one
+    it got, so it holds every comment changed from its `from` to its last fetch, each as last changed. It can say all
+    of them when its `from` is at or before `since`, its last fetch came under COPY_FRESH ago, as while a wait here
+    reads it, and that fetch came short of a full page, so none waits on a further page."""
+    if not SHARED_POLL:
+        return None
+    copy = read_json(copy_path(repo), None)
+    if not isinstance(copy, dict) or not isinstance(copy.get("comments"), list) or copy.get("full") is not False \
+            or not isinstance(copy.get("fetched"), (int, float)) or time.time() - copy["fetched"] >= COPY_FRESH \
+            or not isinstance(copy.get("from"), str) or copy["from"] > since:
+        return None
+    return [comment for comment in copy["comments"]
+            if isinstance(comment, dict) and str(comment.get("updated_at", "")) >= since]
+
+
 def shared_comments(repo: str, since: str) -> tuple[list, bool]:
     """The comments changed since `since`, from one copy every wait on this computer shares: the first wait to read
     past INTERVAL fetches what changed, under a lock, and the others read the copy. Sessions that each read GitHub
     every 15 seconds on one account would soon reach its rate limit. A wait that reads further back than the copy
     holds reads its own gap (gap_comments) and leaves the copy as it is. Returns the comments and whether a full page
     came."""
-    path = Path.home() / f".{cli.NAME}" / "polls" / f"{re.sub(r'[^A-Za-z0-9_.-]', '_', repo)}.json"
+    path = copy_path(repo)
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path.with_suffix(".lock"), "w") as held, portable.lock(held):
         copy = read_json(path, {})
