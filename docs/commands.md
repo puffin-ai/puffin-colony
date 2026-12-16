@@ -300,7 +300,7 @@ Cards that overlap or wait for others, the lead's queue, and the files a branch 
 
 ## Releases and branch health
 
-The release pull request, the merge freeze, the long-lived branches, steps for the person, and plain status messages. See [releases.md](releases.md). `release`, `freeze on|off|allow` and `branches` are for a lead or the person, never a helper. `release`, `branches` and `step add` take `--dry-run`.
+The release pull request, the merge freeze, the long-lived branches, steps for the person, and plain status messages. See [releases.md](releases.md). `release` and `freeze on|off|allow` are for a lead or the person, never a helper. `release` and `step add` take `--dry-run`.
 
 | Command | What it does |
 | --- | --- |
@@ -314,8 +314,6 @@ The release pull request, the merge freeze, the long-lived branches, steps for t
 | `colony freeze off [--branch B] [--red]` | Lifts the freeze. `--red` lifts a red hold too, which an older Colony's `colony health` put. |
 | `colony freeze allow <branch\|card number> … [--branch B]` | Names fixes that may land while the branch is held. |
 | `colony freeze status [--branch B]` | What is held, on every branch or on one, with who, why and until when. |
-| `colony freeze check [<name> …] [--branch B]` | Exits 0 when the named work may land on the branch, and 1 while a hold refuses it, for other tools. |
-| `colony branches [--sync]` | How far each long-lived branch is from the release branch, and the commits that sit on one branch alone. `--sync` opens a pull request from `<project>/sync-<from>-into-<to>-<time>` into each one that lacks the release branch. Colony never pushes to a long-lived branch. |
 | `colony step add "<what>" [--run "<command>"] [--who <person\|@login\|anyone\|agent>] [--why "…"] [--check "<command>"] [--no-check] [--anyway]` | Hands a step only a person can take over. It tests the step first with `--check`, or the dry-run form of its command when Colony knows one, and never runs the step itself. A failing test stops it unless `--anyway`. It posts the step as one comment on the `Colony: person steps` issue, mentioning who does it, and prints one plain line to tell them. |
 | `colony step list [--who <person>] [--all]` | The open person steps, or one person's, or every one with `--all`. |
 | `colony step done <n> [--note "…"]` | Marks a step done, with who and when, by editing its comment. |

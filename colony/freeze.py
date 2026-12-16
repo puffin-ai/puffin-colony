@@ -21,8 +21,7 @@ default, so a forgotten freeze never blocks the team for long. A `red` hold stay
 
 While a branch holds a hold, `colony merge` refuses to land on it and `colony batch` refuses to start for it, except
 for the fixes the hold names: a branch name, or a card as `#<n>`, which `colony freeze allow` adds. Each change to a
-hold posts one `@all` line, so every lead hears it. `colony freeze check` answers for other tools, such as a merge
-guard, with its exit code.
+hold posts one `@all` line, so every lead hears it.
 """
 from __future__ import annotations
 
@@ -356,7 +355,7 @@ def lead_only(what: str = "a merge freeze") -> None:
 
 
 def run(config: dict, args) -> int:
-    """`colony freeze on|off|allow|status|check`: see the module's docstring."""
+    """`colony freeze on|off|allow|status`: see the module's docstring."""
     try:
         return act(config, args, cli.repo_root())
     except Unreadable as e:
@@ -372,11 +371,6 @@ def act(config: dict, args, root) -> int:
         print("\n".join(describe(h) for h in holds) if holds else
               f"nothing is frozen{f' on {branch}' if args.branch else ''}: work lands as usual")
         return 0
-    if args.action == "check":
-        groups = [(card_or_branch(name),) for name in args.names] or [("",)]
-        held = blocking(config, root, branch, groups)
-        print(describe(held[0]) if held else f"{', '.join(args.names) or 'work'} may land on {branch}")
-        return 1 if held else 0
     lead_only()
     me = wait.lead_name(config, args)
     if args.action == "on":
@@ -420,8 +414,7 @@ def register(sub) -> None:
     for name, text in (("on", "freeze the integration branch, or --branch, for every person's leads"),
                        ("off", "lift the freeze on the branch, and with --red its red hold too"),
                        ("allow", "name fixes that may land while the branch is held: branches, or cards as numbers"),
-                       ("status", "what is held, on every branch or on --branch"),
-                       ("check", "exit 0 when the named work may land on the branch, 1 while a hold refuses it")):
+                       ("status", "what is held, on every branch or on --branch")):
         a = actions.add_parser(name, help=text)
         a.add_argument("--branch", help="the branch, instead of the integration branch")
         if name == "on":
@@ -430,9 +423,8 @@ def register(sub) -> None:
             a.add_argument("--allow", action="append", metavar="NAME", help="a fix that may land anyway; repeat it")
         if name == "off":
             a.add_argument("--red", action="store_true", help="lift the red hold too, as for a false alarm")
-        if name in ("allow", "check"):
-            a.add_argument("names", nargs="*" if name == "check" else "+", metavar="name",
-                           help="a branch, or a card's number")
+        if name == "allow":
+            a.add_argument("names", nargs="+", metavar="name", help="a branch, or a card's number")
         a.set_defaults(run=run, action=name)
 
 

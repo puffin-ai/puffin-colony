@@ -79,7 +79,7 @@ There are three kinds of hold:
 | `freeze` | A lead or the person, with `colony freeze on` | `colony freeze off`, or by itself after `[release] freeze_hours`, or `--hours` |
 | `red` | An older Colony's `colony health`, when the branch failed its checks | `colony freeze off --red` |
 
-While a branch is held, `colony merge` refuses to land on it, and `colony batch` refuses to start a batch into it. The refusal says who holds it, why and until when. A fix still gets through once it is named: `colony freeze allow <branch>`, or a card as its number. Each change to a hold posts one `@all` line, so every lead hears it. `colony freeze check <name>` answers with its exit code, for other tools such as a merge guard.
+While a branch is held, `colony merge` refuses to land on it, and `colony batch` refuses to start a batch into it. The refusal says who holds it, why and until when. A fix still gets through once it is named: `colony freeze allow <branch>`, or a card as its number. Each change to a hold posts one `@all` line, so every lead hears it.
 
 `colony merge` and `colony batch` land on `[project] base`. Before they land, they read the holds on the base, and on the integration branch when you set it apart, since the team's work reaches it from the base. An agent's `gh pr merge`, or a GitHub tool's merge, into a branch `[safety] merge_into` allows goes through the merge guard, which reads origin's holds the same way before it lets the merge run, and refuses it while a hold covers the branch, unless the hold names the pull request's branch or card. When origin's holds can't be read, the merge guard refuses too. So a freeze on either one pauses every lead's landings. A person who merges in GitHub's web page isn't stopped: only `colony safety protect`'s ruleset binds people too.
 
@@ -104,7 +104,7 @@ Once a person has merged the release, `colony release --after`:
 
 ## Long-lived branches in step
 
-`colony branches` shows how far each long-lived branch is from the release branch. It also counts the commits that sit on one long-lived branch alone, in no other, since those are the ones that conflict at release time. `colony branches --sync` opens the pull requests that bring the release branch into each branch that lacks it.
+`colony release --after` opens the pull requests that bring the release branch into each long-lived branch that lacks it.
 
 Colony never merges into a long-lived branch, and never pushes to one. It builds each change in its merge worktree, one merge at a time on this computer, and pushes a branch of its own, `<project>/sync-<from>-into-<to>-<time>`. A person merges the pull request.
 
