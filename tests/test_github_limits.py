@@ -415,6 +415,21 @@ def test_505_the_call_log_says_who_made_each_write(shared, monkeypatch, capsys):
     assert "3 writes, by who made them:\n     2  wait builder-2 (status)\n     1  board builder-2" in capsys.readouterr().out
 
 
+def test_the_call_log_names_the_function_that_asked_for_each_call(shared, monkeypatch, tmp_path):
+    from colony import presence
+
+    monkeypatch.setattr(wait.Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(wait, "SHARED_POLL", True)
+    shared.answer = lambda args: subprocess.CompletedProcess(
+        args, 0, "HTTP/2.0 200 OK\nEtag: W/\"1\"\n\n[]" if "-i" in args else "", "")
+    presence.issue_comments("acme/demo", 7)
+    wait.shared_comments("acme/demo", "2026-01-01T00:00:00Z")
+    wait.gh("issue", "view", "5", "--repo", "acme/demo")
+    logged = [json.loads(line) for line in (wait.gh_home() / "calls.jsonl").read_text().splitlines()]
+    assert [call["from"] for call in logged] == ["presence.issue_comments", "wait.shared_comments",
+                                                 f"{__name__}.test_the_call_log_names_the_function_that_asked_for_each_call"]
+
+
 @pytest.mark.parametrize("error, hint", [
     (wait.RateLimited("this computer's share of the login's comment writes, 2 an hour, is spent: retry after 9 s", 9),
      False),

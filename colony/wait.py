@@ -933,14 +933,32 @@ def caller(args: tuple[str, ...] = ()) -> str:
     return f"{who} (status)" if status_write(args) else who
 
 
+GH_MACHINERY = frozenset({"gh", "gh_get", "log_call", "called_from"})  # wait.py's own steps of one gh call
+
+
+def called_from() -> str:
+    """The colony function that asked for a gh call, as module.function, such as `presence.issue_comments`: the
+    first frame outside the call's own steps (GH_MACHINERY), so a day of the call log says which code spends the
+    login's calls."""
+    frame = sys._getframe(1)
+    while frame is not None:
+        module, name = frame.f_globals.get("__name__", "?"), frame.f_code.co_name
+        if not (module == __name__ and name in GH_MACHINERY):
+            return f"{module.removeprefix(cli.NAME + '.')}.{name}"
+        frame = frame.f_back
+    return "?"
+
+
 def log_call(args: tuple[str, ...], status: str, stamp: float) -> None:
-    """Add one GitHub call to this computer's call log, calls.jsonl: when, which computer, which call, and how it
-    ended: ok, 304, failed or rate-limited. `colony gh-calls` counts it."""
+    """Add one GitHub call to this computer's call log, calls.jsonl: when, which computer, which call, the function
+    that asked for it (called_from), and how it ended: ok, 304, failed or rate-limited. `colony gh-calls` counts
+    it."""
     from colony import presence
 
     path = gh_home() / "calls.jsonl"
     line = json.dumps({"at": round(stamp, 3), "computer": presence.computer(), "call": call_name(args),
-                       "status": status, "urgent": urgent(args), "write": writes(args), "by": caller(args)})
+                       "status": status, "urgent": urgent(args), "write": writes(args), "by": caller(args),
+                       "from": called_from()})
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         if path.exists() and path.stat().st_size > GH_LOG_MAX:
