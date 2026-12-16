@@ -912,6 +912,71 @@ def test_tidy_dry_run_lists_the_worktrees_it_leaves_with_their_size_and_last_com
     assert str(repo) + ":" not in out  # the main checkout is never listed
 
 
+@pytest.fixture
+def other_clone(repo):
+    """Another clone, as Colony's own beside a product repo, with main on origin, and a config for `repo` whose
+    worktrees folder is repo/.worktrees."""
+    other = repo.parent / "colony-clone"
+    other.mkdir()
+    git(other, "init", "-q", "-b", "main")
+    (other / "c.txt").write_text("c\n")
+    git(other, "add", "-A")
+    git(other, "commit", "-qm", "colony base")
+    git(other, "remote", "add", "origin", str(repo.parent / "colony-origin.git"))  # never fetched
+    git(other, "update-ref", "refs/remotes/origin/main", "HEAD")
+    folder = repo / ".worktrees"
+    folder.mkdir()
+    return other, {**CONFIG, "project": {**CONFIG["project"], "worktrees": str(folder)}}
+
+
+def foreign(other, folder, branch, merged=False, dirty=False, commit=True):
+    """A worktree of `other` in `folder` on `branch`, as `colony take`'s command makes it from the other clone, with a
+    commit of its own unless `commit` is false, merged into the other clone's origin/main when `merged`."""
+    path = folder / f"puffin-{branch.replace('/', '-')}"
+    git(other, "worktree", "add", "-q", "-b", branch, str(path), "origin/main")
+    if commit:
+        (path / f"{branch.replace('/', '-')}.txt").write_text("fix\n")
+        git(path, "add", "-A")
+        git(path, "commit", "-qm", f"fix on {branch}")
+    if merged:
+        git(other, "update-ref", "refs/remotes/origin/main", git(path, "rev-parse", "HEAD"))
+    if dirty:
+        (path / "notes.txt").write_text("not committed\n")
+    return path
+
+
+def test_tidy_removes_another_clones_merged_worktree_in_its_folder_and_leaves_dirty_unmerged_and_open_ones(
+        gh, repo, other_clone, capsys):  # noqa: F811
+    """99 worktrees of the Colony clone sat in the Calendar repo's .worktrees: Colony fix cards' builders made them
+    there, and each repo's tidy listed only its own clone's."""
+    other, config = other_clone
+    folder = repo / ".worktrees"
+    merged = foreign(other, folder, "builder-1/12", merged=True)
+    unmerged = foreign(other, folder, "builder-2/13")
+    dirty = foreign(other, folder, "builder-3/14", merged=True, dirty=True)
+    still_open = foreign(other, folder, "builder-4/15", merged=True)
+    fresh = foreign(other, folder, "cfix-16", commit=False)
+    gone = foreign(other, folder, "builder-5/17")
+    git(gone, "config", "branch.builder-5/17.remote", "origin")
+    git(gone, "config", "branch.builder-5/17.merge", "refs/heads/builder-5/17")  # pushed, then deleted on merge
+    git(other, "update-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+    later = git(other, "commit-tree", "origin/main^{tree}", "-p", "origin/main", "-m", "main moves on")
+    git(other, "update-ref", "refs/remotes/origin/main", later)
+    quiet(gh, issues=[{"number": 15, "title": "builder-4: card 15"}])
+    gh.answer("issue view", {"state": "CLOSED"})
+    assert tidy.run_tidy(config, repo, dry=True) == 0
+    out = capsys.readouterr().out
+    assert merged.exists() and f"remove the worktree {merged} of {other}" in out
+    assert "The other worktrees, which tidy leaves:" in out and f"{unmerged}:" in out and f"{dirty}:" in out
+    assert tidy.run_tidy(config, repo) == 0
+    assert not merged.exists() and not gone.exists()
+    assert unmerged.exists() and dirty.exists() and still_open.exists() and fresh.exists()
+    out = capsys.readouterr().out
+    assert "its branch builder-5/17 is gone from origin" in out
+    assert f"{dirty} (uncommitted or untracked changes, a worktree of {other})" in out
+    assert str(merged) not in git(other, "worktree", "list")
+
+
 # colony tidy
 
 
