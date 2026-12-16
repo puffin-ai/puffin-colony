@@ -445,12 +445,34 @@ def where(config: dict, within: float = 600) -> int:
 
 
 def issue_comments(repo: str, number: int) -> list[dict]:
-    """Every comment on one issue, oldest first. gh prints one comment per line (`--jq '.[]'`), each a whole JSON
-    object, so no text inside a comment, such as a board post's "[Ana's Claude] [merged]", can cut the reading."""
+    """Every comment on one issue, oldest first. With no call when it can: this computer's last whole read of the
+    issue, with what changed on it since from the waits' shared copy of the repo's comments (wait.copy_since), which
+    says so only when it holds every change since that read. Else the issue is read whole, and kept for the next
+    reader as of a time early enough for its read copy and the two clocks (wait.OPEN_MARGIN). The statuses, the
+    hosts' requests and replies, and the moved notes are read this way, every minute or so from several checks of
+    each session, which made the paginated read of the coordination issue one of the commonest calls. gh prints one
+    comment per line (`--jq '.[]'`), each a whole JSON object, so no text inside a comment, such as a board post's
+    "[Ana's Claude] [merged]", can cut the reading."""
     from colony import wait
 
+    path = wait.copy_path(repo, f"-issue-{number}")
+    kept = wait.read_json(path, None) if wait.SHARED_POLL else None
+    if isinstance(kept, dict) and isinstance(kept.get("since"), str) and isinstance(kept.get("comments"), list):
+        changed = wait.copy_since(repo, kept["since"])
+        if changed is not None:
+            by_id = {comment["id"]: comment for comment in kept["comments"]
+                     if isinstance(comment, dict) and "id" in comment}
+            for comment in changed:
+                if str(comment.get("issue_url", "")).endswith(f"/issues/{number}") and "id" in comment and \
+                        str(comment.get("updated_at", "")) >= str(by_id.get(comment["id"], {}).get("updated_at", "")):
+                    by_id[comment["id"]] = comment
+            return [by_id[key] for key in sorted(by_id)]
+    since = time.strftime(wait.STAMP, time.gmtime(time.time() - wait.GITHUB["read_ttl"] - wait.OPEN_MARGIN))
     out = wait.gh("api", "--paginate", f"repos/{repo}/issues/{number}/comments?per_page=100", "--jq", ".[]")
-    return [json.loads(line) for line in out.splitlines() if line.strip()]
+    comments = [json.loads(line) for line in out.splitlines() if line.strip()]
+    if wait.SHARED_POLL:
+        wait.note_json(path, {"since": since, "comments": [wait.slim(comment) for comment in comments]})
+    return comments
 
 
 def read_comments(config: dict) -> list[dict]:
@@ -480,28 +502,13 @@ def read(config: dict, comments: list[dict] | None = None) -> list[Status]:
     comments = [comment for comment in (read_comments(config) if comments is None else comments)
                 if by_team(comment, logins)]
     found: dict[str, Status] = {}
-    author: dict[str, str] = {}
     for comment in comments:
         status = parse(comment.get("body", ""), comment.get("id"))
         if status and status.kind == "host" and not by_person(config, comment, status.person):
             continue  # a host's room places helpers: only its own person's logins may write it
         if status and (status.name not in found or status.at >= found[status.name].at):
             found[status.name] = status
-            author[status.name] = str((comment.get("user") or {}).get("login") or "").lower()
-    note_login_computers(list(found.values()), author)
     return list(found.values())
-
-
-def note_login_computers(statuses: list[Status], author: dict[str, str], now: float | None = None) -> int:
-    """Note how many computers are live on this computer's GitHub login, so each takes its share of the login's
-    budget (wait.gh_shares). This computer's login is whichever wrote a live status from here, so it costs no call."""
-    from colony import wait
-
-    alive, here = live(statuses, now), computer()
-    mine = {author.get(status.name, "") for status in alive if status.computer == here} - {""}
-    count = len({status.computer for status in alive if author.get(status.name, "") in mine} | {here})
-    wait.note_computers(count)
-    return count
 
 
 def local(config: dict, now: float | None = None) -> list[Status]:
@@ -678,9 +685,10 @@ def keep(config: dict, status: Status, state: dict, now: float | None = None) ->
     """Edit this session's status comment in place, or post it the first time, at most every STATUS_EVERY seconds and
     its name's spread, and at once on the fresh issue when the statuses' issue moved (moved). A status that says
     nothing new besides the time (fingerprint) waits for STATUS_KEEPALIVE, which still keeps it live. `state`
-    remembers the comment's id, the last edit and what it said. Returns whether it wrote. Each write first checks that the coordination issue is still open, and a
-    closed one is left for the issue its moved note names (wait.coordination_issue), so a session whose issue a racing
-    rotation closed moves by itself at its next status."""
+    remembers the comment's id, the last edit and what it said. Returns whether it wrote. A write makes no read of its
+    own: the coordination issue's move reaches it through the moved note a wait or a host reads (wait.follow_move),
+    or the 10-minute check of the issue (wait.coordination_issue), which leaves a closed one for the issue its moved
+    note names, so a session whose issue a racing rotation closed moves by itself at its next status after that."""
     from colony import wait
 
     now = time.time() if now is None else now
@@ -688,7 +696,6 @@ def keep(config: dict, status: Status, state: dict, now: float | None = None) ->
     if since < STATUS_EVERY + spread(status) or (same and since < STATUS_KEEPALIVE):
         if not moved(config, state):
             return False
-    where(config, within=0)
     repo, text = config["project"]["repo"], body(status)
     comment = state.get("status_id")
     if moved(config, state):

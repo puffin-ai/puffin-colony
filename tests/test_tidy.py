@@ -589,12 +589,42 @@ def test_a_computer_whose_new_issue_a_racing_rotation_closed_moves_to_the_open_o
     assert github.open_ones() == [6]
     computer(tmp_path, monkeypatch, "win")
     assert wait.coordination_issue("acme/demo", "demo") == 7  # remembered, and checked a moment ago
-    # win's host posts its status: it finds #7 closed, follows #7's note to #6, and posts there.
+    # win's next look at its checked issue, due after 10 minutes, finds #7 closed, follows #7's note to #6, and win's
+    # host posts its status there.
+    wait.write_json(wait.state_path("demo", "lead-coordination-checked"), time.time() - 601)
     state = {"status_id": None, "status_at": 0.0, "status_issue": 7}
     status = presence.Status("host-win", "host", person="ana", computer="win", at=time.time())
     assert presence.keep(CONFIG_DEMO, status, state)
     assert state["status_issue"] == 6 and wait.coordination_issue("acme/demo", "demo") == 6
     assert [c["body"] for c in github.issues[6]["comments"]] == [presence.body(status)]
+
+
+def test_a_status_edit_makes_no_read_and_follows_a_moved_note_its_wait_read(tmp_path, monkeypatch):
+    github = Issues(full=5, count=0)
+    calls = []
+
+    def gh(*args: str) -> str:
+        calls.append(args)
+        return "{}" if "PATCH" in args else github(*args)
+
+    monkeypatch.setattr(wait, "gh", gh)
+    computer(tmp_path, monkeypatch, "win")
+    assert wait.coordination_issue("acme/demo", "demo") == 5
+    state = {}
+    status = presence.Status("host-win", "host", person="ana", computer="win", at=time.time())
+    assert presence.keep(CONFIG_DEMO, status, state)
+    calls.clear()
+    state.pop("status_at")
+    assert presence.keep(CONFIG_DEMO, status, state)
+    assert [args[:3] for args in calls] == [("api", "-X", "PATCH")]  # the edit alone: no check of the issue first
+    github.issues[6] = {"title": wait.COORDINATION, "state": "open", "body": "", "comments": []}
+    github.issues[5]["state"] = "closed"
+    note = github.add_comment(5, "Closed at 200 comments; this thread goes on in #6.")
+    assert wait.follow_move("acme/demo", "demo", [note]) == 6  # what the wait's next poll of the shared feed does
+    calls.clear()
+    assert presence.keep(CONFIG_DEMO, status, state)  # the issue moved: at once, though the last edit is new
+    assert state["status_issue"] == 6 and [c["body"] for c in github.issues[6]["comments"]] == [presence.body(status)]
+    assert not any(args[1:2] == ("repos/acme/demo/issues/5",) for args in calls)
 
 
 def test_a_post_on_a_full_needs_issue_rotates_it_first_and_names_the_unanswered_decisions(gh):  # noqa: F811

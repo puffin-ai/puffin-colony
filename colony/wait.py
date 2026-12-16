@@ -62,7 +62,6 @@ import math
 import random
 import signal
 import threading
-from collections import Counter
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
@@ -421,7 +420,7 @@ def keep_beat(heartbeat) -> None:
 
 class Pacer:
     """A lead's heartbeat that also runs every BEAT_EVERY seconds on its own thread, until `stop`. The loop beats only
-    between polls, and a poll or an outbox post can wait on GitHub's budget or rate limit far past HEARTBEAT_FRESH:
+    between polls, and a poll or an outbox post can wait on GitHub's rate limit far past HEARTBEAT_FRESH:
     the live lead then read as gone, to `colony` and to self-improve's `no lead alive` (#552). A LeadTaken the thread
     meets ends its beats and goes up at the loop's next call, so the wait still ends on it."""
 
@@ -650,7 +649,7 @@ def gh_get(path: str, etag: str | None) -> tuple[int, str | None, list]:
     """GET a REST path through `gh api -i` with the last ETag: the status, the newest ETag, and a 200's JSON."""
     headers = ["-H", f"If-None-Match: {etag}"] if etag else []
     if GH_SHARED:
-        _, stamp = gh_gate(GITHUB["max_wait"])  # this computer's share of the login's budget, and a rate limit (gh)
+        _, stamp = gh_gate(GITHUB["max_wait"])  # a rate limit another session here met (gh)
     run = subprocess.run(["gh", "api", "-i", *headers, path], capture_output=True, text=True, timeout=60)
     head, _, body = run.stdout.replace("\r\n", "\n").partition("\n\n")
     first = head.split(maxsplit=2)
@@ -665,8 +664,6 @@ def gh_get(path: str, etag: str | None) -> tuple[int, str | None, list]:
         limited = status in (403, 429) and bool(headers.get("retry-after")
                                                 or headers.get("x-ratelimit-remaining") == "0")
         log_call(("api", path), {200: "ok", 304: "304"}.get(status, "rate-limited" if limited else "failed"), stamp)
-        if status == 304:
-            gh_free(stamp)  # GitHub doesn't count it, so neither does this computer's share
     if status in (403, 429) and (headers.get("retry-after") or headers.get("x-ratelimit-remaining") == "0"):
         reset = headers.get("x-ratelimit-reset", "")
         seconds = float(headers["retry-after"]) if headers.get("retry-after", "").isdigit() else \
@@ -680,13 +677,12 @@ def gh_get(path: str, etag: str | None) -> tuple[int, str | None, list]:
     return status, etag, json.loads(body) if status == 200 else []
 
 
-# GitHub's limits: every session on one computer shares one login's budget. gh and gh_get go through one gate, which
-# counts this computer's calls against [github] calls_per_minute, waits out a rate limit any session met, and keeps
-# one copy of each read for [github] read_ttl seconds, so 15 sessions asking the same thing make one call. See
-# docs/configuration.md#github.
+# GitHub's limits: every session on one computer shares one login's limits. gh and gh_get go through one gate, which
+# waits out a rate limit GitHub gave any session here, and keeps one copy of each read for [github] read_ttl seconds,
+# so 15 sessions asking the same thing make one call. See docs/configuration.md#github.
 GH_SHARED_ENV = f"{cli.NAME.upper()}_GH_SHARED"  # 0 turns the gate off, as the test suite does for its children
 GH_SHARED = os.environ.get(GH_SHARED_ENV) != "0"  # the gate, the read cache and the rate-limit note are this computer's
-GITHUB_DEFAULTS = {"calls_per_minute": 60, "read_ttl": 15, "max_wait": 60}
+GITHUB_DEFAULTS = {"read_ttl": 60, "max_wait": 60}
 GITHUB = dict(GITHUB_DEFAULTS)  # this run's [github] settings (github_settings)
 GH_CLOCK = SimpleNamespace(now=time.time, sleep=time.sleep)  # what the gate reads and waits on; tests pass a fake
 BACKOFF = 5.0  # the first wait after a rate limit with no reset time, doubled at each limit in a row
@@ -706,7 +702,7 @@ def github_settings(config: dict) -> dict:
     this run's GITHUB."""
     table = config.get("github", {})
     if not isinstance(table, dict):
-        raise cli.ColonyError("[github] is a table, such as calls_per_minute = 60")
+        raise cli.ColonyError("[github] is a table, such as read_ttl = 60")
     found = dict(GITHUB_DEFAULTS)
     for key, value in table.items():
         if key not in GITHUB_DEFAULTS:
@@ -737,178 +733,50 @@ def gh_lock():
         yield folder / "calls.json"
 
 
-def gh_calls(path: Path, now: float | None = None) -> dict:
-    """calls.json and gate.json beside it as {calls: the times of this computer's calls in the minute before `now`,
-    oldest first, older: those an older colony on this computer noted, writes: the times of its writes in the hour
-    before it, until: when a rate limit ends, written: when this computer last wrote to GitHub}. An older colony
-    rewrites calls.json in its own shape, {calls, until, written}, so this computer's own calls and writes are kept in
-    gate.json too, and a call in calls.json but not in gate.json is an older colony's (keep_calls)."""
-    now = GH_CLOCK.now() if now is None else now
-
-    def times(held: dict, key: str, span: float) -> list[float]:
-        return sorted(at for at in held.get(key, []) if isinstance(at, (int, float)) and now - at < span)
-
-    held, mine = (read_json(name, {}) for name in (path, path.with_name("gate.json")))
-    held, mine = (part if isinstance(part, dict) else {} for part in (held, mine))
-    calls = times(mine, "calls", 60)
-    older = sorted((Counter(times(held, "calls", 60)) - Counter(calls)).elements())
-    return {"calls": calls, "older": older, "writes": times(mine, "writes", 3600),
-            **{key: float(held[key]) if isinstance(held.get(key), (int, float)) else 0.0
-               for key in ("until", "written")}}
+def gh_calls(path: Path) -> dict:
+    """calls.json as {until: when a rate limit this computer waits out ends, written: when this computer last wrote
+    to GitHub}, each 0.0 when unknown. The guard hook reads its `until` too."""
+    held = read_json(path, {})
+    held = held if isinstance(held, dict) else {}
+    return {key: float(held[key]) if isinstance(held.get(key), (int, float)) else 0.0 for key in ("until", "written")}
 
 
-def keep_calls(path: Path, held: dict) -> None:
-    """Write gh_calls' `held` back: calls.json in the shape an older colony reads, with every call this computer made
-    so an older colony counts them too, and this computer's own calls and writes in gate.json."""
-    write_json(path, {"calls": sorted(held["calls"] + held["older"]), "until": held["until"],
-                      "written": held["written"]})
-    write_json(path.with_name("gate.json"), {"calls": held["calls"], "writes": held["writes"]})
-
-
-# One budget per GitHub login across every computer on it. The computers share no file, so each reads the login's
-# own count, `gh api rate_limit`, which GitHub doesn't count and which already sums every computer, at most once a
-# minute (login_budget), and takes its share of what is left until the reset: what is left, over the computers live
-# on the login (login_computers), over the minutes to the reset. Comment writes, which rate_limit doesn't show, are
-# held at WRITES_PER_HOUR an hour, split the same way. URGENT_SHARE of each is kept for the lines sessions post to
-# each other (urgent), so a status edit waits first. See docs/configuration.md#github.
-LOGIN_EVERY = 60  # the seconds between two reads of the login's rate_limit on one computer
-WRITES_PER_HOUR = 500  # GitHub's limit on one login's content writes an hour, every computer together
-URGENT_SHARE = 0.2  # the part of a share only urgent calls may spend
-STATUS_YIELD = 0.5  # the part of the write share a status edit leaves for every other write (status_write)
-LOGIN_QUIET = 5  # below this many calls in the last minute a computer doesn't read the login's count (gh_shares)
 STATUS_MARK = f"<!-- {cli.NAME}-status "  # what presence.body puts in every status comment
 
 
-def urgent(args: tuple[str, ...]) -> bool:
-    """Whether a gh call posts a line to a card or the coordination issue, `gh issue comment` or `gh pr comment`:
-    replies, start and stop lines, and open and stop requests all go that way (transport.post). Card writes, `gh
-    issue create` and `gh issue edit`, and the board's, `gh project` and GraphQL's ProjectV2 mutations, count too:
-    `colony board set` and `colony card new` were refused while status edits spent the computer's writes (#505).
-    They go before status edits and reads when the budget runs short."""
-    if len(args) > 1 and args[0] in ("issue", "pr") and args[1] == "comment":
-        return True
-    if len(args) > 1 and (args[0] == "issue" and args[1] in ("create", "edit") or args[0] == "project"):
-        return True
-    return args[:2] == ("api", "graphql") and any(
-        arg.startswith("query=") and "mutation" in arg and "ProjectV2" in arg for arg in args)
-
-
 def status_write(args: tuple[str, ...]) -> bool:
-    """Whether a gh call posts or edits a session's status comment, whose body holds STATUS_MARK. A status is only
-    kept fresh, so it spends at most 1 - STATUS_YIELD of the computer's write share, and the rest stays for lines,
-    cards and the board: a wait's edits every 15 s once spent all of it (#505)."""
+    """Whether a gh call posts or edits a session's status comment, whose body holds STATUS_MARK: the call log
+    names it (caller)."""
     return any(arg.startswith("body=") and STATUS_MARK in arg for arg in args)
 
 
-def login_budget(now: float) -> dict:
-    """The login's calls left, {left, reset}, the least of its REST and GraphQL budgets, read at most once a
-    LOGIN_EVERY on this computer and kept in login.json; {} when it can't be read or its reset has passed."""
-    path = gh_home() / "login.json"
-    held = read_json(path, {})
-    held = held if isinstance(held, dict) else {}
-    if not isinstance(held.get("at"), (int, float)) or now - held["at"] >= LOGIN_EVERY:
-        held = {"at": now}
-        try:
-            run = subprocess.run(["gh", "api", "rate_limit"], capture_output=True, text=True, timeout=30)
-            resources = json.loads(run.stdout).get("resources", {}) if run.returncode == 0 else {}
-        except (OSError, subprocess.SubprocessError, ValueError, AttributeError):
-            resources = {}
-        spans = [(float(limit["remaining"]), float(limit["reset"])) for name, limit in resources.items()
-                 if name in ("core", "graphql") and isinstance(limit, dict)
-                 and isinstance(limit.get("remaining"), (int, float)) and isinstance(limit.get("reset"), (int, float))]
-        if spans:
-            held["left"], held["reset"] = min(spans)
-        note_json(path, held)
-    if not isinstance(held.get("left"), (int, float)) or not isinstance(held.get("reset"), (int, float)):
-        return {}
-    return {"left": held["left"], "reset": held["reset"]} if held["reset"] > now else {}
+def status_edit(args: tuple[str, ...]) -> bool:
+    """Whether a gh call edits a session's status comment in place (status_write, by PATCH). Every reader of the
+    statuses takes them up to [github] read_ttl old, as it does from another computer, so an edit leaves this
+    computer's read copies: the edits alone dropped every copy here every few seconds. A status's first post still
+    drops them, so the name it takes reads as taken here at once (cli.claim_name)."""
+    return status_write(args) and ("PATCH" in args or "--method=PATCH" in args)
 
 
-def login_computers(now: float) -> int:
-    """The computers live on this computer's GitHub login, by the statuses presence read last (note_computers), and
-    at least 1."""
-    from colony import presence
-
-    held = read_json(gh_home() / "computers.json", {})
-    fresh = isinstance(held, dict) and isinstance(held.get("at"), (int, float)) and \
-        now - held["at"] < presence.STATUS_STALE and isinstance(held.get("computers"), int)
-    return max(1, held["computers"]) if fresh else 1
+def limited_for(now: float | None = None) -> float:
+    """The seconds left of a rate limit GitHub gave a session on this computer (gh_limited), else 0."""
+    now = GH_CLOCK.now() if now is None else now
+    return max(0.0, gh_calls(gh_home() / "calls.json")["until"] - now)
 
 
-def note_computers(count: int) -> None:
-    """Note how many computers are live on this computer's login, for login_computers."""
-    note_json(gh_home() / "computers.json", {"at": GH_CLOCK.now(), "computers": max(1, count)})
-
-
-def gh_shares(now: float, computers: int, made: int = LOGIN_QUIET) -> tuple[int, int]:
-    """This computer's share of the login's calls in any minute, under [github] calls_per_minute, and of its writes in
-    any hour. A computer that made fewer than LOGIN_QUIET calls in the last minute takes its calls without reading the
-    login's count: so few can't spend it, and a refusal still waits it out (gh)."""
-    cap, budget = GITHUB["calls_per_minute"], login_budget(now) if made >= LOGIN_QUIET else {}
-    if budget:
-        minutes = max(1.0, (budget["reset"] - now) / 60)
-        cap = min(cap, math.floor(budget["left"] / computers / minutes))
-    return max(0, cap), WRITES_PER_HOUR // computers
-
-
-def gh_gate(left: float, args: tuple[str, ...] = (), write: bool = False) -> tuple[float, float]:
-    """Wait for this computer's share of the login's GitHub budget (gh_shares), and for a rate limit any session met to
-    end, then count one call. A call that isn't urgent leaves URGENT_SHARE of each share for the urgent ones, and a
-    status write leaves STATUS_YIELD of the write share for every other write. Returns
-    the seconds it waited and the call's stamp, for gh_free; raises RateLimited when the wait would pass `left`. The
-    calls an older colony on this computer made count as another computer's, so they never spend this one's share."""
-    waited, first = 0.0, urgent(args)
-    computers = login_computers(GH_CLOCK.now())
+def gh_gate(left: float) -> tuple[float, float]:
+    """Wait out a rate limit GitHub gave any session on this computer (gh_limited), so none spends calls GitHub would
+    refuse. Returns the seconds it waited and the call's stamp; raises RateLimited when the wait would pass `left`."""
+    waited = 0.0
     while True:
-        with gh_lock() as path:
-            now = GH_CLOCK.now()  # one reading for the window and the pause, so a pause is never below 0
-            held = gh_calls(path, now)
-            calls, writes = gh_shares(now, computers + bool(held["older"]), len(held["calls"]))
-            if not first:
-                calls, writes = calls - math.ceil(calls * URGENT_SHARE), writes - math.ceil(
-                    writes * (STATUS_YIELD if status_write(args) else URGENT_SHARE))
-            if held["until"] > now:
-                pause, what = held["until"] - now, "rate-limited,"
-            elif len(held["calls"]) >= calls:
-                pause = held["calls"][-calls] + 60 - now if calls > 0 else \
-                    max(1.0, (login_budget(now).get("reset", now + 60)) - now)
-                what = f"this computer's share of the login's GitHub budget, {max(0, calls)} calls a minute, is spent:"
-            elif write and len(held["writes"]) >= writes:
-                pause = held["writes"][-writes] + 3600 - now if writes > 0 else 3600.0
-                what = f"this computer's share of the login's comment writes, {max(0, writes)} an hour, is spent:"
-            else:
-                held["calls"].append(now)
-                if write:
-                    held["writes"].append(now)
-                keep_calls(path, held)
-                return waited, now
-        pause = max(0.0, pause)  # a stamp right at its window's edge, in float sums
+        now = GH_CLOCK.now()  # one reading for the check and the pause, so a pause is never below 0
+        pause = limited_for(now)
+        if not pause:
+            return waited, now
         if waited + pause > left:
-            raise RateLimited(f"{what} retry after {math.ceil(pause)} s", pause)
+            raise RateLimited(f"rate-limited, retry after {math.ceil(pause)} s", pause)
         GH_CLOCK.sleep(pause)
         waited += pause
-
-
-def status_writes_spent(now: float | None = None) -> bool:
-    """Whether a status edit would wait now, on a rate limit or on this computer's write share (gh_gate): then every
-    status here goes past STATUS_STALE while its session lives, so none reads as gone from it (#453)."""
-    now = GH_CLOCK.now() if now is None else now
-    with gh_lock() as path:
-        held = gh_calls(path, now)
-    writes = WRITES_PER_HOUR // (login_computers(now) + bool(held["older"]))
-    return held["until"] > now or len(held["writes"]) >= writes - math.ceil(writes * STATUS_YIELD)
-
-
-def gh_free(stamp: float) -> None:
-    """Take a call, and its write, back out of this computer's count: GitHub counts no 304, a conditional read that
-    found nothing new, against the login's budget, and a call whose gh never started never reached it (gh)."""
-    with gh_lock() as path:
-        held = gh_calls(path)
-        if stamp in held["calls"] or stamp in held["writes"]:
-            for key in ("calls", "writes"):
-                if stamp in held[key]:
-                    held[key].remove(stamp)
-            keep_calls(path, held)
 
 
 GH_LOG_MAX = 5_000_000  # bytes of calls.jsonl before it moves to calls.1.jsonl
@@ -933,14 +801,32 @@ def caller(args: tuple[str, ...] = ()) -> str:
     return f"{who} (status)" if status_write(args) else who
 
 
+GH_MACHINERY = frozenset({"gh", "gh_get", "log_call", "called_from"})  # wait.py's own steps of one gh call
+
+
+def called_from() -> str:
+    """The colony function that asked for a gh call, as module.function, such as `presence.issue_comments`: the
+    first frame outside the call's own steps (GH_MACHINERY), so a day of the call log says which code spends the
+    login's calls."""
+    frame = sys._getframe(1)
+    while frame is not None:
+        module, name = frame.f_globals.get("__name__", "?"), frame.f_code.co_name
+        if not (module == __name__ and name in GH_MACHINERY):
+            return f"{module.removeprefix(cli.NAME + '.')}.{name}"
+        frame = frame.f_back
+    return "?"
+
+
 def log_call(args: tuple[str, ...], status: str, stamp: float) -> None:
-    """Add one GitHub call to this computer's call log, calls.jsonl: when, which computer, which call, and how it
-    ended: ok, 304, failed or rate-limited. `colony gh-calls` counts it."""
+    """Add one GitHub call to this computer's call log, calls.jsonl: when, which computer, which call, the function
+    that asked for it (called_from), and how it ended: ok, 304, failed or rate-limited. `colony gh-calls` counts
+    it."""
     from colony import presence
 
     path = gh_home() / "calls.jsonl"
     line = json.dumps({"at": round(stamp, 3), "computer": presence.computer(), "call": call_name(args),
-                       "status": status, "urgent": urgent(args), "write": writes(args), "by": caller(args)})
+                       "status": status, "write": writes(args), "by": caller(args),
+                       "from": called_from()})
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         if path.exists() and path.stat().st_size > GH_LOG_MAX:
@@ -1011,7 +897,7 @@ def gh_limited(seconds: float) -> None:
     with gh_lock() as path:
         held = gh_calls(path)
         held["until"] = max(held["until"], GH_CLOCK.now() + seconds)
-        keep_calls(path, held)
+        write_json(path, held)
 
 
 def gh_wrote() -> None:
@@ -1019,7 +905,7 @@ def gh_wrote() -> None:
     with gh_lock() as path:
         held = gh_calls(path)
         held["written"] = max(GH_CLOCK.now(), held["written"] + 0.001)  # a new stamp, even within one tick
-        keep_calls(path, held)
+        write_json(path, held)
 
 
 def limit_reset() -> float | None:
@@ -1044,8 +930,8 @@ def backoff(attempt: int) -> float:
 
 
 def writes(args: tuple[str, ...]) -> bool:
-    """Whether a gh call writes, so it counts against the login's comment writes: what read_key doesn't take for a
-    read, besides a read it keeps no copy of, `--watch` or `gh api -i`."""
+    """Whether a gh call writes, as the call log notes it: what read_key doesn't take for a read, besides a read it
+    keeps no copy of, `--watch` or `gh api -i`."""
     return read_key(tuple(arg for arg in args if arg not in ("--watch", "-i", "--include"))) is None
 
 
@@ -1130,9 +1016,9 @@ def on_stdin(args: tuple[str, ...], input_text: str | None) -> tuple[tuple[str, 
 def gh(*args: str, input_text: str | None = None, binary: bool = False, timeout: float = 60):
     """Run one gh command and return what it printed, as bytes when `binary`, with `input_text` on its stdin; raise
     GhError when it fails. Every gh call Colony makes goes through here. With GH_SHARED, a read comes from another
-    session's copy under [github] read_ttl old, each call waits its turn in this computer's budget, and a call GitHub
-    refuses for a rate limit waits it out and runs again, within [github] max_wait, else raises RateLimited:
-    `rate-limited, retry after N s`."""
+    session's copy under [github] read_ttl old, each call first waits out a rate limit another session here met, and
+    a call GitHub refuses for a rate limit waits it out and runs again, within [github] max_wait, else raises
+    RateLimited: `rate-limited, retry after N s`."""
     reads = read_key(args) if GH_SHARED else None
     key = reads if input_text is None and not binary else None  # a read kept for the others; bytes aren't kept
     if key and (out := cached_read(key)) is not None:
@@ -1141,7 +1027,7 @@ def gh(*args: str, input_text: str | None = None, binary: bool = False, timeout:
     while True:
         stamp = GH_CLOCK.now()
         if GH_SHARED:
-            spent, stamp = gh_gate(GITHUB["max_wait"] - waited, args, write=writes(args))
+            spent, stamp = gh_gate(GITHUB["max_wait"] - waited)
             waited += spent
         started, written = GH_CLOCK.now(), last_write() if key else 0.0
         argv, stdin = on_stdin(args, input_text)
@@ -1151,8 +1037,6 @@ def gh(*args: str, input_text: str | None = None, binary: bool = False, timeout:
         except (OSError, subprocess.SubprocessError) as e:
             if GH_SHARED:
                 log_call(args, "failed", stamp)
-                if not isinstance(e, subprocess.TimeoutExpired):
-                    gh_free(stamp)  # gh never started, so GitHub never saw the call: it spends no share
             raise GhError(f"gh {' '.join(args[:2])}: {e}") from None
         said = "" if not run.returncode else run.stderr.decode(errors="replace") if binary else run.stderr
         limited = bool(run.returncode) and GH_SHARED and bool(GH_RATE.search(said))
@@ -1169,8 +1053,8 @@ def gh(*args: str, input_text: str | None = None, binary: bool = False, timeout:
         attempt += 1
     if key:
         keep_read(key, run.stdout, started, written)
-    elif GH_SHARED and not reads:
-        gh_wrote()  # only a write drops the copies: a read that isn't kept leaves them
+    elif GH_SHARED and not reads and not status_edit(args):
+        gh_wrote()  # only a write drops the copies: a read that isn't kept, or a status edit, leaves them
     return run.stdout
 
 
@@ -1528,13 +1412,39 @@ def slim(comment: dict) -> dict:
                                   if comment.get("user") else {})
 
 
+def copy_path(repo: str, name: str = "") -> Path:
+    """The shared copy of the repo's comment feed (shared_comments), or with `name` a file kept beside it, such as
+    one issue's last whole read (presence.issue_comments)."""
+    return Path.home() / f".{cli.NAME}" / "polls" / f"{re.sub(r'[^A-Za-z0-9_.-]', '_', repo)}{name}.json"
+
+
+COPY_FRESH = 60  # seconds the shared copy serves a reader that isn't a wait (copy_since)
+
+
+def copy_since(repo: str, since: str) -> list | None:
+    """The comments changed at or after `since`, a GitHub time (STAMP), from the shared copy alone, with no call; or
+    None when the copy can't say all of them. Each fetch of the copy asks GitHub for what changed after the last one
+    it got, so it holds every comment changed from its `from` to its last fetch, each as last changed. It can say all
+    of them when its `from` is at or before `since`, its last fetch came under COPY_FRESH ago, as while a wait here
+    reads it, and that fetch came short of a full page, so none waits on a further page."""
+    if not SHARED_POLL:
+        return None
+    copy = read_json(copy_path(repo), None)
+    if not isinstance(copy, dict) or not isinstance(copy.get("comments"), list) or copy.get("full") is not False \
+            or not isinstance(copy.get("fetched"), (int, float)) or time.time() - copy["fetched"] >= COPY_FRESH \
+            or not isinstance(copy.get("from"), str) or copy["from"] > since:
+        return None
+    return [comment for comment in copy["comments"]
+            if isinstance(comment, dict) and str(comment.get("updated_at", "")) >= since]
+
+
 def shared_comments(repo: str, since: str) -> tuple[list, bool]:
     """The comments changed since `since`, from one copy every wait on this computer shares: the first wait to read
     past INTERVAL fetches what changed, under a lock, and the others read the copy. Sessions that each read GitHub
     every 15 seconds on one account would soon reach its rate limit. A wait that reads further back than the copy
     holds reads its own gap (gap_comments) and leaves the copy as it is. Returns the comments and whether a full page
     came."""
-    path = Path.home() / f".{cli.NAME}" / "polls" / f"{re.sub(r'[^A-Za-z0-9_.-]', '_', repo)}.json"
+    path = copy_path(repo)
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path.with_suffix(".lock"), "w") as held, portable.lock(held):
         copy = read_json(path, {})
