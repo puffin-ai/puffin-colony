@@ -5,7 +5,7 @@ description: A Puffin Colony builder's steps. Use when you are a helper (builder
 
 # Colony builder
 
-Read `.colony/playbook.md`, the Builder section, or the Hack section in hack mode, and follow it literally. Its Lines and Stop list sections bind you too. This skill adds only what a builder needs beyond it.
+Run `colony playbook builder`, which prints your part of `.colony/playbook.md`: the Builder section, or the Hack section in hack mode, with the Lines and Stop list sections that bind you too. Follow it literally. This skill adds only what a builder needs beyond it.
 
 - A small card starts lean: size S, a `predicted: S` line, or tier TINY or SMALL. Read only the card and the files it names, and skip the playbook, the rules and the repo map unless the card or a check sends you there. When your first prompt already carries the card, its paths and the rule lines that bind them, start on the change with no reading calls first.
 - A bug card, one with a `Reproduce:` line or titled `fix:` or `bug:`, never starts lean: load the `diagnosing-bugs` skill and finish its phases 1 and 2, a loop that goes red the way the report says, before you edit, reading anywhere in the repo, and send your lead the cause as a `question:` before you build on it.

@@ -811,9 +811,10 @@ def test_a_helpers_first_prompt_carries_its_leads_orders_and_approvals(repo, mon
     decisions.write_approvals(CONFIG, [{"id": "A1", "rules": ["Bash(make migrate)"], "person": "ana",
                                         "until": time.time() + 600}])
     prompt = cli.builder_prompt("builder-1", CONFIG, boot.helper_brief(CONFIG))
-    assert prompt.startswith("Read .colony/playbook.md, Builder section. You are builder-1. Start the wait. Before you "
-                             "change anything on a card, study its files and the pages that decide them. A bug card starts "
-                             "with the diagnosing-bugs skill: reproduce the bug before you edit.\n\n")
+    assert prompt.startswith("Run `colony playbook builder`, your part of .colony/playbook.md. You are builder-1. "
+                             "Start the wait. Before you change anything on a card, study its files and the pages that "
+                             "decide them. A bug card starts with the diagnosing-bugs skill: reproduce the bug before "
+                             "you edit.\n\n")
     assert "Standing orders for ana's helper" in prompt and "the full suite once per batch" in prompt
     assert "Decide alone" not in prompt  # a lead's order, not a helper's
     assert "The person approved at their own terminal, so it runs without a permission question: A1: " \
@@ -1001,7 +1002,7 @@ def test_a_group_leads_brief_names_its_study_step_with_the_vault_when_there_is_o
     brief = boot.lead_brief(CONFIG, held, group)
     assert ("Before you write a card, study your group's area: the code in web/, ui/, and the pages that decide it, "
             "their README and AGENTS.md files and the docs on them.") in brief
-    assert brief.index("Lead section, and start.") < brief.index("study your group's area") < brief.index(
+    assert brief.index("`colony playbook lead`, and start.") < brief.index("study your group's area") < brief.index(
         "The request:")
     vaulted = boot.lead_brief({**CONFIG, "knowledge": {"vault": "vault/"}}, held, group)
     assert "their README and AGENTS.md files and the `vault/` pages on them." in vaulted

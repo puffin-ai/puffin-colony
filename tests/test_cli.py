@@ -41,8 +41,9 @@ provider_dollars = 0
 """
 ENV_NAMES = ("COLONY_SESSION COLONY_PERSON COLONY_ACCOUNT CLAUDE_CONFIG_DIR CLAUDE_CODE_RETRY_WATCHDOG "
              "CLAUDE_CODE_RETRY_WATCHDOG_MAX_WAIT_MS CLAUDE_CODE_AUTO_COMPACT_WINDOW")
-LEAD_PROMPT = ("'Run `colony` and do what it prints, then read .colony/playbook.md, Lead section, and start. "
-               "Reproduce a bug report yourself, under the conditions the reporter had, before you make its card.'")
+LEAD_PROMPT = ("'Run `colony` and do what it prints, then run `colony playbook lead`, your part of "
+               ".colony/playbook.md, and start. Reproduce a bug report yourself, under the conditions the reporter "
+               "had, before you make its card.'")
 
 
 SETTINGS_FLAG = re.compile(r" --settings '[^']*'")
@@ -55,7 +56,7 @@ def no_settings(out: str) -> str:
 
 def builder_prompt(name):
     """A builder's first prompt as the dry run quotes it, with the line that renames the session to its name."""
-    return shlex.quote(f"Read .colony/playbook.md, Builder section. You are {name}. Start the wait. "
+    return shlex.quote(f"Run `colony playbook builder`, your part of .colony/playbook.md. You are {name}. Start the wait. "
                        "Before you change anything on a card, study its files and the pages that decide them. A bug card "
                        "starts with the diagnosing-bugs skill: reproduce the bug before you edit. "
                        f"Rename this session in the app's sidebar to {name}, with the app's own rename tool when you "
@@ -672,7 +673,7 @@ COMMANDS = ("join", "open", "helpers", "view", "claim", "orchestrator", "o", "im
             "crash-report", "resume",
             "boot", "summary", "mode", "plan", "orders", "session-hook", "ask", "decisions", "answer", "never-raise",
             "spend", "approve", "merges", "intent", "report", "watch", "progress", "watchdog", "dashboard",
-            "leads", "lend", "borrow", "worktree", "host", "host-session", "config", "journeys", "setup", "fix-links", "skill-install", "tools", "ack", "redeliver", "waits", "nudge",
+            "leads", "lend", "borrow", "worktree", "host", "host-session", "config", "journeys", "setup", "fix-links", "skill-install", "tools", "playbook", "ack", "redeliver", "waits", "nudge",
             "fixtures", "findings", "repos", "improve", "preview-run")
 
 
@@ -900,3 +901,37 @@ def test_a_bug_card_never_starts_lean_however_small(monkeypatch):
     assert cards.starts_lean(small, title="builder-2: the fix list")
     assert not cards.is_bug("Colony fix: stuck wait", "")  # a self-improve card's title is not a bug title
     assert cards.is_bug("builder-2: fix(web): the label", "") and cards.is_bug("Bug: x", "")
+
+
+def test_colony_playbook_prints_only_a_roles_part_of_the_installed_playbook(tmp_path, monkeypatch, capsys):
+    """98% of builders opened the whole 12,000-word playbook because it is one file. `colony playbook <role>` prints
+    the intro, the role's section and the shared ones it needs, from the repo's own filled-in copy."""
+    (tmp_path / ".colony").mkdir()
+    (tmp_path / ".colony" / "playbook.md").write_text(
+        "# The colony playbook\n\nIntro on dev.\n\n## Lines\n\nLines.\n\n## Stop list\n\nStop.\n\n## Tiers\n\nTiers.\n\n"
+        "## Builder\n\nBuild on dev.\n\n### Deep\n\nDeep.\n\n## Hack\n\nHack.\n\n### The board\n\nHack board.\n")
+    monkeypatch.setattr(cli, "repo_root", lambda: tmp_path)
+    run = cli.build_parser().parse_args(["playbook", "builder"])
+    assert run.run({"project": {}}, run) == 0
+    out = capsys.readouterr().out
+    assert out.startswith("# The colony playbook\n\nIntro on dev.\n\n## Builder\n\nBuild on dev.\n\n### Deep\n\nDeep.\n\n"
+                          "## Lines\n\nLines.\n\n## Stop list\n\nStop.\n")
+    assert "Tiers." not in out and "Hack." not in out
+    assert out.rstrip().endswith("`colony playbook <section>` when a step points there: tiers, hack, the board.")
+    run = cli.build_parser().parse_args(["playbook", "tiers", "deep"])
+    assert run.run({"project": {}}, run) == 0
+    assert capsys.readouterr().out.startswith("## Tiers\n\nTiers.\n\n### Deep\n\nDeep.\n")
+    run = cli.build_parser().parse_args(["playbook", "builder"])  # in hack mode, a builder's part is the Hack section
+    assert run.run({"project": {"mode": "hack"}}, run) == 0
+    assert "## Hack\n\nHack.\n\n### The board\n\nHack board." in capsys.readouterr().out
+    with pytest.raises(cli.ColonyError, match="has no spec section; name a role or a section: lead, builder, "
+                                              "orchestrator, hack, lines, stop list, tiers, deep, the board$"):
+        run = cli.build_parser().parse_args(["playbook", "spec"])
+        run.run({"project": {}}, run)
+
+
+def test_the_packaged_playbook_holds_every_section_a_role_reads():
+    _, parts = cli.playbook_parts(cli.package_file("playbook.md"))
+    for role, names in cli.PLAYBOOK_ROLES.items():
+        for name in names:
+            assert name.lower() in parts, (role, name)
