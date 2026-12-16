@@ -1097,3 +1097,32 @@ def test_a_fail_before_the_fix_and_a_pass_after_read_as_reproduced_and_fixed(bug
     # Judged at another head, such as the base, the same runs say it still fails there.
     checks.check_reproduce(config, repro_args(at="main"))
     assert "#7 at main: still failing" in capsys.readouterr().out
+
+
+def test_the_pull_request_lists_each_bug_card_with_its_verdict(repo, config, monkeypatch):
+    """The person reads in the pull request which fixes were seen failing before and passing after; a card that is
+    not a bug card, and cardless work, get no line, and a batch with no bug card gets no section."""
+    issues = {"11": {"title": "builder-1: fix: the week never drafts"}, "12": {"title": "bug: the export"},
+              "13": {"title": "builder-1: the menu"}, "14": {"title": "builder-2: x", "body": "Kind: bug"}}
+    monkeypatch.setattr(wait, "gh", lambda *args, **kwargs: json.dumps(issues[args[2]]))
+    b = batch.Batch.from_args(config, batch_args(repo, "11=card/a", "12=card/b", "13=card/c", "14=card/a",
+                                                 "builder-1/typo"))
+    b.state["rounds"] = []
+    monkeypatch.setattr(batch, "removed_tests", lambda b: [])
+    monkeypatch.setattr(batch, "card_stats", lambda b: "")
+    tree = lambda ref: git(repo, "rev-parse", f"{ref}^{{tree}}")  # noqa: E731
+    short = lambda ref: git(repo, "rev-parse", "--short=7", ref)  # noqa: E731
+    for card_, ref, exit_ in (("11", "main", 1), ("11", "card/a", 0), ("12", "card/b", 0)):
+        checks.record(checks.colony_home(config), f"{card_}-{ref}", {
+            "kind": "reproduce", "card": int(card_), "command": "pytest -k week", "commit": git(repo, "rev-parse", ref),
+            "tree": tree(ref), "dirty": False, "exit": exit_, "matches": True})
+    body = batch.pr_body(b)
+    assert body.split("## Bug cards\n", 1)[1].split("\n\n")[0].splitlines()[1:] == [
+        f"- #11, from `card/a`: reproduced and fixed: failed at {short('main')}, passes at {short('card/a')}, "
+        "`pytest -k week`",
+        f"- #12, from `card/b`: not reproduced: passes, never seen failing: passes at {short('card/b')} with no "
+        "recorded failure before the fix, `pytest -k week`",
+        "- #14, from `card/a`: no reproduction recorded: no `colony check reproduce` run"]
+    b = batch.Batch.from_args(config, batch_args(repo, "13=card/c"))
+    b.state["rounds"] = []
+    assert "## Bug cards" not in batch.pr_body(b)

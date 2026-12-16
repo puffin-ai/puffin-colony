@@ -3501,6 +3501,16 @@ def pr_card_lines(b: Batch) -> list[str]:
             else f"- Closes #{n}, from `{ref}`" for n, ref in b.cards.items()]
 
 
+def pr_reproductions(b: Batch) -> list[str]:
+    """The pull request's section on the batch's bug cards, each with its reproduction's verdict
+    (checks.reproduction_lines); none when the batch has no bug card."""
+    from colony import checks
+
+    found = checks.reproduction_lines(b.config, b.root, b.cards)
+    return ["## Bug cards", "Only `reproduced and fixed` shows the bug failing before the fix and passing after, by "
+            "the runs `colony check reproduce` recorded on this computer.", *found, ""] if found else []
+
+
 def pr_body(b: Batch) -> str:
     """The pull request body: the cards (pr_card_lines), each as `Closes #N` so the merge closes it, or `Refs #N` for a
     card `--keep-open` names, the findings the last round left open as cards of their own (carry_over), the last
@@ -3512,6 +3522,7 @@ def pr_body(b: Batch) -> str:
         *(["gate: fast", ""] if b.checks_only else []),
         *(["gate: tiny", ""] if b.tiny else []),
         "## Cards", *pr_card_lines(b), "",
+        *pr_reproductions(b),
         *(["## Left open, now cards", f"Round {len(rounds)}, the last, left these open; the merge leaves them open.",
            *carried, ""] if carried else []),
         *(["## Docs notes", "Wording the last review found untrue, outside its open count:",

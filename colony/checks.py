@@ -1185,6 +1185,28 @@ def card_issue(config: dict, card: int) -> dict:
     return found if isinstance(found, dict) else {}
 
 
+def reproduction_lines(config: dict, root: Path, cards: dict[str, str]) -> list[str]:
+    """One line per bug card of a batch, `#N, from `<branch>`: <verdict>: <why>, `<command>``, judged at its branch's
+    head (repro_verdict), for the pull request: the person sees which fixes were seen failing before and passing
+    after. A card that can't be read is listed only when it has runs. Cardless work has no card to judge."""
+    from colony import cards as card_lines
+
+    found = []
+    for n, ref in cards.items():
+        if card_lines.is_cardless(n):
+            continue
+        runs = reproductions(config, int(n))
+        try:
+            issue = card_issue(config, int(n))
+            wants = bug_lines(issue.get("title") or "", issue.get("body") or "")[0]
+        except (cli.ColonyError, OSError, ValueError):
+            wants = bool(runs)
+        if wants:
+            verdict, why, command = repro_verdict(runs, tree_of(root, ref))
+            found.append(f"- #{n}, from `{ref}`: {verdict}: {why}" + (f", `{command}`" if command else ""))
+    return found
+
+
 def reproduce(config: dict, root: Path, card: int, command: str, matches: bool | None, ran_on=None) -> dict:
     """Run the builder's own reproduction command in `root`, its output shown as it comes, and keep the result in the
     ledger: the command, the commit, the tree and whether it held uncommitted changes, all read before the command

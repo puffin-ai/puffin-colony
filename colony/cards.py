@@ -1230,11 +1230,38 @@ def card_head(cwd, helper: str, card: int) -> str:
     return "HEAD" if remote.returncode else f"origin/{own}"
 
 
-def done_files(config: dict, card: int | None, text: str, cwd=None) -> str:
+def done_evidence(config: dict, card: int, cwd=None) -> tuple[str, str | None]:
+    """A bug card's done line's reproduction verdict, ` (reproduction: <verdict>: <why>)`, at the head its changed
+    files are read from (card_head), from the runs `colony check reproduce` recorded (checks.repro_verdict), with the
+    card's body read for it, which done_files reuses. "" for a card that wants no reproduction, and ("", None) outside
+    a clone of the repo, as done_files goes, or when the card can't be read: missing evidence is shown and counted in
+    review, and never stops a done line."""
+    from colony import checks
+
+    cwd = cwd or Path.cwd()
+    try:
+        if not same_repo(config, cwd):
+            return "", None
+        issue = checks.card_issue(config, card)
+    except (cli.ColonyError, OSError, ValueError):
+        return "", None
+    body = issue.get("body") or ""
+    if not checks.bug_lines(issue.get("title") or "", body)[0]:
+        return "", body
+    try:
+        tree = checks.tree_of(cwd, card_head(cwd, os.environ.get(cli.SESSION_ENV, "").lower(), card))
+    except (cli.ColonyError, OSError, subprocess.SubprocessError):
+        tree = None
+    verdict, why, _ = checks.repro_verdict(checks.reproductions(config, card), tree)
+    return f" (reproduction: {verdict}: {why})", body
+
+
+def done_files(config: dict, card: int | None, text: str, cwd=None, body: str | None = None) -> str:
     """A helper's done comment with its branch's changed files attached, read from its diff against the base, so the
     lead never relies on a list the helper typed. The branch is the folder's HEAD, or the pushed card branch when the
     helper posts from another folder (card_head); for cardless work, with no card, it is the folder's HEAD. Outside a
-    clone of the repo, or when git can't tell, the comment goes as it is, and stderr says why."""
+    clone of the repo, or when git can't tell, the comment goes as it is, and stderr says why. `body` is the card's
+    body when the caller has read it already (done_evidence)."""
     from colony import transport
 
     cwd = cwd or Path.cwd()
@@ -1242,7 +1269,7 @@ def done_files(config: dict, card: int | None, text: str, cwd=None) -> str:
         if not same_repo(config, cwd):
             return text
         try:
-            card_body = "" if card is None else json.loads(wait.gh(
+            card_body = body if body is not None else "" if card is None else json.loads(wait.gh(
                 "issue", "view", str(card), "--repo", config["project"]["repo"], "--json", "body") or "{}"
             ).get("body") or ""
         except (cli.ColonyError, ValueError, AttributeError):

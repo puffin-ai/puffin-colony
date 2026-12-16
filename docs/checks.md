@@ -131,6 +131,8 @@ From the card's runs, Colony reads one verdict at a head, by its code, the way t
 
 `colony check reproduce` with no command prints the verdict at this head, or at `--at <branch>`.
 
+A bug card's done line carries its verdict, `done, … (reproduction: reproduced and fixed: failed at 1a2b3c4, passes at 5d6e7f8)`, so the lead's digest shows it. The batch reviewer reads each bug card's `Report:` line before the diff, checks the verdict, and counts a card whose verdict is not `reproduced and fixed` as an open problem. The pull request lists each bug card with its verdict under `## Bug cards`. Missing evidence never refuses a command: it is shown and counted in review.
+
 Colony never runs the card's own `Reproduce:` line: a card's body is anyone's to edit on GitHub, so it runs only what the builder types, and says when that differs from the card's line.
 
 ## Checks on another computer

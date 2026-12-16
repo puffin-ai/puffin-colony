@@ -601,6 +601,18 @@ def test_the_reviewer_leaves_the_checks_running_beside_it_to_colony(repo, config
     assert "- No section on the round's checks: Colony appends their result." in prompt
 
 
+def test_the_reviewer_reads_a_bug_cards_report_first_and_counts_a_fix_never_seen_failing(repo, config):
+    """A bug card's fix went through seven attempts, each declared done without the bug seen failing first: the
+    reviewer reads the reporter's words before the diff, and counts a card whose reproduction verdict is not
+    `reproduced and fixed` as an open problem."""
+    b = batch.Batch.from_args(config, batch_args(repo, "11=card/a"))
+    prompt = batch.reviewer_prompt(b, 1, "card/a", None, "- none found")
+    assert "On a bug card, read its `Report:` line, the reporter's own words, before the diff and the done-when " \
+           "list, and check the fix against what the reporter saw." in prompt
+    assert "`colony check reproduce --card <n> --at <its branch>`" in prompt
+    assert "unless it says `reproduced and fixed`" in prompt and "count the card as one open problem" in prompt
+
+
 @pytest.mark.parametrize("table, related, says", [
     ({"b.txt": "tests/test_b.py"}, "pytest {tests}", "is a table of checks and their stop-case tests"),
     ({"b.txt": []}, "pytest {tests}", "each with one test or more"),

@@ -2406,7 +2406,10 @@ def post(config: dict, args) -> int:
                                   save=not getattr(args, "dry_run", False))
     elif shots:
         raise cli.ColonyError("--shots goes on a helper's done line on its card")
-    lines = [compose(to, sentence + about + (unchecked if DONE.match(sentence) else ""), sender) for sentence in said]
+    # a bug card's done line carries its reproduction's verdict (cards.done_evidence), and done_files reuses the body
+    evidence, card_body = cards.done_evidence(config, int(card)) if helper_done else ("", None)
+    lines = [compose(to, sentence + about + (unchecked + evidence if DONE.match(sentence) else ""), sender)
+             for sentence in said]
     if getattr(args, "dry_run", False):
         where = f"#{board_number(config)}" if on_board else "the coordination issue" if cardless else f"#{card}"
         return person_warning(config, to, said, dry_post(lines, where))
@@ -2424,7 +2427,7 @@ def post(config: dict, args) -> int:
     text = "\n".join(lines)
     if me != cli.LEAD and not on_board and any(DONE.match(sentence) for sentence in said):
         # a helper's done line carries its branch's changed files, read from its diff
-        text = cards.done_files(config, card, text)
+        text = cards.done_files(config, card, text, body=card_body)
     body = messages.body(config, args, text, sender, starts=starts, on=on, shown=shown)
     # One comment: every line goes out, or none does. A cardless line goes on the coordination issue (transport.send).
     try:
