@@ -5,9 +5,9 @@ The map is a transit line: each step a station, the trunk down the middle and ea
 leaves at, joining the trunk again at the step it returns to. The canvas fills the view: drag pans it, the wheel, a
 pinch and the − and + buttons zoom it, and Fit shows the whole tree with every label whole. Each branch opens and closes
 at the step it leaves at. A click, a tap or Enter on a step opens its side panel (a bottom sheet on a phone): what the
-user does and what the screen shows; three sections, Verification (its tests, each passed, failed or blocked with its last run),
-Validation (its persona walks and the person's looks) and Cards (its open cards), each saying so when empty
-(sections); its last check, walk and look, its kept screenshots, and Open in Colony Local, signed in at that step. Walk mode steps through one
+user does and what the screen shows; three sections, Verification (its tests, each passed, failed or blocked with its
+last run), Validation (its persona walks and the person's looks) and Cards (its open cards), each saying so when
+empty (sections); its last check, walk and look, its kept screenshots, and Open in Colony Local, signed in at that step. Walk mode steps through one
 journey screen by screen, with Next, Back and the arrow keys. Step ids stay out of the map and show only in a panel. The
 view keeps its pan, zoom, open branches, panel and walk when the page's refresh swaps the body in. Python 3.11+
 standard library only.
@@ -98,7 +98,8 @@ def html_of(trees: list[Trail], note: str, colour_words: dict[str, str], repo: s
 
 STYLE = """
 .c-verified{--c:var(--success)}.c-failing{--c:var(--danger)}.c-blocked{--c:var(--info)}
-.c-intermittent{--c:var(--warning)}.c-stale{--c:var(--grey)}.c-unobserved{--c:var(--line)}.c-planned{--c:var(--ink-faint)}.j-legend i{background:var(--c)}
+.c-intermittent{--c:var(--warning)}.c-stale{--c:var(--grey)}.c-unobserved{--c:var(--line)}
+.c-planned{--c:var(--ink-faint)}.j-legend i{background:var(--c)}
 .jv{padding:12px 12px 10px;display:flex;flex-direction:column;gap:8px}
 .jv-bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.jv-bar h2{margin:0}.jv-bar .spacer{flex:1}
 .jv-zoom{display:inline-flex;gap:2px;padding:2px;border-radius:var(--radius-full);

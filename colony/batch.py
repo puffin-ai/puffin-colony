@@ -88,10 +88,10 @@ PROVIDER_KEYS = ("ANTHROPIC_API_KEY", "OPENAI_API_KEY")
 OPEN = re.compile(r"open:\s*(\d+)\b", re.I)
 # A review report's line for one checklist item, `2. security and privacy: 0`, in the block right after `open: N`.
 ITEM_COUNT = re.compile(r"^\s*(?:\d+[.)]|[-*])?\s*[A-Za-z][^:]{0,60}:\s*\**(\d+)\**\s*$")
-# The checklist item every review carries, whatever [gate] rubric lists: a docstring, comment or living-spec line the
-# batch made untrue is an open problem. Batch 2026-12-02-gradescope's reviews carried such lines as uncounted notes,
-# since no item of its rubric held them, and the batch ended with them still untrue.
-DOCS_ITEM = "docs"
+# The review's section for wording findings: each docstring, comment or living-spec line the batch made untrue. They
+# stay out of `open: N`, so wording alone never drives a round, and the fixers of a round with counted findings fix
+# them too (round_notes), since batch 2026-12-02-gradescope ended with such lines still untrue.
+DOCS_NOTES = re.compile(r"^#{1,4}\s*docs notes\b.*$", re.I | re.M)
 WALK = re.compile(r"walk:\s*(pass|fail)\b", re.I)
 # A walk report's score of one screenshot against one `[gate] taste` rubric item (taste_scores):
 # `taste: <screen> <desktop|phone> — <item> — pass|miss — <reason> — <screenshot> — <likely file>`.
@@ -209,12 +209,15 @@ def parse_open(text: str) -> int | None:
     return max(int(match[1]), items)
 
 
-def review_rubric(gate: dict) -> list[str]:
-    """Answer the reviewer's checklist: `[gate] rubric`, with DOCS_ITEM last when the rubric has no docs item."""
-    rubric = list(gate["rubric"])
-    if not any(item.strip().lower().startswith(DOCS_ITEM) for item in rubric):
-        rubric.append(DOCS_ITEM)
-    return rubric
+def split_notes(text: str) -> tuple[str, str]:
+    """A review report as its counted part and its docs notes (DOCS_NOTES), the section that runs to the next heading
+    or the end; the notes are "" when the report has none."""
+    found = DOCS_NOTES.search(text)
+    if not found:
+        return text, ""
+    rest = text[found.end():]
+    end = re.search(r"^#{1,4}\s", rest, re.M)
+    return text[:found.start()] + (rest[end.start():] if end else ""), rest[:end.start()] if end else rest
 
 
 def parse_walk(text: str) -> str | None:
@@ -1420,7 +1423,7 @@ def reviewer_prompt(b: Batch, r: int, head: str, prev: dict | None, risks: str, 
                 diff_range=diff_range,
                 generated=", ".join(f"`{g}`" for g in b.project.get("generated", [])), cards=cards,
                 previous=previous, risks=risks, stop_cases=stop_cases_brief(b, diff_range),
-                rubric="\n".join(f"{i}. {item}" for i, item in enumerate(review_rubric(gate), 1)),
+                rubric="\n".join(f"{i}. {item}" for i, item in enumerate(gate["rubric"], 1)),
                 rules=", ".join(f"`{rule}`" for rule in gate.get("rules", [])), report=b.reports / f"review-{r}.md")
 
 
@@ -2814,7 +2817,7 @@ def gate(b: Batch, r: int, last: bool = False) -> list[Finding]:
     if proc is not None and (areas is None or set(areas) == set(check_areas(b.config))):
         b.state.setdefault("every_area_minutes", check_minutes)
     record_saved(b, r, areas, check_minutes, walk, walked)
-    review_text = review_report.read_text() if b.review else ""
+    review_text, notes = split_notes(review_report.read_text()) if b.review else ("", "")
     open_count = parse_open(review_text) if b.review else 0
     walk_text = walk_report.read_text() if walk else ""
     walk_result = parse_walk(walk_text) if walk else "skipped"
@@ -2832,7 +2835,8 @@ def gate(b: Batch, r: int, last: bool = False) -> list[Finding]:
                               "checks_signature": signature, "areas": areas,
                               "failed_areas": failed_areas(b, areas, check_findings),
                               "failed_tests": [test_id(f) for f in check_findings if test_id(f)],
-                              "on_start": [f.text for f in on_start]})
+                              "on_start": [f.text for f in on_start],
+                              "notes": [list(f._replace(source="docs")) for f in parse_findings(notes)]})
     b.save()
     if b.review:  # the reviewer ran beside the checks, so its report gets their result once both are done
         with review_report.open("a") as out:
@@ -2895,7 +2899,8 @@ def journey_checks(b: Batch, r: int) -> list[Finding]:
         return []
     print(f"colony batch {b.name}: round {r} runs the checks of steps {', '.join(s.id for s in steps)}", flush=True)
     results = journeys.run_checks(b.config, b.wt, steps)
-    return [Finding(by.split("::", 1)[0], 0, f"{'blocked' if entry['result'] == 'blocked' else 'failing'} journey check {by}; "
+    return [Finding(by.split("::", 1)[0], 0, f"{'blocked' if entry['result'] == 'blocked' else 'failing'} journey "
+                    f"check {by}; "
                     + (f"its output: {entry['log']}" if entry["log"] else entry.get("why", "")))
             for by, entry in results.items() if entry["result"] != "pass"]
 
@@ -3229,6 +3234,12 @@ def earlier_text(b: Batch, card: str, items: list[Finding]) -> str:
                       "cause another way; say in your commit why this fix differs.", "", *lines])
 
 
+def round_notes(b: Batch) -> list[Finding]:
+    """The docs notes of the newest round's review: wording findings outside its open count (DOCS_NOTES), which go to
+    the fixers of a round that has counted findings, and never start a round of their own."""
+    return [Finding(*f) for f in (b.state["rounds"][-1].get("notes") or [])] if b.state["rounds"] else []
+
+
 def fix_round(b: Batch, r: int, findings: list[Finding]) -> None:
     """Route the findings to their cards, run one fixer per card in parallel, and merge every fix branch into the batch.
     A fixer stopped as silent (fix_card) has the edits it left uncommitted committed on its branch (keep_edits), and
@@ -3249,7 +3260,7 @@ def fix_round(b: Batch, r: int, findings: list[Finding]) -> None:
     most = int(b.config["gate"].get("fix_rounds", FIX_ROUNDS))
     for card, items in groups.items():
         for f in items:
-            if len(tried := earlier_tries(b, card, f)) >= most:
+            if f.source != "docs" and len(tried := earlier_tries(b, card, f)) >= most:  # a docs note never stops it
                 rounds = ", ".join(str(t["round"]) for t in tried)
                 raise Stop(f"{f.text} survived {len(tried)} fixes on {card_lines.label(card)} (rounds {rounds}), so no "
                            f"fixer tries it again: the card goes back to its lead to decide the cause")
@@ -3486,8 +3497,8 @@ def pr_card_lines(b: Batch) -> list[str]:
 
 def pr_body(b: Batch) -> str:
     """The pull request body: the cards (pr_card_lines), each as `Closes #N` so the merge closes it, or `Refs #N` for a
-    card `--keep-open` names, the findings the last round left
-    open as cards of their own (carry_over), the open problems by round, the check results, the account switches, the
+    card `--keep-open` names, the findings the last round left open as cards of their own (carry_over), the last
+    review's docs notes (round_notes), the open problems by round, the check results, the account switches, the
     removed and weakened tests, the minutes, and the card stats."""
     rounds, carried, switches = b.state["rounds"], b.state.get("carried", []), b.state.get("switches", [])
     minutes = (b.reports / "minutes.md").read_text().splitlines() if (b.reports / "minutes.md").exists() else []
@@ -3497,6 +3508,8 @@ def pr_body(b: Batch) -> str:
         "## Cards", *pr_card_lines(b), "",
         *(["## Left open, now cards", f"Round {len(rounds)}, the last, left these open; the merge leaves them open.",
            *carried, ""] if carried else []),
+        *(["## Docs notes", "Wording the last review found untrue, outside its open count:",
+           *[f"- `{f.path}:{f.line}` — {f.text}" for f in round_notes(b)], ""] if round_notes(b) else []),
         "## Open problems by round", " → ".join(str(x["open"]) for x in rounds), "",
         "| Round | Open | Walk | Checks |", "| --- | --- | --- | --- |",
         *[f"| {x['round']} | {x['open']} | {x['walk']}{' (the person passed it)' if x.get('walk_override') else ''} "
@@ -3865,7 +3878,7 @@ def run_rounds(b: Batch) -> int:
                                f"pull request. The person's `{cli.NAME} walked {b.name} pass` overrides it, and "
                                f"`{cli.NAME} batch --resume --name {b.name}` then opens the pull request")
                 return finish(b, r, rounds, findings)
-            fix_round(b, r, findings)
+            fix_round(b, r, findings + round_notes(b))
     except Refused as stop:
         # never `stopped:`, which tells the lead to make a card of the cause and resume: a refusal stopped nothing
         print(f"colony batch {b.name}: --resume refused: {stop}\nReports: {b.reports}, as they were")

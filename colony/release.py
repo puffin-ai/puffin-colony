@@ -15,11 +15,11 @@ Before it opens the pull request, it freezes landings on the integration branch 
 (freeze.py), so no merge forces another long run of the release's checks, and it posts one `@all` line that says so
 and names each other lead whose work the release carries.
 
-With a journey map at the release's head (journeys.py), the journeys gate comes first (gate): in Colony's merge
-worktree at that head, it runs the checks of the built steps changed since the release branch and of each step that
-uses one, and stops on a failing, blocked, stale or never observed gate step, a built step of a journey that doesn't
-say `gate = "warn"`, naming each with why (refuse). The description lists every built step with its state and the
-commit of its last check. `--full-tree` runs every gate step's checks there, and `--refresh` runs them by itself once the release
+With a journey map at the release's head (journeys.py), the journeys gate comes first (gate): in Colony's merge worktree
+at that head, it runs the checks of the built steps changed since the release branch and of each step that uses one, and
+stops on a failing, blocked, stale or never observed gate step, a built step of a journey that doesn't say
+`gate = "warn"`, naming each with why (refuse). The description lists every built step with its state and the commit of
+its last check. `--full-tree` runs every gate step's checks there, and `--refresh` runs them by itself once the release
 is open when they have not run at its head yet, so the whole tree runs once before production.
 
 `colony release --only <n>` (repeatable), or `--lead <name>`, releases a chosen part of the work: it cuts the branch

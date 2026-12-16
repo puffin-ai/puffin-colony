@@ -109,7 +109,7 @@ researcher = { model = "claude-opus-5-5", effort = "high" }
 
 | Key | Required | Example | What it does |
 | --- | --- | --- | --- |
-| `rubric` | yes | `["bugs", "security and privacy", "tests", "performance", "accessibility"]` | The reviewer's checklist. Its report gives each item's open count. It is a checklist, not a score. A `docs` item, for docstrings, comments and living-spec lines the batch made untrue, joins it when no item names docs. |
+| `rubric` | yes | `["bugs", "security and privacy", "tests", "performance", "accessibility"]` | The reviewer's checklist. Its report gives each item's open count. It is a checklist, not a score. Docstrings, comments and living-spec lines the batch made untrue are docs notes outside every count. |
 | `rules` | no | `[".colony/core.md", ".colony/rules/*.md", "CLAUDE.md"]` | The files the reviewer and the retro check against. Setup lists the core, the preset's rules, and your own `CLAUDE.md` and `AGENTS.md`. |
 | `fix_rounds` | no | `2` | The most fixes one finding gets. Each fixer is told the fixes before it that did not hold: what each was told, its commits and the check that still failed. A finding still open after this many fixes stops the batch, so its card goes back to its lead to decide the cause. |
 | `max_rounds` | yes | `3` | The most rounds a batch runs, at most 3. When the last round passes its checks and walk with review findings open, each becomes a card and the PR opens listing them. Failing checks or a failing walk in the last round stop the batch; the person's `colony walked <batch> pass` overrides the walk. |
