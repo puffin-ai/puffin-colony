@@ -282,7 +282,7 @@ What each session does and why, reports, progress, the watchdog and the status p
 
 ## Housekeeping
 
-Cards that overlap or wait for others, the lead's queue, and the files a branch changed, see [cycle.md](cycle.md#cards-that-touch-the-same-files); and the test accounts, fixtures and findings list that testers share, see [testing.md](testing.md).
+Cards that overlap or wait for others, the lead's queue, and the files a branch changed, see [cycle.md](cycle.md#cards-that-touch-the-same-files); and the test accounts and fixtures the person prepared, see [testing.md](testing.md).
 
 | Command | What it does |
 | --- | --- |
@@ -292,15 +292,10 @@ Cards that overlap or wait for others, the lead's queue, and the files a branch 
 | `colony card next [--start] [--helper <name>] [--lead <name>]` | The lead's queue: its To do cards whose wait is over, oldest first, then the ones that still wait and what for. `--start` hands the first ready card to a free helper, the one its title names when it is free, else the first free one, or `--helper`: it posts `start: this card` and sets Status and Helper. It skips a card another live helper holds, by its Helper field or by a line on it since its last start line, and names that helper ([cycle.md](cycle.md#the-leads-queue)). A card a helper took while its board mark waits for the write budget is left out of the queue. |
 | `colony card files [<n>] [--branch <branch>] [--base <branch>]` | A branch's changed files, from `git diff` against where it left `origin/<base>`: HEAD's by default, with the files not committed and the commits not pushed. With a card, it also names the changed files outside the card's `Folders:` and `Files:` lines. A helper's `done` line carries the same list. |
 | `colony fixtures [--json]`, `colony fixtures add account\|fixture <name> --what "…" [--where …] [--login …] [--secret-at …] [--how …] [--note …]`, `colony fixtures remove <name>` | Lists, records or drops the test accounts and fixtures the person prepared, in `.colony/fixtures.toml`, by reference only: what each one is, where it lives, its login name, and where its secret is kept. It refuses a value that looks like a secret. See [testing.md](testing.md#test-accounts-and-fixtures). |
-| `colony findings open <release> [--card N …]` | Finds the release's findings issue, which every tester on every computer shares, or makes it with the cards the release's batches close. It prints the cards and the prepared test accounts and fixtures. See [testing.md](testing.md#the-findings-list). |
-| `colony findings next <release> [--as <name>]` | Claims the next card that no tester holds and none has tested, and prints it. When two testers claim one card at once, the earlier claim wins and it tries the next. |
-| `colony findings claim <release> <card> [--as <name>]`, `colony findings free <release> <card> [--as <name>]` | Claims one card by its number, or renews your own claim; or hands a card you hold back, untested. A claim with no result lapses after `[testers] claim_minutes` (60). |
-| `colony findings report <release> <card> pass\|fail\|blocked "<what you saw>" [--as <name>]` | Records a card's result. A fail or a block needs what you saw. When every card has a result, it prints the `done` line for the lead. |
-| `colony findings show <release>` | Brings the findings list up to date from every tester's comments, and prints it. |
 
 ## Releases and branch health
 
-The release pull request, the merge freeze, the long-lived branches, steps for the person, and plain status messages. See [releases.md](releases.md). `release` and `freeze on|off|allow` are for a lead or the person, never a helper. `release` and `step add` take `--dry-run`.
+The release pull request, the merge freeze, the long-lived branches, and plain status messages. See [releases.md](releases.md). `release` and `freeze on|off|allow` are for a lead or the person, never a helper. `release` takes `--dry-run`.
 
 | Command | What it does |
 | --- | --- |
@@ -314,9 +309,6 @@ The release pull request, the merge freeze, the long-lived branches, steps for t
 | `colony freeze off [--branch B] [--red]` | Lifts the freeze. `--red` lifts a red hold too, which an older Colony's `colony health` put. |
 | `colony freeze allow <branch\|card number> … [--branch B]` | Names fixes that may land while the branch is held. |
 | `colony freeze status [--branch B]` | What is held, on every branch or on one, with who, why and until when. |
-| `colony step add "<what>" [--run "<command>"] [--who <person\|@login\|anyone\|agent>] [--why "…"] [--check "<command>"] [--no-check] [--anyway]` | Hands a step only a person can take over. It tests the step first with `--check`, or the dry-run form of its command when Colony knows one, and never runs the step itself. A failing test stops it unless `--anyway`. It posts the step as one comment on the `Colony: person steps` issue, mentioning who does it, and prints one plain line to tell them. |
-| `colony step list [--who <person>] [--all]` | The open person steps, or one person's, or every one with `--all`. |
-| `colony step done <n> [--note "…"]` | Marks a step done, with who and when, by editing its comment. |
 | `colony plain check "<message>"`, `colony plain check --file <path>\|-` | Names each thing in a message to the person that they may not understand, such as an arrow, a chat abbreviation, an internal code or an unexplained short form, with how to say it instead. Exits 1 when it finds one. `colony ask`, `colony needs`, and `colony post` or `colony say` to `@<login>` or `@all` run the same check after the message goes out, and print what it finds as a warning beside it. |
 | `colony plain templates [<name>]`, `colony plain fill <name> key=value …` | Prints the plain status templates, or fills one in and checks it. |
 

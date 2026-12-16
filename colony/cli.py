@@ -2137,11 +2137,6 @@ def spec(config: dict, args) -> int:
     return open_brief(config, args, SPEC, feature=args.feature)
 
 
-def tester(config: dict, args) -> int:
-    """`colony tester "<release pull request>"`: open a tester, which checks a release's cards on the deployed app."""
-    return open_brief(config, args, TESTER, release=args.release)
-
-
 def origin_url() -> str:
     """The URL of this checkout's origin remote, or an empty string when it has none."""
     return _out(["git", "remote", "get-url", "origin"])
@@ -2791,9 +2786,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     for command, run, field, text in (
             ("research", research, "question", "open a researcher on one question, answered with cited sources"),
-            ("spec", spec, "feature", "open the spec agent on a FEATURE: requirements, design and tasks"),
-            ("tester", tester, "release", "open a tester after a release: it checks the release's cards on the deployed "
-                                          "app and files one findings issue")):
+            ("spec", spec, "feature", "open the spec agent on a FEATURE: requirements, design and tasks")):
         p = sub.add_parser(command, help=text)
         p.add_argument(field, help=f"the {field}, in quotes")
         p.add_argument("--person", help="whose accounts to use")
@@ -2959,7 +2952,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     from colony import messages  # the messages workstream: ack, redeliver, waits and nudge
     messages.register(sub)
-    from colony import testers  # the test accounts and fixtures registry, and the shared findings list
+    from colony import testers  # the test accounts and fixtures registry
     testers.register(sub)
     from colony import repos  # the remembered repos: `colony repos`
     repos.register(sub)

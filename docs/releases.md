@@ -1,8 +1,8 @@
 # Releases and branch health
 
-Colony drafts the release pull request from the merged work, pauses new landings while the release is checked, and can release a chosen part of the work. After a release, it brings the release back into the other long-lived branches through pull requests. It hands the person the steps only a person can take, tested first and kept on the code host. And it checks status messages for internal shorthand before they reach the person.
+Colony drafts the release pull request from the merged work, pauses new landings while the release is checked, and can release a chosen part of the work. After a release, it brings the release back into the other long-lived branches through pull requests. And it checks status messages for internal shorthand before they reach the person.
 
-The code is in `colony/release.py`, `colony/freeze.py`, `colony/branches.py`, `colony/steps.py` and `colony/plain.py`. The settings are in [configuration.md](configuration.md#releases-and-branch-health), and the commands are in [commands.md](commands.md#releases-and-branch-health).
+The code is in `colony/release.py`, `colony/freeze.py`, `colony/branches.py` and `colony/plain.py`. The settings are in [configuration.md](configuration.md#releases-and-branch-health), and the commands are in [commands.md](commands.md#releases-and-branch-health).
 
 ## Why
 
@@ -12,7 +12,6 @@ In one long run, a team of leads learned these lessons the hard way:
 - A merge that landed while the release's checks ran forced another long run of them.
 - A release had to take everything waiting, even work that wasn't ready to go out.
 - The long-lived branches drifted apart, and the drift turned into conflicts at release time.
-- Steps handed to the person were untested, lived in a chat, and didn't say who should take them.
 - Status messages used internal shorthand, such as task codes and arrows, that the person had to ask about.
 
 ## The branches
@@ -111,33 +110,6 @@ Colony never merges into a long-lived branch, and never pushes to one. It builds
 - An open sync pull request for the same two branches is reused, and brought up to the newest release branch when it lacks it.
 - A conflict only in `[project] generated` files takes the release branch's side and runs `[project] regen`.
 - Any other conflict leaves the branch holding the release branch alone, and the description names each file to settle.
-
-## Steps for the person
-
-Some steps only a person can take: a cloud sign-in, applying infrastructure, a payment, or a setting only an owner can change. `colony step add "<what>" --run "<command>" --who <person>` hands one over.
-
-1. **It tests the step first, where it can.** `--check "<command>"` runs a command that shows the step will work. Without one, Colony runs the dry-run form of the step's own command, when it knows one:
-
-   | The step runs | Colony tests it with |
-   | --- | --- |
-   | `terraform apply`, `tofu apply` | `terraform plan`, `tofu plan` |
-   | `pulumi up` | `pulumi preview` |
-   | `kubectl apply`, `kubectl delete` | the same, with `--dry-run=server` |
-   | `helm upgrade`, `helm install` | the same, with `--dry-run` |
-   | `npm publish`, `pnpm publish`, `cargo publish` | the same, with `--dry-run` |
-   | `ansible-playbook` | the same, with `--check` |
-   | `rsync`, `git push`, `aws ec2` | the same, with `--dry-run` |
-   | `make` | `make -n` |
-
-   An approval flag, such as `-auto-approve` or `--yes`, is dropped from the test. `[steps] dry_runs` adds the project's own, such as `{ "./deploy.sh" = "./deploy.sh --check" }`. A command with pipes, `;`, `&&` or redirects gets none. The test runs from the top of the repo. Colony never runs the step's own command.
-
-   A failing test stops the hand-over and shows the test's last line, unless `--anyway`, which hands it over with the failure noted. `--no-check` hands it over untested and says so. A step with no test says so plainly.
-2. **It keeps the step on the code host**, as one comment on the issue `Colony: person steps` (`[steps] issue` names another). Every computer and every person reads the same list.
-3. **It says who does the step:** a person, mentioned by their login so the code host tells them, or `anyone`, or `agent`.
-
-It then prints one plain line to tell the person. `colony step list` prints the open steps, and `--who <person>` one person's. `colony step done <n>` marks one done by editing its comment. A step never holds a secret: text that looks like one is refused.
-
-On a public repo anyone can open an issue or comment, so only the team's own count. A comment is a step only when one of `[people] logins` wrote it, or, with none set, someone GitHub says has access to the repo. The steps issue is the one a team login opened, or, with none set, the login `gh` runs as on this computer. `[steps] issue` names the issue outright.
 
 ## Plain status messages
 

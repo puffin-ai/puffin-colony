@@ -699,19 +699,13 @@ auto_start = "waits"
 remind_minutes = 60
 ```
 
-## `[testers]`
-
-Optional. How testers share a release's findings list. See [testing.md](testing.md#the-findings-list).
-
-| Key | Default | What it does |
-| --- | --- | --- |
-| `claim_minutes` | `60` | How long a tester's claim on a card holds with no result. After it, the card is free for another tester, so a tester that stopped never keeps one. |
+## Test accounts and fixtures
 
 The test accounts and fixtures the person prepared live in `.colony/fixtures.toml`, which `colony fixtures add` writes. See [testing.md](testing.md#test-accounts-and-fixtures).
 
 ## Releases and branch health
 
-Optional. These keys set the release, the merge freeze, the long-lived branches, steps for the person, and plain status messages. [releases.md](releases.md) says how each works.
+Optional. These keys set the release, the merge freeze, the long-lived branches, and plain status messages. [releases.md](releases.md) says how each works.
 
 The branches come from `[project]`:
 
@@ -729,13 +723,6 @@ The branches come from `[project]`:
 | `freeze_hours` | `12` | How long a freeze lasts unless it is lifted first, so a forgotten one never blocks the team for long. |
 | `migrations` | `[]` | Paths or globs of the project's migrations, such as `["db/changes/*"]`, besides the ones Colony knows by their path, such as `migrations/` or `.sql`. The release's description lists them. |
 | `long_lived` | `[]` | Other long-lived branches each release goes into too, such as `["staging"]`. `colony release --after` brings the release branch into each. |
-
-### `[steps]`
-
-| Key | Default | What it does |
-| --- | --- | --- |
-| `issue` | `0` | The issue that holds the person steps. `0` finds the open `Colony: person steps` issue, or opens one. |
-| `dry_runs` | `{}` | The project's own dry runs, as command starts and their tests, such as `{ "./deploy.sh" = "./deploy.sh --check" }`. They come before the ones Colony knows. |
 
 ### `[plain]`
 

@@ -1,6 +1,6 @@
 # The colony playbook
 
-The lead, the builders, the spec agent, the researcher and the tester follow this file literally. `{base}` is the branch pull requests go to, `{install}` installs packages in a new worktree, `{fast_check}` is a builder's quick check, and `{checks}` is the full check a batch runs. `{worktrees}` is the folder `[project] worktrees` names in `.colony/colony.toml`, `.worktrees` inside the repo by default, and `{project}` is `[project] name`: every worktree goes in that folder, never beside the clone, where it would fill the person's folder, such as their Desktop. `colony take` prints the command that makes a card's worktree there, and `colony worktree add <name> <start>` makes any other one there; `colony worktree check` names a worktree outside it. Every agent follows the rules in `.colony/rules/` and the repo's own `CLAUDE.md` or `AGENTS.md`, and writes docs in `knowledge/` by the page types in `knowledge/.types/`.
+The lead, the builders, the spec agent and the researcher follow this file literally. `{base}` is the branch pull requests go to, `{install}` installs packages in a new worktree, `{fast_check}` is a builder's quick check, and `{checks}` is the full check a batch runs. `{worktrees}` is the folder `[project] worktrees` names in `.colony/colony.toml`, `.worktrees` inside the repo by default, and `{project}` is `[project] name`: every worktree goes in that folder, never beside the clone, where it would fill the person's folder, such as their Desktop. `colony take` prints the command that makes a card's worktree there, and `colony worktree add <name> <start>` makes any other one there; `colony worktree check` names a worktree outside it. Every agent follows the rules in `.colony/rules/` and the repo's own `CLAUDE.md` or `AGENTS.md`, and writes docs in `knowledge/` by the page types in `knowledge/.types/`.
 
 ## Leads and helpers
 
@@ -304,24 +304,16 @@ The researcher answers one outside question nobody here knows yet, with cited so
 3. It writes `knowledge/research/<topic>-<yyyy-mm>.md` and pushes `research/<topic>`. Its research is done only when every finding is a rule line with the check that enforces it, or a decision posted with `colony needs`. A finding left as a note is not done.
 4. Put `research/<topic>` into the next batch as the card's branch, turn each check it planned into a card, and then give the request that waited on it its tier.
 
-## Tester
+## Test accounts and fixtures
 
-The tester checks a release on the deployed app, the way a person would use it, after the tests and the walk have passed. Its steps are in `.colony/prompts/tester.md`.
-
-1. Once `colony release --after` reports the deploy succeeded, open the tester as its own session with `colony tester "<the release pull request's link>"`. Its first prompt is `.colony/prompts/tester.md`, with the release on its `The release:` line, and it runs as the session `tester`, on the account `colony` picks.
-2. It reads the release's batches and their cards, and tests each card's done-when results on the deployed app. It changes no code.
-3. Its lines come on the release pull request. A `blocked:` line names a step only a person can take, such as admitting an account: ask the person for it in chat, in one line, and send the tester an `answer:` once it is done.
-4. Its `done` line names one findings issue. Turn each failure in it into a card, and close the findings issue once every failure has its card.
-5. Testers use the test accounts and fixtures the person prepared, which `colony fixtures` lists from `.colony/fixtures.toml`. When the person tells you about one, record it with `colony fixtures add`, by reference only, never its secret, and commit the file. Read the registry before you ask the person for a test account or test data: `colony needs` refuses such a question while the registry holds any, and `--new-fixture` asks anyway, when you say what it lacks.
-6. For a large release, testers on several computers share one findings list: the person runs `colony tester "<the release pull request's link>"` on another computer, and each tester claims its own cards with `colony findings next`. `colony findings show <release>` shows where testing stands.
+Testers and leads use the test accounts and fixtures the person prepared, which `colony fixtures` lists from `.colony/fixtures.toml`. When the person tells you about one, record it with `colony fixtures add`, by reference only, never its secret, and commit the file. Read the registry before you ask the person for a test account or test data: `colony needs` refuses such a question while the registry holds any, and `--new-fixture` asks anyway, when you say what it lacks.
 
 ## Releases and branch health
 
 1. To release, run `colony release`. It drafts the description from the merged work, freezes the integration branch for every lead while the release is checked, and opens the pull request. Read its description; once CI has run, `colony release --refresh` adds the results. Never write the description by hand, and never merge the release yourself: a person does.
 2. To release only part of the work, name it: `colony release --only <n>`, or `--lead <name>`. The rest waits for the next release.
-3. Once the person has merged the release, run `colony release --after` as a background command. It lifts the freeze and opens the pull requests that bring the release back into the other long-lived branches. Then open the tester.
+3. Once the person has merged the release, run `colony release --after` as a background command. It lifts the freeze and opens the pull requests that bring the release back into the other long-lived branches.
 4. While a branch is held, your merges and batches into it wait: `colony merge`, `colony batch` and the merge guard on `gh pr merge` all refuse them. Land only a real fix, after `colony freeze allow <branch>` names it, and tell the other leads why.
-7. Never hand the person an untested step in chat. Run `colony step add "<what>" --run "<command>" --who <person>`, which tests it first and keeps it on the code host, then tell the person in the one line it prints. Mark it done with `colony step done <n>`.
 8. Before a status message reaches the person, run `colony plain check "<message>"` and fix what it names. `colony plain templates` has a plain message for each common status.
 
 ## Checks

@@ -48,7 +48,6 @@ CLOSES = re.compile(r"\bCloses #(\d+)")  # how a batch pull request names its ca
 PICKED = re.compile(r"\(cherry picked from commit ([0-9a-f]{40})\)")  # git cherry-pick -x's line
 HEADING = re.compile(r"^#{1,6}\s+(.+?)\s*#*\s*$")
 LEFT = "Left for a later release"  # the description's heading for the work a partial release leaves out
-LISTED_PR = re.compile(r"^\s*[-*]\s*#(\d+)\b")  # a description's `- #<n>` line, which names a pull request
 NONE = re.compile(r"^\W*(none|n/?a|no|nothing)\W*$", re.I)
 MIGRATION_HEADING = re.compile(r"\bmigrations?\b", re.I)
 # A heading on tests that left or changed, such as a batch's "Removed tests", never one such as "Test plan".
@@ -400,19 +399,6 @@ def body(config: dict, found: branches.Names, carried: dict, theirs: list[dict],
     if len(text) > BODY_MAX and notes_kept:
         return body(config, found, carried, theirs, notes_kept=False)
     return text if len(text) <= BODY_MAX else text[:BODY_MAX] + "\n\n(cut here: the description was too long)\n"
-
-
-def carried_prs(text: str) -> list[int]:
-    """The pull requests a release's description says it carries: each `- #<n>` line, in What changed and every
-    other section, except under Left for a later release, where a partial release names the ones it leaves out.
-    testers.release_cards reads a release's cards through it, so the format has one owner."""
-    found, current = [], ""
-    for line in text.splitlines():
-        if heading := HEADING.match(line):
-            current = heading[1].strip()
-        elif current != LEFT and (listed := LISTED_PR.match(line)):
-            found.append(int(listed[1]))
-    return list(dict.fromkeys(found))
 
 
 def few(items: list[str]) -> str:
@@ -848,9 +834,9 @@ def act(config: dict, args) -> int:
 
 
 def add_commands(sub) -> None:
-    """cli.py's route to the release workstream's commands: `release`, and `freeze`, `step` and `plain`, each
-    registered by its own module."""
-    from colony import plain, steps
+    """cli.py's route to the release workstream's commands: `release`, and `freeze` and `plain`, each registered by
+    its own module."""
+    from colony import plain
 
     p = sub.add_parser("release", help="the lead: open the release pull request from the integration branch into the "
                                        "release branch, with a drafted description, or --after a person merged it, "
@@ -871,5 +857,5 @@ def add_commands(sub) -> None:
                         "before it opens, or on the open release")
     p.add_argument("--dry-run", action="store_true", help="print the plan and run nothing")
     p.set_defaults(run=run)
-    for module in (freeze, steps, plain):
+    for module in (freeze, plain):
         module.register(sub)

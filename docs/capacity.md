@@ -71,7 +71,7 @@ In orchestrator mode, `colony plan start` opens each group lead on the account w
 
 `--account <name>` still opens where you say. `[pool] share_lead_accounts = true` treats a lead's account as any other, with its full cap and no room kept for the lead. To keep helpers off an account always, the lead's or any other, put it in `[pool] reserve`, which stays strict. `colony capacity` marks each account kept for a lead.
 
-The same rule holds for every session Colony starts beside a lead: a researcher, spec agent or tester opens as a helper does, and `colony helpers <n>` asks you about the account its first helper would open on. A batch's reviewers, fixers and walkers take a live lead's own account in its place in the ranking too, from the leads this computer knows, only while the lead and the agent leave the lead 10% of each window, and a rate-limited one moves by the same ranking. `colony join --in-session` makes the session that runs it a helper on the account it already runs on, which no session can change: on a live lead's own account, it says so in one line.
+The same rule holds for every session Colony starts beside a lead: a researcher or spec agent opens as a helper does, and `colony helpers <n>` asks you about the account its first helper would open on. A batch's reviewers, fixers and walkers take a live lead's own account in its place in the ranking too, from the leads this computer knows, only while the lead and the agent leave the lead 10% of each window, and a rate-limited one moves by the same ranking. `colony join --in-session` makes the session that runs it a helper on the account it already runs on, which no session can change: on a live lead's own account, it says so in one line.
 
 ## Fresh readings
 

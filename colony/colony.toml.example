@@ -40,7 +40,6 @@ walker     = { model = "claude-opus-5-5", effort = "medium" }   # add agent = "<
 fixer      = { model = "claude-opus-5-5", effort = "medium" }
 researcher = { model = "claude-opus-5-5", effort = "high" }     # `colony research`; left out, it takes the builder's
 spec       = { model = "claude-opus-5-5", effort = "high" }     # `colony spec`; left out, it takes the builder's
-tester     = { model = "claude-opus-5-5", effort = "high" }     # `colony tester`; left out, it takes the builder's
 
 [gate]
 rubric = ["bugs", "security and privacy", "tests", "performance", "accessibility"]   # the reviewer's checklist
@@ -255,9 +254,6 @@ within_hours = 24                  # how far back both look for sessions that sh
 # [cards]                          # the lead's queue of To do cards
 # auto_start = "waits"             # the lead's wait starts a card whose wait just ended; "all": any ready card; "off"
 # remind_minutes = 60              # how long before the same queued card is named to the lead again
-#
-# [testers]                        # testers that share a release's findings list (docs/testing.md)
-# claim_minutes = 60               # a claim on a card with no result lapses after this, freeing the card
 
 # Releases and branch health (docs/releases.md): every table below is optional, and each key shown holds its default.
 # [release]
@@ -265,10 +261,6 @@ within_hours = 24                  # how far back both look for sessions that sh
 # freeze_hours = 12                # a freeze ends by itself after this long
 # migrations = []                  # the project's own migration paths or globs, such as "db/changes/*"
 # long_lived = []                  # other long-lived branches each release goes into, such as "staging"
-#
-# [steps]                          # `colony step`: steps only a person can take
-# issue = 0                        # the issue that holds them; 0 finds or opens `Colony: person steps`
-# dry_runs = {}                    # the project's own tests for a step, such as { "./deploy.sh" = "./deploy.sh --check" }
 #
 # [plain]                          # `colony plain check`: status messages in plain words
 # allow = []                       # the project's own names it lets through
