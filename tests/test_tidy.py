@@ -2,10 +2,12 @@
 gh is the stand-in from test_board, git is real, in a temporary repository, and nothing reaches GitHub."""
 import argparse
 import json
+import os
 import re
 import subprocess
 import time
 from argparse import Namespace
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -1087,3 +1089,42 @@ def test_tidy_drops_a_removed_batchs_fix_branches_and_worktrees_and_keeps_a_runn
     assert "delete the fix branch demo/fix-b0-11-r1 (here): batch b0 has been removed" in out
     assert "delete the fix branch demo/fix-b0-11-r2 (here) and its worktree: batch b0 has been removed" in out
     assert "branches: 6 deleted, 2 kept with work on no target" in out  # the running batch's fix branch is one
+
+
+def aged(path: Path, days: float, text: str = "{}") -> Path:
+    """Write a file whose last change was `days` days ago."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    then = time.time() - days * 86400
+    os.utime(path, (then, then))
+    return path
+
+
+def test_tidy_removes_the_state_of_helpers_long_gone_and_old_reports_never_a_live_ones_or_a_leads(
+        gh, repo, capsys):  # noqa: F811
+    folder = wait.state_folder(CONFIG["project"]["name"])
+    gone = [aged(folder / f"builder-4{part}", 20) for part in (
+        ".json", ".heartbeat", "-status.json", "-handover.json", "-listener.json", "-pulse.json", "-intent.json",
+        "-orders.json", "-delivered.json", "-acked.json", "-shown.json", "-shown.lock", "-starts.lock", "-queue.json",
+        "-waiting.json", "-folded.json", "-asking.json", "-opened.json", ".profile.toml")]
+    live = [aged(folder / "builder-5-handover.json", 20), aged(folder / "builder-5-status.json", 0)]
+    lead = [aged(folder / "ana-web-lead.heartbeat", 30), aged(folder / "ana-web-lead-handover.json", 30),
+            aged(folder / "builder-4-web-lead-status.json", 1)]
+    shared = [aged(folder / "decisions.json", 30), aged(folder / "lead-coordination.json", 30),
+              aged(folder / "lead.heartbeat", 30)]
+    old_report, new_report = aged(folder / "preview-reports" / "r1" / "report.md", 20), \
+        aged(folder / "launch" / "builder-5.sh", 0)
+    os.utime(old_report.parent, (time.time() - 20 * 86400,) * 2)
+    old_launch = aged(folder / "launch" / "builder-4.sh", 20)
+    quiet(gh)
+    now = datetime.now(timezone.utc)  # the files' times are real, and the stand-in's clock is fixed
+    assert tidy.run_tidy(CONFIG, repo, dry=True, now=now) == 0
+    out = capsys.readouterr().out
+    assert f"remove {len(gone)} state files of builder-4: none changed in 7 days" in out
+    assert "remove 2 preview reports and launch files older than 7 days" in out
+    assert "builder-5" not in out and "ana-web-lead" not in out and "of lead" not in out
+    assert all(path.exists() for path in gone + [old_launch, old_report])
+    assert tidy.run_tidy(CONFIG, repo, now=now) == 0
+    assert not any(path.exists() for path in gone + [old_launch, old_report.parent])
+    assert all(path.exists() for path in live + lead + shared + [new_report])
+    assert f"old state files removed: {len(gone) + 2}" in capsys.readouterr().out

@@ -23,7 +23,9 @@
   `delete_branch_on_merge` for its report and never changes a repo setting; and removes each finished worktree that is clean (`finished`), keeping and naming a dirty
   one, and keeping an ended batch's until its retro has run (`retro_owed`), with the space it freed; and deletes each branch whose work is on origin's integration branch or base, on
   origin and here (branch_steps), and each local fix branch of a batch whose worktree is gone, with its own worktree
-  (fix_steps), unless `[tidy] delete_branches` is false. `--dry-run` also lists the worktrees it
+  (fix_steps), unless `[tidy] delete_branches` is false; and removes the state files of helpers with no file changed
+  in `[limits] stale_days`, and preview reports and launch files older than that (state_steps), never a live
+  session's or a lead's. `--dry-run` also lists the worktrees it
   leaves, with each one's size and last commit date. It prints the counts before and after. `colony batch` runs it
   at its end.
 """
@@ -33,6 +35,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from collections.abc import Callable
@@ -604,6 +607,7 @@ class Tally:
     deleted: int = 0
     unmerged: int = 0
     branches: str = ""
+    cleared: int = 0
 
 
 @dataclass
@@ -1227,6 +1231,68 @@ def fix_steps(config: dict, root: Path, before: Tally) -> list[Step]:
     return steps
 
 
+# The files only a session writes, named <session><suffix>: a name found here is a session's, never a project-wide file's
+SESSION_MARKS = (".heartbeat", "-status.json", "-handover.json", "-listener.json", "-pulse.json", "-intent.json")
+
+
+def lock_of(name: str, path: Path) -> bool:
+    """Whether a lock file is a session's own, `<name>.lock` or `<name>-<part>.lock`, by the rule cli.own_files reads
+    for its other files: never another session's, such as `<name>-web-lead.lock`."""
+    if not path.name.startswith((f"{name}.", f"{name}-")):
+        return False
+    part = path.name[len(name) + 1:].split(".")[0]
+    return path.name[len(name)] == "." or not re.search(rf"(^|-)({cli.LEAD}|{cli.ORCHESTRATOR})(-|$)", part)
+
+
+def remove_paths(paths: list[Path]) -> None:
+    """Delete files and folders, each one gone already counting as removed."""
+    for path in paths:
+        if path.is_dir():
+            shutil.rmtree(path, ignore_errors=True)
+        else:
+            path.unlink(missing_ok=True)
+
+
+def gone_sessions(folder: Path, cutoff: float) -> dict[str, list[Path]]:
+    """Each helper whose state files are all older than `cutoff`, with those files, locks among them: its own file,
+    heartbeat and every `<name>-<part>` file (cli.own_files), each file going to the longest name it starts with, so
+    builder-2's never take builder-2-web-lead's. A lead keeps its files, so a lead resumed after a long break finds its
+    handover, and `colony orchestrator --retire` deletes them; so does a helper with a newer file, as a live session's
+    status or heartbeat is."""
+    files = sorted(folder.iterdir()) if folder.is_dir() else []
+    names = {path.name[:-len(mark)] for path in files for mark in SESSION_MARKS if path.name.endswith(mark)}
+    names = sorted((name for name in names if cli.SESSION_NAME.fullmatch(name)), key=len, reverse=True)
+    owned: dict[str, list[Path]] = {}
+    taken: set[Path] = set()
+    for name in names:
+        own = [path for path in cli.own_files(folder, name) if path not in taken]
+        own += [path for path in files if path.suffix == ".lock" and path not in taken and lock_of(name, path)]
+        taken.update(own)
+        owned[name] = own
+    return {name: own for name, own in owned.items() if own and not cli.lead_named(name)
+            and all(path.stat().st_mtime < cutoff for path in own)}
+
+
+def state_steps(config: dict, now: datetime) -> list[Step]:
+    """Remove the state files of helpers long gone from ~/.colony/<project> (gone_sessions), and preview reports and
+    launch files older than `[limits] stale_days`."""
+    folder = wait.state_folder(config["project"]["name"])
+    days = limits(config)["stale_days"]
+    cutoff = (now - timedelta(days=days)).timestamp()
+    steps = []
+    for name, own in sorted(gone_sessions(folder, cutoff).items()):
+        steps.append(Step(f"remove {len(own)} state files of {name}: none changed in {days} days",
+                          lambda own=own: remove_paths(own),
+                          lambda t, n=len(own): setattr(t, "cleared", t.cleared + n)))
+    old = [path for kind in ("preview-reports", "launch") for path in sorted((folder / kind).glob("*"))
+           if path.stat().st_mtime < cutoff]
+    if old:
+        steps.append(Step(f"remove {len(old)} preview reports and launch files older than {days} days",
+                          lambda: remove_paths(old),
+                          lambda t, n=len(old): setattr(t, "cleared", t.cleared + n)))
+    return steps
+
+
 def plan(config: dict, root: Path, now: datetime) -> tuple[Tally, list[Step]]:
     """Read everything tidy needs, changing nothing, and return the counts before and the steps."""
     before, steps, closing = Tally(), [], set()
@@ -1271,6 +1337,7 @@ def plan(config: dict, root: Path, now: datetime) -> tuple[Tally, list[Step]]:
     steps += worktree_steps(config, root, issues, closing, before, pulls)
     steps += fix_steps(config, root, before)
     steps += branch_steps(config, root, issues, closing, before, pulls)
+    steps += state_steps(config, now)
     return before, steps
 
 
@@ -1290,7 +1357,7 @@ def report(before: Tally, after: Tally, dry: bool) -> list[str]:
                f"`{cli.NAME} retro --name {name} --skip` marks it as needing none" for name in before.retros),
              f"branches: {before.branches}" if before.branches else
              f"branches: {after.deleted} deleted, {before.unmerged} kept with work on no target",
-             f"delete_branch_on_merge: {before.setting}"]
+             f"delete_branch_on_merge: {before.setting}", f"old state files removed: {after.cleared}"]
     return [f"  {line}" for line in lines] if not dry else [f"  {line} (planned)" for line in lines]
 
 
