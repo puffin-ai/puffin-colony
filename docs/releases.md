@@ -1,8 +1,8 @@
 # Releases and branch health
 
-Colony drafts the release pull request from the merged work, pauses new landings while the release is checked, and can release a chosen part of the work. After a release, it brings the release back into the other long-lived branches through pull requests. And it checks status messages for internal shorthand before they reach the person.
+Colony drafts the release pull request from the merged work, pauses new landings while the release is checked, and can release a chosen part of the work. After a release, it brings the release back into the other long-lived branches through pull requests.
 
-The code is in `colony/release.py`, `colony/freeze.py`, `colony/branches.py` and `colony/plain.py`. The settings are in [configuration.md](configuration.md#releases-and-branch-health), and the commands are in [commands.md](commands.md#releases-and-branch-health).
+The code is in `colony/release.py`, `colony/freeze.py` and `colony/branches.py`. The settings are in [configuration.md](configuration.md#releases-and-branch-health), and the commands are in [commands.md](commands.md#releases-and-branch-health).
 
 ## Why
 
@@ -12,7 +12,6 @@ In one long run, a team of leads learned these lessons the hard way:
 - A merge that landed while the release's checks ran forced another long run of them.
 - A release had to take everything waiting, even work that wasn't ready to go out.
 - The long-lived branches drifted apart, and the drift turned into conflicts at release time.
-- Status messages used internal shorthand, such as task codes and arrows, that the person had to ask about.
 
 ## The branches
 
@@ -110,21 +109,3 @@ Colony never merges into a long-lived branch, and never pushes to one. It builds
 - An open sync pull request for the same two branches is reused, and brought up to the newest release branch when it lacks it.
 - A conflict only in `[project] generated` files takes the release branch's side and runs `[project] regen`.
 - Any other conflict leaves the branch holding the release branch alone, and the description names each file to settle.
-
-## Plain status messages
-
-The person reads a lead's status between other work. Internal shorthand makes them stop and ask. `colony plain check "<message>"` names each thing a person may not understand, with how to say it instead:
-
-- an arrow, such as `->`;
-- a chat abbreviation, such as `w/` or `fyi`;
-- an internal code, such as `TD236`, or a helper's name, such as `builder-2`;
-- a commit id;
-- one of Colony's own words, such as worktree;
-- a short form in capitals that the message never spells out;
-- a sentence over 30 words.
-
-Links and text in backticks, such as a command to run, are left alone. `[plain] allow` lets the project's own names through, and `[plain] jargon` adds the team's own shorthand. It exits 1 when it finds something.
-
-The same check runs by itself on what reaches the person: `colony ask`, `colony needs`, and `colony post` or `colony say` to `@<login>` or `@all`. There it never stops the message. The message goes out first, and each finding prints beside it as a warning, such as `Warning: the person may not understand 2 things in this message, which went out anyway.`, so the lead writes the next one plainly. A false alarm costs a line, never the message.
-
-`colony plain templates` prints a plain message for each common status: work done, a blocked step, a choice, a release, a failing branch and a person's step. `colony plain fill <name> key=value …` fills one in and checks it.

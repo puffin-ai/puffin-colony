@@ -261,7 +261,3 @@ within_hours = 24                  # how far back both look for sessions that sh
 # freeze_hours = 12                # a freeze ends by itself after this long
 # migrations = []                  # the project's own migration paths or globs, such as "db/changes/*"
 # long_lived = []                  # other long-lived branches each release goes into, such as "staging"
-#
-# [plain]                          # `colony plain check`: status messages in plain words
-# allow = []                       # the project's own names it lets through
-# jargon = []                      # the team's own shorthand it flags

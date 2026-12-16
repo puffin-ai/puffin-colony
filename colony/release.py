@@ -834,10 +834,7 @@ def act(config: dict, args) -> int:
 
 
 def add_commands(sub) -> None:
-    """cli.py's route to the release workstream's commands: `release`, and `freeze` and `plain`, each registered by
-    its own module."""
-    from colony import plain
-
+    """cli.py's route to the release workstream's commands: `release`, and `freeze`, registered by its own module."""
     p = sub.add_parser("release", help="the lead: open the release pull request from the integration branch into the "
                                        "release branch, with a drafted description, or --after a person merged it, "
                                        "bring it back and watch the deploy")
@@ -857,5 +854,4 @@ def add_commands(sub) -> None:
                         "before it opens, or on the open release")
     p.add_argument("--dry-run", action="store_true", help="print the plan and run nothing")
     p.set_defaults(run=run)
-    for module in (freeze, plain):
-        module.register(sub)
+    freeze.register(sub)

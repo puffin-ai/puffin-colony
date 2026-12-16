@@ -295,7 +295,7 @@ Cards that overlap or wait for others, the lead's queue, and the files a branch 
 
 ## Releases and branch health
 
-The release pull request, the merge freeze, the long-lived branches, and plain status messages. See [releases.md](releases.md). `release` and `freeze on|off|allow` are for a lead or the person, never a helper. `release` takes `--dry-run`.
+The release pull request, the merge freeze, and the long-lived branches. See [releases.md](releases.md). `release` and `freeze on|off|allow` are for a lead or the person, never a helper. `release` takes `--dry-run`.
 
 | Command | What it does |
 | --- | --- |
@@ -309,8 +309,6 @@ The release pull request, the merge freeze, the long-lived branches, and plain s
 | `colony freeze off [--branch B] [--red]` | Lifts the freeze. `--red` lifts a red hold too, which an older Colony's `colony health` put. |
 | `colony freeze allow <branch\|card number> … [--branch B]` | Names fixes that may land while the branch is held. |
 | `colony freeze status [--branch B]` | What is held, on every branch or on one, with who, why and until when. |
-| `colony plain check "<message>"`, `colony plain check --file <path>\|-` | Names each thing in a message to the person that they may not understand, such as an arrow, a chat abbreviation, an internal code or an unexplained short form, with how to say it instead. Exits 1 when it finds one. `colony ask`, `colony needs`, and `colony post` or `colony say` to `@<login>` or `@all` run the same check after the message goes out, and print what it finds as a warning beside it. |
-| `colony plain templates [<name>]`, `colony plain fill <name> key=value …` | Prints the plain status templates, or fills one in and checks it. |
 
 ## Any folder
 

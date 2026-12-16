@@ -705,7 +705,7 @@ The test accounts and fixtures the person prepared live in `.colony/fixtures.tom
 
 ## Releases and branch health
 
-Optional. These keys set the release, the merge freeze, the long-lived branches, and plain status messages. [releases.md](releases.md) says how each works.
+Optional. These keys set the release, the merge freeze, and the long-lived branches. [releases.md](releases.md) says how each works.
 
 The branches come from `[project]`:
 
@@ -723,13 +723,6 @@ The branches come from `[project]`:
 | `freeze_hours` | `12` | How long a freeze lasts unless it is lifted first, so a forgotten one never blocks the team for long. |
 | `migrations` | `[]` | Paths or globs of the project's migrations, such as `["db/changes/*"]`, besides the ones Colony knows by their path, such as `migrations/` or `.sql`. The release's description lists them. |
 | `long_lived` | `[]` | Other long-lived branches each release goes into too, such as `["staging"]`. `colony release --after` brings the release branch into each. |
-
-### `[plain]`
-
-| Key | Default | What it does |
-| --- | --- | --- |
-| `allow` | `[]` | Words `colony plain check` lets through, such as the project's own names in capitals. |
-| `jargon` | `[]` | The team's own shorthand, which `colony plain check` flags. |
 
 ```toml
 [project]

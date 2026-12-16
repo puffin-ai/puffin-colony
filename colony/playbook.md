@@ -314,7 +314,6 @@ Testers and leads use the test accounts and fixtures the person prepared, which 
 2. To release only part of the work, name it: `colony release --only <n>`, or `--lead <name>`. The rest waits for the next release.
 3. Once the person has merged the release, run `colony release --after` as a background command. It lifts the freeze and opens the pull requests that bring the release back into the other long-lived branches.
 4. While a branch is held, your merges and batches into it wait: `colony merge`, `colony batch` and the merge guard on `gh pr merge` all refuse them. Land only a real fix, after `colony freeze allow <branch>` names it, and tell the other leads why.
-8. Before a status message reaches the person, run `colony plain check "<message>"` and fix what it names. `colony plain templates` has a plain message for each common status.
 
 ## Checks
 
