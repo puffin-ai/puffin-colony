@@ -1594,6 +1594,8 @@ def briefing(config: dict, args=None, offline: bool = False, deadline: float = D
                  + (f" {len(merged.unresolved)} wait for the person's answer once." if merged.unresolved else ""))
     if away := profile.away_line(config, person):
         lines.append(away)
+    from colony import preview  # the previews saved for the person's look while they were away
+    lines += preview.owed_lines(config)
     try:
         from colony import repos
         lines.append(repos.source_line(cli.repo_root()))  # the pin, or this computer's [colony] source

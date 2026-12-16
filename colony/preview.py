@@ -30,6 +30,17 @@ sign-in check and these go in the result and the line to the person (checks_text
 walks, the walker on that card's screens (prompts/preview-walk.md): `once` walks a card the first time only, `loop`
 after each of its done lines. Its result goes to ~/.colony/<project>/preview-results.json on the host.
 
+With a journey map (`[journeys] dir`), each card starts at the Journey step its change touches (journey_step): the
+step's route, its `start_as` persona, whose saved progress stands there, and the `[journeys] sign_in` link for both
+go to the guide, on the stack's own address (on_stack), and the persona fills an optional `{fixture}` in the command,
+which repeats like `{branches}`. A card whose step the map gives no route or persona says so, and the guide finds the
+step as before. `colony preview step <id>` opens one step on the stack this computer last ran (open_step).
+
+The person's note on a preview, `colony preview note <card> "<text>"`, is kept with the commit and the address they
+were shown and goes to the card's builder as a line on the card (note). The card's next done line at a newer commit
+carries the notes it answers (answering): its guide opens the same state first, and the line to the person names the
+note and both commits (answers_said).
+
 A card's result is kept as soon as its guide reports, marked partial, and again whole once its walks end. Once a
 result is back, the lead's wait pings the person on their Needs issue, with an @-mention of their login, the card,
 the branch and the link, and puts the same line in the lead's digest (finish); the walk's result follows as one more
@@ -73,6 +84,7 @@ ROUTE_SECONDS = 15  # the most the run waits for the guide's address to answer
 REPLY_WAIT = 60 * 60  # seconds the lead waits for a host's reply before it gives up on the request
 READ_EVERY = 60  # seconds between the lead's reads of the coordination issue while a request waits
 KEEP = 200  # the done lines the lead remembers reading
+AWAY_WHY = "the person counts as away, since "  # how wanted starts its why when the person is away
 clock = time.monotonic  # what a run's two times are measured by
 END_SIGNALS = [signal.SIGTERM] + ([signal.SIGHUP] if hasattr(signal, "SIGHUP") else [])  # a run's log names them
 
@@ -90,18 +102,20 @@ def host_of(config: dict) -> str:
     return str(settings(config).get("host") or "").strip() or presence.computer()
 
 
-def command_line(template: str, branches: list[str]) -> str:
+def command_line(template: str, branches: list[str], fixtures: list[str] | None = None) -> str:
     """The command with `{branches}` filled in: a word that is `{branches}` alone, with the flag right before it,
     repeats once per branch, as `--branch {branches}` becomes `--branch a --branch b`; a word that only holds
-    `{branches}` repeats alone. With no branches, the word and its flag drop out."""
+    `{branches}` repeats alone. With no branches, the word and its flag drop out. `{fixture}` repeats the same way
+    once per fixture, the saved progress of each card's Journey step (journey_step), and drops out with none."""
     words, out = shlex.split(template), []
     for word in words:
-        if "{branches}" not in word:
+        name = next((n for n in ("branches", "fixture") if "{" + n + "}" in word), "")
+        if not name:
             out.append(word)
             continue
-        flag = out.pop() if word == "{branches}" and out and out[-1].startswith("-") else None
-        for branch in branches:
-            out += ([flag] if flag else []) + [word.replace("{branches}", branch)]
+        flag = out.pop() if word == "{" + name + "}" and out and out[-1].startswith("-") else None
+        for value in branches if name == "branches" else fixtures or []:
+            out += ([flag] if flag else []) + [word.replace("{" + name + "}", value)]
     return shlex.join(out)
 
 
@@ -172,6 +186,63 @@ def screen_files(config: dict, files: list[str]) -> list[str]:
     return [path for path in files if batch.matches(path, paths)]
 
 
+def journey_step(config: dict, root, files: list[str]) -> dict:
+    """The Journey step a card's change touches, for the guide to start at: the first built step in the map's order
+    whose files the change matches, else the first that uses one, as {"id", "name", "route", "persona", "link"},
+    with a `note` when the map names no route or no persona for it. With no step drawn, only a `note`; with no map,
+    {}, and the guide finds its way as it did before maps."""
+    from colony import journeys
+
+    found = journeys.load(config, Path(root))
+    if not found:
+        return {}
+    why = journeys.changes(found, files)
+    steps = [step for journey in found for step in journey.steps if step.id in why and step.status == "built"]
+    steps.sort(key=lambda step: not why[step.id].startswith("changes "))  # a step it changes before one that uses it
+    if not steps:
+        return {"note": "no built step of the journey map draws on its changed files"}
+    return journey_step_of(config, steps[0])
+
+
+def journey_step_of(config: dict, step) -> dict:
+    """One step as journey_step and `colony preview step` give it: its route, its persona and the `[journeys] sign_in`
+    link for both, or a `note` naming what the map lacks for it, when the link can't be made."""
+    from colony import journeys
+
+    missing = [what for what, have in (("route", step.route), ("persona (`start_as`)", step.start_as)) if not have]
+    link = journeys.sign_in_link(journeys.read_settings(config), step.start_as, step.route) if not missing else ""
+    return {"id": step.id, "name": step.name, "route": step.route, "persona": step.start_as,
+            "link": link if link.startswith(("http://", "https://")) else "",
+            **({"note": f"the journey map names no {' and no '.join(missing)} for step {step.id}"} if missing else {})}
+
+
+def on_stack(link: str, web: str) -> str:
+    """A `[journeys] sign_in` link moved onto the preview stack's own address, its scheme and host:port, since the
+    persona page sets its session cookie on the host the link opens; the link as it is when either is no address."""
+    import urllib.parse
+
+    to, at = urllib.parse.urlsplit(link), urllib.parse.urlsplit(web)
+    if not (to.scheme and to.netloc and at.scheme and at.netloc):
+        return link
+    return urllib.parse.urlunsplit((at.scheme, at.netloc, to.path, to.query, to.fragment))
+
+
+def step_text(step: dict, web: str) -> str:
+    """The guide prompt's lines on where to start: the card's Journey step, its persona and the link that signs in
+    as it on the stack; else why the map gave none, so the guide finds the step from the card; "" with no map."""
+    if not step:
+        return ""
+    if step.get("link"):
+        return (f"Start at Journey step `{step['id']}`{' (' + step['name'] + ')' if step.get('name') else ''}: open "
+                f"{on_stack(step['link'], web)}, which signs in as the test persona `{step['persona']}`, whose saved "
+                f"progress already stands at that step, and lands on {step['route']}. Don't sign up or import again "
+                "to reach it.")
+    if step.get("id") and step.get("route") and not step.get("note"):
+        return (f"Start at Journey step `{step['id']}`: sign in as the test persona `{step['persona']}`, whose saved "
+                f"progress stands there, and open {step['route']} ([journeys] sign_in names no link to do both).")
+    return f"No Journey step to start at: {step.get('note') or 'none was found'}. Find the changed step from the card."
+
+
 def wanted(config: dict, person: str, root=None, now: float | None = None) -> tuple[str, str]:
     """The walks the preview runs with, `once` or `loop`, and "" when the person's screen checks are `here` and they
     count as at this computer; else "" and why no preview runs."""
@@ -181,7 +252,102 @@ def wanted(config: dict, person: str, root=None, now: float | None = None) -> tu
     if who != "here":
         return "", f"the person's screen checks are {profile.shown_checks(who, walks)}"
     away = batch.away_reason(config, person, root, now)
-    return ("", f"the person counts as away, since {away}") if away else (walks, "")
+    return ("", f"{AWAY_WHY}{away}") if away else (walks, "")
+
+
+# The steps that need the person, kept while they are away: preview.json's `owed`, by card. A done screen card the
+# person was away for, and a screen that opened, or waited on their sign-in, once they had gone, waits there with its
+# revision and address until their own word, `colony preview looked`, takes it off; no walk does, since an automated
+# check never stands in for the person's approval. The lead's next pass once they are back asks one preview for the
+# saved cards whose branches still wait for a batch (owed_back); the briefing and `colony back` list them (owed_lines).
+
+
+def owe(held: dict, card: dict, why: str, now: float, asked: bool = False) -> bool:
+    """Keep a card for the person's return, with why; a newer revision of it replaces the older and is asked again
+    unless `asked`, for a screen already open."""
+    held.setdefault("owed", {})[str(card["card"])] = dict(card, why=why, at=now, asked=asked)
+    return True
+
+
+def owed_back(config: dict, person: str, root, held: dict, new: list[dict], now: float) -> list[str]:
+    """Once the person counts as here again, put each saved card not asked yet on this pass's request, `new`, when
+    its branch still waits for a batch; a card whose batch took it waits for their look on the integration branch.
+    Either way it stays saved until their own word. Returns the digest line."""
+    waiting = [entry for entry in (held.get("owed") or {}).values() if not entry.get("asked")]
+    if not waiting or not wanted(config, person, root, now)[0]:
+        return []
+    back = []
+    for entry in waiting:
+        entry["asked"] = True
+        if not unbatched(config, root, entry["branch"]):
+            entry["landed"] = True
+            continue
+        entry["sha"] = tip(root, entry["branch"]) or entry.get("sha", "")
+        held.setdefault("branches", {})[entry["branch"]] = {"card": entry["card"], "builder": entry["builder"],
+                                                            "at": now}
+        if all(card["card"] != entry["card"] for card in new):
+            new.append({key: entry.get(key) for key in ("card", "branch", "sha", "builder", "files", "step")}
+                       | {"walk": ""})
+        back.append(f"#{entry['card']}")
+    return [f"preview: the person is back: {', '.join(back)}, saved while they were away, go on the local stack "
+            "again"] if back else []
+
+
+def answering(held: dict, card: dict) -> dict:
+    """The person's notes a card's newer revision answers, as {"answers": [...]}: each note on the card kept at
+    another commit and not answered yet, now marked answered by this one; its step is the step the note was made at,
+    so the guide opens the same state. {} when none waits."""
+    notes = [note for note in (held.get("notes") or {}).get(str(card["card"]), [])
+             if not note.get("answered_by") and note.get("sha") != card.get("sha")]
+    for note in notes:
+        note["answered_by"] = card.get("sha") or "?"
+    if notes and notes[-1].get("step") and not (card.get("step") or {}).get("link"):
+        card["step"] = notes[-1]["step"]  # the step the person looked at, when the change itself draws no better one
+    return {"answers": [{key: note.get(key) for key in ("text", "sha", "url")} for note in notes]} if notes else {}
+
+
+def remember(config: dict, person: str, held: dict, host: str, result: dict, now: float) -> list[str]:
+    """Note what each card of a result showed the person, by card, `shown`: its revision, address and step, for
+    `colony preview looked` and notes; and keep a screen that opened, or waits on a sign-in, for the person's return
+    when they count as away by now. Returns a digest line for each card kept."""
+    from colony import batch
+
+    lines, away = [], None
+    for card in result.get("cards") or []:
+        if card.get("state") not in ("ready", "sign-in"):
+            continue
+        url = card.get("url") or (result.get("preview") or {}).get("web", "")
+        seen = {"card": card["card"], "branch": card["branch"], "builder": card.get("builder", ""),
+                "sha": card.get("sha") or "", "url": url, "host": host, "step": card.get("step") or {}, "at": now}
+        held.setdefault("shown", {})[str(card["card"])] = seen
+        owed = (held.get("owed") or {}).get(str(card["card"]))
+        if owed:
+            owed.update(url=url, sha=seen["sha"] or owed.get("sha", ""), host=host)
+            continue
+        away = batch.away_reason(config, person) if away is None else away
+        if away:
+            owe(held, dict(seen, files=[]), f"{AWAY_WHY}{away}", now, asked=True)
+            lines.append(f"preview: #{card['card']}'s screen at {url} is saved for the person's return: {away}")
+    return lines
+
+
+def owed_lines(config: dict) -> list[str]:
+    """The cards saved for the person's look while they were away, as lines for the briefing and `colony back`, each
+    with its revision and the address to open, or how to see it; [] when none waits."""
+    held = wait.read_json(state_file(config), {})
+    owed = [entry for entry in (held.get("owed") or {}).values() if isinstance(entry, dict)]
+    if not owed:
+        return []
+    lines = [f"Saved for your look while you were away ({len(owed)}); a walk never counts as your look:"]
+    for entry in owed:
+        n, sha = entry["card"], str(entry.get("sha") or "")[:10]
+        step = (entry.get("step") or {}).get("id")
+        where = (f"open {entry['url']}" if entry.get("url") else
+                 f"its batch took it, so look on the integration branch (`{cli.NAME} try`)" if entry.get("landed") else
+                 "it goes on the local stack at the lead's next pass")
+        lines.append(f"- #{n} ({entry['branch']}{' at ' + sha if sha else ''}{', Journey step ' + step if step else ''})"
+                     f": {where}; then `{cli.NAME} preview looked {n} pass` or `fail`")
+    return lines
 
 
 def state_file(config: dict) -> Path:
@@ -233,12 +399,16 @@ def step_held(config: dict, lead: str, person: str, root, pending: list[str], no
             continue
         seen.append(key)
         card, branch, builder = done
-        files = screen_files(config, changed_files(config, root, branch))
+        changed = changed_files(config, root, branch)
+        files = screen_files(config, changed)
         if not files:
             continue  # no screen changed: nothing to look at
         walks, why = wanted(config, person, root, now)
         if not walks:
-            lines.append(f"preview: #{card} stays off the local stack: {why}")
+            kept = why.startswith(AWAY_WHY) and owe(held, {"card": card, "branch": branch, "sha": tip(root, branch),
+                                                           "builder": builder, "files": files, "url": "",
+                                                           "step": journey_step(config, root, changed)}, why, now)
+            lines.append(f"preview: #{card} stays off the local stack: {why}" + ("; saved for their return" * kept))
             continue
         walked = set(held.setdefault("walked", []))
         walk = "loop" if walks == "loop" else "" if card in walked else "once"
@@ -248,8 +418,10 @@ def step_held(config: dict, lead: str, person: str, root, pending: list[str], no
             del branches[older]  # a newer branch for the card, such as a rebased one, replaces it
         branches[branch] = {"card": card, "builder": builder, "at": now}
         new.append({"card": card, "branch": branch, "sha": tip(root, branch), "builder": builder, "files": files,
-                    "walk": walk})
+                    "walk": walk, "step": journey_step(config, root, changed)})
+        new[-1].update(answering(held, new[-1]))
     del seen[:-KEEP]
+    lines += owed_back(config, person, root, held, new, now)
     for branch in [b for b in branches if not unbatched(config, root, b)]:
         del branches[branch]  # its batch took it: the next run leaves it out
     if new:
@@ -309,6 +481,7 @@ def collect(config: dict, lead: str, person: str, now: float) -> list[str]:
         if key in found:
             lines += drop_skipped(held, found[key])
             lines += finish(config, lead, person, data["to"], found[key], data.setdefault("told", []))
+            lines += remember(config, person, held, data["to"], found[key], now)
             if not found[key].get("partial"):  # a partial result waits on for its walks
                 del every[key]
         elif now - float(data.get("at") or 0) > REPLY_WAIT:
@@ -354,6 +527,7 @@ def finish(config: dict, lead: str, person: str, host: str, result: dict, told: 
     for at, card in enumerate(result.get("cards") or []):  # a part holds the cards before it, in the same order
         n, url, state = card["card"], card.get("url") or shown.get("web", ""), card.get("state")
         checked = f" (checked: {checks_text(card)})" if checks_text(card) else ""
+        checked += step_said(card.get("step") or {}) + answers_said(card)
         if state == "ready":
             sentence = f"#{n} ({card['branch']}) is open at its changed screen on {host}: {url}{checked}" + \
                 times_text(result, card)
@@ -528,7 +702,8 @@ def run_once(config: dict, data: dict, root=None, keep=None) -> dict:
     root = root or cli.repo_root()
     began = clock()
     asked = [card["card"] for card in data["cards"]]
-    line = command_line(settings(config)["command"], data["branches"])
+    personas = dict.fromkeys((card.get("step") or {}).get("persona") for card in data["cards"])
+    line = command_line(settings(config)["command"], data["branches"], [p for p in personas if p])
     command, shell, env = portable.shell(line, dict(os.environ))
     try:
         proc = subprocess.run(command, shell=shell, cwd=root, env=env, capture_output=True, text=True,
@@ -569,6 +744,12 @@ def open_card(config: dict, root, folder: Path, shown: dict, card: dict, guided=
     n = card["card"]
     got = {"card": n, "branch": card["branch"], "builder": card["builder"], "mode": card.get("walk") or "",
            "checks": {"revision": revision(root, shown, card)}}
+    if card.get("sha"):
+        got["sha"] = card["sha"]  # the revision the person is shown, for their look and their notes
+    if card.get("step"):
+        got["step"] = card["step"]
+    if card.get("answers"):
+        got["answers"] = card["answers"]
     sha = str(card.get("sha") or "")[:10]
     if not got["checks"]["revision"]["ok"]:
         got["state"], got["reason"] = "blocked", got["checks"]["revision"]["detail"]
@@ -578,7 +759,9 @@ def open_card(config: dict, root, folder: Path, shown: dict, card: dict, guided=
     report = folder / f"guide-{n}.md"
     prompt = batch.fill(cli.package_file("prompts", "preview-guide.md"), web=shown.get("web", ""), card=n,
                         branch=card["branch"], sha=sha, screens=batch.screens_text(config, card["files"]),
-                        browser=batch.guide_browser_text(config, f"preview-{n}"), report=report)
+                        browser=batch.guide_browser_text(config, f"preview-{n}"), report=report,
+                        journey=step_text(card.get("step") or {}, shown.get("web", ""))
+                        + feedback_text(card.get("answers") or [], shown.get("web", "")))
     found = agent(config, "guide", prompt, root, report, guide_of)
     if found:
         got["guide"], got["url"] = found["guide"], found["url"]
@@ -664,6 +847,33 @@ def verdict(n: int, found: dict | None, checks: dict) -> tuple[str, str]:
     if failed:
         return "blocked", failed[0]
     return found["guide"], ""
+
+
+def feedback_text(answers: list[dict], web: str) -> str:
+    """The guide prompt's lines on the person's notes this revision answers: each note, the commit and the address
+    they were shown, and to open that same state first, on this stack's address; "" with none."""
+    if not answers:
+        return ""
+    lines = ["", "This revision answers the person's notes on an earlier one. Open the same state they looked at "
+                 "first, so they can compare:"]
+    lines += [f'- on {str(note.get("sha") or "?")[:10]}, at {on_stack(note.get("url") or "", web) or "no address"}: '
+              f'"{note.get("text", "")}"' for note in answers]
+    return "\n".join(lines)
+
+
+def answers_said(card: dict) -> str:
+    """The notes a card's screen answers, with both commits, for the line to the person; "" with none."""
+    answers, now = card.get("answers") or [], str(card.get("sha") or "")[:10]
+    return "".join(f'; answers your note on {str(note.get("sha") or "?")[:10]}: "{str(note.get("text", ""))[:120]}" '
+                   f"(was {str(note.get('sha') or '?')[:10]}, now {now or 'a commit not named'})" for note in answers)
+
+
+def step_said(step: dict) -> str:
+    """The Journey step a card opened at, or why the map gave none, for the line to the person; "" with no map."""
+    if step.get("note"):
+        return f"; journey: {step['note']}, so the guide found the step from the card"
+    return f"; at Journey step {step['id']}" + (f" as {step['persona']}" if step.get("persona") else "") \
+        if step.get("id") else ""
 
 
 def times_text(result: dict, card: dict) -> str:
@@ -783,7 +993,142 @@ def take_request(config: dict, data: dict) -> str:
     return take(config, data)
 
 
+# The person's side: `colony preview`
+
+
+def last_stack(config: dict) -> dict:
+    """The preview line of the newest run on this computer whose stack started, {} when none has."""
+    results = wait.read_json(wait.state_path(config["project"]["name"], RESULTS), {})
+    return next((r["preview"] for r in reversed(list(results.values())) if isinstance(r, dict)
+                 and isinstance(r.get("preview"), dict) and r["preview"].get("ready")), {})
+
+
+def open_step(config: dict, args) -> int:
+    """`colony preview step <id>`: one Journey step on the stack this computer last ran, its route signed in as the
+    persona whose saved progress stands there, with the revision the stack runs and whether its route answers; on
+    the app's own address when no stack has run here. `--open` opens it in the browser."""
+    from colony import journeys
+
+    found = journeys.map_or_refuse(config, cli.repo_root())
+    if wrong := journeys.unknown_steps(found, [args.id]):
+        raise cli.ColonyError("; ".join(wrong))
+    step = journey_step_of(config, journeys.steps_by_id(found, [args.id])[0])
+    shown = last_stack(config)
+    web = str(shown.get("web") or "")
+    print(f"Journey step {args.id}{' (' + step['name'] + ')' if step['name'] else ''}: route "
+          f"{step['route'] or 'none'}, persona {step['persona'] or 'none'}.")
+    if step.get("note"):
+        print(f"{step['note'][0].upper()}{step['note'][1:]}, so open {web or 'the app'} and go to the step from there.")
+    if not web:
+        link = step["link"] or ""
+        print("No preview stack has run on this computer" + (f"; on the app's own address: {link}" if link else "."))
+        return opened(link, args)
+    held = ", ".join(shown.get("held") or []) or "the branches its preview line does not list"
+    print(f"The preview stack at {web} runs {str(shown.get('commit') or 'a commit it does not name')[:10]}, "
+          f"holding {held}.")
+    import urllib.parse
+
+    answer = route(urllib.parse.urljoin(web, step["route"] or "/"))
+    if answer["ok"] is False:
+        print(f"Preview blocked: {answer['detail']}; the stack may have stopped since its last run.")
+        return 1
+    link = on_stack(step["link"], web) if step["link"] else ""
+    print((f"Open {link}" if link else f"Open {web}") + f" ({answer['detail']}).")
+    return opened(link or web, args)
+
+
+def looked(config: dict, args) -> int:
+    """`colony preview looked <card> pass|fail`: the person's own word on the card's preview, the one look that takes
+    it off the saved list, kept with the revision and address they were shown, and as their look at its Journey
+    step (journeys.record_walks), as `colony walked` keeps theirs on a batch."""
+    from colony import journeys
+
+    n = str(args.card).lstrip("#")
+    lock = state_file(config).with_suffix(".lock")
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    with open(lock, "a") as handle, portable.lock(handle):
+        held = wait.read_json(state_file(config), {})
+        was = (held.get("owed") or {}).pop(n, None)
+        entry = was or (held.get("shown") or {}).get(n)
+        if not entry:
+            raise cli.ColonyError(f"#{n} has no preview this computer's lead showed you or saved for you")
+        sha = str(entry.get("sha") or "")
+        held.setdefault("looked", {})[n] = {"result": args.result, "sha": sha, "url": entry.get("url", ""),
+                                            "at": time.time()}
+        wait.write_json(state_file(config), held)
+    step = (entry.get("step") or {}).get("id")
+    if step:
+        journeys.record_walks(config, "look", {step: args.result}, f"preview #{n}")
+    print(f"Your look at #{n} ({entry['branch']}{' at ' + sha[:10] if sha else ''}): {args.result}, kept"
+          + ("; off the saved list" if was else "") + (f"; Journey step {step}'s look is {args.result}" if step else ""))
+    return 0
+
+
+def note(config: dict, args) -> int:
+    """`colony preview note <card> "<text>"`: the person's feedback on the preview they were shown, kept with its
+    commit, address and step, so the card's next revision answers it at the same state (answering), and sent to the
+    card's builder as a line on the card."""
+    from colony import transport
+
+    n, text = str(args.card).lstrip("#"), " ".join(args.text.split())
+    if not text:
+        raise cli.ColonyError("a note needs its text, such as \"the save button is hidden on a phone\"")
+    lock = state_file(config).with_suffix(".lock")
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    with open(lock, "a") as handle, portable.lock(handle):
+        held = wait.read_json(state_file(config), {})
+        entry = (held.get("shown") or {}).get(n) or (held.get("owed") or {}).get(n)
+        if not entry:
+            raise cli.ColonyError(f"#{n} has no preview this computer's lead showed you, so a note can't name the "
+                                  "revision it is about")
+        sha, url = str(entry.get("sha") or ""), entry.get("url") or ""
+        held.setdefault("notes", {}).setdefault(n, []).append(
+            {"text": text, "sha": sha, "url": url, "step": entry.get("step") or {}, "at": time.time()})
+        wait.write_json(state_file(config), held)
+    builder = entry.get("builder") or str(entry.get("branch", "")).split("/", 1)[0]
+    sentence = (f"the person's note on #{n}'s preview at {sha[:10] or 'a commit not named'}"
+                f"{', ' + url if url else ''}: {text}. Revise it and post done again; the next preview opens there")
+    where = f"kept with {sha[:10]}" if sha else "kept"
+    try:
+        transport.send(config, builder, wait.compose(builder, sentence, cli.person_of(config, args) or "the person"),
+                       card=int(n))
+    except (cli.ColonyError, OSError, ValueError) as e:
+        print(f"Your note on #{n}: {where}, and it did not reach {builder}: {e}")
+        return 1
+    print(f"Your note on #{n}: {where}{' at ' + url if url else ''}, and sent to {builder} on the card")
+    return 0
+
+
+def opened(link: str, args) -> int:
+    """Open `link` in the browser when `--open` asks and there is one; 0 either way."""
+    if getattr(args, "open", False) and link.startswith(("http://", "https://")):
+        import webbrowser
+
+        webbrowser.open(link)
+    return 0
+
+
 def register(sub) -> None:
+    p = sub.add_parser("preview", help="the person's side of Colony Local: `preview step <id>` opens a Journey step "
+                                       "on the preview stack, signed in as its persona, `preview looked` gives a "
+                                       "card your own look, and `preview note` your feedback")
+    inner = p.add_subparsers(dest="preview_command", metavar="command", required=True)
+    q = inner.add_parser("step", help="open one Journey step on the stack this computer last ran: its route, as the "
+                                      "persona whose saved progress stands there, with the revision the stack runs")
+    q.add_argument("id", help="the step's id in the journey map, such as student.berkeley.sources")
+    q.add_argument("--open", action="store_true", help="open it in the browser too")
+    q.set_defaults(run=open_step)
+    q = inner.add_parser("looked", help="your own look at a card's preview, pass or fail: it takes the card off the "
+                                        "list saved while you were away, which no walk does")
+    q.add_argument("card", help="the card's number, such as 4416")
+    q.add_argument("result", choices=("pass", "fail"))
+    q.set_defaults(run=looked)
+    q = inner.add_parser("note", help="your feedback on a card's preview, kept with the commit and address you were "
+                                      "shown and sent to its builder; its next revision opens at the same state")
+    q.add_argument("card", help="the card's number, such as 4416")
+    q.add_argument("text", help="what you saw, in quotes")
+    q.add_argument("--person", help="who writes it, your default person when unset")
+    q.set_defaults(run=note)
     p = sub.add_parser("preview-run", help="what a preview host runs in the background: start the stack for the "
                                            "queued preview request, open each card's screen, and keep the result")
     p.set_defaults(run=run)

@@ -668,7 +668,7 @@ COMMANDS = ("join", "open", "helpers", "view", "claim", "orchestrator", "o", "im
             "boot", "summary", "mode", "plan", "orders", "session-hook", "ask", "decisions", "answer", "never-raise",
             "spend", "approve", "merges", "intent", "report", "watch", "progress", "watchdog", "dashboard",
             "leads", "lend", "borrow", "worktree", "host", "host-session", "config", "journeys", "setup", "fix-links", "skill-install", "tools", "playbook", "ack", "redeliver", "waits", "nudge",
-            "fixtures", "repos", "improve", "preview-run")
+            "fixtures", "repos", "improve", "preview", "preview-run")
 
 
 def test_the_command_line_holds_every_tracks_commands(capsys):

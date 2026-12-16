@@ -257,7 +257,7 @@ def test_a_run_holds_the_branches_and_opens_each_card(world, monkeypatch, tmp_pa
         "revision": {"ok": True, "detail": f"the stack at {COMMIT} holds origin/b/10 at 9d0105f0f6"},
         "sign-in": {"ok": True, "detail": "signed in as the student test account"},
         "route": {"ok": True, "detail": "http://127.0.0.1:4160/x answers 200"},
-        "data": {"ok": True, "detail": "the test data serves the step"}},
+        "data": {"ok": True, "detail": "the test data serves the step"}}, "sha": SHA,
         "guide": "ready", "url": "http://127.0.0.1:4160/x", "state": "ready", "reason": "", "ready_seconds": 20,
         "walk": "pass"}]
     assert result["startup_seconds"] == 10
@@ -503,3 +503,229 @@ def test_startup_and_the_time_until_the_screen_is_ready_are_kept_apart(world, mo
     blocked, _ = run_card(monkeypatch, tmp_path, {"web": "http://w", "ready": True, "commit": COMMIT},
                           found=guide(data="missing"))
     assert "ready_seconds" not in blocked["cards"][0]  # a blocked screen never counts as ready
+
+
+MAP = """# Student
+
+```toml
+journey = "student"
+
+[[steps]]
+id = "student.sources"
+name = "Sources step"
+route = "/student?view=setup&step=sources"
+start_as = "maya-at-sources"
+files = ["apps/web/src/sources/**"]
+
+[[steps]]
+id = "student.calendar"
+name = "Calendar"
+files = ["apps/web/src/calendar/**"]
+```
+"""
+SIGN_IN = "http://localhost:3000/as/{persona}?to={route}"
+
+
+def mapped(tmp_path, sign_in=SIGN_IN):
+    """A config whose repo, `tmp_path`, holds a journey map of two steps; one names its route and persona."""
+    (tmp_path / "journeys").mkdir(exist_ok=True)
+    (tmp_path / "journeys" / "student.md").write_text(MAP, newline="\n")
+    cfg = config()
+    cfg["journeys"] = {"dir": "journeys", **({"sign_in": sign_in} if sign_in else {})}
+    return cfg
+
+
+def test_a_card_starts_at_the_journey_step_its_change_touches(world, monkeypatch, tmp_path):
+    """4.3.2: a card whose change feeds a mapped step sends that step's route, persona and sign-in link, moved onto
+    the stack's own address, to the guide, and the persona, its saved progress, to the command's `{fixture}`."""
+    cfg = mapped(tmp_path)
+    cfg["preview"]["command"] = COMMAND + " --fixture {fixture}"
+    world["files"] = ["apps/web/src/sources/list.tsx"]
+    preview.step(cfg, "lead", "ana", tmp_path, [done(10)], now=1000.0)
+    card = queued(cfg)["cards"][0]
+    assert card["step"] == {"id": "student.sources", "name": "Sources step", "persona": "maya-at-sources",
+                            "route": "/student?view=setup&step=sources",
+                            "link": "http://localhost:3000/as/maya-at-sources?to=/student%3Fview%3Dsetup%26step%3D"
+                                    "sources"}
+    ran, prompts = [], []
+
+    class Done:
+        returncode, stderr = 0, ""
+        stdout = "preview: {\"web\": \"http://127.0.0.1:4160\", \"ready\": true, \"commit\": \"5681dc2d2a\"}\n"
+
+    monkeypatch.setattr(preview.subprocess, "run", lambda command, env=None, **kw: ran.append(f"{command} {env}")
+                        or Done())
+    monkeypatch.setattr(preview, "agent", lambda config, role, prompt, root, report, parse:
+                        prompts.append(prompt) or guide() if role == "guide" else "pass")
+    result = preview.run_once(cfg, queued(cfg), root=tmp_path)
+    assert "--fixture maya-at-sources" in ran[0]
+    assert ("Start at Journey step `student.sources` (Sources step): open http://127.0.0.1:4160/as/maya-at-sources?"
+            "to=/student%3Fview%3Dsetup%26step%3Dsources, which signs in as the test persona `maya-at-sources`") \
+        in prompts[0]
+    line = preview.finish(cfg, "lead", "ana", HERE, result)[0]
+    assert "; at Journey step student.sources as maya-at-sources" in line
+
+
+def test_a_step_the_map_names_no_route_or_persona_for_is_said_and_the_guide_finds_it_as_before(world, tmp_path):
+    cfg = mapped(tmp_path)
+    world["files"] = ["apps/web/src/calendar/week.tsx"]
+    preview.step(cfg, "lead", "ana", tmp_path, [done(10)], now=1000.0)
+    step = queued(cfg)["cards"][0]["step"]
+    assert step["note"] == "the journey map names no route and no persona (`start_as`) for step student.calendar"
+    assert preview.step_text(step, "http://w").startswith("No Journey step to start at: the journey map names no ")
+    assert preview.step_said(step).startswith("; journey: the journey map names no route")
+    assert preview.journey_step(config(), tmp_path, ["x"]) == {}  # no map: as before
+    assert preview.journey_step(cfg, tmp_path, ["apps/backend/a.py"])["note"].startswith("no built step")
+    assert preview.command_line("start {branches} --fixture {fixture}", ["a"], []) == "start a"
+
+
+def test_preview_step_opens_one_step_on_the_stack_this_computer_last_ran(world, monkeypatch, tmp_path, capsys):
+    """4.3.2: the person asks for one step by its id and gets its link on the running stack, as its persona, with
+    the revision the stack runs; a stack that stopped answering is blocked."""
+    cfg = mapped(tmp_path)
+    monkeypatch.setattr(preview.cli, "repo_root", lambda: tmp_path)
+    opened = []
+    monkeypatch.setattr("webbrowser.open", opened.append)
+    args = type("Args", (), {"id": "student.sources", "open": True})
+    assert preview.open_step(cfg, args) == 0
+    assert "No preview stack has run on this computer; on the app's own address: http://localhost:3000/as/" \
+        in capsys.readouterr().out
+    preview.keep_result("demo", {"id": "r1"}, {"preview": {"web": "http://127.0.0.1:4160", "ready": True,
+                                                           "commit": COMMIT, "held": ["origin/b/10"]}, "cards": []})
+    asked = []
+    monkeypatch.setattr(preview, "route", lambda url: asked.append(url) or {"ok": True, "detail": f"{url} answers 200"})
+    assert preview.open_step(cfg, args) == 0
+    out = capsys.readouterr().out
+    assert f"The preview stack at http://127.0.0.1:4160 runs {COMMIT}, holding origin/b/10." in out
+    assert "Open http://127.0.0.1:4160/as/maya-at-sources?to=/student%3Fview" in out
+    assert asked == ["http://127.0.0.1:4160/student?view=setup&step=sources"]
+    assert opened[-1].startswith("http://127.0.0.1:4160/as/maya-at-sources")
+    monkeypatch.setattr(preview, "route", lambda url: {"ok": False, "detail": f"{url} does not answer"})
+    assert preview.open_step(cfg, args) == 1 and "Preview blocked: " in capsys.readouterr().out
+    with pytest.raises(preview.cli.ColonyError, match="'student.source' is no step of the map"):
+        preview.open_step(cfg, type("Args", (), {"id": "student.source", "open": False}))
+
+
+def owed(cfg):
+    return wait.read_json(preview.state_file(cfg), {}).get("owed") or {}
+
+
+def test_a_card_the_person_was_away_for_is_saved_and_goes_on_the_stack_once_they_are_back(world):
+    """4.3.4: away, a done screen card is saved with its revision instead of lost, and nothing is asked; back, one
+    request holds it, once, and it stays saved until the person's own word."""
+    cfg = config()
+    world["away"] = "they said they are away"
+    lines = step(cfg, [done(10)])
+    assert lines == ["preview: #10 stays off the local stack: the person counts as away, since they said they are "
+                     "away; saved for their return"]
+    assert queued(cfg) is None and owed(cfg)["10"]["sha"] == SHA
+    assert preview.owed_lines(cfg)[1] == ("- #10 (builder-9/10 at 9d0105f0f6): it goes on the local stack at the "
+                                          "lead's next pass; then `colony preview looked 10 pass` or `fail`")
+    assert step(cfg, [], now=1100.0) == []  # still away: nothing asked
+    world["away"] = ""
+    lines = step(cfg, [], now=1200.0)
+    assert lines == ["preview: the person is back: #10, saved while they were away, go on the local stack again",
+                     "preview: #10 go on the local stack here, with 1 branches"]
+    assert [(c["card"], c["sha"], c["walk"]) for c in queued(cfg)["cards"]] == [(10, SHA, "")]
+    assert step(cfg, [], now=1300.0) == [] and "10" in owed(cfg)  # asked once, and still saved
+
+
+def test_the_screen_opens_for_the_saved_card_and_only_the_persons_word_takes_it_off(world, monkeypatch, tmp_path,
+                                                                                    capsys):
+    """4.3.4: a walk that passes never counts as the person's look: the card stays saved with the address to open
+    until `colony preview looked`, which keeps their verdict with the revision and as their look at the step."""
+    cfg = mapped(tmp_path)
+    world["files"] = ["apps/web/src/sources/list.tsx"]
+    world["away"] = "it is 23:10 here, inside their quiet hours, 23:00-08:00"
+    preview.step(cfg, "lead", "ana", tmp_path, [done(10)], now=1000.0)
+    world["away"] = ""
+    preview.step(cfg, "lead", "ana", tmp_path, [], now=1100.0)
+    request = {"id": next(iter(wait.read_json(preview.state_file(cfg), {})["asked"]))}
+    preview.keep_result("demo", request, {"preview": {"web": "http://w", "ready": True}, "error": "", "cards": [
+        {"card": 10, "branch": "builder-9/10", "builder": "builder-9", "sha": SHA, "mode": "once", "state": "ready",
+         "url": "http://w/student", "walk": "pass", "step": queued(cfg)["cards"][0]["step"]}]})
+    preview.step(cfg, "lead", "ana", tmp_path, [], now=1200.0)
+    assert owed(cfg)["10"]["url"] == "http://w/student"  # the walk passed, and it waits on for the person
+    assert preview.owed_lines(cfg)[1].startswith("- #10 (builder-9/10 at 9d0105f0f6, Journey step student.sources): "
+                                                 "open http://w/student;")
+    from colony import journeys
+
+    monkeypatch.setattr(journeys, "runs_folder", lambda config: tmp_path / "runs")
+
+    assert preview.looked(cfg, type("Args", (), {"card": "#10", "result": "pass"})) == 0
+    assert capsys.readouterr().out == ("Your look at #10 (builder-9/10 at 9d0105f0f6): pass, kept; off the saved "
+                                       "list; Journey step student.sources's look is pass\n")
+    assert owed(cfg) == {} and preview.owed_lines(cfg) == []
+    assert journeys.read_walks(cfg)["student.sources"]["look"]["result"] == "pass"
+    assert wait.read_json(preview.state_file(cfg), {})["looked"]["10"]["sha"] == SHA
+    with pytest.raises(preview.cli.ColonyError, match="#11 has no preview"):
+        preview.looked(cfg, type("Args", (), {"card": "11", "result": "fail"}))
+
+
+def test_a_screen_that_opens_once_the_person_left_is_saved_and_a_batched_card_waits_on_the_integration_branch(world):
+    cfg = config()
+    step(cfg, [done(10)])
+    request = {"id": next(iter(wait.read_json(preview.state_file(cfg), {})["asked"]))}
+    preview.keep_result("demo", request, {"preview": {"web": "http://w", "ready": True}, "error": "", "cards": [
+        {"card": 10, "branch": "builder-9/10", "builder": "builder-9", "sha": SHA, "mode": "", "state": "sign-in",
+         "url": "http://w/start"}]})
+    world["away"] = "they said they are away"
+    lines = step(cfg, [], now=1100.0)
+    assert lines[-1] == "preview: #10's screen at http://w/start is saved for the person's return: they said they are away"
+    assert owed(cfg)["10"]["asked"] is True  # the screen is open already: no second request on return
+    world["away"] = "they said they are away"
+    step(cfg, [done(11)], now=1200.0)
+    world["batched"].add("builder-9/11")
+    world["away"] = ""
+    assert step(cfg, [], now=1300.0) == []  # #11's batch took it: nothing to put on the stack
+    assert "its batch took it, so look on the integration branch (`colony try`)" in preview.owed_lines(cfg)[2]
+    world["checks"] = ("later", "once")
+    step(cfg, [done(12)], now=1400.0)
+    assert "12" not in owed(cfg)  # screen checks `later` are the batch's later list, not an absence
+
+
+def test_a_note_is_kept_with_the_revision_and_the_next_revision_answers_it_at_the_same_state(world, monkeypatch,
+                                                                                              tmp_path, capsys):
+    """4.3.3: the person's note on a preview is kept with the commit and address they were shown and reaches the
+    card's builder on the card; the card's next revision carries it, its guide opens the same state, and the line to
+    the person names the note and both commits."""
+    cfg = mapped(tmp_path)
+    world["files"] = ["apps/web/src/sources/list.tsx"]
+    preview.step(cfg, "lead", "ana", tmp_path, [done(10)], now=1000.0)
+    request = {"id": next(iter(wait.read_json(preview.state_file(cfg), {})["asked"]))}
+    preview.keep_result("demo", request, {"preview": {"web": "http://w", "ready": True}, "error": "", "cards": [
+        {"card": 10, "branch": "builder-9/10", "builder": "builder-9", "sha": SHA, "mode": "", "state": "ready",
+         "url": "http://127.0.0.1:4160/student?view=setup", "step": queued(cfg)["cards"][0]["step"]}]})
+    preview.step(cfg, "lead", "ana", tmp_path, [], now=1100.0)
+    world["sent"].clear()
+    args = type("Args", (), {"card": "10", "text": "the  save button is hidden on a phone", "person": "ana"})
+    assert preview.note(cfg, args) == 0
+    assert capsys.readouterr().out == ("Your note on #10: kept with 9d0105f0f6 at http://127.0.0.1:4160/student?view="
+                                       "setup, and sent to builder-9 on the card\n")
+    assert world["sent"] == [(10, "for builder-9: the person's note on #10's preview at 9d0105f0f6, http://127.0.0.1:"
+                                  "4160/student?view=setup: the save button is hidden on a phone. Revise it and post "
+                                  "done again; the next preview opens there (from ana)")]
+    monkeypatch.setattr(preview, "tip", lambda root, branch: "aaaabbbbcccc")
+    preview.step(cfg, "lead", "ana", tmp_path, [done(10).replace("passed", "passed again")], now=1200.0)
+    card = queued(cfg)["cards"][-1]
+    assert card["answers"] == [{"text": "the save button is hidden on a phone", "sha": SHA,
+                                "url": "http://127.0.0.1:4160/student?view=setup"}]
+    prompts = []
+
+    class Done:
+        returncode, stderr = 0, ""
+        stdout = "preview: {\"web\": \"http://127.0.0.1:5000\", \"ready\": true, \"commit\": \"5681dc2d2a\"}\n"
+
+    monkeypatch.setattr(preview.subprocess, "run", lambda *a, **kw: Done())
+    monkeypatch.setattr(preview, "agent", lambda config, role, prompt, root, report, parse:
+                        prompts.append(prompt) or guide() if role == "guide" else "pass")
+    result = preview.run_once(cfg, {"id": "r2", "branches": ["origin/builder-9/10"], "cards": [card]}, root=tmp_path)
+    assert ('- on 9d0105f0f6, at http://127.0.0.1:5000/student?view=setup: "the save button is hidden on a phone"'
+            in prompts[0])
+    line = preview.finish(cfg, "lead", "ana", HERE, result)[0]
+    assert ('; answers your note on 9d0105f0f6: "the save button is hidden on a phone" (was 9d0105f0f6, now '
+            'aaaabbbbcc)') in line
+    preview.step(cfg, "lead", "ana", tmp_path, [done(10).replace("passed", "passed a third time")], now=1300.0)
+    assert "answers" not in queued(cfg)["cards"][-1]  # answered once
+    with pytest.raises(preview.cli.ColonyError, match="#11 has no preview"):
+        preview.note(cfg, type("Args", (), {"card": "11", "text": "x", "person": "ana"}))

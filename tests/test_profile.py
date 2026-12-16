@@ -597,10 +597,16 @@ def test_the_persons_word_that_they_are_away_comes_first_until_they_are_back_or_
     assert batch.away_reason(config, "ana", now=now) == "they said they are away, until 08:00"
     assert batch.away_reason(config, "bo", now=now) == ""  # another person's word is theirs
     assert not batch.away_reason(config, "ana", now=until).startswith("they said")  # the time passed
-    assert profile.away_line(config, "ana", now) in boot.briefing(config, argparse.Namespace(person="ana"),
-                                                                  offline=True)
+    from colony import preview, wait  # a preview saved for the person's look while they were away
+
+    wait.write_json(preview.state_file(config), {"owed": {"10": {"card": 10, "branch": "b/10", "sha": "9d0105f0f6aa",
+                                                                 "url": "http://127.0.0.1:4160/x"}}})
+    saved = "- #10 (b/10 at 9d0105f0f6): open http://127.0.0.1:4160/x; then `colony preview looked 10 pass` or `fail`"
+    briefed = boot.briefing(config, argparse.Namespace(person="ana"), offline=True)
+    assert profile.away_line(config, "ana", now) in briefed and saved in briefed
     code, out, _ = run(capsys, "back", "--person", "ana")
     assert code == 0 and out.startswith("Back:") and batch.away_reason(config, "ana", now=now) == ""
+    assert saved in out
     assert run(capsys, "away")[0] == 0 and batch.away_reason(config, "ana", now=now) == "they said they are away"
     assert run(capsys, "away", "--until", "8pm")[0] == 2
 
