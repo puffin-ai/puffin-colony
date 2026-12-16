@@ -29,15 +29,19 @@ repo for the top causes, so a slow or refused path gets fixed instead of repeate
   as a fast check, its wait and its run the same way (check_ran); `colony improve step` logs any other. What no step
   accounts for counts as `edit`.
 - **Bugs.** Each of these counts as a Colony bug, logged with the slowest step of its task: a task past
-  `[improve] bug_factor` (1.5) times its prediction, a refused `colony` command, a check run again with `--again` on code
-  it passed on, a stuck wait, which the lead's `stale:` line names, a task whose measured tokens pass bug_factor times
+  `[improve] bug_factor` (1.5) times its prediction, a refused `colony` command that counts (see Refusals), a check
+  run again with `--again` on code it passed on, a stuck wait, which the lead's `stale:` line names, a task whose measured tokens pass bug_factor times
   its predicted ones, `costly task: <step>` (task_done), a card with more than one fix round or a failed walk in a
   batch, `quality: fix rounds` and `quality: walk failed`, once per card per batch (judge_quality), and a lead whose
   idle wakes cost more tokens in the last `every_minutes` than its work, `idle wakes: lead` (idle_check), read from
   its own transcripts with the one token count `colony stats` uses, and a helper started afresh more than
-  `[improve] restarts` (3) times in a day, `helper restarts`, once a day (helper_restarts). A refusal's bug names its command and reason
-  kind, such as `refused: colony post: too-long` (reason_kind), and keeps the refusal's message on one line, cut
-  to 200 characters, with the text the agent tried to send, in any shape, and any secret taken out.
+  `[improve] restarts` (3) times in a day, `helper restarts`, once a day (helper_restarts).
+- **Refusals.** Every refused `colony` command is kept as a `refusal` record, named for its command and reason kind,
+  such as `colony post` and `too-long` (reason_kind), with the refusal's message on one line, cut to 200 characters,
+  with the text the agent tried to send, in any shape, and any secret taken out. Most refusals are a rule doing its
+  job, so one counts as a Colony bug, `refused: colony post: too-long`, only when a session meets the same refusal 3
+  times in an hour (its message failed to teach), or at once when its kind says Colony itself got in the way:
+  `other`, a refusal no pattern names, and `rate-limited`. GitHub being down is never Colony's bug (suspected).
 - **Rounds.** After each batch, and in the lead's wait once `[improve] every_minutes` (60) passed while bugs came in,
   the improver groups the bugs since the last round by cause key (cause_key: a slow task stuck on a refused command
   counts as that refusal), and for each of the `[improve] top` (3) causes files one issue in `[improve] repo`
@@ -697,17 +701,55 @@ def without_attempt(line: str, attempted: list[str]) -> str:
     return transport.SECRET.sub("<secret>", "".join(out))
 
 
-def refused(config: dict, command: str | None, message: str = "", attempted: list[str] | None = None) -> None:
-    """A `colony` command refused: a bug named for the command and its reason kind (reason_kind), with the refusal's
-    message on one line, cut to LINE_MAX characters. The line never holds the text the agent tried to send,
-    `attempted`, its command line's arguments (without_attempt), nor a secret. The whole message is cleaned before
-    the cut, since a quote of a text with a newline in it spans lines, and a cut first left part of it."""
-    if config:
-        name = f"{cli.NAME} {command or '(no command)'}"
-        kind = reason_kind(message)
-        line = without_attempt(message, list(attempted or []))[:LINE_MAX]
-        bug(config, f"refused: {name}: {kind}", f"`{cli.NAME} {command or ''}` refused: {kind}", command=name,
-            reason=kind, line=line)
+# Which refusals count as Colony bugs. A refusal is the rule doing its job, a guard or a check that stopped a
+# mistake, unless its kind says Colony itself got in the way: those count at once. A rule's refusal counts only when
+# one session meets it REPEATS times in REPEAT_MINUTES for the same command and reason, since its message then
+# failed to teach and the session works around it. GitHub's own failure is never Colony's. Every refusal is kept in
+# the history as a `refusal` record either way.
+IN_THE_WAY = frozenset({"other", "rate-limited"})  # Colony failed in a way it never named, or spent GitHub's budget
+NOT_COLONYS = frozenset({"github-down"})  # GitHub's own failure
+REPEATS = 3
+REPEAT_MINUTES = 60
+
+
+def suspected(records: list[dict], refusal: dict) -> bool:
+    """Whether a refusal just logged counts as a Colony bug: at once for a kind in IN_THE_WAY, never for one in
+    NOT_COLONYS, and for any other, a rule's, once its session met it REPEATS times in REPEAT_MINUTES for the same
+    command and reason, once a window."""
+    kind = refusal["reason"]
+    if kind in NOT_COLONYS or kind in IN_THE_WAY:
+        return kind in IN_THE_WAY
+    since = float(refusal["at"]) - REPEAT_MINUTES * 60
+
+    def same(r: dict) -> bool:
+        return all(r.get(key) == refusal[key] for key in ("session", "command", "reason")) and \
+            float(r.get("at", 0)) >= since
+    return sum(1 for r in records if r["kind"] == "refusal" and same(r)) >= REPEATS and \
+        not any(r["kind"] == "bug" and same(r) for r in records)
+
+
+@quietly
+def refused(config: dict, command: str | None, message: str = "", attempted: list[str] | None = None) -> dict | None:
+    """A `colony` command refused: a `refusal` record named for the command and its reason kind (reason_kind), with
+    the refusal's message on one line, cut to LINE_MAX characters, and a Colony bug as well when it counts as one
+    (suspected). The line never holds the text the agent tried to send, `attempted`, its command line's arguments
+    (without_attempt), nor a secret. The whole message is cleaned before the cut, since a quote of a text with a
+    newline in it spans lines, and a cut first left part of it. The bug, or None."""
+    name = f"{cli.NAME} {command or '(no command)'}"
+    kind = reason_kind(message)
+    line = without_attempt(message, list(attempted or []))[:LINE_MAX]
+    who = session().lower()
+    opened = open_task(read(), session())
+    record = append({"kind": "refusal", "command": name, "reason": kind, "line": line, "session": who,
+                     "card": (opened or {}).get("card")})
+    records = read()
+    if not suspected(records, record):
+        return None
+    times = sum(1 for r in records if r["kind"] == "refusal" and r.get("session") == who and r.get("command") == name
+                and r.get("reason") == kind and float(r.get("at", 0)) >= float(record["at"]) - REPEAT_MINUTES * 60)
+    said = f"`{cli.NAME} {command or ''}` refused: {kind}" + (f", {times} times in {REPEAT_MINUTES} min"
+                                                              if kind not in IN_THE_WAY else "")
+    return bug(config, f"refused: {name}: {kind}", said, command=name, reason=kind, line=line, session=who)
 
 
 # Tasks running late: a card past bug_factor times its prediction is a bug while it runs, not only once it is done
@@ -819,8 +861,8 @@ def stuck_step(config: dict, records: list[dict], opened: dict, now: float, aliv
         return "waiting for a batch" if re.search(r"\bbatch\b", str(intent.get("why") or ""), re.I) else \
             f"{intent['intent']} on purpose"
     since = float(opened.get("at", 0))
-    refusals = [r for r in records if r["kind"] == "bug" and r.get("reason") and r.get("card") == opened.get("card")
-                and float(r.get("at", 0)) >= since]
+    refusals = [r for r in records if r["kind"] == "refusal" and r.get("card") == opened.get("card")
+                and float(r.get("at", 0)) >= since and r.get("reason") not in NOT_COLONYS]
     if refusals:
         return f"refused command: {refusals[-1].get('command') or cli.NAME}: {refusals[-1]['reason']}"
     steps = steps_of(records, opened)
