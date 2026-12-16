@@ -1,6 +1,6 @@
 Open card #{card}'s changed screen for the person in a visible browser on this computer, go to the changed step, and leave it there for them to look at. You are the guide: you set the screen up, and the person judges it. Don't judge it yourself.
 
-The project's stack already runs at {web}, with branch `{branch}` among the branches it holds. Don't start, stop or restart it, and change no file.
+The project's stack already runs at {web}, with branch `{branch}` at commit {sha} among the branches it holds: Colony checked that before you started. Don't start, stop or restart it, and change no file.
 
 The change comes from the card's done-when list (`gh issue view {card}`).
 {screens}

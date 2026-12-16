@@ -7,6 +7,7 @@ from colony import batch, decisions, hosting, presence, preview, profile, transp
 
 HERE, MAC = "zerzar", "Macs-Laptop"
 COMMAND = "tools/start-puffin-local/start-puffin-local --branch {branches}"
+SHA, COMMIT = "9d0105f0f6aa", "5681dc2d2a"
 
 
 def config(host=HERE, command=COMMAND, walk_paths=("apps/web/",)):
@@ -29,11 +30,13 @@ def world(monkeypatch, tmp_path):
     monkeypatch.setenv("USERPROFILE", str(tmp_path))
     monkeypatch.setattr(presence, "computer", lambda: HERE)
     seen = {"checks": ("here", "once"), "away": "", "files": ["apps/web/src/app/page.tsx"], "batched": set(),
-            "taken": [], "posted": [], "comments": [], "sent": [], "spawned": []}
+            "taken": [], "posted": [], "comments": [], "sent": [], "spawned": [], "holds": (0, "")}
     monkeypatch.setattr(profile, "screen_checks", lambda config, person=None, root=None: seen["checks"])
     monkeypatch.setattr(batch, "away_reason", lambda config, person, root=None, now=None: seen["away"])
     monkeypatch.setattr(preview, "changed_files", lambda config, root, branch: seen["files"])
     monkeypatch.setattr(preview, "unbatched", lambda config, root, branch: branch not in seen["batched"])
+    monkeypatch.setattr(preview, "tip", lambda root, branch: SHA)
+    monkeypatch.setattr(preview, "holds", lambda root, commit, sha, branch: seen["holds"])
     monkeypatch.setattr(hosting, "post", lambda config, text: seen["posted"].append(text))
     monkeypatch.setattr(hosting.cli, "gh_login", lambda: "ana-gh")
     monkeypatch.setattr(presence, "read_comments", lambda config: seen["comments"])
@@ -151,7 +154,7 @@ def test_another_preview_host_gets_a_request_and_its_reply_brings_the_ping(world
     assert world["posted"][0].startswith(f"preview request: #10 (lead) on {MAC}, with 1 branches")
     result = {"preview": {"web": "http://127.0.0.1:4160", "ready": True}, "error": "",
               "cards": [{"card": 10, "branch": "builder-9/10", "builder": "builder-9", "mode": "once",
-                         "guide": "ready", "url": "http://127.0.0.1:4160/calendar", "walk": "pass"}]}
+                         "guide": "ready", "state": "ready", "url": "http://127.0.0.1:4160/calendar", "walk": "pass"}]}
     world["comments"] = [{"user": {"login": "ana-gh"},
                           "body": hosting.body("reply", {"id": data["id"], "text": "ran", "result": result})}]
     lines = step(cfg, [], now=1100.0)
@@ -165,23 +168,23 @@ def test_another_preview_host_gets_a_request_and_its_reply_brings_the_ping(world
 
 def test_a_failed_loop_walk_goes_back_to_the_cards_builder(world):
     result = {"preview": {"web": "http://w", "ready": True}, "cards": [
-        {"card": 11, "branch": "builder-8/11", "builder": "builder-8", "mode": "loop", "guide": "ready", "url": "u",
+        {"card": 11, "branch": "builder-8/11", "builder": "builder-8", "mode": "loop", "state": "ready", "url": "u",
          "walk": "fail", "findings": ["apps/web/src/page.tsx: the save button does nothing"]}]}
     lines = preview.finish(config(), "lead", "ana", HERE, result)
     assert lines[-1] == "preview: #11's walk findings went to builder-8"
     card, line = world["sent"][-1]
     assert card == 11 and line.startswith("for builder-8: the preview walk of #11 failed: apps/web/src/page.tsx")
     assert preview.finish(config(), "lead", "ana", HERE, {"preview": {"ready": False}, "error": "exit 1"}) == \
-        [f"preview: the stack on {HERE} did not start: exit 1"]
+        [f"preview: Preview blocked: the stack on {HERE} did not start: exit 1"]
 
 
 def test_a_failed_walk_reaches_the_person_as_failed_with_its_reason(world):
     """Records: 12 of 14 walks failed, and each was a bare `fail` in the lead's digest after a line that said the
     screen was open. A failed walk is told to the person on its own line, with its reason."""
     result = {"preview": {"web": "http://w", "ready": True}, "cards": [
-        {"card": 4517, "branch": "builder-1/4517", "builder": "builder-1", "mode": "once", "guide": "ready",
+        {"card": 4517, "branch": "builder-1/4517", "builder": "builder-1", "mode": "once", "state": "ready",
          "url": "u", "walk": "fail", "findings": ["sign-in: the test account is over its daily code ceiling"]},
-        {"card": 12, "branch": "b/12", "builder": "b", "mode": "once", "guide": "ready", "url": "u",
+        {"card": 12, "branch": "b/12", "builder": "b", "mode": "once", "state": "ready", "url": "u",
          "walk": "no report"}]}
     lines = preview.finish(config(), "lead", "ana", HERE, result)
     failed = f"the walk of #4517 (builder-1/4517) on {HERE} failed: sign-in: the test account is over its daily code"
@@ -210,11 +213,11 @@ def test_the_host_queues_a_preview_request_once_and_replies_when_its_run_ends(wo
     monkeypatch.setattr(presence, "everyone", lambda config, now: ([], []))
     assert hosting.serve(cfg, "ana", comments=[comment], alive=[]) == ["preview request abc runs now"]
     assert hosting.serve(cfg, "ana", comments=[comment], alive=[]) == []  # taken once
-    results = {"abc": {"preview": {"web": "http://w", "ready": True}, "cards": [{"card": 10, "guide": "ready"}]}}
+    results = {"abc": {"preview": {"web": "http://w", "ready": True}, "cards": [{"card": 10, "state": "ready"}]}}
     wait.write_json(wait.state_path("demo", preview.RESULTS), results)
     assert preview.replies(cfg) == ["preview ran on http://w: #10 ready"]
     kind, reply = hosting.parse(world["posted"][-1])
-    assert kind == "reply" and reply["id"] == "abc" and reply["result"]["cards"][0]["guide"] == "ready"
+    assert kind == "reply" and reply["id"] == "abc" and reply["result"]["cards"][0]["state"] == "ready"
     assert preview.replies(cfg) == []  # replied once
 
 
@@ -223,18 +226,20 @@ def test_a_run_holds_the_branches_and_opens_each_card(world, monkeypatch, tmp_pa
 
     class Done:
         returncode, stderr = 0, ""
-        stdout = "api 200\npreview: {\"web\": \"http://127.0.0.1:4160\", \"ready\": true}\n"
+        stdout = "api 200\npreview: {\"web\": \"http://127.0.0.1:4160\", \"ready\": true, \"commit\": \"5681dc2d2a\"}\n"
 
     monkeypatch.setattr(preview.subprocess, "run",  # on Windows the line goes through the environment (portable.shell)
                         lambda command, env=None, **kw: ran.append(f"{command} {env or ''}") or Done())
     monkeypatch.setattr(preview, "agent", lambda config, role, prompt, root, report, parse:
                         ("ready", "http://127.0.0.1:4160/x") if role == "guide" else "pass")
     data = {"id": "r1", "branches": ["origin/b/10", "origin/c/11"],
-            "cards": [{"card": 10, "branch": "b/10", "builder": "b", "files": ["apps/web/a.tsx"], "walk": "once"}]}
+            "cards": [{"card": 10, "branch": "b/10", "sha": SHA, "builder": "b", "files": ["apps/web/a.tsx"],
+                       "walk": "once"}]}
     result = preview.run_once(config(), data, root=tmp_path)
     assert "--branch origin/b/10 --branch origin/c/11" in str(ran[0])
-    assert result["cards"] == [{"card": 10, "branch": "b/10", "builder": "b", "mode": "once", "guide": "ready",
-                                "url": "http://127.0.0.1:4160/x", "walk": "pass"}]
+    assert result["cards"] == [{"card": 10, "branch": "b/10", "builder": "b", "mode": "once", "checks": {
+        "revision": {"ok": True, "detail": f"the stack at {COMMIT} holds origin/b/10 at 9d0105f0f6"}},
+        "guide": "ready", "url": "http://127.0.0.1:4160/x", "state": "ready", "reason": "", "walk": "pass"}]
     json.dumps(result)  # it goes back in a reply's JSON
 
 
@@ -248,7 +253,7 @@ def test_4364_a_run_killed_in_its_walk_still_pings_the_person_and_its_walk_follo
 
     class Done:
         returncode, stderr = 0, ""
-        stdout = "preview: {\"web\": \"http://127.0.0.1:4160\", \"ready\": true}\n"
+        stdout = "preview: {\"web\": \"http://127.0.0.1:4160\", \"ready\": true, \"commit\": \"5681dc2d2a\"}\n"
 
     def agent(config, role, prompt, root, report, parse):
         if role == "walker":
@@ -269,7 +274,7 @@ def test_4364_a_run_killed_in_its_walk_still_pings_the_person_and_its_walk_follo
     request = {"id": next(iter(wait.read_json(preview.state_file(cfg), {})["asked"]))}  # the run took it
     whole = {"preview": {"web": "http://127.0.0.1:4160", "ready": True}, "error": "",
              "cards": [{"card": 10, "branch": "builder-9/10", "builder": "builder-9", "mode": "once",
-                        "guide": "ready", "url": "http://127.0.0.1:4160/onboarding", "walk": "pass"}]}
+                        "state": "ready", "url": "http://127.0.0.1:4160/onboarding", "walk": "pass"}]}
     preview.keep_result("demo", request, whole)
     assert step(cfg, [], now=1300.0) == [f"preview: #10's walk on {HERE}: pass"]
     assert len(world["sent"]) == 1 and step(cfg, [], now=1400.0) == []
@@ -283,7 +288,7 @@ def test_4364_only_the_lead_that_asked_pings_for_its_request(world):
     step(cfg, [done(10)])
     request = {"id": next(iter(wait.read_json(preview.state_file(cfg), {})["asked"]))}
     preview.keep_result("demo", request, {"preview": {"web": "http://w", "ready": True}, "error": "", "cards": [
-        {"card": 10, "branch": "builder-9/10", "builder": "builder-9", "mode": "", "guide": "ready", "url": "u"}]})
+        {"card": 10, "branch": "builder-9/10", "builder": "builder-9", "mode": "", "state": "ready", "url": "u"}]})
     assert preview.step(cfg, "other-lead", "ana", ".", [], now=1050.0) == []
     assert step(cfg, [], now=1100.0) == [f"preview: #10 (builder-9/10) is open at its changed screen on {HERE}: u; "
                                          "pinged @ana-gh on #77"]
@@ -300,17 +305,91 @@ def test_4364_a_terminate_signal_ends_a_run_through_its_log():
     assert raised.value.code == 128 + signal.SIGTERM
 
 
-def test_4364_a_card_whose_guide_set_up_no_screen_goes_to_the_digest_alone(monkeypatch):
-    """Regression, card #4364: #3868's and #4229's guides set up no screen, and each still pinged the person on their
-    Needs issue, four times tonight, with nothing to look at. Only a screen that is open or waits on a sign-in pings."""
+def test_4364_a_card_whose_guide_set_up_no_screen_is_blocked_and_says_why_once(monkeypatch):
+    """Regression, card #4364, revised: #3868's and #4229's guides set up no screen, since the stack lacked their
+    branches, and each pinged the person as "on the stack", four times, with nothing to look at. Such a card is now
+    blocked: the person hears "Preview blocked" and the reason, once, and never that the screen is open."""
     pinged = []
     monkeypatch.setattr(preview, "ping", lambda config, lead, person, sentence: pinged.append(sentence) or "; pinged")
     result = {"preview": {"web": "http://w", "ready": True}, "error": "", "cards": [
-        {"card": 3868, "branch": "b/3868", "builder": "b", "mode": "", "url": "u"},
-        {"card": 4229, "branch": "b/4229", "builder": "b", "mode": "", "guide": "failed", "url": "u"},
-        {"card": 10, "branch": "b/10", "builder": "b", "mode": "", "guide": "sign-in", "url": "u"}]}
-    lines = preview.finish(config(), "lead", "ana", HERE, result)
-    assert lines == [f"preview: #3868 (b/3868) is on the stack (the guide set up no screen) on {HERE}: u",
-                     f"preview: #4229 (b/4229) is on the stack (the guide set up no screen) on {HERE}: u",
+        {"card": 3868, "branch": "b/3868", "builder": "b", "mode": "", "state": "blocked",
+         "reason": "the stack skipped origin/b/3868: it conflicts with what the stack already holds"},
+        {"card": 10, "branch": "b/10", "builder": "b", "mode": "", "state": "sign-in", "url": "u"}]}
+    told = []
+    lines = preview.finish(config(), "lead", "ana", HERE, result, told)
+    assert lines == [f"preview: Preview blocked: #3868 (b/3868) on {HERE}: the stack skipped origin/b/3868: it "
+                     "conflicts with what the stack already holds; pinged",
                      f"preview: #10 (b/10) waits on a sign-in for you on {HERE}: u; pinged"]
-    assert pinged == [f"#10 (b/10) waits on a sign-in for you on {HERE}: u"]
+    assert preview.finish(config(), "lead", "ana", HERE, result, told) == [] and len(pinged) == 2
+
+
+def run_card(monkeypatch, tmp_path, shown, card=None, guide=("ready", "http://127.0.0.1:4160/x")):
+    """Run one request's run_once with a stack whose preview line is `shown`, recording which agents ran."""
+    ran = []
+
+    class Done:
+        returncode, stderr = 0, ""
+        stdout = "preview: " + json.dumps(shown) + "\n"
+
+    monkeypatch.setattr(preview.subprocess, "run", lambda *a, **kw: Done())
+    monkeypatch.setattr(preview, "agent", lambda config, role, prompt, root, report, parse:
+                        ran.append(role) or (guide if role == "guide" else "pass"))
+    card = card or {"card": 4416, "branch": "builder-2/4416", "sha": SHA, "builder": "builder-2",
+                    "files": ["apps/web/a.tsx"], "walk": "once"}
+    result = preview.run_once(config(), {"id": "r1", "branches": [f"origin/{card['branch']}"], "cards": [card]},
+                              root=tmp_path)
+    return result, ran
+
+
+@pytest.mark.parametrize("shown,holds,why", [
+    ({"skipped": [{"branch": "origin/builder-2/4416", "reason": "it conflicts with what the stack already holds"}],
+      "held": [], "commit": COMMIT}, (0, ""),
+     "the stack skipped origin/builder-2/4416: it conflicts with what the stack already holds"),
+    ({"held": ["origin/builder-96/4299"], "commit": COMMIT}, (0, ""), "the stack does not hold origin/builder-2/4416"),
+    ({"held": ["origin/builder-2/4416"], "commit": COMMIT}, (1, ""),
+     f"the stack at {COMMIT} does not hold origin/builder-2/4416 at 9d0105f0f6, the revision its done line asked for"),
+    ({"held": ["origin/builder-2/4416"]}, (0, ""),
+     "the stack's preview line names no commit, so its revision can't be confirmed"),
+])
+def test_4416_a_stack_without_the_branch_or_revision_asked_for_is_blocked_and_never_ready(
+        world, monkeypatch, tmp_path, shown, holds, why):
+    """Records, request 702ee6df0edf: the stack skipped builder-2/4416, the branch asked for, and its guide still
+    reported ready; #3868's and #4229's walks ran on stacks that lacked their branches. Such a card is blocked, with
+    the reason, and neither the guide nor the walker runs."""
+    world["holds"] = holds
+    result, ran = run_card(monkeypatch, tmp_path, dict(shown, web="http://127.0.0.1:4160", ready=True))
+    card = result["cards"][0]
+    assert card["state"] == "blocked" and card["reason"] == why and card["checks"]["revision"]["ok"] is False
+    assert ran == [] and "guide" not in card and "walk" not in card
+    lines = preview.finish(config(), "lead", "ana", HERE, result)
+    assert lines == [f"preview: Preview blocked: #4416 (builder-2/4416) on {HERE}: {why}; pinged @ana-gh on #77"]
+    assert "is open" not in lines[0]
+
+
+def test_a_stack_that_did_not_start_is_blocked_for_the_cards_asked(world, monkeypatch, tmp_path):
+    """Records: two runs ended when the stack's migrate step failed; the person heard nothing. They hear that the
+    preview is blocked for the cards they asked, and why."""
+    result, ran = run_card(monkeypatch, tmp_path, {"web": "http://127.0.0.1:4160", "ready": False})
+    assert result["asked"] == [4416] and ran == []
+    lines = preview.finish(config(), "lead", "ana", HERE, result)
+    assert lines[0].startswith(f"preview: Preview blocked for #4416: the stack on {HERE} did not start: ")
+    assert lines[0].endswith("; pinged @ana-gh on #77")
+
+
+def test_holds_asks_git_whether_the_stack_commit_holds_the_revision(tmp_path):
+    """The revision check against a real repository: the stack's merge holds the branch's commit, an older stack does
+    not, and a commit git doesn't know is an error, not a yes."""
+    import subprocess
+
+    def git(*args):
+        return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=tmp_path, check=True,
+                              capture_output=True, text=True).stdout.strip()
+
+    git("init", "-q")
+    git("commit", "-q", "--allow-empty", "-m", "base")
+    old = git("rev-parse", "HEAD")
+    git("commit", "-q", "--allow-empty", "-m", "the card")
+    new = git("rev-parse", "HEAD")
+    assert preview.holds(tmp_path, new, new, "b/1")[0] == 0
+    assert preview.holds(tmp_path, old, new, "b/1")[0] == 1
+    assert preview.holds(tmp_path, new, "0" * 40, "b/1")[0] not in (0, 1)
