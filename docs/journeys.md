@@ -82,6 +82,21 @@ The check reads every journey and fails, naming the file, the line and the step,
 
 A good map ends on `journeys check: <n> journey(s) and <n> step(s) under journeys/ clean`. A repo with no map folder passes with `no map`.
 
+Before that line the check prints how much of the product source the steps cover, which never fails it: `journeys check: the steps cover 412 of 3508 product source files (11.7%); 9 built step(s) have declared inputs only`. A file counts as covered when a step that is not retired covers it: its `files` match it, it is a check's test file, or a run of its checks executed it.
+
+### What counts as product source
+
+Product source is the code a step should cover, and the code a run can record: files git tracks ending in `.py`, `.js`, `.jsx`, `.ts`, `.tsx`, `.mjs`, `.cjs`, `.mts` or `.cts`. With `[checks] areas` set, only files inside an area's folders count. Never counted:
+
+- a docs folder of `[cycle] docs`;
+- a `[project] generated` glob;
+- the map's own folder, `[journeys] dir`;
+- a test: a file a `[journeys.runners]` glob matches, a name such as `test_*.py`, `*_test.py`, `conftest.py`, `*.test.*` or `*.spec.*`, or a file inside a `tests`, `test`, `__tests__` or `e2e` folder.
+
+### Changes no step covers
+
+A changed product source file that no step covers never passes in silence. `colony fast-check` prints `note: no Journey step covers: <files>` first, `colony journeys run --changed <ref>` prints `journeys run: no Journey step covers: <files>`, and each `colony batch` round that runs journey checks prints the same, each naming the first ten files. It is a note, never a fail: the fix is a step whose checks run that code, or a `files` glob that names it.
+
 ### Route drift
 
 With `[journeys] routes` set, the check runs that command from the repo's top and reads one route per line. It fails on:

@@ -803,7 +803,7 @@ def test_a_python_check_records_the_repo_files_it_executed_and_they_become_the_s
 
 def test_a_check_that_records_nothing_keeps_its_declared_inputs_and_says_so(tracked, capsys):
     journeys.run_checks(RUN_CONFIG, tracked, [berkeley(tracked)])  # the shell runner starts no Node or Python
-    assert berkeley(tracked).declared_only and berkeley(tracked).recorded == []
+    assert berkeley(tracked).declared_only and not berkeley(tracked).recorded
     capsys.readouterr()
     journeys.show(RUN_CONFIG, Namespace())
     assert any(line.startswith("  verified       student.berkeley.sources ") and
@@ -832,3 +832,41 @@ def test_the_python_tracer_runs_the_sitecustomize_it_hides(tmp_path):
     env["PYTHONPATH"] += os.pathsep + str(tmp_path / "theirs")
     ran = subprocess.run([sys.executable, "-c", "print(THEIRS)"], env=env, capture_output=True, text=True)
     assert ran.stdout.strip() == "1" and list((tmp_path / "trace" / "py-out").glob("*.txt"))
+
+
+# Changes no step covers
+
+def test_product_source_is_code_in_the_check_areas_and_never_a_doc_a_test_generated_or_the_map():
+    config = {"checks": {"areas": {"web": ["web/"], "api": ["api/"]}}, "cycle": {"docs": ["web/docs/"]},
+              "project": {"generated": ["web/gen/*"]}, "journeys": {"dir": "web/journeys", "runners": RUNNERS}}
+    yes = ["web/draft.ts", "api/commands/onboarding_draft.py", "web/week-item-details.tsx"]
+    no = ["tools/x.py", "web/logo.png", "web/docs/a.ts", "web/gen/api.ts", "web/journeys/a.py", "web/a.test.ts",
+          "api/tests/helpers.py", "api/test_a.py", "web/e2e/support/sign-up.mts", "web/x.test.tsx"]
+    assert [p for p in yes + no if journeys.is_source(config, p)] == yes
+    assert journeys.is_source({}, "tools/x.py")  # with no [checks] areas, code anywhere counts
+
+
+def test_a_changed_file_no_step_covers_is_named_by_journeys_run_changed_and_check_counts_the_share(tracked, capsys):
+    commit(tracked, {"web/sources-step.tsx": "a\n", "web/draft.ts": "a\n"}, "two screens")
+    assert journeys.uncovered(RUN_CONFIG, journeys.load(RUN_CONFIG, tracked), ["web/sources-step.tsx", TEST,
+                                                                                "web/draft.ts"]) == ["web/draft.ts"]
+    commit(tracked, {"web/draft.ts": "b\n"}, "the draft")
+    parse = cli.build_parser().parse_args
+    assert journeys.run(RUN_CONFIG, parse(["journeys", "run", "--changed", "HEAD~1"])) == 0  # a note, never a fail
+    assert "journeys run: no Journey step covers: web/draft.ts" in capsys.readouterr().out.splitlines()
+    assert journeys.check(RUN_CONFIG, Namespace()) == 0
+    assert ("journeys check: the steps cover 1 of 2 product source files (50.0%); 4 built step(s) have declared "
+            "inputs only") in capsys.readouterr().out.splitlines()
+
+
+def test_a_batch_names_the_changed_files_no_step_covers(tracked, monkeypatch, capsys):
+    from types import SimpleNamespace
+
+    from colony import batch
+
+    monkeypatch.setattr(batch, "branch_changes", lambda root, base: ["web/draft.ts", "web/sources-step.tsx"])
+    config = {**RUN_CONFIG, "project": {**RUN_CONFIG["project"], "base": "main"}}
+    b = SimpleNamespace(config=config, wt=tracked, cards={}, name="b1", project=config["project"], state={},
+                        save=lambda: None)
+    assert batch.journey_checks(b, 1) == []
+    assert capsys.readouterr().out == "colony batch b1: no Journey step covers: web/draft.ts\n"

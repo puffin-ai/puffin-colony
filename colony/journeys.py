@@ -106,7 +106,7 @@ class Step:
     files: list[str] = field(default_factory=list)
     shot: bool = False
     checks: list[Check] = field(default_factory=list)
-    recorded: list[str] = field(default_factory=list)  # the repo files its checks' latest counted runs executed
+    recorded: frozenset[str] = frozenset()  # the repo files its checks' latest counted runs executed
 
     @property
     def inputs(self) -> list[str]:
@@ -632,6 +632,59 @@ def changed_steps(journeys: list[Journey], paths: list[str]) -> list[Step]:
     return [step for journey in journeys for step in journey.steps if step.id in why]
 
 
+# What counts as product source when Colony measures what the map covers (is_source): code a run can record.
+SOURCE_SUFFIXES = (".py", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts")
+TEST_NAMES = ("test_*.py", "*_test.py", "conftest.py", "*.test.*", "*.spec.*")  # a test file's own name
+TEST_FOLDERS = {"tests", "test", "__tests__", "e2e"}
+
+
+def is_source(config: dict, path: str) -> bool:
+    """Whether a repo path is product source a Journey step should cover: code of a kind a run records
+    (SOURCE_SUFFIXES), in one of the `[checks] areas` folders when the project names any, and none of a docs folder
+    (`[cycle] docs`), a `[project] generated` glob, the map's own folder, or a test, by its name, its folder or a
+    `[journeys.runners]` glob."""
+    from colony import batch, cycle
+
+    table = config.get("journeys", {})
+    folders = [folder for paths in batch.check_areas(config).values() for folder in paths]
+    name, parents = path.rsplit("/", 1)[-1], path.split("/")[:-1]
+    return (path.endswith(SOURCE_SUFFIXES) and (not folders or cycle.in_folders(path, folders))
+            and not cycle.is_docs(path, config)
+            and not cycle.in_folders(path, [str(table.get("dir", DEFAULT_DIR))])
+            and not any(matches(path, glob) for glob in config.get("project", {}).get("generated", []))
+            and not any(fnmatch.fnmatch(name, pattern) for pattern in TEST_NAMES)
+            and not TEST_FOLDERS & set(parents)
+            and not any(matches(path, glob) for glob in table.get("runners", {})))
+
+
+def uncovered(config: dict, journeys: list[Journey], paths: list[str]) -> list[str]:
+    """The product source among `paths` (is_source) that no step but a retired one covers (Step.covers): a change
+    there could break a step and leave it verified, so Colony names it instead of passing it in silence."""
+    steps = [step for journey in journeys for step in journey.steps if step.status != "retired"]
+    return [path for path in paths if is_source(config, path) and not any(step.covers(path) for step in steps)]
+
+
+def uncovered_line(config: dict, journeys: list[Journey], paths: list[str]) -> str:
+    """`no Journey step covers: <paths>` for the changed product source no step covers (uncovered), the first ten
+    named; "" when every one is covered."""
+    if not (found := uncovered(config, journeys, paths)):
+        return ""
+    more = f" and {len(found) - 10} more" if len(found) > 10 else ""
+    return f"no Journey step covers: {', '.join(found[:10])}{more}"
+
+
+def coverage_line(config: dict, root: Path, journeys: list[Journey]) -> str:
+    """`journeys check`'s share of the product source (is_source) that some step covers; "" when git tracks none."""
+    source = [path for path in git_files(root) if is_source(config, path)]
+    if not source:
+        return ""
+    steps = [step for journey in journeys for step in journey.steps if step.status != "retired"]
+    covered = sum(any(step.covers(path) for step in steps) for path in source)
+    thin = sum(step.declared_only for step in steps if step.status == "built")
+    return (f"journeys check: the steps cover {covered} of {len(source)} product source files "
+            f"({100 * covered / len(source):.1f}%); {thin} built step(s) have declared inputs only")
+
+
 def branch_card(root: Path) -> int | None:
     """The card a builder's branch is for, the number that ends `<helper>/<n>`; None on any other branch."""
     branch = subprocess.run(["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd=root, capture_output=True,
@@ -641,27 +694,34 @@ def branch_card(root: Path) -> int | None:
 
 
 def unnamed_lines(config: dict, root: Path) -> list[str]:
-    """For `colony fast-check`'s note: a line for each step the branch changes that its card's `Steps:` line does not
-    name, with the line to add. A changed journey test file draws no step here, since one test may check several
-    steps. Nothing when the project has no map, the branch names no card, or it changes no step."""
+    """For `colony fast-check`'s note: the branch's changed product source no step covers (uncovered_line), then a
+    line for each step the branch changes that its card's `Steps:` line does not name, with the line to add. A changed
+    journey test file draws no step here, since one test may check several steps. Nothing when the project has no map
+    or origin has no base to compare with; no step lines when the branch names no card or changes no step."""
     from colony import batch
 
-    if (journeys := load(config, root)) is None or (card := branch_card(root)) is None:
+    if (journeys := load(config, root)) is None:
         return []
+    try:
+        paths = batch.branch_changes(root, config["project"]["base"])
+    except cli.ColonyError:
+        return []
+    lines = [line] if (line := uncovered_line(config, journeys, paths)) else []
+    if (card := branch_card(root)) is None:
+        return lines
     tests = {check.test_path for journey in journeys for step in journey.steps for check in step.checks}
-    why = changes(journeys, [path for path in batch.branch_changes(root, config["project"]["base"])
-                             if path not in tests])
+    why = changes(journeys, [path for path in paths if path not in tests])
     if not why:
-        return []
+        return lines
     try:
         body = card_text(config, card)
     except cli.ColonyError as e:  # a card that does not read leaves the line unchecked, and never fails the check
         print(f"note: the branch changes steps {', '.join(why)}, and #{card} did not read, so its Steps: line goes "
               f"unchecked: {e}")
-        return []
+        return lines
     named = steps_named(body) or []
     missing = [i for i in why if i not in named]
-    lines = [f"step {i} {why[i]}, and #{card}'s Steps: line does not name it" for i in missing]
+    lines += [f"step {i} {why[i]}, and #{card}'s Steps: line does not name it" for i in missing]
     if missing:
         lines.append(f"add it to the card: `Steps: {', '.join([*named, *missing])}`")
     return lines
@@ -846,7 +906,7 @@ def attach_recorded(config: dict, journeys: list[Journey], runs: dict[str, list[
     for step in (step for journey in journeys for step in journey.steps):
         keys = [next((run["files"] for run in reversed(runs.get(check.by, [])) if not run.get("dirty")
                       and run.get("files")), "") for check in step.checks if check.test_path]
-        step.recorded = sorted({path for key in dict.fromkeys(keys) for path in files_of(config, key)})
+        step.recorded = frozenset(path for key in dict.fromkeys(keys) for path in files_of(config, key))
     return journeys
 
 
@@ -936,7 +996,8 @@ def used_files(journeys: list[Journey], step: Step) -> list[str]:
         if (current := by_id.get(queue.pop(0))) is None or current.id in seen:
             continue
         seen.add(current.id)
-        mine = [f":(glob){glob}" for glob in current.inputs] + [f":(literal){path}" for path in current.recorded]
+        mine = [*(f":(glob){glob}" for glob in current.inputs),
+                *(f":(literal){path}" for path in sorted(current.recorded))]
         specs += [spec for spec in mine if spec not in specs]
         queue += current.uses
     return specs
@@ -1066,14 +1127,20 @@ def steps_by_id(journeys: list[Journey], ids: list[str]) -> list[Step]:
     return [step for journey in journeys for step in journey.steps if step.id in ids and step.status == "built"]
 
 
-def changed_since(journeys: list[Journey], repo: Path, ref: str) -> list[Step]:
-    """The built steps changed since `ref`, by its commits and the uncommitted files, and each step that uses one."""
+def changed_paths(repo: Path, ref: str) -> list[str]:
+    """The files changed since `ref`: its commits since the fork, the uncommitted files and the new ones."""
     from colony import batch
 
     fork = batch._git(repo, "merge-base", ref, "HEAD")
     paths = batch._git(repo, "diff", "--name-only", fork).splitlines()
     paths += batch._git(repo, "ls-files", "--others", "--exclude-standard").splitlines()
-    return [step for step in changed_steps(journeys, [p for p in paths if p]) if step.status == "built"]
+    return list(dict.fromkeys(p for p in paths if p))
+
+
+def changed_since(journeys: list[Journey], repo: Path, ref: str) -> list[Step]:
+    """The built steps changed since `ref`, by its commits and the uncommitted files (changed_paths), and each step
+    that uses one."""
+    return [step for step in changed_steps(journeys, changed_paths(repo, ref)) if step.status == "built"]
 
 
 def card_text(config: dict, card: int) -> str:
@@ -1283,7 +1350,8 @@ def map_or_refuse(config: dict, repo: Path) -> list[Journey]:
 
 def run(config: dict, args) -> int:
     """`colony journeys run`: run and record the checks of the steps --steps names, the steps changed since
-    --changed's ref, or --all built steps, and fail when a check fails."""
+    --changed's ref, naming the changed product source no step covers (uncovered_line), or --all built steps, and
+    fail when a check fails."""
     repo = cli.repo_root()
     journeys = map_or_refuse(config, repo)
     if args.steps:
@@ -1293,6 +1361,8 @@ def run(config: dict, args) -> int:
         steps = steps_by_id(journeys, ids)
     elif args.changed:
         steps = changed_since(journeys, repo, args.changed)
+        if line := uncovered_line(config, journeys, changed_paths(repo, args.changed)):
+            print(f"journeys run: {line}")
     else:
         steps = [step for journey in journeys for step in journey.steps if step.status == "built"]
     results = run_checks(config, repo, steps)
@@ -1322,7 +1392,8 @@ def show(config: dict, args) -> int:
 
 
 def check(config: dict, args) -> int:
-    """`colony journeys check`: print each problem as `path:line: step: what`, and fail when there is one."""
+    """`colony journeys check`: print each problem as `path:line: step: what`, and fail when there is one. It also
+    prints the share of the product source the steps cover (coverage_line), which never fails it."""
     settings = read_settings(config)
     repo = cli.repo_root()
     if not (repo / settings.dir).is_dir():
@@ -1339,6 +1410,8 @@ def check(config: dict, args) -> int:
         problems += found + check_routes(journeys, unmapped, list_routes(repo, settings.routes), settings)
     else:
         print("journeys check: route drift skipped: [journeys] routes is not set")
+    if covered := coverage_line(config, repo, attach_recorded(config, journeys)):
+        print(covered)
     for problem in problems:
         print(problem)
     count = sum(len(journey.steps) for journey in journeys)
