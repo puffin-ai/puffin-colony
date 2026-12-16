@@ -691,7 +691,7 @@ def test_the_fixer_and_reviewer_prompts_carry_the_retro_lessons(repo, config):
     reviewer = batch.reviewer_prompt(b, 1, "card/a", None, "- none found")
     assert "Each finding's smallest fix keeps the card's text and its done-when list." in reviewer
     assert "start the finding with `question for the lead:`" in reviewer
-    assert "It counts now, even when a later docs commit may carry it." in reviewer
+    assert "The round's fixers fix the notes too." in reviewer
     assert re.search(r"\{\w+\}", fixer + reviewer) is None
 
 
@@ -1057,27 +1057,60 @@ def test_the_reviewer_reads_the_batch_risk_list_first(repo, config):
     assert batch.risk_list(b, "main") == "- none found"
 
 
-# Card 2768: batch 2026-12-02-gradescope's reviews carried untrue docstrings and a stale living-spec line as notes no
-# item counted, and the batch ended with them still untrue.
-def test_a_docstring_the_batch_made_untrue_counts_as_open_under_docs(repo, config):
+# Card 2768: batch 2026-12-02-gradescope's reviews carried untrue docstrings as notes nothing fixed. The gate census
+# then found docs findings were 49% of round 1's open count, driving rounds that only reworded comments.
+def test_a_docstring_the_batch_made_untrue_is_a_docs_note_outside_the_open_count(repo, config):
     b = batch.Batch.from_args(config, batch_args(repo, "11=card/a"))
     b.wt = repo
     prompt = batch.reviewer_prompt(b, 1, "card/a", None, "- none found")
     checklist = prompt.split("Check the batch against each item of this checklist:", 1)[1].split("The rules are", 1)[0]
-    assert checklist.strip().splitlines()[-1] == f"{len(config['gate']['rubric']) + 1}. docs"
-    assert "made untrue" in prompt and "only style, with nothing untrue, stays out of N" in prompt
-    report = ("open: 1\n1. bugs: 0\n2. tests: 0\n3. docs: 1\n\n## New findings\n\n"
-              "colony/models.py:135 — the `version` docstring still says Canvas's update stamp — docs — "
-              "say it holds a stamp of the facts\n\n## Notes, not counted\n\n- a sentence reads long.\n")
-    assert batch.parse_open(report) == 1
-    assert [f.path for f in batch.parse_findings(report)] == ["colony/models.py"]
-    # A count the first line left out still keeps the batch from ending.
-    assert batch.parse_open(report.replace("open: 1", "open: 0", 1)) == 1
-    assert batch.parse_open("open: 0\n1. bugs: 0\n2. docs: 0\n\n## Notes, not counted\n\n- style: 2\n") == 0
+    assert checklist.strip().splitlines()[-1] == f"{len(config['gate']['rubric'])}. {config['gate']['rubric'][-1]}"
+    assert "made untrue is a docs note" in prompt and "`## Docs notes`" in prompt
+    report = ("open: 1\n1. bugs: 1\n2. tests: 0\n\n## New findings\n\n"
+              "colony/models.py:12 — the total is off by one — bugs — add one\n\n## Docs notes\n\n"
+              "colony/models.py:135 — the `version` docstring still says Canvas's update stamp — say it holds a stamp\n"
+              "\n## Checks\n\n- Round 1: `true` pass\n")
+    counted, notes = batch.split_notes(report)
+    assert batch.parse_open(counted) == 1 and "## Checks" in counted
+    assert [f.line for f in batch.parse_findings(counted)] == [12]
+    assert [f.line for f in batch.parse_findings(notes)] == [135]
+    assert batch.split_notes("open: 0\n") == ("open: 0\n", "")
 
 
-def test_a_rubric_with_its_own_docs_item_keeps_one():
-    assert batch.review_rubric({"rubric": ["bugs", "docs and comments"]}) == ["bugs", "docs and comments"]
+def test_a_docs_only_review_opens_the_pull_request_listing_its_notes(repo, config, stubs, capsys, monkeypatch):
+    """A review whose only findings are wording says `open: 0`: the round passes, and the pull request lists the notes."""
+    def review(b, role, prompt, cwd, step, report, parse, **kwargs):
+        report.write_text("open: 0\n- bugs: 0\n\n## Docs notes\n\nb.txt:1 — the comment says b, the line says b1 — "
+                          "say b1\n")
+        return {}
+
+    monkeypatch.setattr(batch, "run_agent", review)
+    monkeypatch.setattr(batch, "walk_skip", lambda settings, rounds, changed, screens=None: "no walk here")
+    assert batch.run_batch(config, batch_args(repo, "11=card/a", "12=card/b")) == 0
+    assert "done in round 1" in capsys.readouterr().out
+    reports = Path(config["project"]["worktrees"]) / "demo-batch-b1" / ".colony" / "reports" / "b1"
+    body = (reports / "pr.md").read_text()
+    assert "## Docs notes\nWording the last review found untrue, outside its open count:\n" in body
+    assert "- `b.txt:1` — the comment says b, the line says b1 — say b1" in body
+    assert (reports / "result.md").read_text().startswith("result: done")
+
+
+def test_the_fixers_of_a_round_with_counted_findings_fix_its_docs_notes_too(repo, config, monkeypatch):
+    b = batch.Batch.from_args(config, batch_args(repo, "11=card/a"))
+    b.state["rounds"] = [{"round": 1, "notes": [["b.txt", 1, "the comment is untrue", "docs"]]}]
+    handed = []
+    monkeypatch.setattr(batch, "fix_round", lambda b, r, findings: handed.append(findings) or
+                        (_ for _ in ()).throw(batch.Stop("enough")))
+    monkeypatch.setattr(batch, "resume", lambda b: None)
+    monkeypatch.setattr(batch, "gate", lambda b, r, last=False: [Finding("a.txt", 2, "the sum is wrong", "review")])
+    monkeypatch.setattr(batch, "send_back", lambda b, r, findings: None)
+    monkeypatch.setattr(batch, "commit_reports", lambda b, result: None)
+    b.resume = True
+    assert batch.run_rounds(b) == 1
+    assert handed == [[Finding("a.txt", 2, "the sum is wrong", "review"), Finding("b.txt", 1, "the comment is untrue",
+                                                                                  "docs")]]
+    b.state["rounds"].append({"round": 2})
+    assert batch.round_notes(b) == []  # the next review lists the notes still untrue
 
 
 def test_a_risk_list_git_cant_read_never_stops_the_review(repo, config):
@@ -2317,10 +2350,15 @@ def test_after_the_last_round_each_open_finding_becomes_a_card_and_the_pr_lists_
     monkeypatch.setenv("COLONY_STUB_MODE", "stubborn")
     config["gate"]["max_rounds"] = 5  # Colony runs 3 at most
     assert batch.run_batch(config, batch_args(repo, "11=card/a", "12=card/b")) == 0
-    assert "round 3 of 3 left 3 findings open, now cards the pull request lists." in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "round 3 of 3 left 3 findings open, now cards the pull request lists." in out
+    assert out.count("[gate] max_rounds = 5 is above Colony's cap of 3; running 3") == 1  # said once, never cut silently
     assert stubs["claude"].read_text().count("You are a fast builder") == 2
     assert made[0] == ("Batch b1 left open: line 1 is wrong — tests — change it", "S", "pat-lead", False)
     body = (Path(config["project"]["worktrees"]) / "demo-batch-b1" / ".colony" / "reports" / "b1" / "pr.md").read_text()
+    report = Path(config["project"]["worktrees"]) / "demo-batch-b1" / ".colony" / "reports" / "b1" / "result.md"
+    assert report.read_text().splitlines()[0] == "result: 3 findings open"  # never `done` with findings carried
+    assert improve.batch_step(config, 11) == "waiting for the person's merge"
     carried = body.split("## Left open, now cards\n", 1)[1].split("\n\n", 1)[0]
     assert "- #101 review: `b.txt:1` — line 1 is wrong" in carried and "- #77, already open: review: `b.txt:2`" in carried
     assert "Closes #101" not in body and "## Open problems by round\n3 → 3 → 3\n" in body
@@ -2335,6 +2373,40 @@ def test_a_check_that_still_fails_in_the_last_round_stops_the_batch(repo, config
     assert "round 3 of 3 still fails its checks (failing test tests/test_x.py::test_" in capsys.readouterr().out
     assert gh_beyond_done_lines(stubs) == ""
     assert git(repo.parent / "origin.git", "branch", "--list", "demo/*") == ""
+
+
+def test_a_walk_that_still_fails_in_the_last_round_stops_the_batch_until_the_person_passes_it(repo, config, stubs,
+                                                                                                 capsys, monkeypatch):
+    """Regression (gate census: 12 batches ended `result: done` on a failed walk): the last round's walk findings went
+    to cards and the pull request opened, so a failing walk never blocked anything."""
+    monkeypatch.setenv("COLONY_STUB_MODE", "clean")
+    monkeypatch.setattr(batch, "walk_skip", lambda settings, rounds, changed, screens=None: "")
+
+    def walk_round(b, r, head, changed):  # every round's walker fails on #12's file
+        (b.reports / f"walk-{r}.md").write_text("walk: fail\nform: fail\nform — the save does nothing — "
+                                                "shots/form.png — b.txt:1\n")
+
+    monkeypatch.setattr(batch, "walk_round", walk_round)
+    assert batch.run_batch(config, batch_args(repo, "11=card/a", "12=card/b")) == 1
+    out = capsys.readouterr().out
+    assert "walk failing in round 3 of 3 (form — the save does nothing" in out
+    assert "The person's `colony walked b1 pass` overrides it" in out
+    assert gh_beyond_done_lines(stubs) == ""  # no push, no pull request
+    reports = Path(config["project"]["worktrees"]) / "demo-batch-b1" / ".colony" / "reports" / "b1"
+    assert (reports / "result.md").read_text().startswith("result: stopped: walk failing in round 3 of 3")
+    reviews = stubs["claude"].read_text().count("You are the fresh batch reviewer")
+    monkeypatch.setattr(batch, "_find_reports", lambda config, name, args=None: reports)
+    assert batch.walked(config, Namespace(name="b1", result="pass", what=[], repo=str(repo))) == 0
+    capsys.readouterr()
+    assert batch.run_batch(config, Namespace(**{**vars(batch_args(repo, "11=card/a", "12=card/b")), "resume": True})) == 0
+    out = capsys.readouterr().out
+    assert "the person's walk passes round 3's failed walk, so the pull request opens" in out and "done in round 3" in out
+    assert "pr\ncreate" in stubs["gh"].read_text()
+    assert stubs["claude"].read_text().count("You are the fresh batch reviewer") == reviews  # no round ran again
+    state = json.loads((reports / "state.json").read_text())
+    assert len(state["rounds"]) == 3 and state["rounds"][-1]["walk_override"] and state["result"] == "done"
+    assert (reports / "walked-3.md").exists() and not (reports / batch.WALKED).exists()
+    assert "| 3 | 0 | fail (the person passed it) |" in (reports / "pr.md").read_text()
 
 
 def test_a_fix_that_fails_its_own_check_goes_back_to_its_fixer_once_and_then_is_held(repo, config, stubs, capsys):

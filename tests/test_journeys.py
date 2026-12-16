@@ -457,7 +457,9 @@ def test_a_run_records_a_test_name_its_file_lacks_as_failed_without_running_it(t
     broken(tracked, "journeys/student/berkeley.md", "::shows the title", "::shows the titel")
     results = journeys.run_checks(RUN_CONFIG, tracked, [berkeley(tracked)])
     assert results[f"{TEST}::shows the titel"]["result"] == "fail" and not (tracked / "ran.txt").exists()
-    assert capsys.readouterr().out == (f"journeys run: fail {TEST}::shows the titel (not run: {TEST} holds no test "
+    assert capsys.readouterr().out == ("journeys run: the checkout holds uncommitted changes, so these runs count as "
+                                       "no step's evidence\n"  # the map's page was edited, not committed
+                                       f"journeys run: fail {TEST}::shows the titel (not run: {TEST} holds no test "
                                        "of that name)\n")
 
 
@@ -483,8 +485,8 @@ def test_a_run_records_each_result_with_its_code_and_keeps_the_last_ten(tracked)
     assert kept[-1]["at"] >= kept[0]["at"] and Path(kept[-1]["log"]).is_file()
 
 
-def run_of(result: str, tree: str = "t1", commit_id: str = "c1") -> dict:
-    return {"result": result, "tree": tree, "commit": commit_id, "at": 1.0}
+def run_of(result: str, tree: str = "t1", commit_id: str = "c1", dirty: bool = False, **more) -> dict:
+    return {"result": result, "tree": tree, "commit": commit_id, "dirty": dirty, "at": 1.0, **more}
 
 
 BY = "web/x.test.tsx::one"
@@ -492,30 +494,90 @@ BY = "web/x.test.tsx::one"
 
 @pytest.mark.parametrize("runs, status, by, expected", [
     ({}, "planned", BY, "planned"),
-    ({}, "built", "", "grey"),
-    ({}, "built", BY, "grey"),
-    ({BY: [run_of("pass", commit_id="old")]}, "built", BY, "grey"),
-    ({BY: [run_of("fail"), run_of("pass")]}, "built", BY, "unstable"),
-    ({BY: [run_of("fail", "t0"), run_of("pass")]}, "built", BY, "green"),
-    ({BY: [run_of("pass", "t0"), run_of("fail")]}, "built", BY, "red"),
+    ({}, "built", "", "unobserved"),
+    ({}, "built", BY, "unobserved"),
+    ({BY: [run_of("pass", dirty=True)]}, "built", BY, "unobserved"),  # a pass on uncommitted changes proves nothing
+    ({BY: [run_of("pass", commit_id="old")]}, "built", BY, "stale"),
+    ({BY: [run_of("pass", commit_id="old"), run_of("pass", dirty=True)]}, "built", BY, "stale"),
+    ({BY: [run_of("pass", "t0"), run_of("blocked", why="the test file web/x.test.tsx is missing")]}, "built", BY,
+     "blocked"),
+    ({BY: [run_of("fail"), run_of("pass")]}, "built", BY, "intermittent"),
+    ({BY: [run_of("fail", "t0"), run_of("pass")]}, "built", BY, "verified"),
+    ({BY: [run_of("pass", "t0"), run_of("fail")]}, "built", BY, "failing"),
+    ({BY: [run_of("pass", "t0"), run_of("fail", "t2", dirty=True)]}, "built", BY, "verified"),
+    ({BY: [run_of("pass"), run_of("pass")]}, "built", BY, "verified"),  # a run on disk before `dirty` was recorded
 ])
-def test_a_steps_colour_follows_its_checks_runs(runs, status, by, expected):
+def test_a_steps_state_follows_its_checks_clean_runs(runs, status, by, expected):
     step = journeys.Step("a.b", "j", "p", 1, status=status, checks=[journeys.Check("one", by=by)])
     assert journeys.colour(step, runs, lambda commit_id: commit_id != "old") == expected
 
 
-def test_a_step_turns_grey_once_its_files_change_after_its_checks_last_run(tracked):
+def test_a_blocked_or_dirty_step_says_why():
+    step = journeys.Step("a.b", "j", "p", 1, checks=[journeys.Check("one", by=BY)])
+    blocked = {BY: [run_of("blocked", why="no [journeys.runners] glob matches web/x.test.tsx")]}
+    assert journeys.verdict(step, blocked, lambda c: True) == (
+        "blocked", f"{BY} could not run: no [journeys.runners] glob matches web/x.test.tsx")
+    assert journeys.verdict(step, {BY: [run_of("pass", dirty=True)]}, lambda c: True) == (
+        "unobserved", f"{BY} ran only on uncommitted changes")
+
+
+def test_a_step_turns_stale_once_its_files_change_after_its_checks_last_run(tracked):
     def colour() -> str:
         rows = journeys.rows(RUN_CONFIG, tracked, journeys.load(RUN_CONFIG, tracked))
         return next(r["colour"] for _, found in rows for r in found if r["id"] == "student.berkeley.sources")
 
-    assert colour() == "grey"
+    assert colour() == "unobserved"
     journeys.run_checks(RUN_CONFIG, tracked, [berkeley(tracked)])
-    assert colour() == "green"
+    assert colour() == "verified"
     commit(tracked, {"web/sources-step.tsx": "changed\n"}, "the step's screen")
-    assert colour() == "grey"
+    assert colour() == "stale"
+    (tracked / "web/sources-step.tsx").write_text("changed again, uncommitted\n")
     journeys.run_checks(RUN_CONFIG, tracked, [berkeley(tracked)])
-    assert colour() == "green"
+    assert colour() == "stale"  # a pass on uncommitted edits verifies nothing
+    commit(tracked, {}, "commit the edit")
+    journeys.run_checks(RUN_CONFIG, tracked, [berkeley(tracked)])
+    assert colour() == "verified"
+
+
+def test_a_batchs_own_reports_leave_its_worktree_clean_for_the_evidence(tracked):
+    """A batch writes its round reports into the worktree whose journey checks it runs, so they must not make every
+    batch run count as one on uncommitted changes."""
+    assert not journeys.dirty_code(tracked)
+    (tracked / ".colony" / "reports" / "b1").mkdir(parents=True)
+    (tracked / ".colony" / "reports" / "b1" / "review-1.md").write_text("open: 0\n")
+    assert not journeys.dirty_code(tracked)
+    (tracked / "web" / "sources-step.tsx").write_text("edited\n")
+    assert journeys.dirty_code(tracked)
+
+
+def test_changing_the_test_itself_selects_the_step_and_expires_the_old_pass(tracked):
+    found = journeys.load(RUN_CONFIG, tracked)
+    step = berkeley(tracked)
+    journeys.run_checks(RUN_CONFIG, tracked, [step])
+    commit(tracked, {TEST: 'test("shows the title", () => checkTitle())\n'}, "check the real title")
+    assert [s.id for s in journeys.changed_steps(found, [TEST])] == [step.id]
+    assert journeys.colour(step, journeys.read_runs(RUN_CONFIG),
+                           journeys.since(tracked, journeys.last_change(tracked, found, step))) == "stale"
+
+
+def test_a_missing_test_file_or_runner_is_blocked_even_if_the_runner_would_pass(tracked, capsys):
+    step = berkeley(tracked)
+    (tracked / TEST).unlink()
+    commit(tracked, {}, "lose the test")
+    result = journeys.run_checks(RUN_CONFIG, tracked, [step])
+    assert result[step.checks[0].by] | {"at": 0} == {
+        "result": "blocked", "commit": git(tracked, "rev-parse", "HEAD"), "tree": result[step.checks[0].by]["tree"],
+        "dirty": False, "at": 0, "log": "", "why": f"the test file {TEST} is missing"}
+    assert not (tracked / "ran.txt").exists()
+    assert capsys.readouterr().out == (f"journeys run: blocked {step.checks[0].by} (not run: the test file {TEST} is "
+                                       "missing)\n")
+    git(tracked, "checkout", "-q", "HEAD~1", "--", TEST)
+    commit(tracked, {}, "the test is back")
+    no_runner = {**RUN_CONFIG, "journeys": {**RUN_CONFIG["journeys"], "runners": {"api/**": "pytest {path}"}}}
+    result = journeys.run_checks(no_runner, tracked, [step])
+    assert result[step.checks[0].by]["why"] == f"no [journeys.runners] glob matches {TEST}"
+    rows = journeys.rows(RUN_CONFIG, tracked, journeys.load(RUN_CONFIG, tracked))
+    assert next(r["colour"] for _, found in rows for r in found if r["id"] == step.id) == "blocked"
 
 
 def test_journeys_run_and_show_run_chosen_steps_and_print_their_colours(tracked, capsys):
@@ -526,19 +588,20 @@ def test_journeys_run_and_show_run_chosen_steps_and_print_their_colours(tracked,
         journeys.run(RUN_CONFIG, parse(["journeys", "run", "--steps", "student.berkeley.source"]))
     assert journeys.run(RUN_CONFIG, parse(["journeys", "run", "--changed", "HEAD"])) == 0
     assert capsys.readouterr().out == "journeys run: no check to run across 0 step(s)\n"
-    (tracked / "web/sources-step.tsx").write_text("changed\n")
+    commit(tracked, {"web/sources-step.tsx": "changed\n"}, "the step's screen")
     (tracked / f"{TEST}.fail").write_text("")
-    assert journeys.run(RUN_CONFIG, parse(["journeys", "run", "--changed", "HEAD"])) == 1
+    assert journeys.run(RUN_CONFIG, parse(["journeys", "run", "--changed", "HEAD~1"])) == 1
     assert capsys.readouterr().out.splitlines()[-1] == "journeys run: 1 of 1 check(s) of 1 step(s) failed"
     args = parse(["journeys", "show"])
     assert args.run is journeys.show and journeys.show(RUN_CONFIG, args) == 0
     out = capsys.readouterr().out.splitlines()
     head = git(tracked, "rev-parse", "--short=9", "HEAD")
-    assert out[0] == "first-day (trunk)" and "  grey      start.enter-email  never run, 1 check(s)" in out
+    assert out[0] == "first-day (trunk)" and "  never observed start.enter-email  never run, 1 check(s)" in out
     assert out[4] == "berkeley-student (branch from onboarding.modules to onboarding.week)"
-    assert out[5].startswith(f"  red       student.berkeley.sources  {head} ") and out[5].endswith(", 1 check(s)")
-    assert out[6] == "  planned   student.berkeley.calendar  never run, 0 check(s)"
-    assert out[-1] == "journeys show: 5 step(s): 0 green, 1 red, 0 unstable, 3 grey, 1 planned"
+    assert out[5].startswith(f"  failing        student.berkeley.sources  {head} ") and out[5].endswith(", 1 check(s)")
+    assert out[6] == "  planned        student.berkeley.calendar  never run, 0 check(s)"
+    assert out[-1] == ("journeys show: 5 step(s): 0 verified, 1 failing, 0 blocked, 0 intermittent, 0 stale, "
+                       "3 never observed, 1 planned")
 
 
 def test_a_batch_runs_the_checks_of_every_step_its_cards_name(tracked, monkeypatch, capsys):
@@ -673,5 +736,5 @@ def test_each_steps_last_walk_and_look_is_recorded_and_show_prints_them(tracked,
     assert (kept["walk"]["result"], kept["walk"]["batch"], kept["look"]["result"]) == ("fail", "b3", "fail")
     assert journeys.show(RUN_CONFIG, Namespace()) == 0
     today = journeys._day(kept["walk"]["at"])
-    assert (f"  grey      student.berkeley.sources  never run, 1 check(s), last walk fail on {today}, last look fail "
+    assert (f"  never observed student.berkeley.sources  never run, 1 check(s), last walk fail on {today}, last look fail "
             f"on {today}") in capsys.readouterr().out.splitlines()

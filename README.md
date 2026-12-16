@@ -4,7 +4,7 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](pyproject.toml)
 
-**A team of Claude Code agents for your repo. You say what you want. A lead plans it, helpers build it, a gate checks it until 0 problems are open, and you get one pull request.**
+**A team of Claude Code agents for your repo. You say what you want. A lead plans it, helpers build it, and you get one pull request with the checks and any unresolved findings.**
 
 ![A request becomes cards, helpers build them on their own branches, the gate runs until 0 open, and one pull request comes out](docs/media/demo.gif)
 

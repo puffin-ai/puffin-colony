@@ -5,9 +5,9 @@ The map is a transit line: each step a station, the trunk down the middle and ea
 leaves at, joining the trunk again at the step it returns to. The canvas fills the view: drag pans it, the wheel, a
 pinch and the − and + buttons zoom it, and Fit shows the whole tree with every label whole. Each branch opens and closes
 at the step it leaves at. A click, a tap or Enter on a step opens its side panel (a bottom sheet on a phone): what the
-user does and what the screen shows; three sections, Verification (its tests, each green or red with its last run),
-Validation (its persona walks and the person's looks) and Cards (its open cards), each saying so when empty
-(sections); its last check, walk and look, its kept screenshots, and Open in Colony Local, signed in at that step. Walk mode steps through one
+user does and what the screen shows; three sections, Verification (its tests, each passed, failed or blocked with its
+last run), Validation (its persona walks and the person's looks) and Cards (its open cards), each saying so when
+empty (sections); its last check, walk and look, its kept screenshots, and Open in Colony Local, signed in at that step. Walk mode steps through one
 journey screen by screen, with Next, Back and the arrow keys. Step ids stay out of the map and show only in a panel. The
 view keeps its pan, zoom, open branches, panel and walk when the page's refresh swaps the body in. Python 3.11+
 standard library only.
@@ -18,6 +18,8 @@ import html
 import json
 import urllib.parse
 from typing import TYPE_CHECKING
+
+from colony.journeys import SHOWN
 
 if TYPE_CHECKING:
     from colony.dashboard import Spot, Trail
@@ -71,14 +73,14 @@ def script_json(found: dict) -> str:
 
 
 def html_of(trees: list[Trail], note: str, colour_words: dict[str, str], repo: str) -> str:
-    """The Journeys view: its bar with the count of steps by colour, Walk and the zoom controls; the canvas and the
-    panel the script fills; and what each colour means."""
+    """The Journeys view: its bar with the count of steps by state, Walk and the zoom controls; the canvas and the
+    panel the script fills; and what each state's colour means."""
     e = html.escape
     if note:
         return f'<section class="box" id="journeys"><h2>Journeys</h2><div class="empty">{e(note)}.</div></section>'
     found = data(trees, colour_words, repo)
     counted = {c: sum(s["colour"] == c for s in found["steps"].values()) for c in colour_words}
-    count = " · ".join(f"{n} {colour}" for colour, n in counted.items() if n)
+    count = " · ".join(f"{n} {SHOWN.get(state, state)}" for state, n in counted.items() if n)
     legend = "".join(f'<span><i class="c-{c}"></i>{e(words)}</span>' for c, words in colour_words.items())
     return (f'<section class="box jv" id="journeys"><div class="jv-bar"><h2>Journeys <span class="n">· '
             f'{len(found["steps"])} steps · {e(count)}</span></h2><span class="spacer"></span>'
@@ -95,7 +97,8 @@ def html_of(trees: list[Trail], note: str, colour_words: dict[str, str], repo: s
 
 
 STYLE = """
-.c-green{--c:var(--success)}.c-red{--c:var(--danger)}.c-unstable{--c:var(--warning)}.c-grey{--c:var(--grey)}
+.c-verified{--c:var(--success)}.c-failing{--c:var(--danger)}.c-blocked{--c:var(--info)}
+.c-intermittent{--c:var(--warning)}.c-stale{--c:var(--grey)}.c-unobserved{--c:var(--line)}
 .c-planned{--c:var(--ink-faint)}.j-legend i{background:var(--c)}
 .jv{padding:12px 12px 10px;display:flex;flex-direction:column;gap:8px}
 .jv-bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.jv-bar h2{margin:0}.jv-bar .spacer{flex:1}
@@ -190,8 +193,8 @@ function sv(tag,attrs,kids){var n=document.createElementNS(NS,tag);for(var k in 
 else if(attrs[k]!=null)n.setAttribute(k,attrs[k])}(kids||[]).forEach(function(c){if(c)n.appendChild(c)});return n}
 function human(name){var s=String(name||'').replace(/[-_]+/g,' ');return s.charAt(0).toUpperCase()+s.slice(1)}
 function day(at){if(!at)return'';var d=new Date(at*1000);return d.toLocaleString([],{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'})}
-function col(c){return{green:'var(--success)',red:'var(--danger)',unstable:'var(--warning)',grey:'var(--grey)',planned:'var(--ink-faint)'}[c]||'var(--grey)'}
-function res(r){return r==='pass'?'var(--success)':r==='fail'?'var(--danger)':'var(--grey)'}
+function col(c){return{verified:'var(--success)',failing:'var(--danger)',blocked:'var(--info)',intermittent:'var(--warning)',stale:'var(--grey)',unobserved:'var(--line)',planned:'var(--ink-faint)'}[c]||'var(--grey)'}
+function res(r){return r==='pass'?'var(--success)':r==='fail'?'var(--danger)':r==='blocked'?'var(--info)':'var(--grey)'}
 function root(){return document.getElementById('journeys')}
 function parse(text){var d=JSON.parse(text);d.trunks=d.journeys.filter(function(j){return!j.leaves_at&&!j.returns_to});
 d.branches=d.journeys.filter(function(j){return j.leaves_at||j.returns_to});return d}

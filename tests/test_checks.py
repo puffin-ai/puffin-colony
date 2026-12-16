@@ -205,27 +205,33 @@ BOARD_STEP = '# Board\n\n```toml\njourney = "board"\n\n[[steps]]\nid = "board.vi
              '\n[[steps]]\nid = "board.week"\nuses = ["board.view"]\n```\n'
 
 
-def test_a_fast_check_fails_a_changed_step_its_cards_steps_line_does_not_name(card, config, capsys, tmp_path,
-                                                                             monkeypatch):
+def test_a_fast_check_notes_a_changed_step_its_cards_steps_line_does_not_name_and_goes_on(card, config, capsys,
+                                                                                         tmp_path, monkeypatch):
+    """Regression (gate census): an unnamed step failed the fast check, a refusal kept by hand-typed upkeep, and a
+    journey test shared by several steps would have failed it until the card named them all."""
     git(card, "checkout", "-q", "main")
-    commit(card, {"journeys/board.md": BOARD_STEP}, "the map")
+    shared = BOARD_STEP.replace('files = ["src/board.py"]\n', 'files = ["src/board.py"]\n\n[[steps.checks]]\n'
+                                'says = "The board shows"\nby = "tests/test_board.py::the board shows"\n')
+    commit(card, {"journeys/board.md": shared, "tests/test_board.py": "def test_x():  # the board shows\n"}, "the map")
     git(card, "checkout", "-q", "builder-1/7")
     git(card, "merge", "-q", "main")
     git(card, "push", "-q", "origin", "main")
-    config["journeys"] = {"dir": "journeys"}
+    config["journeys"] = {"dir": "journeys", "runners": {"tests/**": "true"}}
     commit(card, {"src/board.py": "b2\n"}, "the card")
     body = {"text": "Folders: src/\nSteps: board.view"}
     asked = []
     monkeypatch.setattr(wait, "gh", lambda *args: asked.append(args) or body["text"])
-    assert checks.run_fast_check(config, fast_args()) == 1
-    out = capsys.readouterr().out.splitlines()
-    assert out == ["step board.week uses board.view, which changed, and #7's Steps: line does not name it",
-                   "add it to the card: `Steps: board.view, board.week`",
-                   "fast check: failed, the card's Steps: line misses 1 changed step(s)"]
-    assert asked[0][:3] == ("issue", "view", "7")
-    body["text"] = "Folders: src/\nSteps: board.view, board.week"
     assert checks.run_fast_check(config, fast_args()) == 0
-    assert capsys.readouterr().out.splitlines()[-1].startswith("fast check: passed for py: ")
+    out = capsys.readouterr().out.splitlines()
+    assert out[:2] == ["note: step board.week uses board.view, which changed, and #7's Steps: line does not name it",
+                       "note: add it to the card: `Steps: board.view, board.week`"]
+    assert out[-1].startswith("fast check: passed for py: ")
+    assert asked[0][:3] == ("issue", "view", "7")
+    git(card, "reset", "-q", "--hard", "HEAD~1")
+    commit(card, {"tests/test_board.py": "def test_x():  # the board shows, better\n"}, "a better test")
+    body["text"] = "Folders: tests/\nSteps: none"
+    assert checks.run_fast_check(config, fast_args()) == 0
+    assert not any("Steps: line" in line for line in capsys.readouterr().out.splitlines())  # a test file draws none
 
 
 def test_a_fast_check_runs_and_records_the_checks_of_the_steps_its_card_names(card, config, capsys, tmp_path,

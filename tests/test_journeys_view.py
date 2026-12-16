@@ -3,7 +3,7 @@ from colony import dashboard, journeys_view
 
 
 def test_a_step_with_tests_walks_and_cards_shows_verification_validation_and_cards_in_that_order():
-    spot = dashboard.Spot(id="a.b", name="B", colour="green", checks=3, cards=[4566], look="pass on 2026-12-11", proofs=[
+    spot = dashboard.Spot(id="a.b", name="B", colour="verified", checks=3, cards=[4566], look="pass on 2026-12-11", proofs=[
         {"says": "The bar reads Step 1", "how": "walk", "result": "pass", "at": 2.0},
         {"says": "The title shows", "how": "test", "result": "fail", "at": 1.0},
         {"says": "Saves the pick", "how": "none", "result": "", "at": None}])

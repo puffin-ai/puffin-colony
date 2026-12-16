@@ -132,8 +132,9 @@ SHA = re.compile(r"[0-9a-f]{7,40}")
 LEADING_CARD = re.compile(r"\s*(?:card\s+)?#?(\d+)\s*[:,;-]", re.IGNORECASE)  # a note that starts by naming its card
 TYPE_PREFIX = re.compile(r"\s*[a-z]+(?:\([^)]*\))?!?:\s*")  # a commit's type, such as `feat(dashboard): `
 OUTPUT_MAX = 256 * 1024  # bytes of a failing check's log the Output control shows, its end
-COLOUR_WORDS = {"green": "passing", "red": "failing", "unstable": "passes and fails on one code",
-                "grey": "not checked since it changed", "planned": "planned"}  # each journeys.COLOURS name, in words
+COLOUR_WORDS = {"verified": "verified", "failing": "failing", "blocked": "blocked: its check cannot run",
+                "intermittent": "intermittent: passes and fails on one code", "stale": "stale: changed since its run",
+                "unobserved": "never observed", "planned": "planned"}  # each journeys.STATES name, in words
 TASK_ORDER = ("you", "blocked", "working", "review", "off", "todo", "done")  # a group's tasks, most urgent first
 
 
@@ -400,7 +401,7 @@ class Spot:
 
     id: str
     name: str
-    colour: str  # a journeys.COLOURS name
+    colour: str  # a journeys.STATES name
     checks: int
     commit: str = ""
     at: float | None = None
