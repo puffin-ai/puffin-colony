@@ -6,11 +6,18 @@ it started goes in the repo's state folder, `try.json`, with the time that proce
 the processes that file names, with their groups, then starts the new code: it never stops a process by its name or a
 pattern, so it can't end a Claude Code session, a terminal or another project's server. A pid whose process started
 at another time than the one recorded belongs to another program now, after a restart or a crash, and is left alone.
+
+Then it says whether what it started is ready, with the checks a preview makes before the person is asked to look
+(preview.revision, preview.route): the try worktree holds the commit fetched, and `[try] address` answers within
+READY_SECONDS. It says "Try blocked" and why, and exits 1, when the start command ended with nothing left running or
+the address never answered; with no address, that it can't tell. The time until the address answered is printed apart
+from the start.
 """
 from __future__ import annotations
 
 import os
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -21,6 +28,8 @@ RECORD = "try.json"
 LOG = "try.log"
 LOCK = "try.lock"
 WORKTREE = "try"
+READY_SECONDS = 60  # how long try waits for `[try] address` to answer before it says it is blocked
+READY_EVERY = 0.5  # seconds between its asks of the address
 MISSING = (f"`{NAME} try` needs a [try] section in {DIR}/{CONFIG_NAME}, such as\n"
            "  [try]\n"
            '  start = "npm run dev"               # the command that starts the project, run in the try worktree\n'
@@ -161,8 +170,51 @@ def start(command: str, worktree: Path, log: Path) -> int:
     return proc.pid
 
 
+def ready(worktree: Path, sha: str, address: str, entry: dict, began: float) -> dict:
+    """Whether what try started is ready, as {"ok", "detail", "checks", "seconds"}: the revision check, the try
+    worktree's HEAD is the commit fetched, then the route check, `address` answering, asked every READY_EVERY seconds
+    for READY_SECONDS. `ok` is False when a check fails or the start command ended with nothing of its left running,
+    and None with no address to ask."""
+    from colony import preview
+
+    head = git(worktree, "rev-parse", "HEAD")
+    checks_made = {"revision": {"ok": head == sha, "detail": f"the try worktree holds {sha[:9]}" if head == sha else
+                                f"the try worktree is at {head[:9]}, not {sha[:9]}, the commit fetched"}}
+    if head != sha:
+        return {"ok": False, "detail": checks_made["revision"]["detail"], "checks": checks_made}
+    if not address.startswith(("http://", "https://")):
+        return {"ok": None, "checks": checks_made, "detail": f"[try] address {address!r} is no http:// address, so "
+                "whether it answers can't be checked" if address else "no [try] address, so whether it answers "
+                "can't be checked"}
+    while True:
+        answer = preview.route(address)
+        if answer["ok"]:
+            checks_made["route"] = answer
+            return {"ok": True, "detail": answer["detail"], "checks": checks_made,
+                    "seconds": round(time.monotonic() - began)}
+        if not ours(entry):
+            checks_made["route"] = answer
+            return {"ok": False, "detail": f"the start command ended and nothing it started still runs; "
+                                           f"{answer['detail']}", "checks": checks_made}
+        if time.monotonic() - began >= READY_SECONDS:
+            checks_made["route"] = answer
+            return {"ok": False, "detail": f"{answer['detail']} within {READY_SECONDS} s of the start",
+                    "checks": checks_made}
+        time.sleep(READY_EVERY)
+
+
+def last_lines(log: Path, count: int = 3) -> str:
+    """The start command's last lines of output, joined, for a blocked try's reason; "" with none."""
+    try:
+        lines = log.read_text(errors="replace").strip().splitlines()
+    except OSError:
+        return ""
+    return " / ".join(line.strip() for line in lines[-count:])[:400]
+
+
 def run(config: dict, args) -> int:
-    """`colony try [dev|<pr>|<branch>]`: stop what the last run started, then start the code asked for."""
+    """`colony try [dev|<pr>|<branch>]`: stop what the last run started, start the code asked for, and say whether
+    it is ready (ready): 0 when it is or can't be told, 1 when it is blocked."""
     from colony import wait
 
     command, address = settings(config)
@@ -180,14 +232,27 @@ def run(config: dict, args) -> int:
             print(f"{NAME}: pid {', '.join(map(str, ended))} from the last try had ended, so a server it left running "
                   "still runs: [try] start must keep running while the project runs")
         worktree = checkout(config, root, sha)
+        began = time.monotonic()
         pid = start(command, worktree, folder / LOG)
-        wait.write_json(record, {"pids": [{"pid": pid, "started": started_at(pid)}], "ref": ref, "sha": sha,
-                                 "worktree": str(worktree), "at": time.time()})
-    print(f"{NAME}: {label} at {sha[:9]} runs in {worktree}, pid {pid}; its output goes to {folder / LOG}")
-    if address:
-        print(f"{NAME}: open {address}")
+        entry = {"pid": pid, "started": started_at(pid)}
+        held = {"pids": [entry], "ref": ref, "sha": sha, "worktree": str(worktree), "at": time.time()}
+        wait.write_json(record, held)
+    print(f"{NAME}: {label} at {sha[:9]} started in {worktree}, pid {pid}; its output goes to {folder / LOG}")
+    sys.stdout.flush()
+    found = ready(worktree, sha, address, entry, began)
+    wait.write_json(record, dict(held, ready=found))
+    checked = "; ".join(check["detail"] for check in found["checks"].values())
+    if found["ok"] is False:
+        said = last_lines(folder / LOG)
+        print(f"{NAME}: Try blocked: {label} at {sha[:9]}: {found['detail']}"
+              + (f". Its last output: {said}" if said else ""))
+    elif found["ok"]:
+        print(f"{NAME}: ready: open {address} ({label} at {sha[:9]}; answered {found['seconds']} s after the start; "
+              f"checked: {checked})")
+    else:
+        print(f"{NAME}: started, not checked: {found['detail']} (checked: {checked})")
     print(f"{NAME}: run `{NAME} try` again to stop it and start the newest code")
-    return 0
+    return 1 if found["ok"] is False else 0
 
 
 def add_command(sub) -> None:
