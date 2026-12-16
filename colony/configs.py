@@ -57,6 +57,8 @@ MIGRATIONS = (
                                                      "goes first"),
     Migration(("people", "*"), "drain", why="[pool] reserve keeps an account free, and [pool] out_at says when a "
                                             "session switches"),
+    Migration(("github",), "calls_per_minute", why="Colony no longer caps its own calls, and waits out only a limit "
+                                                   "GitHub itself reports"),
 )
 
 

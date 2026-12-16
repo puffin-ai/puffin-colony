@@ -139,6 +139,16 @@ def test_old_settings_load_with_a_note_each_and_never_stop_a_command(home, host)
     assert "[people.ana] prefer_account" in notes and "`colony config migrate`" in notes
 
 
+def test_the_removed_github_call_cap_loads_with_a_note(home, host):
+    # 0.20 removed [github] calls_per_minute with the budget shares: a config that still sets it must keep loading.
+    (host / ".colony").mkdir()
+    (host / ".colony" / "colony.toml").write_text(CONFIG + "\n[github]\ncalls_per_minute = 60\nread_ttl = 30\n")
+    config = cli.load_config()
+    assert config["github"] == {"read_ttl": 30}
+    assert any("[github] calls_per_minute" in note and "is gone" in note and "GitHub itself reports" in note
+               for note in configs.LAST)
+
+
 def test_config_migrate_rewrites_the_tracked_file_and_the_notes_end(home, host, capsys):
     (host / ".colony").mkdir()
     path = host / ".colony" / "colony.toml"
