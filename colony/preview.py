@@ -11,8 +11,9 @@ The lead's wait reads its own `done` lines (lead_check). A done line whose branc
 walk_paths`, every file when that is empty, goes on the preview while the person's screen checks are `here` and they
 count as at this computer (wanted, batch.away_reason); `later` and `away`, and a person away, keep the batch's walk
 as it was. The preview holds every done screen branch not yet batched: one whose commit origin/<base> does not hold
-yet (unbatched), so an earlier card's preview stays on the stack. The lead's computer keeps that list in
-~/.colony/<project>/preview.json.
+yet (unbatched), so an earlier card's preview stays on the stack, with the cards just asked for first (ask). A branch
+the stack skipped leaves the list (drop_skipped), and a card's newer branch replaces its older one. The lead's
+computer keeps that list in ~/.colony/<project>/preview.json.
 
 The request goes to the preview host: on this computer the run starts at once (take); for another computer it is a
 `preview` request on the coordination issue, beside hosting.py's open, stop and check requests, which the host's
@@ -222,6 +223,8 @@ def step_held(config: dict, lead: str, person: str, root, pending: list[str], no
         walk = "loop" if walks == "loop" else "" if card in walked else "once"
         if walk:
             held["walked"] = sorted(walked | {card})
+        for older in [b for b, data in branches.items() if data.get("card") == card and b != branch]:
+            del branches[older]  # a newer branch for the card, such as a rebased one, replaces it
         branches[branch] = {"card": card, "builder": builder, "at": now}
         new.append({"card": card, "branch": branch, "builder": builder, "files": files, "walk": walk})
     del seen[:-KEEP]
@@ -235,12 +238,16 @@ def step_held(config: dict, lead: str, person: str, root, pending: list[str], no
 
 def ask(config: dict, held: dict, lead: str, person: str, new: list[dict], now: float) -> list[str]:
     """Send the preview host a request for the new cards, holding every branch on the preview: here, the run takes it
-    at once (take); another computer gets a preview request on the coordination issue (hosting)."""
+    at once (take); another computer gets a preview request on the coordination issue (hosting). The new cards'
+    branches go first: the command merges in the order given and skips a branch that conflicts with what it holds,
+    so a conflict leaves out an older card's branch, not the one just asked for."""
     from colony import hosting, presence
 
     to = host_of(config)
+    asked = list(dict.fromkeys(card["branch"] for card in new))
+    order = asked + [branch for branch in held["branches"] if branch not in asked]
     data = {"id": uuid.uuid4().hex[:12], "to": to, "lead": lead.lower(), "person": person,
-            "branches": [f"origin/{branch}" for branch in held["branches"]], "cards": new, "at": now}
+            "branches": [f"origin/{branch}" for branch in order], "cards": new, "at": now}
     held.setdefault("asked", {})[data["id"]] = {"to": to, "lead": lead.lower(), "cards": [c["card"] for c in new],
                                                 "at": now}
     cards = ", ".join(f"#{c['card']}" for c in new)
@@ -278,6 +285,7 @@ def collect(config: dict, lead: str, person: str, now: float) -> list[str]:
     lines = []
     for key, data in list(asked.items()):
         if key in found:
+            lines += drop_skipped(held, found[key])
             lines += finish(config, lead, person, data["to"], found[key], data.setdefault("told", []))
             if not found[key].get("partial"):  # a partial result waits on for its walks
                 del every[key]
@@ -287,6 +295,19 @@ def collect(config: dict, lead: str, person: str, now: float) -> list[str]:
                          f"{REPLY_WAIT // 60} minutes")
     held["asked"] = every
     wait.write_json(state_file(config), held)
+    return lines
+
+
+def drop_skipped(held: dict, result: dict) -> list[str]:
+    """Take each branch the stack skipped off the preview, so the next run doesn't ask for it again: one branch
+    replaced by a rebased one was asked for, and skipped, in 15 later runs. Its card's next done line puts it back.
+    Returns a digest line for each branch taken off."""
+    branches, lines = held.setdefault("branches", {}), []
+    for skipped in (result.get("preview") or {}).get("skipped") or []:
+        branch = str(skipped.get("branch") or "").removeprefix("origin/") if isinstance(skipped, dict) else ""
+        if branches.pop(branch, None) is not None:
+            lines.append(f"preview: {branch} leaves the local stack, which skipped it: "
+                         f"{skipped.get('reason') or 'no reason given'}")
     return lines
 
 

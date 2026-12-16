@@ -79,12 +79,41 @@ def test_here_puts_a_done_screen_card_on_the_local_stack_and_holds_every_unbatch
     assert step(cfg, [done(10)]) == ["preview: #10 go on the local stack here, with 1 branches"]
     assert step(cfg, [done(10), done(11, "builder-8")]) == ["preview: #11 go on the local stack here, with 2 branches"]
     request = queued(cfg)
-    assert request["branches"] == ["origin/builder-9/10", "origin/builder-8/11"]  # the earlier card's preview stays
+    assert request["branches"] == ["origin/builder-8/11", "origin/builder-9/10"]  # the earlier card's preview stays
     assert [c["card"] for c in request["cards"]] == [10, 11]  # merged while no run took the first
     assert world["spawned"] == [True]  # one runner, the second request waits for it
     world["batched"].add("builder-9/10")
     step(cfg, [done(12)])
-    assert queued(cfg)["branches"] == ["origin/builder-8/11", "origin/builder-9/12"]  # its batch took #10
+    assert queued(cfg)["branches"] == ["origin/builder-9/12", "origin/builder-8/11"]  # its batch took #10
+
+
+def test_the_branch_asked_for_goes_first_so_a_conflict_skips_a_carried_one(world):
+    """Records: #3868 and #4229 were skipped as conflicting with #4299, carried from an earlier card and merged
+    first. The command merges in the order given, so the card just asked for now goes first."""
+    cfg = config()
+    step(cfg, [done(4299, "builder-96")])
+    step(cfg, [done(3868, "builder-8")])
+    assert queued(cfg)["branches"] == ["origin/builder-8/3868", "origin/builder-96/4299"]
+
+
+def test_a_branch_the_stack_skipped_leaves_the_preview_and_a_rebased_one_replaces_its_card(world):
+    """Records: builder-2/4416 conflicted, was replaced by builder-2/4416-rebased, and was still asked for, and
+    skipped, in 15 later runs. A newer branch for the card replaces the older one, and a skipped branch leaves the
+    preview list."""
+    cfg = config()
+    step(cfg, [done(4416, "builder-2")])
+    rebased = "#4416 for lead: done, builder-2/4416-rebased pushed, fast check: passed web (from builder-2)"
+    step(cfg, [rebased, done(4417, "builder-2")], now=1100.0)
+    assert list(wait.read_json(preview.state_file(cfg), {})["branches"]) == ["builder-2/4416-rebased",
+                                                                           "builder-2/4417"]
+    request = {"id": list(wait.read_json(preview.state_file(cfg), {})["asked"])[-1]}
+    preview.keep_result("demo", request, {"preview": {"web": "http://w", "ready": False, "skipped": [
+        {"branch": "origin/builder-2/4417", "reason": "it conflicts with what the stack already holds"}]},
+        "error": "exit 1", "cards": []})
+    lines = step(cfg, [], now=1200.0)
+    assert lines[0] == ("preview: builder-2/4417 leaves the local stack, which skipped it: it conflicts with what "
+                        "the stack already holds")
+    assert list(wait.read_json(preview.state_file(cfg), {})["branches"]) == ["builder-2/4416-rebased"]
 
 
 def test_a_card_that_changes_no_screen_stays_off(world):
