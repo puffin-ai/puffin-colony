@@ -55,7 +55,7 @@ by = "apps/web/src/features/student/_components/setup/sources-step.test.tsx::sho
 | `uses` | The shared steps this one shows inside it, by id, so a change to a shared step marks this one changed too. |
 | `route` | The address the step's screen opens at. |
 | `start_as` | The persona whose saved progress stands at this step. |
-| `files` | The source files that draw the step, as globs. Colony also counts the test file of each of its checks, so editing a test marks the step changed and its old runs stale. |
+| `files` | The source files that draw the step, as globs. Colony also counts the test file of each of its checks, so editing a test marks the step changed and its old runs stale, and the files its checks' runs executed (see [What a run records](#what-a-run-records)), so `files` can stay short. |
 | `shot` | `true` asks for a screenshot of the step. Default `false`. |
 
 ### A check's fields
@@ -105,7 +105,7 @@ Each entry needs a `route` and its `why`. A command that fails or runs past 120 
 
 A card names the steps it changes on a `Steps:` line in its body, beside its `Folders:` line, such as `Steps: student.berkeley.sources, student.berkeley.calnet-sign-in`. A card that changes no step writes `Steps: none`. All of this needs `[journeys] dir` set in `.colony/colony.toml` and a map in that folder; a project without them sees no change. A card whose `Repo:` line names another repo names that repo's steps, so it goes unchecked here.
 
-A step counts as changed by a branch when the branch changes a file its `files` globs match, or when it `uses` a step that changed, through any number of `uses`. A change to `settings.appearance` so changes `onboarding.appearance`, which shows it.
+A step counts as changed by a branch when the branch changes one of its inputs: a file its `files` globs match, its checks' test files, or a file its checks' runs executed. It also counts when it `uses` a step that changed, through any number of `uses`. A change to `settings.appearance` so changes `onboarding.appearance`, which shows it.
 
 - `colony card new` refuses a step id the map lacks, and names the closest ids. A card with no `Steps:` line gets a note naming the steps whose `files` its `Folders:` and `Files:` lines draw, with the line to add.
 - `colony take` checks the ids again, because the map can change between the card's writing and its take.
@@ -124,6 +124,15 @@ A card that adds a screen adds its step to the map in the same branch, and names
 Each `by` test's file picks its runner, the first glob that matches. Colony fills the runner's `{path}` and `{name}` in, each quoted as one word for the shell that runs it, so `-t {name}` takes a test name with spaces, commas and quotes whole. A runner with `{name}` runs one test per command. A runner without it runs a test file once, and its result stands for every check that names a test in that file. A `walk` or `look` check runs no command here. A check whose test file is missing, or that no runner matches, runs no command: it is recorded as `blocked`, and the run prints what is missing, such as `journeys run: blocked web/a.test.tsx::signs up (not run: the test file web/a.test.tsx is missing)`. A check whose test file does not hold its test name, as `colony journeys check` fails it, runs no command either: it is recorded as failed, so its step is failing.
 
 Colony records each check's result, pass, fail or blocked, with the commit, the git tree of the files as they were, uncommitted changes included, whether there were uncommitted changes, and the time, in `journeys/runs.json` beside the checks ledger under `~/.colony/<project>/`. It keeps the last 10 runs of each check, and each command's last output in `journeys/logs/`. The run ends on `journeys run: <n> check(s) of <n> step(s) passed`, or names the count that failed or was blocked and exits 1.
+
+### What a run records
+
+Each runner command runs with two additions to its environment, so it records the files it executed without any package in Colony or in the project:
+
+- `NODE_V8_COVERAGE` points at a folder of the run's own, and every Node process the command starts, test runner workers included, writes there the scripts it loaded.
+- `PYTHONPATH` starts with a folder holding Colony's small file tracer as `sitecustomize.py`. Each Python process notes the file of each piece of code that starts running, once each, through `sys.monitoring` on Python 3.12 and later, or `sys.setprofile` before, and writes its list at exit and at most once a second while new files start, so a server the run stops still leaves most of its list. A `sitecustomize.py` the project already has still runs after it. A process started with `python -I` or `-S` reads no `PYTHONPATH` and records nothing. Timed on this computer, the tracer's cost stayed inside the noise of nine runs each way (about 5% either side), since each piece of code reports once and is then left alone.
+
+Only files git tracks in the checkout count, so dependencies, build output and other ignored folders drop out, and so do `[project] generated` globs. Colony keeps each run's list once, under its digest, in `journeys/files/`, and the run names it. A step's inputs are its `files`, its checks' test files, and the files of the newest counted run of each check that recorded any. A step whose runs recorded nothing, such as one proven only by a walk or a look, or one whose runner checks a stack started apart from it, keeps its `files` alone, and `colony journeys show` marks it `declared inputs only`, so the thin parts of the map show.
 
 The checks also run at three other times:
 

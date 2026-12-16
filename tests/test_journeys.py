@@ -596,9 +596,11 @@ def test_journeys_run_and_show_run_chosen_steps_and_print_their_colours(tracked,
     assert args.run is journeys.show and journeys.show(RUN_CONFIG, args) == 0
     out = capsys.readouterr().out.splitlines()
     head = git(tracked, "rev-parse", "--short=9", "HEAD")
-    assert out[0] == "first-day (trunk)" and "  never observed start.enter-email  never run, 1 check(s)" in out
+    assert out[0] == "first-day (trunk)"
+    assert "  never observed start.enter-email  never run, 1 check(s), declared inputs only" in out
     assert out[4] == "berkeley-student (branch from onboarding.modules to onboarding.week)"
-    assert out[5].startswith(f"  failing        student.berkeley.sources  {head} ") and out[5].endswith(", 1 check(s)")
+    assert out[5].startswith(f"  failing        student.berkeley.sources  {head} ")
+    assert out[5].endswith(", 1 check(s), declared inputs only")
     assert out[6] == "  planned        student.berkeley.calendar  never run, 0 check(s)"
     assert out[-1] == ("journeys show: 5 step(s): 0 verified, 1 failing, 0 blocked, 0 intermittent, 0 stale, "
                        "3 never observed, 1 planned")
@@ -736,5 +738,97 @@ def test_each_steps_last_walk_and_look_is_recorded_and_show_prints_them(tracked,
     assert (kept["walk"]["result"], kept["walk"]["batch"], kept["look"]["result"]) == ("fail", "b3", "fail")
     assert journeys.show(RUN_CONFIG, Namespace()) == 0
     today = journeys._day(kept["walk"]["at"])
-    assert (f"  never observed student.berkeley.sources  never run, 1 check(s), last walk fail on {today}, last look fail "
-            f"on {today}") in capsys.readouterr().out.splitlines()
+    assert (f"  never observed student.berkeley.sources  never run, 1 check(s), declared inputs only, last walk "
+            f"fail on {today}, last look fail on {today}") in capsys.readouterr().out.splitlines()
+
+
+# Inputs recorded from what a check ran
+
+TRACED_PAGE = """```toml
+journey = "traced"
+
+[[steps]]
+id = "traced.week"
+name = "Your week"
+files = ["app/week.py"]
+
+[[steps.checks]]
+says = "The week shows the draft"
+by = "tests/test_week.py::the week shows the draft"
+```
+"""
+TRACED_TEST = """import os, sys
+sys.path.insert(0, os.getcwd())
+from app import draft, scratch
+assert draft.read() == "draft"  # the week shows the draft
+"""
+TRACED_CONFIG = {"journeys": {"dir": "journeys", "runners": {"tests/*.py": "python3 {path}"}},
+                 "project": {"repo": "example/demo", "name": "demo", "generated": ["app/gen_*.py"]}}
+
+
+@pytest.fixture
+def traced(tracked):
+    """A repo whose step declares app/week.py and whose Python check really runs app/draft.py, and imports an
+    ignored app/scratch.py, which counts for nothing."""
+    commit(tracked, {"journeys/traced.md": TRACED_PAGE, "tests/test_week.py": TRACED_TEST, "app/__init__.py": "",
+                     "app/week.py": "", "app/draft.py": "from app import gen_api\ndef read():\n    return 'draft'\n",
+                     "app/gen_api.py": "", "app/unused.py": "",
+                     ".gitignore": "ran.txt\n*.fail\n.gitconfig\nscratch.py\n"},
+           "a traced step")
+    (tracked / "app" / "scratch.py").write_text("")
+    return tracked
+
+
+def traced_step(root: Path) -> journeys.Step:
+    return next(s for j in journeys.load(TRACED_CONFIG, root) for s in j.steps if s.id == "traced.week")
+
+
+def test_a_python_check_records_the_repo_files_it_executed_and_they_become_the_steps_inputs(traced):
+    assert traced_step(traced).declared_only and journeys.changed_steps(journeys.load(TRACED_CONFIG, traced),
+                                                                        ["app/draft.py"]) == []
+    [entry] = journeys.run_checks(TRACED_CONFIG, traced, [traced_step(traced)]).values()
+    assert entry["result"] == "pass"
+    # tracked files only: the ignored scratch.py, the generated gen_api.py and Python's own files drop out
+    assert journeys.files_of(TRACED_CONFIG, entry["files"]) == ["app/__init__.py", "app/draft.py", "tests/test_week.py"]
+    step = traced_step(traced)
+    assert not step.declared_only and "app/draft.py" in step.recorded
+    assert [s.id for s in journeys.changed_steps(journeys.load(TRACED_CONFIG, traced), ["app/draft.py"])] == [step.id]
+    found = journeys.load(TRACED_CONFIG, traced)
+    assert journeys.colour(step, journeys.read_runs(TRACED_CONFIG),
+                           journeys.since(traced, journeys.last_change(traced, found, step))) == "verified"
+    commit(traced, {"app/draft.py": "from app import gen_api\ndef read():\n    return 'draft'  # edited\n"}, "draft")
+    assert journeys.colour(step, journeys.read_runs(TRACED_CONFIG),
+                           journeys.since(traced, journeys.last_change(traced, found, step))) == "stale"
+
+
+def test_a_check_that_records_nothing_keeps_its_declared_inputs_and_says_so(tracked, capsys):
+    journeys.run_checks(RUN_CONFIG, tracked, [berkeley(tracked)])  # the shell runner starts no Node or Python
+    assert berkeley(tracked).declared_only and berkeley(tracked).recorded == []
+    capsys.readouterr()
+    journeys.show(RUN_CONFIG, Namespace())
+    assert any(line.startswith("  verified       student.berkeley.sources ") and
+               line.endswith(", 1 check(s), declared inputs only") for line in capsys.readouterr().out.splitlines())
+
+
+@pytest.mark.skipif(not __import__("shutil").which("node"), reason="Node is not installed")
+def test_a_node_check_records_the_modules_it_loaded_through_node_v8_coverage(tracked):
+    commit(tracked, {"journeys/node.md": TRACED_PAGE.replace("tests/test_week.py", "web/week.test.mjs"),
+                     "web/week.test.mjs": "import { read } from './draft.mjs'\n"
+                                          "if (read() !== 'draft') process.exit(1)  // the week shows the draft\n",
+                     "web/draft.mjs": "export function read() { return 'draft' }\n", "web/unused.mjs": ""}, "node")
+    config = {**TRACED_CONFIG, "journeys": {"dir": "journeys", "runners": {"web/*.mjs": "node {path}"}}}
+    step = next(s for j in journeys.load(config, tracked) for s in j.steps if s.id == "traced.week")
+    [entry] = journeys.run_checks(config, tracked, [step]).values()
+    assert journeys.files_of(config, entry["files"]) == ["web/draft.mjs", "web/week.test.mjs"]
+
+
+def test_the_python_tracer_runs_the_sitecustomize_it_hides(tmp_path):
+    import subprocess
+    import sys
+
+    (tmp_path / "theirs").mkdir()
+    (tmp_path / "theirs" / "sitecustomize.py").write_text("import builtins\nbuiltins.THEIRS = 1\n")
+    env = journeys.traced_env(tmp_path / "trace")
+    env["PYTHONPATH"] += os.pathsep + str(tmp_path / "theirs")
+    ran = subprocess.run([sys.executable, "-c", "print(THEIRS)"], env=env, capture_output=True, text=True)
+    assert ran.stdout.strip() == "1" and list((tmp_path / "trace" / "py-out").glob("*.txt"))
