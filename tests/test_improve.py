@@ -3,7 +3,6 @@ tasks and recalibrated after each finished one; its steps in the history and on 
 refused command, a check rerun and a stuck wait logged as Colony bugs with their slowest step; and a round that files
 one issue per top cause and sends the orchestrator one line."""
 import json
-import math
 import os
 import subprocess
 import time
@@ -705,21 +704,17 @@ def test_a_running_bug_is_never_no_helper_alive_when_github_could_not_be_read(ru
     assert [s.name for s in improve.live_sessions(running)] == ["lead-a"]
 
 
-def test_no_session_is_read_as_gone_while_this_computers_status_writes_are_spent(running, monkeypatch):
-    """#453: a lead alive and building was logged as `no lead alive`. Its status edits waited on this computer's
-    write share, so every status went past STATUS_STALE and presence read no one live. Spent writes now mean unknown,
-    as unread GitHub does."""
+def test_no_session_is_read_as_gone_while_this_computer_waits_out_a_rate_limit(running, monkeypatch):
+    """#453: a lead alive and building was logged as `no lead alive`. Its status edits waited, so every status went
+    past STATUS_STALE and presence read no one live. A rate limit this computer waits out, which holds the status
+    edits too, now means unknown, as unread GitHub does."""
     from colony import presence
 
     monkeypatch.setattr(presence, "everyone", lambda config: ([presence.Status("lead-a", "lead")], [], ""))
     now = improve.wait.GH_CLOCK.now()
-    share = improve.wait.WRITES_PER_HOUR
-    spent = share - math.ceil(share * improve.wait.STATUS_YIELD)
-    improve.wait.write_json(improve.wait.gh_home() / "gate.json", {"calls": [], "writes": [now - 60] * spent})
-    assert improve.wait.status_writes_spent(now)
+    improve.wait.write_json(improve.wait.gh_home() / "calls.json", {"until": now + 60, "written": 0.0})
     assert improve.live_sessions(running) is None
-    improve.wait.write_json(improve.wait.gh_home() / "gate.json", {"calls": [], "writes": [now - 60] * (spent - 1)})
-    assert not improve.wait.status_writes_spent(now)
+    improve.wait.write_json(improve.wait.gh_home() / "calls.json", {"until": now - 1, "written": 0.0})
     assert [s.name for s in improve.live_sessions(running)] == ["lead-a"]
 
 
@@ -1082,7 +1077,6 @@ def test_a_refusal_line_is_cut_to_200_characters_with_its_secrets_taken_out(repo
     ("a helper's line to its lead starts with `done:`, and this one starts 'progress:'", "wrong-kind"),
     # puffin-ai/puffin-colony#323: these were 15 and 6 of colony post's 22 `other` refusals
     ("gh issue comment: rate-limited, retry after 110 s", "rate-limited"),
-    ("this computer's GitHub budget, [github] calls_per_minute = 30, is spent: retry after 40 s", "rate-limited"),
     ("acme/demo is public, so anyone could read notes.md: add --public to share it", "attach"),
     ("<text> is not a file", "attach"),
     ("<text> is not text, so it can't be attached: share it with a link", "attach"),
