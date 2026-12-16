@@ -1110,6 +1110,10 @@ def run_scoped(config: dict, root: Path, plan: Plan, *, kind: str, label: str, a
 # never runs a command it read from a card or an issue, which anyone with access to the repo can edit: it runs only
 # what the builder types on `colony check reproduce`, and compares that with the card's `Reproduce:` line.
 
+REPRODUCED = "reproduced and fixed"
+NEVER_FAILED = "not reproduced: passes, never seen failing"
+STILL_FAILING = "still failing"
+UNRECORDED = "no reproduction recorded"
 REPRO_TAIL = 10  # the last lines of a reproduction's output its record keeps
 
 
@@ -1119,6 +1123,38 @@ def reproductions(config: dict, card: int) -> list[dict]:
     runs = [e for e in (found.values() if isinstance(found, dict) else [])
             if isinstance(e, dict) and e.get("kind") == "reproduce" and e.get("card") == card]
     return sorted(runs, key=lambda e: e.get("at", 0))
+
+
+def repro_verdict(runs: list[dict], head_tree: str | None) -> tuple[str, str, str]:
+    """Where a card's reproduction stands at the head whose tree is `head_tree`, the gate's rule: reproduced and
+    fixed only when its last run on the head's code passed and the same command failed on other code before; a pass
+    with no recorded fail is not reproduced, never fixed. A run on uncommitted changes never counts. Returns the
+    verdict, why in a few words, and the command that decided it ("" when none did)."""
+    counted = [run for run in runs if not run.get("dirty")]
+    at_head = [run for run in counted if head_tree and run.get("tree") == head_tree]
+    if not at_head:
+        return UNRECORDED, (f"its last run was on {counted[-1].get('commit', '')[:7]}, not the head's code" if counted
+                            else "it ran only on uncommitted changes, which never count" if runs else
+                            f"no `{cli.NAME} check reproduce` run"), ""
+    last = at_head[-1]
+    command, at = last.get("command", ""), last.get("commit", "")[:7]
+    other = "" if last.get("matches") is not False else "; it is not the card's Reproduce: command"
+    if last.get("exit") != 0:
+        return STILL_FAILING, f"exit {last.get('exit')} at {at}{other}", command
+    failed = [run for run in counted if run.get("exit") != 0 and run.get("tree") != head_tree
+              and run.get("command") == command]
+    if not failed:
+        return NEVER_FAILED, f"passes at {at} with no recorded failure before the fix{other}", command
+    return REPRODUCED, f"failed at {failed[-1].get('commit', '')[:7]}, passes at {at}{other}", command
+
+
+def tree_of(root: Path, ref: str) -> str | None:
+    """The git tree of a commit, a branch or its origin copy, or None when neither reads."""
+    for name in (ref, f"origin/{ref}"):
+        found = batch._git(root, "rev-parse", "--verify", "--quiet", f"{name}^{{tree}}", check=False)
+        if found:
+            return found
+    return None
 
 
 def bug_lines(title: str, body: str) -> tuple[bool, str | None]:
@@ -1314,7 +1350,7 @@ def check_cancel(config: dict, args) -> int:
 def check_reproduce(config: dict, args) -> int:
     """`colony check reproduce ["<command>"] [--at <ref>] [--card N]`: run the builder's own reproduction command for
     its card, here or on another commit (--at) in a worktree of its own that goes away after, and record it
-    (reproduce); with no command, run nothing and show the card's runs. It
+    (reproduce); with no command, run nothing and show the card's runs and its verdict at this head or at --at. It
     never refuses on the result: before the fix the command is expected to fail, after it to pass."""
     from colony import journeys
 
@@ -1324,10 +1360,14 @@ def check_reproduce(config: dict, args) -> int:
         raise cli.ColonyError(f"name the card: {cli.NAME} check reproduce \"<command>\" --card <n>, or run it on its "
                               "branch, <helper>/<n>")
     if not args.command:
-        for run in reproductions(config, card):
+        head = args.at or "HEAD"
+        runs = reproductions(config, card)
+        for run in runs:
             print(f"{clock(run.get('at', 0))} on {run.get('commit', '')[:7]}"
                   f"{' with changes, not counted' if run.get('dirty') else ''}: exit {run.get('exit')}: "
                   f"`{run.get('command')}`")
+        verdict, why, _ = repro_verdict(runs, tree_of(root, head))
+        print(f"#{card} at {head}: {verdict}: {why}")
         return 0
     try:
         issue = card_issue(config, card)
@@ -1361,7 +1401,9 @@ def check_reproduce(config: dict, args) -> int:
         if made is not None:
             batch._git(root, "worktree", "remove", "--force", str(made), check=False)
     dirty = ", with uncommitted changes, so it never counts" if run["dirty"] else ""
-    print(f"reproduction: exit {run['exit']} on {run['commit'][:7]}{dirty}, recorded for #{card}")
+    verdict, why, _ = repro_verdict(reproductions(config, card), tree_of(root, "HEAD"))
+    print(f"reproduction: exit {run['exit']} on {run['commit'][:7]}{dirty}, recorded for #{card}; at this head: "
+          f"{verdict}: {why}")
     return 0
 
 
@@ -1726,11 +1768,12 @@ def register(sub) -> None:
     a.set_defaults(run=check_cancel)
     a = actions.add_parser("reproduce", help="a bug card's builder: run your reproduction command and record its "
                                              "result for the card, failing before the fix and passing after; with "
-                                             "no command, show the card's runs")
+                                             "no command, show the card's verdict")
     a.add_argument("command", nargs="?", help="the command that shows the bug, as you would type it; Colony never "
                                               "runs the card's own Reproduce: line")
     a.add_argument("--at", metavar="REF", help="run it on this commit, such as origin/main before the fix, in a "
-                                               "worktree of its own that goes away after")
+                                               "worktree of its own that goes away after; with no command, the head "
+                                               "to judge")
     a.add_argument("--card", type=int, metavar="N", help="the card, when the branch is not <helper>/<n>")
     a.set_defaults(run=check_reproduce)
 

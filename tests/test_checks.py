@@ -1054,3 +1054,46 @@ def test_a_reproduction_needs_a_card(repo, config, monkeypatch):
     parsed = parser.parse_args(["check", "reproduce", "pytest -k week", "--at", "origin/main", "--card", "9"])
     assert parsed.run is checks.check_reproduce and (parsed.command, parsed.at, parsed.card) == \
         ("pytest -k week", "origin/main", 9)
+
+
+def repro_run(tree, exit, command="pytest -k week", dirty=False, commit="", matches=True):
+    """One reproduction record, as the ledger keeps it."""
+    return {"kind": "reproduce", "card": 7, "command": command, "tree": tree, "commit": commit or tree * 7,
+            "dirty": dirty, "exit": exit, "matches": matches}
+
+
+def test_the_verdict_counts_a_pass_at_the_head_only_after_a_recorded_failure():
+    verdict = lambda runs: checks.repro_verdict(runs, "h")[0]  # noqa: E731
+    assert verdict([repro_run("b", 1), repro_run("h", 0)]) == checks.REPRODUCED == "reproduced and fixed"
+    # A pass with no recorded fail before it is not reproduced, never fixed.
+    assert verdict([repro_run("h", 0)]) == checks.NEVER_FAILED
+    assert checks.NEVER_FAILED.startswith("not reproduced")
+    assert verdict([repro_run("b", 1), repro_run("h", 1)]) == checks.STILL_FAILING
+    assert verdict([]) == checks.UNRECORDED == "no reproduction recorded"
+    # Dirty runs never count, either way.
+    assert verdict([repro_run("b", 1, dirty=True), repro_run("h", 0)]) == checks.NEVER_FAILED
+    assert checks.repro_verdict([repro_run("h", 0, dirty=True)], "h")[:2] == \
+        (checks.UNRECORDED, "it ran only on uncommitted changes, which never count")
+    # The failure is of the same command; a run on older code says what the head lacks.
+    assert verdict([repro_run("b", 1, command="false"), repro_run("h", 0)]) == checks.NEVER_FAILED
+    assert checks.repro_verdict([repro_run("b", 1)], "h")[:2] == \
+        (checks.UNRECORDED, "its last run was on bbbbbbb, not the head's code")
+    # The newest run on the head's code decides, and the record says when it was not the card's command.
+    assert verdict([repro_run("b", 1), repro_run("h", 0), repro_run("h", 1)]) == checks.STILL_FAILING
+    assert checks.repro_verdict([repro_run("b", 1), repro_run("h", 0, matches=False)], "h") == \
+        (checks.REPRODUCED, "failed at bbbbbbb, passes at hhhhhhh; it is not the card's Reproduce: command",
+         "pytest -k week")
+
+
+def test_a_fail_before_the_fix_and_a_pass_after_read_as_reproduced_and_fixed(bug_card, config, capsys):
+    checks.check_reproduce(config, repro_args("test -f src/fixed.txt", at="main"))
+    assert "at this head: still failing" in capsys.readouterr().out  # main and the branch hold the same code yet
+    commit(bug_card, {"src/fixed.txt": "x\n"}, "the fix")
+    checks.check_reproduce(config, repro_args())
+    assert "#7 at HEAD: no reproduction recorded: its last run was on" in capsys.readouterr().out
+    checks.check_reproduce(config, repro_args("test -f src/fixed.txt"))
+    head, base = git(bug_card, "rev-parse", "--short=7", "HEAD"), git(bug_card, "rev-parse", "--short=7", "main")
+    assert f"at this head: reproduced and fixed: failed at {base}, passes at {head}" in capsys.readouterr().out
+    # Judged at another head, such as the base, the same runs say it still fails there.
+    checks.check_reproduce(config, repro_args(at="main"))
+    assert "#7 at main: still failing" in capsys.readouterr().out

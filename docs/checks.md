@@ -120,6 +120,17 @@ A batch reuses a pass for its head's code, and the answer of its start-commit ch
 
 A bug card's builder shows the bug failing before the fix and passing after with `colony check reproduce "<command>"`. Colony runs the command you typed in this checkout, shows its output as it comes, and keeps the result in the ledger above under the card's number: the command, the commit, the tree and whether the checkout held uncommitted changes, all read before the command runs, then its exit code, its last 10 lines and when. `--at origin/main` runs it on the code before the fix, in a detached worktree of its own after `[project] install`, which goes away after, so your checkout is never touched; a failing run you record before your first edit counts the same. `--card N` names the card on a branch that is not `<helper>/<n>`, and with no command it runs nothing and lists the card's runs. It never refuses on the result.
 
+From the card's runs, Colony reads one verdict at a head, by its code, the way the gate does:
+
+| Verdict | When |
+| --- | --- |
+| `reproduced and fixed` | The newest run on the head's code passed, and the same command failed on other code before. |
+| `not reproduced: passes, never seen failing` | It passes on the head's code, and no failure of that command was recorded. A pass alone is never a fix. |
+| `still failing` | The newest run on the head's code failed. |
+| `no reproduction recorded` | No run on the head's code, or only runs on uncommitted changes, which never count. |
+
+`colony check reproduce` with no command prints the verdict at this head, or at `--at <branch>`.
+
 Colony never runs the card's own `Reproduce:` line: a card's body is anyone's to edit on GitHub, so it runs only what the builder types, and says when that differs from the card's line.
 
 ## Checks on another computer
