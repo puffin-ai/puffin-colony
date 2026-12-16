@@ -966,3 +966,91 @@ def test_a_commits_check_worktree_inside_the_repo_stays_out_of_git_status(repo, 
     path = checks.ref_worktree(config, repo, git(repo, "rev-parse", "HEAD"))
     assert (repo / path).is_dir() and (repo / path).parent.resolve() == (repo / folder).resolve()
     assert git(repo, "status", "--porcelain") == ""
+
+
+# A bug card's reproduction: the builder's own command, recorded by the code it ran on
+
+
+def repro_args(command=None, **values):
+    """The args the parser makes for `colony check reproduce`."""
+    return Namespace(**{"command": command, "at": None, "card": None, **values})
+
+
+@pytest.fixture
+def bug_card(card, monkeypatch):
+    """The card fixture's branch builder-1/7 for a bug card whose `Reproduce:` line names `test -f src/fixed.txt`, a
+    command that fails until the fix adds that file. Each `gh issue view` reads the card."""
+    monkeypatch.setattr(wait, "gh", lambda *args, **kwargs: json.dumps(
+        {"title": "builder-1: fix: the week never drafts",
+         "body": "Report: \"it never finishes\"\nReproduce: `test -f src/fixed.txt`, exit 1"}))
+    return card
+
+
+def test_a_reproduction_is_recorded_with_the_code_it_ran_on_and_its_last_lines(bug_card, config, capsys):
+    head = git(bug_card, "rev-parse", "HEAD")
+    assert checks.check_reproduce(config, repro_args("echo drafting; echo stuck; test -f src/fixed.txt")) == 0
+    out = capsys.readouterr().out
+    assert "drafting\nstuck\n" in out  # its output shows as it comes
+    assert "reproduction: exit 1 on " + head[:7] + ", recorded for #7" in out
+    # The typed command differs from the card's line, which is said and never refused.
+    assert "#7's Reproduce: line is \"`test -f src/fixed.txt`, exit 1\", and you ran" in out
+    [run] = checks.reproductions(config, 7)
+    assert (run["command"], run["commit"], run["dirty"], run["exit"], run["result"], run["matches"]) == \
+        ("echo drafting; echo stuck; test -f src/fixed.txt", head, False, 1, "fail", False)
+    assert run["tree"] == git(bug_card, "rev-parse", "HEAD^{tree}") and run["tail"] == "drafting\nstuck"
+    assert run["at"] > 0 and "seconds" in run
+    # It is kept in the checks ledger, so `colony check status` shows it beside the checks of this code.
+    checks.check_status(config, Namespace(run_id=None, limit=8))
+    assert "reproduction failed at" in capsys.readouterr().out
+
+
+def test_a_reproduction_on_uncommitted_changes_is_recorded_as_dirty(bug_card, config):
+    (bug_card / "src" / "fixed.txt").write_text("x\n")
+    checks.check_reproduce(config, repro_args("test -f src/fixed.txt"))
+    [run] = checks.reproductions(config, 7)
+    assert (run["exit"], run["dirty"], run["matches"]) == (0, True, True)
+
+
+def test_a_reproduction_on_another_commit_runs_in_a_worktree_that_goes_away(bug_card, config, capsys):
+    """The pre-fix run never touches the builder's checkout: it runs in a detached worktree of the commit, after the
+    project's install, and the worktree goes away after."""
+    commit(bug_card, {"src/fixed.txt": "x\n"}, "the fix")
+    base = git(bug_card, "rev-parse", "main")
+    config["project"]["install"] = "echo installed > installed.txt"
+    checks.check_reproduce(config, repro_args("test -f installed.txt && test -f src/fixed.txt", at="main"))
+    out = capsys.readouterr().out
+    assert f"reproducing on main at {base[:7]}" in out and "$ echo installed" in out
+    [run] = checks.reproductions(config, 7)
+    assert (run["commit"], run["exit"], run["dirty"]) == (base, 1, False)  # read before the install wrote a file
+    assert git(bug_card, "status", "--porcelain") == "" and git(bug_card, "rev-parse", "--abbrev-ref", "HEAD") == \
+        "builder-1/7"
+    assert len(git(bug_card, "worktree", "list").splitlines()) == 1
+
+
+def test_colony_never_runs_the_cards_own_reproduce_line(card, config, monkeypatch, tmp_path):
+    """A card's body is anyone's to edit on GitHub: Colony runs only the command the builder typed."""
+    planted = tmp_path / "planted.txt"
+    monkeypatch.setattr(wait, "gh", lambda *a, **k: json.dumps(
+        {"title": "fix: x", "body": f"Reproduce: `touch {planted}`"}))
+    checks.check_reproduce(config, repro_args("true"))
+    checks.check_reproduce(config, repro_args())
+    assert not planted.exists()
+
+
+def test_a_card_that_cant_be_read_still_records_the_run(card, config, monkeypatch, capsys):
+    def gh(*args, **kwargs):
+        raise wait.GhError("HTTP 502")
+    monkeypatch.setattr(wait, "gh", gh)
+    checks.check_reproduce(config, repro_args("true"))
+    assert "#7 could not be read, so the command is not compared" in capsys.readouterr().out
+    assert checks.reproductions(config, 7)[0]["matches"] is None
+
+
+def test_a_reproduction_needs_a_card(repo, config, monkeypatch):
+    monkeypatch.chdir(repo)
+    with pytest.raises(cli.ColonyError, match="name the card"):
+        checks.check_reproduce(config, repro_args("true"))
+    parser = cli.build_parser()
+    parsed = parser.parse_args(["check", "reproduce", "pytest -k week", "--at", "origin/main", "--card", "9"])
+    assert parsed.run is checks.check_reproduce and (parsed.command, parsed.at, parsed.card) == \
+        ("pytest -k week", "origin/main", 9)
