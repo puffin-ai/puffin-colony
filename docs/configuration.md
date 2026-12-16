@@ -428,7 +428,7 @@ How a session works for its person and the team, such as how much a lead decides
 
 ## Remembered repos
 
-`repos.json`, in the same folder as your personal profile, lists the repos Colony ran in on this computer, so a command works from any folder (see [commands.md](commands.md#any-folder)). Colony writes it, at most once a minute per repo, and a write that fails never stops a command. Change it with `colony repos default <path>` and `colony repos forget <path>`.
+`repos.json`, in the same folder as your personal profile, lists the repos Colony ran in on this computer, so a command works from any folder (see [commands.md](commands.md#any-folder)). Colony writes it, at most once a minute per repo, and a write that fails never stops a command. A repo under the system temp folder or `/tmp` is never remembered, and a repo whose folder is gone drops out of the list. Change it with `colony repos default <path>` and `colony repos forget <path>`.
 
 ```json
 {"default": "/Users/ana/code/shop", "repos": {"/Users/ana/code/shop": {"last_used": "2026-11-30T09:12:00+00:00"}}}
