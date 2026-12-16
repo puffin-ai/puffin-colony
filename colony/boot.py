@@ -215,11 +215,22 @@ def mode_profile(found: Mode) -> profile.Profile:
 
 
 MODE_WORD = re.compile(r"^\s*(mode\s+)?([a-z0-9][a-z0-9-]{0,39})(\s+mode)?\s*[.!]?\s*$", re.I)
+# The person's whole message saying they are away, such as "I'm going to sleep" or "away until 8:00", or back
+AWAY_WORDS = re.compile(r"^\s*(i['’]?m\s+|i\s+am\s+)?(going\s+to\s+(sleep|bed)|off\s+to\s+(sleep|bed)|away|afk|"
+                        r"signing\s+off|good\s*night)(\s+(until|till)\s+(\d{1,2}:\d{2}))?\s*[.!]*\s*$", re.I)
+BACK_WORDS = re.compile(r"^\s*(i['’]?m\s+|i\s+am\s+)?back\s*[.!]*\s*$", re.I)
 
 
 def prompt_lines(config: dict, prompt: str) -> list[str]:
-    """The prompt hook's part: when the person's whole message is a mode's name, such as `speed` or `mode speed`,
+    """The prompt hook's part: when the person's whole message says they are away, such as `going to sleep`, or back,
+    tell the lead to run `colony away` or `colony back`; when it is a mode's name, such as `speed` or `mode speed`,
     tell the lead to switch it on; `mode off` switches the mode off. It never raises."""
+    if away := AWAY_WORDS.match(prompt or ""):
+        until = f" --until {away[7]}" if away[7] else ""
+        return [f"The person says they are away: run `{cli.NAME} away{until}`, so no one asks them until they are "
+                "back. It changes when Colony asks, never what you may do."]
+    if BACK_WORDS.match(prompt or ""):
+        return [f"The person is back: run `{cli.NAME} back`."]
     found = MODE_WORD.match(prompt or "")
     if not found:
         return []
@@ -317,6 +328,9 @@ def define_mode(args, words: list[str], root: Path) -> int:
                                   f"`{cli.NAME} profile keys` lists them")
         if args.team and not key.team:
             raise cli.ColonyError(f"{key.name} is a person's own setting, which a team mode can't set")
+        if key.name in profile.AUTHORITY:
+            raise cli.ColonyError(f"{key.name} grants authority, which a mode never sets: set it in a profile, "
+                                  f"with `{cli.NAME} profile set`")
         profile.set_value(data, key.name, profile.parse_value(key, text))
     today = datetime.now(timezone.utc).date().isoformat()
     for rule in args.rule or []:
@@ -1578,6 +1592,8 @@ def briefing(config: dict, args=None, offline: bool = False, deadline: float = D
                     if merged.value("decisions.never_raise") else "")
                  + f" (`{cli.NAME} profile show` lists them)."
                  + (f" {len(merged.unresolved)} wait for the person's answer once." if merged.unresolved else ""))
+    if away := profile.away_line(config, person):
+        lines.append(away)
     try:
         from colony import repos
         lines.append(repos.source_line(cli.repo_root()))  # the pin, or this computer's [colony] source

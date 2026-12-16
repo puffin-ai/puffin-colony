@@ -559,3 +559,45 @@ def test_setup_says_merges_are_colony_tomls_and_prints_the_change_for_branches(h
     out = capsys.readouterr().out
     assert '[safety]\nmerge_into = ["dev", "release/*"]' in out
     assert "in .colony/colony.toml, through a reviewed pull request into the default branch" in out
+
+
+# Away: the person's own word, read before quiet hours and their last prompt
+
+
+def test_the_persons_word_that_they_are_away_comes_first_until_they_are_back_or_the_time_passes(repo, capsys,
+                                                                                                monkeypatch):
+    from datetime import datetime
+
+    from test_cli import CONFIG
+
+    from colony import batch, boot, recover
+
+    write(repo / ".colony" / "colony.toml", CONFIG)
+    config = cli.load_config()
+    now = datetime.now().timestamp()
+    monkeypatch.setattr(recover, "last_typed", lambda config, person="": now - 60)  # typed a minute ago: here
+    monkeypatch.setattr(profile, "quiet_hours", lambda config, person=None, root=None: None)
+    assert batch.away_reason(config, "ana", now=now) == ""
+    code, out, _ = run(capsys, "away", "--until", "08:00", "--person", "ana")
+    until = profile.next_clock("08:00", now)
+    assert code == 0 and "Away: the person said so" in out and "until 08:00" in out and "`colony back`" in out
+    assert batch.away_reason(config, "ana", now=now) == "they said they are away, until 08:00"
+    assert batch.away_reason(config, "bo", now=now) == ""  # another person's word is theirs
+    assert not batch.away_reason(config, "ana", now=until).startswith("they said")  # the time passed
+    assert profile.away_line(config, "ana", now) in boot.briefing(config, argparse.Namespace(person="ana"),
+                                                                  offline=True)
+    code, out, _ = run(capsys, "back", "--person", "ana")
+    assert code == 0 and out.startswith("Back:") and batch.away_reason(config, "ana", now=now) == ""
+    assert run(capsys, "away")[0] == 0 and batch.away_reason(config, "ana", now=now) == "they said they are away"
+    assert run(capsys, "away", "--until", "8pm")[0] == 2
+
+
+def test_a_prompt_that_says_the_person_is_away_or_back_tells_the_lead_to_run_the_command():
+    from colony import boot
+
+    config = {"project": {"name": "demo"}}
+    for prompt in ("I'm going to sleep", "going to bed.", "away", "I am away", "goodnight", "AFK"):
+        assert boot.prompt_lines(config, prompt)[0].startswith("The person says they are away: run `colony away`, ")
+    assert "run `colony away --until 08:00`" in boot.prompt_lines(config, "away until 08:00")[0]
+    assert boot.prompt_lines(config, "I'm back") == ["The person is back: run `colony back`."]
+    assert boot.prompt_lines(config, "going to sleep on this idea") == []

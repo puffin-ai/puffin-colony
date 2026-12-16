@@ -3,6 +3,8 @@
 - Each command that loads a repo's `.colony/colony.toml` records the repo's top folder and the time in `repos.json`,
   in the personal config folder (profile.config_home), at most once a minute (remember). It records the clone's main
   checkout, not a worktree, when the main checkout has the config too. A file it can't write never stops the command.
+  A repo under the system temp folder or /tmp, as test runs and trials make, is never remembered, and reading the
+  list drops repos whose folder is gone (read).
 - Outside a git checkout, a command that needs a repo picks one (choose): `$COLONY_REPO` when set, else the default the
   person set, else the only remembered repo that still has its config. With several and no default it stops and lists
   them; with none it stops and says to run `colony` once inside the repo.
@@ -38,6 +40,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -57,6 +60,7 @@ PIN = re.compile(r"^pin=(\S+)$", re.MULTILINE)  # the launcher's pin line, as gu
 NOTICE_FILE = "update-check.json"  # in the personal config folder: when the update notice last asked GitHub
 NOTICE_EVERY = 24 * 3600  # seconds: the update notice asks GitHub at most once a day
 NOTICE = True  # the tests turn the update notice off, so no test asks GitHub
+TEMP_FOLDERS = (tempfile.gettempdir(), "/tmp")  # repos under these are throwaway: never remembered
 
 
 def path() -> Path:
@@ -66,13 +70,27 @@ def path() -> Path:
 
 
 def read() -> dict:
-    """The remembered repos and the default, empty when the file is missing or unreadable."""
+    """The remembered repos and the default, empty when the file is missing or unreadable. A repo whose folder is gone
+    is dropped, so a deleted clone or trial folder never lingers in the list."""
     data = wait.read_json(path(), {})
     if not isinstance(data, dict):
         data = {}
     if not isinstance(data.get("repos"), dict):
         data["repos"] = {}
+    data["repos"] = {repo: entry for repo, entry in data["repos"].items() if Path(repo).is_dir()}
     return data
+
+
+def throwaway(folder: Path) -> bool:
+    """Whether a folder is under the system temp folder or /tmp, where test runs and trials make repos that are gone
+    within the day, so remembering them would only fill the list."""
+    for temp in TEMP_FOLDERS:
+        try:
+            if folder.resolve().is_relative_to(Path(temp).resolve()):
+                return True
+        except OSError:
+            continue
+    return False
 
 
 def has_config(folder: Path) -> bool:
@@ -92,7 +110,10 @@ def remember(root: Path | None = None, now: datetime | None = None) -> None:
     """Record a repo, this one by default, and the time it was used. Best effort: a failure never stops the
     command."""
     try:
-        key = str(top(root or cli.repo_root()))
+        folder = top(root or cli.repo_root())
+        if throwaway(folder):
+            return
+        key = str(folder)
         now = now or datetime.now(timezone.utc)
         data = read()
         entry = data["repos"].get(key)
