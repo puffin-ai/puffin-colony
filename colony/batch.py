@@ -806,13 +806,38 @@ def walk_skip(settings: dict, rounds: list[dict], changed: list[str], screens: s
     on a second walk of the same screens.
     """
     if not settings.get("walk"):
-        return "[gate] walk is off"
+        return settings.get("walk_off") or WALK_OFF
     reason = _walk_skip(settings, rounds, changed, screens)
     return LATER_SKIP if not reason and screens == "later" else reason
 
 
 LATER_SKIP = (f"screen checks are later (`{cli.NAME} checks`): the changed screens wait in the later list for the "
               "person")
+WALK_OFF = "[gate] walk is off"
+FAST_WALK_OFF = f"`{cli.NAME} batch --fast` runs no walk"  # from_args turns the walk off for --fast and --tiny
+TINY_WALK_OFF = f"`{cli.NAME} batch --tiny` runs no walk"
+# Each rule that skips a walk (walk_skip), by a short name the reports and `colony stats --batches` count, and the
+# words its reason starts with.
+SKIP_RULES = (("walk-off", WALK_OFF), ("fast", FAST_WALK_OFF), ("tiny", TINY_WALK_OFF), ("later", LATER_SKIP),
+              ("once", "screen checks are once"), ("no-screen-file", "a walk passed, and this change touches no screen"),
+              ("walk-paths", "this change touches none of [gate] walk_paths"))
+
+
+def skip_rule(reason: str) -> str:
+    """The short name of the rule that gave walk_skip's reason (SKIP_RULES), or "other" for a reason none starts,
+    such as a test's own."""
+    return next((rule for rule, words in SKIP_RULES if reason.startswith(words)), "other")
+
+
+def walk_word(x: dict, full: bool = True) -> str:
+    """A round's walk in the reports: pass, fail, the person's pass of a failed walk, or skipped with the rule that
+    skipped it (skip_rule) and, when `full`, its reason; a round from before Colony 0.20 keeps no reason."""
+    if x.get("walk_override"):
+        return f"{x['walk']} (the person passed it)"
+    if x["walk"] == "skipped" and x.get("walk_skip"):
+        rule = skip_rule(x["walk_skip"])
+        return f"skipped by rule {rule}: {x['walk_skip']}" if full else f"skipped ({rule})"
+    return str(x["walk"])
 
 
 def _walk_skip(settings: dict, rounds: list[dict], changed: list[str], screens: str) -> str:
@@ -1063,15 +1088,16 @@ class Batch:
         if checks_only and demo:
             raise SystemExit("colony batch --fast takes cards: --review alone reviews the demo build")
         if checks_only:
-            config = {**config, "gate": {**config["gate"], "check": "fast", "walk": False, "max_rounds": 1}}
+            config = {**config, "gate": {**config["gate"], "check": "fast", "walk": False, "max_rounds": 1,
+                                         "walk_off": FAST_WALK_OFF}}
             review = False
         tiny = bool(getattr(args, "tiny", False))
         if tiny and (len(cards) != 1 or checks_only or getattr(args, "full", False)):
             raise SystemExit("colony batch --tiny takes one --card, without --fast or --full")
         if tiny:
             reviewer = {**config["roles"]["reviewer"], "effort": "low"}  # one cheap reviewer
-            config = {**config, "gate": {**config["gate"], "check": "fast", "walk": False, "max_rounds": 1},
-                      "roles": {**config["roles"], "reviewer": reviewer}}
+            config = {**config, "gate": {**config["gate"], "check": "fast", "walk": False, "max_rounds": 1,
+                                         "walk_off": TINY_WALK_OFF}, "roles": {**config["roles"], "reviewer": reviewer}}
             review = True
         check_settings(config)
         account = _account(config, args)
@@ -2836,7 +2862,7 @@ def gate(b: Batch, r: int, last: bool = False) -> list[Finding]:
         else "pass"
     screens = round_walk_screens(b.config, b.state["rounds"], changed)
     b.state["rounds"].append({"round": r, "head": head, "open": open_count if b.review else "skipped", "walk": walk_result,
-                              "screens": screens, "walk_tokens": result_tokens(walked),
+                              "walk_skip": skip, "screens": screens, "walk_tokens": result_tokens(walked),
                               "checks": checks, "checks_cmd": cmd if ran else "", "checks_line": line,
                               "checks_signature": signature, "areas": areas,
                               "failed_areas": failed_areas(b, areas, check_findings),
@@ -3408,7 +3434,9 @@ def commit_reports(b: Batch, result: str) -> None:
         return
     b.state["result"] = result
     b.save()
-    rounds = [f"- Round {x['round']}: open {x['open']}, walk {x['walk']}, checks {x['checks']}" for x in b.state["rounds"]]
+    rounds = [f"- Round {x['round']}: open {x['open']}, walk {x['walk']}, checks {x['checks']}"
+              + (f"; walk {walk_word(x)}" if x.get("walk_skip") or x.get("walk_override") else "")
+              for x in b.state["rounds"]]
     carried, stopped = b.state.get("carried", []), stopped_lines(b)
     rounds += ["", "Left open, now cards:", *carried] if carried else []
     rounds += ["", "Fixers stopped as silent:", *stopped] if stopped else []
@@ -3518,8 +3546,7 @@ def pr_body(b: Batch) -> str:
            *[f"- `{f.path}:{f.line}` — {f.text}" for f in round_notes(b)], ""] if round_notes(b) else []),
         "## Open problems by round", " → ".join(str(x["open"]) for x in rounds), "",
         "| Round | Open | Walk | Checks |", "| --- | --- | --- | --- |",
-        *[f"| {x['round']} | {x['open']} | {x['walk']}{' (the person passed it)' if x.get('walk_override') else ''} "
-          f"| {x['checks']} |" for x in rounds], "",
+        *[f"| {x['round']} | {x['open']} | {walk_word(x, full=False)} | {x['checks']} |" for x in rounds], "",
         "## Checks", *[checks_line(x) for x in rounds], "",
         "## Paid checks", *paid_lines(b), "",
         *(["## Account switches", *[f"- {s['at']} {s['step']} hit the rate limit on {s['from']}, and ran again on "

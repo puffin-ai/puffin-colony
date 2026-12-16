@@ -327,7 +327,7 @@ def test_a_batch_loops_a_fix_to_its_card_and_opens_the_pr(repo, config, stubs, c
     reports = Path(config["project"]["worktrees"]) / "demo-batch-b1" / ".colony" / "reports" / "b1"
     body = (reports / "pr.md").read_text()
     assert "## Open problems by round\n3 → 0\n" in body
-    assert "| 1 | 3 | skipped | pass |" in body and "| 2 | 0 | skipped | pass |" in body
+    assert "| 1 | 3 | skipped (walk-paths) | pass |" in body and "| 2 | 0 | skipped (walk-paths) | pass |" in body
     assert "| review | 2 | 3.0 | $0.50 |" in body and "None." in body
     gh = stubs["gh"].read_text().splitlines()
     create = gh.index("create") - 1  # after the card stats read each card with `gh issue view`
@@ -1324,6 +1324,21 @@ def test_once_walks_one_time_and_no_later_round_walks_even_after_a_failed_walk()
     assert not batch.should_walk(settings, [{"walk": "skipped"}, {"walk": "fail"}], ["web/panel.tsx"], "once")
 
 
+def test_each_walk_skip_reason_names_the_rule_that_gave_it():
+    settings = {"walk": True, "walk_paths": ["web/"]}
+    reasons = {"walk-off": batch.walk_skip({"walk": False}, [], ["web/a.tsx"]),
+               "fast": batch.walk_skip({"walk": False, "walk_off": batch.FAST_WALK_OFF}, [], ["web/a.tsx"]),
+               "tiny": batch.walk_skip({"walk": False, "walk_off": batch.TINY_WALK_OFF}, [], ["web/a.tsx"]),
+               "later": batch.walk_skip(settings, [], ["web/a.tsx"], "later"),
+               "once": batch.walk_skip(settings, [{"walk": "fail"}], ["web/a.tsx"], "once"),
+               "no-screen-file": batch.walk_skip(settings, [{"walk": "pass"}], ["web/a.ts"]),
+               "walk-paths": batch.walk_skip(settings, [], ["api/a.py"])}
+    assert {rule: batch.skip_rule(reason) for rule, reason in reasons.items()} == {rule: rule for rule in reasons}
+    assert batch.skip_rule("no walk here") == "other"
+    assert batch.walk_word({"walk": "skipped", "walk_skip": reasons["walk-paths"]}, full=False) == "skipped (walk-paths)"
+    assert batch.walk_word({"walk": "skipped"}) == "skipped"  # a round from before 0.20 keeps no reason
+
+
 def test_loop_walks_again_after_each_failed_walk_until_one_passes():
     settings = {"walk": True, "walk_paths": ["web/"]}
     assert batch.should_walk(settings, [{"walk": "fail"}], ["api/app.py"], "loop")
@@ -1339,7 +1354,11 @@ def test_a_batch_whose_cards_change_no_walk_path_skips_the_walk_and_says_so(repo
     assert "round 2 skips the walk: this change touches none of [gate] walk_paths (web/)" in out
     assert "walker" not in stubs["claude"].read_text().lower()
     body = (Path(config["project"]["worktrees"]) / "demo-batch-b1" / ".colony" / "reports" / "b1" / "pr.md").read_text()
-    assert "| 1 | 3 | skipped |" in body
+    assert "| 1 | 3 | skipped (walk-paths) |" in body
+    result = (Path(config["project"]["worktrees"]) / "demo-batch-b1" / ".colony" / "reports" / "b1" / "result.md")
+    for r, left in ((1, 3), (2, 0)):  # the tracked report keeps each round's rule and reason, which bench reads too
+        assert (f"- Round {r}: open {left}, walk skipped, checks pass; walk skipped by rule walk-paths: this change "
+                "touches none of [gate] walk_paths (web/)\n") in result.read_text()
 
 
 class Clock:
@@ -1738,7 +1757,9 @@ def test_fast_runs_the_fast_check_once_with_no_agents_and_writes_gate_fast_in_th
     assert not stubs["claude"].exists()
     body = (Path(config["project"]["worktrees"]) / "demo-batch-b1" / ".colony" / "reports" / "b1" / "pr.md").read_text()
     assert body.startswith("gate: fast\n")
-    assert "| 1 | skipped | skipped | pass |" in body and "- Round 1: `true` pass" in body
+    assert "| 1 | skipped | skipped (fast) | pass |" in body and "- Round 1: `true` pass" in body
+    assert "walk skipped by rule fast: `colony batch --fast` runs no walk" in \
+        (Path(config["project"]["worktrees"]) / "demo-batch-b1" / ".colony" / "reports" / "b1" / "result.md").read_text()
     assert config["gate"]["walk"] is True and config["gate"]["max_rounds"] == 3  # the default gate is unchanged
 
 
@@ -1756,7 +1777,7 @@ def test_a_tiny_card_gets_the_fast_check_and_one_cheap_reviewer_and_opens_its_ow
     assert "walker" not in claude.lower()
     body = (Path(config["project"]["worktrees"]) / "demo-batch-b1" / ".colony" / "reports" / "b1" / "pr.md").read_text()
     assert body.startswith("gate: tiny\n") and "- Closes #13, from `card/c`" in body
-    assert "- Round 1: `echo quick` pass" in body and "| 1 | 0 | skipped | pass |" in body
+    assert "- Round 1: `echo quick` pass" in body and "| 1 | 0 | skipped (tiny) | pass |" in body
     args.dry_run, args.name = True, "b2"
     assert batch.run_batch(config, args) == 0
     assert "--model m-reviewer --effort low" in capsys.readouterr().out  # the cheap reviewer
@@ -2066,7 +2087,7 @@ def test_a_batch_checks_only_the_areas_its_change_touched_and_minutes_md_shows_w
     reports = wt / "demo-batch-b1" / ".colony" / "reports" / "b1"
     body = (reports / "pr.md").read_text()
     assert "- Round 1: `echo api >> ../areas.txt` pass" in body
-    assert "- Round 2: skipped, the change touches no check area" in body and "| 2 | 0 | skipped | skipped |" in body
+    assert "- Round 2: skipped, the change touches no check area" in body and "| 2 | 0 | skipped (walk-paths) | skipped |" in body
     assert re.search(r"\| saved: checks \| 2 \| (8[01]\.\d|8[12]\.0) \| \$0\.00 \|", body)
     assert "| saved: walk | 2 | 54.0 | $12.00 |" in body
     state = (reports / "state.json").read_text()
@@ -2173,7 +2194,7 @@ def test_a_batch_round_whose_checks_only_say_not_run_reports_not_run_not_pass(re
     reports = Path(config["project"]["worktrees"]) / "demo-batch-b1" / ".colony" / "reports" / "b1"
     assert (reports / "checks-1.md").read_text().startswith("checks: not run")
     body = (reports / "pr.md").read_text()
-    assert "| 1 | 3 | skipped | not run |" in body
+    assert "| 1 | 3 | skipped (walk-paths) | not run |" in body
     assert "` not run: its output only says NOT RUN: FAST web passed in 0s." in body
 
 
