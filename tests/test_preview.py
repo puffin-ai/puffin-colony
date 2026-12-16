@@ -503,3 +503,104 @@ def test_startup_and_the_time_until_the_screen_is_ready_are_kept_apart(world, mo
     blocked, _ = run_card(monkeypatch, tmp_path, {"web": "http://w", "ready": True, "commit": COMMIT},
                           found=guide(data="missing"))
     assert "ready_seconds" not in blocked["cards"][0]  # a blocked screen never counts as ready
+
+
+MAP = """# Student
+
+```toml
+journey = "student"
+
+[[steps]]
+id = "student.sources"
+name = "Sources step"
+route = "/student?view=setup&step=sources"
+start_as = "maya-at-sources"
+files = ["apps/web/src/sources/**"]
+
+[[steps]]
+id = "student.calendar"
+name = "Calendar"
+files = ["apps/web/src/calendar/**"]
+```
+"""
+SIGN_IN = "http://localhost:3000/as/{persona}?to={route}"
+
+
+def mapped(tmp_path, sign_in=SIGN_IN):
+    """A config whose repo, `tmp_path`, holds a journey map of two steps; one names its route and persona."""
+    (tmp_path / "journeys").mkdir(exist_ok=True)
+    (tmp_path / "journeys" / "student.md").write_text(MAP, newline="\n")
+    cfg = config()
+    cfg["journeys"] = {"dir": "journeys", **({"sign_in": sign_in} if sign_in else {})}
+    return cfg
+
+
+def test_a_card_starts_at_the_journey_step_its_change_touches(world, monkeypatch, tmp_path):
+    """4.3.2: a card whose change feeds a mapped step sends that step's route, persona and sign-in link, moved onto
+    the stack's own address, to the guide, and the persona, its saved progress, to the command's `{fixture}`."""
+    cfg = mapped(tmp_path)
+    cfg["preview"]["command"] = COMMAND + " --fixture {fixture}"
+    world["files"] = ["apps/web/src/sources/list.tsx"]
+    preview.step(cfg, "lead", "ana", tmp_path, [done(10)], now=1000.0)
+    card = queued(cfg)["cards"][0]
+    assert card["step"] == {"id": "student.sources", "name": "Sources step", "persona": "maya-at-sources",
+                            "route": "/student?view=setup&step=sources",
+                            "link": "http://localhost:3000/as/maya-at-sources?to=/student%3Fview%3Dsetup%26step%3D"
+                                    "sources"}
+    ran, prompts = [], []
+
+    class Done:
+        returncode, stderr = 0, ""
+        stdout = "preview: {\"web\": \"http://127.0.0.1:4160\", \"ready\": true, \"commit\": \"5681dc2d2a\"}\n"
+
+    monkeypatch.setattr(preview.subprocess, "run", lambda command, env=None, **kw: ran.append(f"{command} {env}")
+                        or Done())
+    monkeypatch.setattr(preview, "agent", lambda config, role, prompt, root, report, parse:
+                        prompts.append(prompt) or guide() if role == "guide" else "pass")
+    result = preview.run_once(cfg, queued(cfg), root=tmp_path)
+    assert "--fixture maya-at-sources" in ran[0]
+    assert ("Start at Journey step `student.sources` (Sources step): open http://127.0.0.1:4160/as/maya-at-sources?"
+            "to=/student%3Fview%3Dsetup%26step%3Dsources, which signs in as the test persona `maya-at-sources`") \
+        in prompts[0]
+    line = preview.finish(cfg, "lead", "ana", HERE, result)[0]
+    assert "; at Journey step student.sources as maya-at-sources" in line
+
+
+def test_a_step_the_map_names_no_route_or_persona_for_is_said_and_the_guide_finds_it_as_before(world, tmp_path):
+    cfg = mapped(tmp_path)
+    world["files"] = ["apps/web/src/calendar/week.tsx"]
+    preview.step(cfg, "lead", "ana", tmp_path, [done(10)], now=1000.0)
+    step = queued(cfg)["cards"][0]["step"]
+    assert step["note"] == "the journey map names no route and no persona (`start_as`) for step student.calendar"
+    assert preview.step_text(step, "http://w").startswith("No Journey step to start at: the journey map names no ")
+    assert preview.step_said(step).startswith("; journey: the journey map names no route")
+    assert preview.journey_step(config(), tmp_path, ["x"]) == {}  # no map: as before
+    assert preview.journey_step(cfg, tmp_path, ["apps/backend/a.py"])["note"].startswith("no built step")
+    assert preview.command_line("start {branches} --fixture {fixture}", ["a"], []) == "start a"
+
+
+def test_preview_step_opens_one_step_on_the_stack_this_computer_last_ran(world, monkeypatch, tmp_path, capsys):
+    """4.3.2: the person asks for one step by its id and gets its link on the running stack, as its persona, with
+    the revision the stack runs; a stack that stopped answering is blocked."""
+    cfg = mapped(tmp_path)
+    monkeypatch.setattr(preview.cli, "repo_root", lambda: tmp_path)
+    opened = []
+    monkeypatch.setattr("webbrowser.open", opened.append)
+    args = type("Args", (), {"id": "student.sources", "open": True})
+    assert preview.open_step(cfg, args) == 0
+    assert "No preview stack has run on this computer; on the app's own address: http://localhost:3000/as/" \
+        in capsys.readouterr().out
+    preview.keep_result("demo", {"id": "r1"}, {"preview": {"web": "http://127.0.0.1:4160", "ready": True,
+                                                           "commit": COMMIT, "held": ["origin/b/10"]}, "cards": []})
+    asked = []
+    monkeypatch.setattr(preview, "route", lambda url: asked.append(url) or {"ok": True, "detail": f"{url} answers 200"})
+    assert preview.open_step(cfg, args) == 0
+    out = capsys.readouterr().out
+    assert f"The preview stack at http://127.0.0.1:4160 runs {COMMIT}, holding origin/b/10." in out
+    assert "Open http://127.0.0.1:4160/as/maya-at-sources?to=/student%3Fview" in out
+    assert asked == ["http://127.0.0.1:4160/student?view=setup&step=sources"]
+    assert opened[-1].startswith("http://127.0.0.1:4160/as/maya-at-sources")
+    monkeypatch.setattr(preview, "route", lambda url: {"ok": False, "detail": f"{url} does not answer"})
+    assert preview.open_step(cfg, args) == 1 and "Preview blocked: " in capsys.readouterr().out
+    with pytest.raises(preview.cli.ColonyError, match="'student.source' is no step of the map"):
+        preview.open_step(cfg, type("Args", (), {"id": "student.source", "open": False}))

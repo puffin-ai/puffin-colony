@@ -3,6 +3,7 @@ Open card #{card}'s changed screen for the person in a visible browser on this c
 The project's stack already runs at {web}, with branch `{branch}` at commit {sha} among the branches it holds: Colony checked that before you started. Don't start, stop or restart it, and change no file.
 
 The change comes from the card's done-when list (`gh issue view {card}`).
+{journey}
 {screens}
 {browser}
 
