@@ -113,7 +113,7 @@ After setup, `colony` opens your lead.
 4. **It starts Claude Code:**
    ```sh
    claude --remote-control <project>-lead --model <lead model> --effort <lead effort> \
-     --permission-mode auto "Read .colony/playbook.md, Lead section, and start."
+     --permission-mode auto "Run \`colony\` and do what it prints, then run \`colony playbook lead\` …"
    ```
    Remote Control lets you follow the session from the Claude apps under that title.
 5. **It opens where it can.** It uses a new cmux workspace when cmux takes its commands (inside cmux). There, the workspace runs the session's launch command from a file, `~/.colony/<project>/launch/<session>.sh`, because a typed line stops at 1,024 bytes on macOS and a lead's prompt runs longer. It uses this terminal when you run it at one, or when you pass `--here`. Otherwise, as when a lead opens builders from inside its own session, it starts a background Claude session under Remote Control. You follow that session in the Claude app, or with `claude attach <id>`.
@@ -154,7 +154,7 @@ colony open builder-2
 A builder's name is lowercase letters, digits, dots and dashes, such as `builder-2`, and it can't be `lead`. Each builder starts with:
 
 ```text
-Read .colony/playbook.md, Builder section. You are builder-2. Start the wait. Before you change anything on a card, study its files and the pages that decide them.
+Run `colony playbook builder`, your part of .colony/playbook.md. You are builder-2. Start the wait. Before you change anything on a card, study its files and the pages that decide them. A bug card starts with the diagnosing-bugs skill: reproduce the bug before you edit.
 ```
 
 **The lead hands out a card** with `colony post 41 builder-2 "start: this card"`, and sets the card's Status and Helper on the board.
@@ -184,7 +184,7 @@ git fetch origin && git -C "$(colony worktree path next-<batch>)" merge --no-ff 
 
 ## 8. The gate loop
 
-Every 3 to 5 done cards, or when you ask, the lead runs the gate in the background:
+Once a card is done, or when you ask, the lead runs the gate in the background, with every card done by then (most batches hold one card):
 
 ```sh
 colony batch --name 2026-11-05 --card 41=builder-2/41 --card 42=builder-3/42 --card 44=builder-2/44

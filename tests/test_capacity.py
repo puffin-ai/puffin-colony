@@ -368,8 +368,10 @@ def test_each_helper_a_wave_opens_starts_with_its_leads_standing_orders(host, mo
     assert capacity.open_wave(config, args, 2, set()) == (2, "")
     assert [name for name, _ in prompts] == ["builder-1", "builder-2"]
     for name, prompt in prompts:
-        assert prompt.startswith(f"Read .colony/playbook.md, Builder section. You are {name}. Start the wait. Before "
-                                 "you change anything on a card, study its files and the pages that decide them.\n\n")
+        assert prompt.startswith(f"Run `colony playbook builder`, your part of .colony/playbook.md. You are {name}. "
+                                 "Start the wait. Before you change anything on a card, study its files and the pages "
+                                 "that decide them. A bug card starts with the diagnosing-bugs skill: reproduce the "
+                                 "bug before you edit.\n\n")
         assert "Standing orders for ana's helper" in prompt and "the full suite once per batch" in prompt
 
 
@@ -743,7 +745,8 @@ def test_warm_helpers_open_up_to_n_primed_and_each_counts_against_its_accounts_c
     alive = []
     opened, prompts = warm_world(monkeypatch, alive)
     assert capacity.fill_warm(config, "ana-web-lead") == (["builder-1", "builder-2"], "")
-    assert prompts["builder-1"].startswith("Read .colony/playbook.md, Builder section. You are builder-1.")
+    assert prompts["builder-1"].startswith("Run `colony playbook builder`, your part of .colony/playbook.md. You are "
+                                           "builder-1.")
     assert 'then run `colony intent holding "warm"` and wait for a start line' in prompts["builder-1"]
     # Still priming, with no status yet, they fill the pool: a second fill opens none.
     assert capacity.fill_warm(config, "ana-web-lead") == ([], "")

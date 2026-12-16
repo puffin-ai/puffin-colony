@@ -127,6 +127,33 @@ def test_card_new_refuses_a_body_with_no_folders_line_since_take_would_refuse_th
     assert gh.calls() == []
 
 
+@pytest.mark.parametrize("title,body", [
+    ("fix: the week never drafts", BODY), ("builder-2: bug: the week never drafts", BODY),
+    ("builder-2: the week never drafts", f"Kind: bug\n{BODY}"), ("fix: the week", f"Reproduce:\n{BODY}"),
+    ("fix: the week", f"Reproduce: TBD\n{BODY}")])
+def test_card_new_refuses_a_bug_card_with_no_reproduce_line_and_says_what_to_add(gh, title, body):  # noqa: F811
+    args = parse("card", "new", title, "--body", body, "--size", "S")
+    with pytest.raises(cli.ColonyError) as refused:
+        args.run(CONFIG, args)
+    said = str(refused.value)
+    assert "needs a `Reproduce:` line" in said and "under the reporter's conditions" in said
+    assert "fails before the fix and passes after" in said
+    assert "`Reproduce: not reproduced: <what you ran, under which conditions, and what it showed>`" in said
+    assert gh.calls() == []
+
+
+def test_card_new_takes_a_bug_card_the_lead_could_not_reproduce_when_it_says_what_it_tried(gh):  # noqa: F811
+    args = parse("card", "new", "fix: the week", "--body", f"Reproduce: not reproduced\n{BODY}", "--size", "S")
+    with pytest.raises(cli.ColonyError, match="says what you tried"):
+        args.run(CONFIG, args)
+    gh.answer("issue create", "https://github.com/acme/demo/issues/41\n")
+    for body in ("Reproduce: not reproduced: pytest -k drafts on a fresh account passes; no existing account here",
+                 "Reproduce: `pytest -k drafts` on persona full-calendar: times out after 30 s"):
+        args = parse("card", "new", "fix: the week", "--body", f"{body}\n{BODY}", "--size", "S", "--lead", "ana-lead")
+        assert args.run({**CONFIG, "features": {"board": False}}, args) == 0
+    assert len(gh.called("issue", "create")) == 2
+
+
 def test_card_new_makes_the_issue_and_puts_it_on_the_board_as_to_do_with_its_lead_and_size(gh, capsys):  # noqa: F811
     quiet(gh, items=[card(1, "In progress")])
     gh.answer("issue create", "https://github.com/acme/demo/issues/41\n")

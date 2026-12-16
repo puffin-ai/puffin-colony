@@ -292,7 +292,8 @@ def make_card(config: dict, title: str, body: str, size: str, lead: str, capped:
 def card_new(config: dict, args) -> int:
     """`colony card new "<title>" --body … --size S|M|L [--summary <words>] [--lead <name>] [--waits-for N,N]`: make a
     card and put it on the board as To do, with its Lead and Size. It refuses a body with no `Folders:` line, since
-    `colony take` refuses such a card later, at the lead's open-card limit, and on a duplicate of an open issue. It
+    `colony take` refuses such a card later, a bug card with no `Reproduce:` line (cards.refuse_unreproduced), at the
+    lead's open-card limit, and on a duplicate of an open issue. It
     names each open card that plans to touch the same folders or files, and with --waits-for writes the card's `Waits
     for:` line, so the card starts once those land. --summary writes a `Summary:` line first, the plain words the
     dashboard shows for the card (progress.summary_of)."""
@@ -306,14 +307,16 @@ def card_new(config: dict, args) -> int:
 def new_card(config: dict, title: str, body: str, size: str, lead: str, summary: str = "",
              waits: list[int] = (), issues: list[dict] | None = None, kin: str = "") -> tuple[int, list[str]]:
     """`colony card new`'s path, for it and for a self-improve round's card (improve.file_card): check the body's
-    `Folders:` line, write its `Waits for:`, `Summary:` and derived `predicted:` lines, make the card (make_card, with
-    its open-card limit and duplicate check against `issues`, the repo's open issues, read when None, and `kin`), and
-    return its number with the lines `card new` prints."""
+    `Folders:` line and a bug card's `Reproduce:` line, write its `Waits for:`, `Summary:` and derived `predicted:`
+    lines, make the card (make_card, with its open-card limit and duplicate check against `issues`, the repo's open
+    issues, read when None, and `kin`), and return its number with the lines `card new` prints."""
     from colony import cards, cycle
 
     if not wait.hack(config) and not cli.card_folders(body or ""):  # hack mode refuses every card, in make_card
         raise cli.ColonyError("a card's --body names the folders it touches on a `Folders:` line, such as "
                               "`Folders: apps/web/, tests/`: `colony take` refuses a card without one")
+    if not wait.hack(config):  # a bug card carries its Reproduce: line (cards.refuse_unreproduced)
+        cards.refuse_unreproduced(title, body)
     if not wait.hack(config):  # a UI card or a redesign carries its Experience brief, and a redesign its directions
         cards.refuse_unbriefed(config, body)
     from colony import journeys

@@ -466,6 +466,19 @@ def test_a_session_sees_its_orders_once_when_it_starts_and_each_change_after(hom
     assert profile.change_lines(CONFIG, "lead", full=True) == []  # the wait showed it: the hook doesn't again
 
 
+def test_a_helpers_hook_never_repeats_the_orders_its_first_prompt_carried_and_shows_each_change(home, monkeypatch):
+    """Standing orders reached a builder twice: in its first prompt (cli.builder_prompt, with the lead's mode and
+    the person's approvals) and again from the SessionStart hook. The hook now records them and shows changes only."""
+    monkeypatch.setenv("COLONY_SESSION", "builder-2")
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "s-2")
+    personal("[[rules]]\ntext = \"Be brief.\"\n")
+    assert profile.order_lines(profile.load(config=CONFIG), "helper")  # the helper has orders, yet none print
+    assert profile.change_lines(CONFIG, "builder-2", full=True) == []
+    assert profile.record_path("demo", "builder-2").exists()
+    personal("[[rules]]\ntext = \"Answer first.\"\n")
+    assert profile.change_lines(CONFIG, "builder-2", full=True)[0] == profile.CHANGED
+
+
 def test_a_record_the_setup_reminder_wrote_alone_shows_no_empty_change(home, monkeypatch):
     monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "s-1")
     monkeypatch.setenv("COLONY_SESSION", "lead")

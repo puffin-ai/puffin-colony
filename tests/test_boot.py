@@ -830,8 +830,10 @@ def test_a_helpers_first_prompt_carries_its_leads_orders_and_approvals(repo, mon
     decisions.write_approvals(CONFIG, [{"id": "A1", "rules": ["Bash(make migrate)"], "person": "ana",
                                         "until": time.time() + 600}])
     prompt = cli.builder_prompt("builder-1", CONFIG, boot.helper_brief(CONFIG))
-    assert prompt.startswith("Read .colony/playbook.md, Builder section. You are builder-1. Start the wait. Before you "
-                             "change anything on a card, study its files and the pages that decide them.\n\n")
+    assert prompt.startswith("Run `colony playbook builder`, your part of .colony/playbook.md. You are builder-1. "
+                             "Start the wait. Before you change anything on a card, study its files and the pages that "
+                             "decide them. A bug card starts with the diagnosing-bugs skill: reproduce the bug before "
+                             "you edit.\n\n")
     assert "Standing orders for ana's helper" in prompt and "the full suite once per batch" in prompt
     assert "Decide alone" not in prompt  # a lead's order, not a helper's
     assert "The person approved at their own terminal, so it runs without a permission question: A1: " \
@@ -960,10 +962,31 @@ def test_the_lead_does_hands_on_work_only_under_small_self_and_an_orchestrator_r
                  "leave nothing idle"):
         assert part in orchestrator, part
     lead = (PACKAGE / "skills" / "colony-lead" / "SKILL.md").read_text()
-    for part in ("You do no hands-on work, besides one exception: under the person's `colony small self`",
-                 "`colony boot`", "`colony plan new`", "`colony ask`",
+    assert "You do no hands-on work" not in lead  # the Lead section holds it, and `colony playbook lead` prints it
+    for part in ("`colony boot`", "`colony plan new`", "`colony ask`",
                  "`colony answer`", "`colony approve", "`colony mode <name>`"):
         assert part in lead, part
+
+
+def test_a_bug_is_reproduced_under_the_reporters_conditions_before_anyone_fixes_it():
+    """instructions.md section 6: seven fixes for one onboarding bug, each verified on a fresh account, while the
+    failure lived on the reporter's existing account with real data. No role was told to reproduce it."""
+    lead = section("Lead")
+    for part in ("A bug report is the exception for diagnosis", "under the reporter's conditions",
+                 "as its `Reproduce:` line", "`Report:` line with the reporter's own words",
+                 "the `Reproduce:` command fails before the fix and passes after",
+                 "only after the diagnosis names the cause", "besides a bug card, which never does"):
+        assert part in lead, part
+    assert "exception for diagnosis" in section("Orchestrator")
+    builder = section("Builder")
+    assert "never starts lean: load the `diagnosing-bugs` skill and finish its phases 1 and 2" in builder
+    assert "reading anywhere in the repo" in builder
+    skills = PACKAGE / "skills"
+    assert "A bug report is the exception for diagnosis" in (skills / "colony-lead" / "SKILL.md").read_text()
+    assert "never starts lean" in (skills / "colony-builder" / "SKILL.md").read_text()
+    for page in (skills / "colony-walker" / "SKILL.md", PACKAGE / "prompts" / "walker.md"):
+        assert "When a card has a `Reproduce:` line, walk its flow under those conditions first" in page.read_text()
+    assert "Reproduce a bug report yourself" in cli.LEAD_PROMPT and "diagnosing-bugs" in cli.BUILDER_PROMPT
 
 
 def test_the_playbook_starts_a_session_from_the_briefing_and_asks_through_colony_ask():
@@ -998,7 +1021,7 @@ def test_a_group_leads_brief_names_its_study_step_with_the_vault_when_there_is_o
     brief = boot.lead_brief(CONFIG, held, group)
     assert ("Before you write a card, study your group's area: the code in web/, ui/, and the pages that decide it, "
             "their README and AGENTS.md files and the docs on them.") in brief
-    assert brief.index("Lead section, and start.") < brief.index("study your group's area") < brief.index(
+    assert brief.index("`colony playbook lead`, and start.") < brief.index("study your group's area") < brief.index(
         "The request:")
     vaulted = boot.lead_brief({**CONFIG, "knowledge": {"vault": "vault/"}}, held, group)
     assert "their README and AGENTS.md files and the `vault/` pages on them." in vaulted
@@ -1023,3 +1046,9 @@ def test_the_docs_name_every_command_of_this_workstream():
         assert f"`colony {command}" in commands, command
     for page in ("boot.md", "decisions.md"):
         assert f"(docs/{page})" in (root / "README.md").read_text()
+
+
+def test_the_lead_batches_a_done_card_at_once_as_leads_do():
+    """70% of batches hold one card, so "every 3 to 5 done cards" told leads to wait for cards they never waited for."""
+    lead = section("Lead")
+    assert "Every 3 to 5 done cards" not in lead and "most batches hold one card" in lead

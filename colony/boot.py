@@ -910,7 +910,7 @@ def lead_brief(config: dict, held: dict, group: dict) -> str:
              f"{orchestrator} tells you the person said yes." if group.get("draft") and not group.get("approved")
              else "")
     return (f"You lead one task group of {orchestrator}'s plan. First run `{cli.NAME} claim {group['name']} "
-            f"{' '.join(group['folders'])}` inside this session, then read {cli.DIR}/playbook.md, Lead section, and "
+            f"{' '.join(group['folders'])}` inside this session, then run `{cli.NAME} playbook lead`, and "
             f"start. {study_step(config, group['folders'])} The request: \"{held['request']}\". Your group: "
             f"{group['name']}, in {', '.join(group['folders'])}. "
             f"Done when: {done}.{draft} Run at most {group['helpers']} helpers, and hand every hands-on task to them, "

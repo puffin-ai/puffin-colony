@@ -466,7 +466,7 @@ def transcript(home: Path, root: Path, name: str, builder: str, calls):
     folder = home / "projects" / cycle.project_folder(root)
     folder.mkdir(parents=True, exist_ok=True)
     lines = [{"type": "user", "timestamp": at(-1),
-              "message": {"content": f"Read .colony/playbook.md, Builder section. You are {builder}. Start the wait."}}]
+              "message": {"content": f"Run `colony playbook builder`. You are {builder}. Start the wait."}}]
     lines += [{"type": "assistant", "timestamp": at(m), "requestId": f"r{mid}",
                "message": {"id": mid, "usage": {"input_tokens": tokens, "output_tokens": 0}}}
               for m, mid, tokens in calls]
