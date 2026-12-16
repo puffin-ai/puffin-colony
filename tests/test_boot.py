@@ -943,8 +943,8 @@ def test_the_lead_does_hands_on_work_only_under_small_self_and_an_orchestrator_r
                  "leave nothing idle"):
         assert part in orchestrator, part
     lead = (PACKAGE / "skills" / "colony-lead" / "SKILL.md").read_text()
-    for part in ("You do no hands-on work, besides one exception: under the person's `colony small self`",
-                 "`colony boot`", "`colony plan new`", "`colony ask`",
+    assert "You do no hands-on work" not in lead  # the Lead section holds it, and `colony playbook lead` prints it
+    for part in ("`colony boot`", "`colony plan new`", "`colony ask`",
                  "`colony answer`", "`colony approve", "`colony mode <name>`"):
         assert part in lead, part
 

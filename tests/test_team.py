@@ -786,7 +786,7 @@ def test_the_playbook_and_the_skills_say_builders_run_only_as_helpers():
     assert "never to subagents of yours or theirs" in section(playbook, "## Orchestrator")
     assert "at least every 30 minutes" in section(playbook, "### Capacity")
     lead = (PACKAGE / "skills" / "colony-lead" / "SKILL.md").read_text()
-    assert "Never start a subagent to build" in lead and "at least every 30 minutes" in lead
+    assert "Never start a subagent to build" in lead  # Capacity's every 30 minutes is in `colony playbook lead`
     builder = (PACKAGE / "skills" / "colony-builder" / "SKILL.md").read_text()
     assert "only for a quick search or a browser check" in builder and "for speed" not in builder
     orchestrator = tomllib.loads((PACKAGE / "modes" / "work" / "orchestrator.toml").read_text())
