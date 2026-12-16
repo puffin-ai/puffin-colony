@@ -1933,8 +1933,9 @@ def person_away(b: Batch, now: float | None = None) -> str:
 
 
 def away_reason(config: dict, person: str, root=None, now: float | None = None) -> str:
-    """Why the person counts as away from this computer, or "" when they count as here: the time is inside their
-    quiet hours (profile.quiet_hours), or the last prompt they typed in a lead or an orchestrator session on this
+    """Why the person counts as away from this computer, or "" when they count as here, read in order: they said so
+    with `colony away`, until `colony back` or the time they named (profile.stated_away); the time is inside their
+    quiet hours (profile.quiet_hours); or the last prompt they typed in a lead or an orchestrator session on this
     computer (recover.last_typed) is older than `[gate] walk_after_minutes`. With no such prompt yet, they count as
     here. Only this computer's sessions count, so a comment from their phone does not."""
     from datetime import datetime
@@ -1942,6 +1943,11 @@ def away_reason(config: dict, person: str, root=None, now: float | None = None) 
     from colony import profile, recover
 
     now = time.time() if now is None else now
+    stated = profile.stated_away(config, person, now)
+    if stated is not None:
+        until = stated.get("until")
+        return "they said they are away" + (f", until {datetime.fromtimestamp(until):%H:%M}"
+                                            if isinstance(until, (int, float)) else "")
     hours = profile.quiet_hours(config, person or None, root)
     clock = datetime.fromtimestamp(now)
     if profile.in_quiet_hours(hours, clock.hour * 60 + clock.minute):

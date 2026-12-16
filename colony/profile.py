@@ -61,7 +61,7 @@ import time
 import tomllib
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from colony import cli, portable
@@ -934,6 +934,77 @@ def in_quiet_hours(hours: tuple[str, int, int] | None, minute: int) -> bool:
         return False
     _, start, end = hours
     return start <= minute < end if start < end else minute >= start or minute < end
+
+
+# The person's own word that they are away, `colony away [--until HH:MM]`, which counts before their quiet hours and
+# their last prompt (batch.away_reason), until `colony back` or the time it names. It is presence alone: being away
+# changes when Colony asks, never what it may do (boot.mode_layer drops the authority keys from any mode).
+AWAY_FILE = "away"  # ~/.colony/<project>/away.json: {"person": name or "", "since": epoch, "until": epoch or null}
+CLOCK = re.compile(r"\s*(\d{1,2}):(\d{2})\s*")
+
+
+def away_path(config: dict) -> Path:
+    from colony import wait
+
+    return wait.state_path(config["project"]["name"], AWAY_FILE)
+
+
+def stated_away(config: dict, person: str = "", now: float | None = None) -> dict | None:
+    """The person's word that they are away, as {person, since, until}, or None when they gave none, it names another
+    person, or the time it named has passed."""
+    from colony import wait
+
+    held = wait.read_json(away_path(config), None)
+    if not isinstance(held, dict) or (person and held.get("person") not in ("", None, person)):
+        return None
+    until = held.get("until")
+    if isinstance(until, (int, float)) and (time.time() if now is None else now) >= until:
+        return None
+    return held
+
+
+def next_clock(text: str, now: float | None = None) -> float:
+    """The next time this computer's clock reads `HH:MM`, today or tomorrow, as epoch seconds."""
+    match = CLOCK.fullmatch(text or "")
+    if not match or int(match[1]) > 23 or int(match[2]) > 59:
+        raise cli.ColonyError(f"--until takes a time on this computer's clock, such as 08:00, not {text!r}")
+    now_at = datetime.fromtimestamp(time.time() if now is None else now)
+    at = now_at.replace(hour=int(match[1]), minute=int(match[2]), second=0, microsecond=0)
+    return (at if at > now_at else at + timedelta(days=1)).timestamp()
+
+
+def away_line(config: dict, person: str = "", now: float | None = None) -> str:
+    """One line when the person said they are away, such as `Away: you said so at 23:10, until 08:00.`, else ""."""
+    held = stated_away(config, person, now)
+    if held is None:
+        return ""
+    since, until = held.get("since"), held.get("until")
+    said = f" at {datetime.fromtimestamp(since):%H:%M}" if isinstance(since, (int, float)) else ""
+    end = f"until {datetime.fromtimestamp(until):%H:%M}" if isinstance(until, (int, float)) else "until they are back"
+    return (f"Away: the person said so{said}, {end}, so no one asks them and screen checks follow their away mode "
+            f"(`{cli.NAME} back` clears it).")
+
+
+def away_cmd(config: dict, args) -> int:
+    """`colony away [--until HH:MM]`: the person says they are away, until `colony back` or that time."""
+    from colony import wait
+
+    now = time.time()
+    until = next_clock(args.until, now) if args.until else None
+    wait.write_json(away_path(config), {"person": person_of(args), "since": now, "until": until})
+    print(away_line(config, person_of(args), now))
+    return 0
+
+
+def back_cmd(config: dict, args) -> int:
+    """`colony back`: the person is back, so their word that they were away no longer counts."""
+    from colony import wait
+
+    was = stated_away(config, person_of(args)) is not None
+    wait.remove_json(away_path(config))
+    print("Back: you count as here again, unless it is inside your quiet hours." if was else
+          "You had not said you were away.")
+    return 0
 
 
 def checks_line(config: dict | None = None, person: str | None = None) -> str:
@@ -1817,7 +1888,7 @@ def prefer_remove(args) -> int:
 
 
 def register(sub) -> None:
-    """cli.py's route to this module: `colony profile …` and `colony prefer …`."""
+    """cli.py's route to this module: `colony profile …`, `colony prefer …`, `checks`, `small`, `away` and `back`."""
     def person(p) -> None:
         p.add_argument("--person", help="whose profile, when $COLONY_PERSON is not set")
 
@@ -1895,6 +1966,15 @@ def register(sub) -> None:
                         "helper: every change goes to a helper")
     person(p)
     p.set_defaults(run=switch_cmd)
+
+    p = sub.add_parser("away", help="say you are away, until `colony back` or --until a time: no one asks you, and "
+                                    "screen checks follow your away mode. It never gives an agent more permission")
+    p.add_argument("--until", metavar="HH:MM", help="when you are back, on this computer's clock, such as 08:00")
+    person(p)
+    p.set_defaults(run=away_cmd)
+    p = sub.add_parser("back", help="say you are back, so `colony away` no longer counts")
+    person(p)
+    p.set_defaults(run=back_cmd)
 
     p = sub.add_parser("prefer", help="add, list or remove standing-order rules")
     rules = p.add_subparsers(dest="action", metavar="action", required=True)
