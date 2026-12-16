@@ -138,7 +138,7 @@ A card that adds a screen adds its step to the map in the same branch, and names
 
 Each `by` test's file picks its runner, the first glob that matches. Colony fills the runner's `{path}` and `{name}` in, each quoted as one word for the shell that runs it, so `-t {name}` takes a test name with spaces, commas and quotes whole. A runner with `{name}` runs one test per command. A runner without it runs a test file once, and its result stands for every check that names a test in that file. A `walk` or `look` check runs no command here. A check whose test file is missing, or that no runner matches, runs no command: it is recorded as `blocked`, and the run prints what is missing, such as `journeys run: blocked web/a.test.tsx::signs up (not run: the test file web/a.test.tsx is missing)`. A check whose test file does not hold its test name, as `colony journeys check` fails it, runs no command either: it is recorded as failed, so its step is failing.
 
-Colony records each check's result, pass, fail or blocked, with the commit, the git tree of the files as they were, uncommitted changes included, whether there were uncommitted changes, and the time, in `journeys/runs.json` beside the checks ledger under `~/.colony/<project>/`. It keeps the last 10 runs of each check, and each command's last output in `journeys/logs/`. The run ends on `journeys run: <n> check(s) of <n> step(s) passed`, or names the count that failed or was blocked and exits 1.
+Colony records each check's result, pass, fail or blocked, with its level of proof (see [A step's state](#a-steps-state)), the commit, the git tree of the files as they were, uncommitted changes included, whether there were uncommitted changes, and the time, in `journeys/runs.json` beside the checks ledger under `~/.colony/<project>/`. It keeps the last 10 runs of each check, and each command's last output in `journeys/logs/`. The run ends on `journeys run: <n> check(s) of <n> step(s) passed`, or names the count that failed or was blocked and exits 1.
 
 ### What a run records
 
@@ -171,6 +171,17 @@ The checks also run at three other times:
 
 The first row that applies gives the state, and the map draws each state in its own colour. A `walk` or a `look` never verifies a step, because only the tests prove it works. A retired step is left out.
 
+Beside the state, `colony journeys show` and the dashboard's step panel say what level of proof stands behind it, from each test check's newest counted run, such as `verified …, 1 check(s), proof: unit or render test`. So a render test handed a finished draft never reads as a run through the real app. There are four levels:
+
+| Level | What it is |
+| --- | --- |
+| unit or render test | A test that runs the code in its own process, any test not named below. |
+| browser run on a local stack | A test in an `e2e` folder, or one whose runner names `playwright`, `cypress`, `selenium` or `webdriver`. |
+| agent's walk | A persona walk by the batch's walker. |
+| person's look | The person's own look, `colony walked`. |
+
+Each run records its level when it runs. A run from before Colony recorded levels reads its level from its test's path.
+
 ## The release gate
 
 Every built step is a gate step, unless its journey says `gate = "warn"`. A planned step never gates, and a retired one is left out.
@@ -202,7 +213,7 @@ A batch whose cards name no built step, or a project without a map, walks the sc
 Each step shows its name and the colour of its state from the table above, and a legend says each colour in words. Step ids show only in a step's panel. A count of the steps by state heads the view.
 
 - Drag pans the canvas, and the wheel, a pinch and the − and + buttons zoom it. Fit shows the whole tree with every step's name whole, at desktop and phone width. The control where a branch leaves its step closes and opens that branch.
-- A click or a tap on a step, on its circle or its name, or Enter on a focused step, opens its panel at the right, a bottom sheet on a phone: what the user does and what the screen shows; then three sections, each under its own heading. Verification lists the step's tests, each passed, failed or blocked with its last run. Validation lists its persona walks and the person's looks, each with its result. Cards lists the open cards whose `Steps:` line names the step, as links. A section with nothing in it says so in one line, such as "No open card names this step.", and never disappears. After them come its last check, walk and look, blank until Colony records them; and its kept screenshots, read only from that step's shots folder at `/journeys/shot?step=<id>&name=<file>`.
+- A click or a tap on a step, on its circle or its name, or Enter on a focused step, opens its panel at the right, a bottom sheet on a phone: its state with the level of proof behind it, such as `Verified by unit or render test`, and `Declared inputs only` when no run recorded what it executes; what the user does and what the screen shows; then three sections, each under its own heading. Verification lists the step's tests, each passed, failed or blocked with its last run and its level of proof. Validation lists its persona walks and the person's looks, each with its result. Cards lists the open cards whose `Steps:` line names the step, as links. A section with nothing in it says so in one line, such as "No open card names this step.", and never disappears. After them come its last check, walk and look, blank until Colony records them; and its kept screenshots, read only from that step's shots folder at `/journeys/shot?step=<id>&name=<file>`.
 - The panel's Open in Colony Local opens `[journeys] sign_in` in a new tab, with `{persona}` filled by the step's `start_as` and `{route}` by its `route`, each URL-encoded, as the walker's links are. A check's `runs_as` never fills it, since it can name no persona whose saved progress stands at the step, such as `a fresh address`. A step with no `sign_in`, no `start_as` or no route shows why instead of a link, such as "no persona stands at this step".
 - When the newest run of one of a step's checks failed, its panel links the output at `/journeys/output?step=<id>` on the dashboard's own address, as plain text: the check, its commit and time, then the end of the log Colony kept, read only from Colony's runs folder.
 - Walk mode shows one journey as slides, a trunk alone or a trunk through one of its branches, with the step's newest screenshot, its name and its state's colour. Next, Back and the arrow keys move through it, and Escape closes it.

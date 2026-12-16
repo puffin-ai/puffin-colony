@@ -413,6 +413,8 @@ class Spot:
     does: str = ""  # what the user does (the step's user_does)
     shows: str = ""  # what the screen shows (screen_shows)
     proofs: list[dict] = field(default_factory=list)  # each check with its newest result (journeys.check_rows)
+    proof: str = ""  # the level of proof behind its state, in words (journeys.proof_words)
+    declared: bool = False  # no run recorded what it executes, so its inputs are what its page declares
     cards: list[int] = field(default_factory=list)  # the open cards whose `Steps:` line names it
     shots: list[str] = field(default_factory=list)  # its kept screenshots' file names, newest first (kept_shots)
 
@@ -1343,7 +1345,8 @@ def trails(config: dict, cards: dict) -> tuple[list[Trail], str]:
         return Spot(step.id, found_row["name"], found_row["colour"], found_row["checks"], found_row["commit"],
                     found_row["at"], journeys.seen_text(found_row.get("walk")), journeys.seen_text(found_row.get("look")),
                     link=link, why=why, output=output, does=step.user_does, shows=step.screen_shows,
-                    proofs=journeys.check_rows(step, runs, walks), cards=open_cards.get(step.id, []),
+                    proofs=journeys.check_rows(step, runs, walks), proof=found_row["proof"],
+                    declared=found_row["declared"], cards=open_cards.get(step.id, []),
                     shots=[path.name for path in journeys.kept_shots(config, step.id)])
 
     made = [(journey, Trail(journey.name, [spot(r) for r in found_rows], journey.leaves_at, journey.returns_to))

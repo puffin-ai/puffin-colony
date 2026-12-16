@@ -734,6 +734,11 @@ STATES = ("verified", "failing", "blocked", "intermittent", "stale", "unobserved
 SHOWN = {"unobserved": "never observed"}  # a state's words where a person reads them, when they are not its name
 UNPROVEN = ("failing", "blocked", "stale", "unobserved")  # the states that stop a release on a gate step
 PLACEHOLDER = re.compile(r"\{(path|name)\}")
+# The level of proof a result is, in words (proof_kind): a test that runs code in its own process, a browser driven
+# through a stack the run starts on this computer, an agent's walk, or the person's look.
+PROOFS = {"unit": "unit or render test", "browser": "browser run on a local stack", "walk": "agent's walk",
+          "look": "person's look"}
+BROWSER_RUNNERS = ("playwright", "cypress", "selenium", "webdriver")  # words in a runner that drives a browser
 
 
 def runs_folder(config: dict) -> Path:
@@ -910,6 +915,28 @@ def attach_recorded(config: dict, journeys: list[Journey], runs: dict[str, list[
     return journeys
 
 
+def proof_kind(path: str, runner: str = "") -> str:
+    """The kind of proof a test check's run is (PROOFS): `browser` for a test in an `e2e` folder or one whose runner
+    names a browser driver (BROWSER_RUNNERS), else `unit`, which covers a render test handed its data."""
+    if "e2e" in path.split("/")[:-1] or any(word in runner.lower() for word in BROWSER_RUNNERS):
+        return "browser"
+    return "unit"
+
+
+def run_kind(check: Check, runs: dict[str, list[dict]]) -> str:
+    """The kind of proof of a test check's newest counted run, as it recorded it, or by its path for a run from
+    before runs recorded one; "" when it has no counted run."""
+    run = next((run for run in reversed(runs.get(check.by, [])) if not run.get("dirty")), None)
+    return "" if run is None else run.get("kind") or proof_kind(check.test_path)
+
+
+def proof_words(step: Step, runs: dict[str, list[dict]]) -> str:
+    """The levels of proof behind a step's state, from its test checks' newest counted runs (run_kind), such as
+    `unit or render test and browser run on a local stack`; "" when none has run."""
+    kinds = {run_kind(check, runs) for check in step.checks if check.test_path} - {""}
+    return " and ".join(PROOFS[kind] for kind in ("unit", "browser") if kind in kinds)
+
+
 def fill(command: str, path: str, name: str) -> str:
     """A runner's command with `{path}` and `{name}` filled in, each quoted as one word for the shell that runs it."""
     from colony import portable
@@ -934,14 +961,16 @@ def commands(settings: Settings, steps: list[Step], skip: frozenset = frozenset(
 
 def run_checks(config: dict, root: Path, steps: list[Step]) -> dict[str, dict]:
     """Run the `by` tests of `steps` through `[journeys.runners]` in `root`, keep each run's output in a log, record
-    each result with the code's commit, tree, time, whether the code held uncommitted changes (dirty_code) and the
-    repo files the command executed (traced_env, executed_files, kept by keep_files), and return the results by
-    `by`. A check whose test file is missing, or that no runner runs, is recorded blocked without running, naming
-    what is missing, since a runner may ignore its `{path}` and pass; one whose file does not hold its test name
-    (holds_name) is recorded failed without running, since its runner could pass it."""
+    each result with the code's commit, tree, time, whether the code held uncommitted changes (dirty_code), its kind
+    of proof (proof_kind) and the repo files the command executed (traced_env, executed_files, kept by keep_files),
+    and return the results by `by`. A check whose test file is missing, or that no runner runs, is recorded blocked
+    without running, naming what is missing, since a runner may ignore its `{path}` and pass; one whose file does not
+    hold its test name (holds_name) is recorded failed without running, since its runner could pass it."""
     from colony import checks, portable
 
     settings, (commit, tree, _) = read_settings(config), checks.code_id(root)
+    kinds = {check.by: proof_kind(check.test_path, runner_for(settings, check.test_path))
+             for step in steps for check in step.checks if check.test_path}
     dirty = dirty_code(root)
     if dirty and steps:
         print("journeys run: the checkout holds uncommitted changes, so these runs count as no step's evidence",
@@ -956,11 +985,11 @@ def run_checks(config: dict, root: Path, steps: list[Step]) -> dict[str, dict]:
         if missing:
             print(f"journeys run: blocked {check.by} (not run: {missing})", flush=True)
             results[check.by] = {"result": "blocked", "commit": commit, "tree": tree, "dirty": dirty,
-                                 "at": time.time(), "log": "", "why": missing}
+                                 "at": time.time(), "log": "", "why": missing, "kind": kinds[check.by]}
         elif not holds_name(root, check):
             print(f"journeys run: fail {check.by} (not run: {check.test_path} holds no test of that name)", flush=True)
             results[check.by] = {"result": "fail", "commit": commit, "tree": tree, "dirty": dirty, "at": time.time(),
-                                 "log": "", "why": "its file holds no test of that name"}
+                                 "log": "", "why": "its file holds no test of that name", "kind": kinds[check.by]}
     for command, named in commands(settings, steps, frozenset(results)).items():
         log = logs / f"{hashlib.sha256(command.encode()).hexdigest()[:16]}.log"
         with tempfile.TemporaryDirectory(prefix="colony-trace-") as trace:
@@ -973,7 +1002,7 @@ def run_checks(config: dict, root: Path, steps: list[Step]) -> dict[str, dict]:
         for by in named:
             print(f"journeys run: {result} {by}" + ("" if code == 0 else f" (its output: {log})"), flush=True)
             results[by] = {"result": result, "commit": commit, "tree": tree, "dirty": dirty, "at": time.time(),
-                           "log": str(log), "files": files}
+                           "log": str(log), "files": files, "kind": kinds[by]}
     record_runs(config, results)
     return results
 
@@ -1066,14 +1095,16 @@ def colour(step: Step, runs: dict[str, list[dict]], counts) -> str:
 
 def row(step: Step, runs: dict[str, list[dict]], counts, walks: dict[str, dict] | None = None) -> dict:
     """One step as the show and the dashboard draw it: its id, name, state (as `colour`), the newest run of its
-    checks' short commit and time, its count of checks, whether its inputs are declared only (Step.declared_only),
-    and its last walk and look (record_walks), each None when it has none."""
+    checks' short commit and time, its count of checks, the level of proof behind its state (proof_words), whether
+    its inputs are declared only (Step.declared_only), and its last walk and look (record_walks), each None when it
+    has none."""
     last = max((run for check in step.checks for run in runs.get(check.by, [])[-1:]), key=lambda run: run.get("at", 0),
                default={})
     mine = (walks or {}).get(step.id) or {}
     return {"id": step.id, "name": step.name, "colour": colour(step, runs, counts),
             "commit": last.get("commit", "")[:9], "at": last.get("at"), "checks": len(step.checks),
-            "declared": step.declared_only, **{kind: mine.get(kind) for kind in WALK_KINDS}}
+            "proof": proof_words(step, runs), "declared": step.declared_only,
+            **{kind: mine.get(kind) for kind in WALK_KINDS}}
 
 
 def rows(config: dict, root: Path, journeys: list[Journey]) -> list[tuple[Journey, list[dict]]]:
@@ -1113,13 +1144,15 @@ def failing_run(step: Step, runs: dict[str, list[dict]]) -> dict:
 
 
 def row_line(found: dict) -> str:
-    """One step's row as a line of text, its last walk and look after its checks when it has them."""
+    """One step's row as a line of text: its level of proof and whether its inputs are declared only after its
+    checks, then its last walk and look when it has them."""
     when = _day(found["at"]) if found["at"] else "never run"
     commit = f"{found['commit']} " if found["commit"] else ""
     seen = "".join(f", last {kind} {seen_text(found[kind])}" for kind in WALK_KINDS if found.get(kind))
     state = SHOWN.get(found["colour"], found["colour"])
+    proof = f", proof: {found['proof']}" if found.get("proof") else ""
     thin = ", declared inputs only" if found.get("declared") and found["colour"] != "planned" else ""
-    return f"  {state:<14} {found['id']}  {commit}{when}, {found['checks']} check(s){thin}{seen}"
+    return f"  {state:<14} {found['id']}  {commit}{when}, {found['checks']} check(s){proof}{thin}{seen}"
 
 
 def steps_by_id(journeys: list[Journey], ids: list[str]) -> list[Step]:
@@ -1331,12 +1364,15 @@ def newest_shot(config: dict, step_id: str) -> Path | None:
 
 def check_rows(step: Step, runs: dict[str, list[dict]], walks: dict[str, dict]) -> list[dict]:
     """Each of a step's checks as its panel shows it: what it says, how it is proven (a test, a walk, a look, or
-    nothing yet), and its newest result, pass or fail, with when; a walk or a look reads the step's last one."""
+    nothing yet), its level of proof in words (PROOFS, run_kind), and its newest result, pass or fail, with when; a
+    walk or a look reads the step's last one."""
     found = []
     for check in step.checks:
         how = "test" if check.test_path else (check.by or "none")
         last = (runs.get(check.by) or [{}])[-1] if how == "test" else ((walks.get(step.id) or {}).get(how) or {})
-        found.append({"says": check.says, "how": how, "result": last.get("result") or "", "at": last.get("at")})
+        kind = (run_kind(check, runs) or proof_kind(check.test_path)) if how == "test" else how
+        found.append({"says": check.says, "how": how, "proof": PROOFS.get(kind, ""), "result": last.get("result") or "",
+                      "at": last.get("at")})
     return found
 
 

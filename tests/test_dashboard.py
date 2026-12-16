@@ -1218,6 +1218,9 @@ def test_a_steps_panel_shows_its_failing_output_its_checks_and_its_open_cards(ho
         "failing", "/journeys/output?step=student.berkeley.sources", [7])
     [proof] = sources.proofs
     assert (proof["says"], proof["how"], proof["result"]) == (step.checks[0].says, "test", "fail") and proof["at"]
+    drawn_step = dashboard.journeys_view.step_data(sources, dashboard.COLOUR_WORDS, "acme/demo")
+    assert (drawn_step["proof"], drawn_step["declared"], proof["proof"]) == (  # a render test reads as one
+        "unit or render test", True, "unit or render test")
     modules, week = trunk.spots[1:]
     assert dashboard.journeys_view.step_data(modules, dashboard.COLOUR_WORDS, "acme/demo")["cards"] == [
         {"n": 7, "url": "https://github.com/acme/demo/issues/7"}]

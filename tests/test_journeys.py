@@ -567,7 +567,7 @@ def test_a_missing_test_file_or_runner_is_blocked_even_if_the_runner_would_pass(
     result = journeys.run_checks(RUN_CONFIG, tracked, [step])
     assert result[step.checks[0].by] | {"at": 0} == {
         "result": "blocked", "commit": git(tracked, "rev-parse", "HEAD"), "tree": result[step.checks[0].by]["tree"],
-        "dirty": False, "at": 0, "log": "", "why": f"the test file {TEST} is missing"}
+        "dirty": False, "at": 0, "log": "", "why": f"the test file {TEST} is missing", "kind": "unit"}
     assert not (tracked / "ran.txt").exists()
     assert capsys.readouterr().out == (f"journeys run: blocked {step.checks[0].by} (not run: the test file {TEST} is "
                                        "missing)\n")
@@ -600,7 +600,7 @@ def test_journeys_run_and_show_run_chosen_steps_and_print_their_colours(tracked,
     assert "  never observed start.enter-email  never run, 1 check(s), declared inputs only" in out
     assert out[4] == "berkeley-student (branch from onboarding.modules to onboarding.week)"
     assert out[5].startswith(f"  failing        student.berkeley.sources  {head} ")
-    assert out[5].endswith(", 1 check(s), declared inputs only")
+    assert out[5].endswith(", 1 check(s), proof: unit or render test, declared inputs only")
     assert out[6] == "  planned        student.berkeley.calendar  never run, 0 check(s)"
     assert out[-1] == ("journeys show: 5 step(s): 0 verified, 1 failing, 0 blocked, 0 intermittent, 0 stale, "
                        "3 never observed, 1 planned")
@@ -807,7 +807,8 @@ def test_a_check_that_records_nothing_keeps_its_declared_inputs_and_says_so(trac
     capsys.readouterr()
     journeys.show(RUN_CONFIG, Namespace())
     assert any(line.startswith("  verified       student.berkeley.sources ") and
-               line.endswith(", 1 check(s), declared inputs only") for line in capsys.readouterr().out.splitlines())
+               line.endswith(", 1 check(s), proof: unit or render test, declared inputs only")
+               for line in capsys.readouterr().out.splitlines())
 
 
 @pytest.mark.skipif(not __import__("shutil").which("node"), reason="Node is not installed")
@@ -870,3 +871,33 @@ def test_a_batch_names_the_changed_files_no_step_covers(tracked, monkeypatch, ca
                         save=lambda: None)
     assert batch.journey_checks(b, 1) == []
     assert capsys.readouterr().out == "colony batch b1: no Journey step covers: web/draft.ts\n"
+
+
+# The level of proof beside every result
+
+def test_a_result_says_what_kind_of_proof_it_is():
+    assert journeys.proof_kind("apps/web/e2e/first-week/first-week.spec.mts") == "browser"
+    assert journeys.proof_kind("web/flow.test.ts", "npx playwright test {path}") == "browser"
+    assert journeys.proof_kind("apps/web/tests/first-run/onboarding-drafted-real-week.test.ts",
+                               "node --test {path}") == "unit"  # a render test handed a finished draft
+    render, browser = "web/x.test.tsx::one", "web/e2e/x.spec.ts::two"
+    step = journeys.Step("a.b", "j", "p", 1, checks=[journeys.Check("one", by=render),
+                                                     journeys.Check("two", by=browser),
+                                                     journeys.Check("walked", by="walk")])
+    assert journeys.proof_words(step, {}) == ""
+    runs = {render: [run_of("pass", kind="unit")], browser: [run_of("pass")]}  # an older run recorded no kind
+    assert journeys.proof_words(step, runs) == "unit or render test and browser run on a local stack"
+    assert [row["proof"] for row in journeys.check_rows(step, runs, {})] == [
+        "unit or render test", "browser run on a local stack", "agent's walk"]
+    assert journeys.verdict(step, runs, lambda c: True)[0] == "verified"  # the walk still verifies nothing alone
+
+
+def test_a_run_records_its_kind_and_show_prints_it_beside_the_state(tracked, capsys):
+    browser = {**RUN_CONFIG, "journeys": {**RUN_CONFIG["journeys"],
+                                          "runners": {"web/**": "echo playwright {path}"}}}
+    [entry] = journeys.run_checks(browser, tracked, [berkeley(tracked)]).values()
+    assert entry["kind"] == "browser"
+    capsys.readouterr()
+    journeys.show(RUN_CONFIG, Namespace())
+    assert any(line.startswith("  verified       student.berkeley.sources ") and
+               ", proof: browser run on a local stack" in line for line in capsys.readouterr().out.splitlines())
