@@ -682,3 +682,50 @@ def test_a_screen_that_opens_once_the_person_left_is_saved_and_a_batched_card_wa
     world["checks"] = ("later", "once")
     step(cfg, [done(12)], now=1400.0)
     assert "12" not in owed(cfg)  # screen checks `later` are the batch's later list, not an absence
+
+
+def test_a_note_is_kept_with_the_revision_and_the_next_revision_answers_it_at_the_same_state(world, monkeypatch,
+                                                                                              tmp_path, capsys):
+    """4.3.3: the person's note on a preview is kept with the commit and address they were shown and reaches the
+    card's builder on the card; the card's next revision carries it, its guide opens the same state, and the line to
+    the person names the note and both commits."""
+    cfg = mapped(tmp_path)
+    world["files"] = ["apps/web/src/sources/list.tsx"]
+    preview.step(cfg, "lead", "ana", tmp_path, [done(10)], now=1000.0)
+    request = {"id": next(iter(wait.read_json(preview.state_file(cfg), {})["asked"]))}
+    preview.keep_result("demo", request, {"preview": {"web": "http://w", "ready": True}, "error": "", "cards": [
+        {"card": 10, "branch": "builder-9/10", "builder": "builder-9", "sha": SHA, "mode": "", "state": "ready",
+         "url": "http://127.0.0.1:4160/student?view=setup", "step": queued(cfg)["cards"][0]["step"]}]})
+    preview.step(cfg, "lead", "ana", tmp_path, [], now=1100.0)
+    world["sent"].clear()
+    args = type("Args", (), {"card": "10", "text": "the  save button is hidden on a phone", "person": "ana"})
+    assert preview.note(cfg, args) == 0
+    assert capsys.readouterr().out == ("Your note on #10: kept with 9d0105f0f6 at http://127.0.0.1:4160/student?view="
+                                       "setup, and sent to builder-9 on the card\n")
+    assert world["sent"] == [(10, "for builder-9: the person's note on #10's preview at 9d0105f0f6, http://127.0.0.1:"
+                                  "4160/student?view=setup: the save button is hidden on a phone. Revise it and post "
+                                  "done again; the next preview opens there (from ana)")]
+    monkeypatch.setattr(preview, "tip", lambda root, branch: "aaaabbbbcccc")
+    preview.step(cfg, "lead", "ana", tmp_path, [done(10).replace("passed", "passed again")], now=1200.0)
+    card = queued(cfg)["cards"][-1]
+    assert card["answers"] == [{"text": "the save button is hidden on a phone", "sha": SHA,
+                                "url": "http://127.0.0.1:4160/student?view=setup"}]
+    prompts = []
+
+    class Done:
+        returncode, stderr = 0, ""
+        stdout = "preview: {\"web\": \"http://127.0.0.1:5000\", \"ready\": true, \"commit\": \"5681dc2d2a\"}\n"
+
+    monkeypatch.setattr(preview.subprocess, "run", lambda *a, **kw: Done())
+    monkeypatch.setattr(preview, "agent", lambda config, role, prompt, root, report, parse:
+                        prompts.append(prompt) or guide() if role == "guide" else "pass")
+    result = preview.run_once(cfg, {"id": "r2", "branches": ["origin/builder-9/10"], "cards": [card]}, root=tmp_path)
+    assert ('- on 9d0105f0f6, at http://127.0.0.1:5000/student?view=setup: "the save button is hidden on a phone"'
+            in prompts[0])
+    line = preview.finish(cfg, "lead", "ana", HERE, result)[0]
+    assert ('; answers your note on 9d0105f0f6: "the save button is hidden on a phone" (was 9d0105f0f6, now '
+            'aaaabbbbcc)') in line
+    preview.step(cfg, "lead", "ana", tmp_path, [done(10).replace("passed", "passed a third time")], now=1300.0)
+    assert "answers" not in queued(cfg)["cards"][-1]  # answered once
+    with pytest.raises(preview.cli.ColonyError, match="#11 has no preview"):
+        preview.note(cfg, type("Args", (), {"card": "11", "text": "x", "person": "ana"}))
