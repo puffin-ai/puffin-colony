@@ -1011,6 +1011,9 @@ def back_cmd(config: dict, args) -> int:
     wait.remove_json(away_path(config))
     print("Back: you count as here again, unless it is inside your quiet hours." if was else
           "You had not said you were away.")
+    from colony import preview  # the previews saved for the person's look while they were away
+    for line in preview.owed_lines(config):
+        print(line)
     return 0
 
 

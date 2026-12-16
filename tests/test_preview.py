@@ -257,7 +257,7 @@ def test_a_run_holds_the_branches_and_opens_each_card(world, monkeypatch, tmp_pa
         "revision": {"ok": True, "detail": f"the stack at {COMMIT} holds origin/b/10 at 9d0105f0f6"},
         "sign-in": {"ok": True, "detail": "signed in as the student test account"},
         "route": {"ok": True, "detail": "http://127.0.0.1:4160/x answers 200"},
-        "data": {"ok": True, "detail": "the test data serves the step"}},
+        "data": {"ok": True, "detail": "the test data serves the step"}}, "sha": SHA,
         "guide": "ready", "url": "http://127.0.0.1:4160/x", "state": "ready", "reason": "", "ready_seconds": 20,
         "walk": "pass"}]
     assert result["startup_seconds"] == 10
@@ -604,3 +604,81 @@ def test_preview_step_opens_one_step_on_the_stack_this_computer_last_ran(world, 
     assert preview.open_step(cfg, args) == 1 and "Preview blocked: " in capsys.readouterr().out
     with pytest.raises(preview.cli.ColonyError, match="'student.source' is no step of the map"):
         preview.open_step(cfg, type("Args", (), {"id": "student.source", "open": False}))
+
+
+def owed(cfg):
+    return wait.read_json(preview.state_file(cfg), {}).get("owed") or {}
+
+
+def test_a_card_the_person_was_away_for_is_saved_and_goes_on_the_stack_once_they_are_back(world):
+    """4.3.4: away, a done screen card is saved with its revision instead of lost, and nothing is asked; back, one
+    request holds it, once, and it stays saved until the person's own word."""
+    cfg = config()
+    world["away"] = "they said they are away"
+    lines = step(cfg, [done(10)])
+    assert lines == ["preview: #10 stays off the local stack: the person counts as away, since they said they are "
+                     "away; saved for their return"]
+    assert queued(cfg) is None and owed(cfg)["10"]["sha"] == SHA
+    assert preview.owed_lines(cfg)[1] == ("- #10 (builder-9/10 at 9d0105f0f6): it goes on the local stack at the "
+                                          "lead's next pass; then `colony preview looked 10 pass` or `fail`")
+    assert step(cfg, [], now=1100.0) == []  # still away: nothing asked
+    world["away"] = ""
+    lines = step(cfg, [], now=1200.0)
+    assert lines == ["preview: the person is back: #10, saved while they were away, go on the local stack again",
+                     "preview: #10 go on the local stack here, with 1 branches"]
+    assert [(c["card"], c["sha"], c["walk"]) for c in queued(cfg)["cards"]] == [(10, SHA, "")]
+    assert step(cfg, [], now=1300.0) == [] and "10" in owed(cfg)  # asked once, and still saved
+
+
+def test_the_screen_opens_for_the_saved_card_and_only_the_persons_word_takes_it_off(world, monkeypatch, tmp_path,
+                                                                                    capsys):
+    """4.3.4: a walk that passes never counts as the person's look: the card stays saved with the address to open
+    until `colony preview looked`, which keeps their verdict with the revision and as their look at the step."""
+    cfg = mapped(tmp_path)
+    world["files"] = ["apps/web/src/sources/list.tsx"]
+    world["away"] = "it is 23:10 here, inside their quiet hours, 23:00-08:00"
+    preview.step(cfg, "lead", "ana", tmp_path, [done(10)], now=1000.0)
+    world["away"] = ""
+    preview.step(cfg, "lead", "ana", tmp_path, [], now=1100.0)
+    request = {"id": next(iter(wait.read_json(preview.state_file(cfg), {})["asked"]))}
+    preview.keep_result("demo", request, {"preview": {"web": "http://w", "ready": True}, "error": "", "cards": [
+        {"card": 10, "branch": "builder-9/10", "builder": "builder-9", "sha": SHA, "mode": "once", "state": "ready",
+         "url": "http://w/student", "walk": "pass", "step": queued(cfg)["cards"][0]["step"]}]})
+    preview.step(cfg, "lead", "ana", tmp_path, [], now=1200.0)
+    assert owed(cfg)["10"]["url"] == "http://w/student"  # the walk passed, and it waits on for the person
+    assert preview.owed_lines(cfg)[1].startswith("- #10 (builder-9/10 at 9d0105f0f6, Journey step student.sources): "
+                                                 "open http://w/student;")
+    from colony import journeys
+
+    monkeypatch.setattr(journeys, "runs_folder", lambda config: tmp_path / "runs")
+
+    assert preview.looked(cfg, type("Args", (), {"card": "#10", "result": "pass"})) == 0
+    assert capsys.readouterr().out == ("Your look at #10 (builder-9/10 at 9d0105f0f6): pass, kept; off the saved "
+                                       "list; Journey step student.sources's look is pass\n")
+    assert owed(cfg) == {} and preview.owed_lines(cfg) == []
+    assert journeys.read_walks(cfg)["student.sources"]["look"]["result"] == "pass"
+    assert wait.read_json(preview.state_file(cfg), {})["looked"]["10"]["sha"] == SHA
+    with pytest.raises(preview.cli.ColonyError, match="#11 has no preview"):
+        preview.looked(cfg, type("Args", (), {"card": "11", "result": "fail"}))
+
+
+def test_a_screen_that_opens_once_the_person_left_is_saved_and_a_batched_card_waits_on_the_integration_branch(world):
+    cfg = config()
+    step(cfg, [done(10)])
+    request = {"id": next(iter(wait.read_json(preview.state_file(cfg), {})["asked"]))}
+    preview.keep_result("demo", request, {"preview": {"web": "http://w", "ready": True}, "error": "", "cards": [
+        {"card": 10, "branch": "builder-9/10", "builder": "builder-9", "sha": SHA, "mode": "", "state": "sign-in",
+         "url": "http://w/start"}]})
+    world["away"] = "they said they are away"
+    lines = step(cfg, [], now=1100.0)
+    assert lines[-1] == "preview: #10's screen at http://w/start is saved for the person's return: they said they are away"
+    assert owed(cfg)["10"]["asked"] is True  # the screen is open already: no second request on return
+    world["away"] = "they said they are away"
+    step(cfg, [done(11)], now=1200.0)
+    world["batched"].add("builder-9/11")
+    world["away"] = ""
+    assert step(cfg, [], now=1300.0) == []  # #11's batch took it: nothing to put on the stack
+    assert "its batch took it, so look on the integration branch (`colony try`)" in preview.owed_lines(cfg)[2]
+    world["checks"] = ("later", "once")
+    step(cfg, [done(12)], now=1400.0)
+    assert "12" not in owed(cfg)  # screen checks `later` are the batch's later list, not an absence

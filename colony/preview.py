@@ -79,6 +79,7 @@ ROUTE_SECONDS = 15  # the most the run waits for the guide's address to answer
 REPLY_WAIT = 60 * 60  # seconds the lead waits for a host's reply before it gives up on the request
 READ_EVERY = 60  # seconds between the lead's reads of the coordination issue while a request waits
 KEEP = 200  # the done lines the lead remembers reading
+AWAY_WHY = "the person counts as away, since "  # how wanted starts its why when the person is away
 clock = time.monotonic  # what a run's two times are measured by
 END_SIGNALS = [signal.SIGTERM] + ([signal.SIGHUP] if hasattr(signal, "SIGHUP") else [])  # a run's log names them
 
@@ -246,7 +247,89 @@ def wanted(config: dict, person: str, root=None, now: float | None = None) -> tu
     if who != "here":
         return "", f"the person's screen checks are {profile.shown_checks(who, walks)}"
     away = batch.away_reason(config, person, root, now)
-    return ("", f"the person counts as away, since {away}") if away else (walks, "")
+    return ("", f"{AWAY_WHY}{away}") if away else (walks, "")
+
+
+# The steps that need the person, kept while they are away: preview.json's `owed`, by card. A done screen card the
+# person was away for, and a screen that opened, or waited on their sign-in, once they had gone, waits there with its
+# revision and address until their own word, `colony preview looked`, takes it off; no walk does, since an automated
+# check never stands in for the person's approval. The lead's next pass once they are back asks one preview for the
+# saved cards whose branches still wait for a batch (owed_back); the briefing and `colony back` list them (owed_lines).
+
+
+def owe(held: dict, card: dict, why: str, now: float, asked: bool = False) -> bool:
+    """Keep a card for the person's return, with why; a newer revision of it replaces the older and is asked again
+    unless `asked`, for a screen already open."""
+    held.setdefault("owed", {})[str(card["card"])] = dict(card, why=why, at=now, asked=asked)
+    return True
+
+
+def owed_back(config: dict, person: str, root, held: dict, new: list[dict], now: float) -> list[str]:
+    """Once the person counts as here again, put each saved card not asked yet on this pass's request, `new`, when
+    its branch still waits for a batch; a card whose batch took it waits for their look on the integration branch.
+    Either way it stays saved until their own word. Returns the digest line."""
+    waiting = [entry for entry in (held.get("owed") or {}).values() if not entry.get("asked")]
+    if not waiting or not wanted(config, person, root, now)[0]:
+        return []
+    back = []
+    for entry in waiting:
+        entry["asked"] = True
+        if not unbatched(config, root, entry["branch"]):
+            entry["landed"] = True
+            continue
+        entry["sha"] = tip(root, entry["branch"]) or entry.get("sha", "")
+        held.setdefault("branches", {})[entry["branch"]] = {"card": entry["card"], "builder": entry["builder"],
+                                                            "at": now}
+        if all(card["card"] != entry["card"] for card in new):
+            new.append({key: entry.get(key) for key in ("card", "branch", "sha", "builder", "files", "step")}
+                       | {"walk": ""})
+        back.append(f"#{entry['card']}")
+    return [f"preview: the person is back: {', '.join(back)}, saved while they were away, go on the local stack "
+            "again"] if back else []
+
+
+def remember(config: dict, person: str, held: dict, host: str, result: dict, now: float) -> list[str]:
+    """Note what each card of a result showed the person, by card, `shown`: its revision, address and step, for
+    `colony preview looked` and notes; and keep a screen that opened, or waits on a sign-in, for the person's return
+    when they count as away by now. Returns a digest line for each card kept."""
+    from colony import batch
+
+    lines, away = [], None
+    for card in result.get("cards") or []:
+        if card.get("state") not in ("ready", "sign-in"):
+            continue
+        url = card.get("url") or (result.get("preview") or {}).get("web", "")
+        seen = {"card": card["card"], "branch": card["branch"], "builder": card.get("builder", ""),
+                "sha": card.get("sha") or "", "url": url, "host": host, "step": card.get("step") or {}, "at": now}
+        held.setdefault("shown", {})[str(card["card"])] = seen
+        owed = (held.get("owed") or {}).get(str(card["card"]))
+        if owed:
+            owed.update(url=url, sha=seen["sha"] or owed.get("sha", ""), host=host)
+            continue
+        away = batch.away_reason(config, person) if away is None else away
+        if away:
+            owe(held, dict(seen, files=[]), f"{AWAY_WHY}{away}", now, asked=True)
+            lines.append(f"preview: #{card['card']}'s screen at {url} is saved for the person's return: {away}")
+    return lines
+
+
+def owed_lines(config: dict) -> list[str]:
+    """The cards saved for the person's look while they were away, as lines for the briefing and `colony back`, each
+    with its revision and the address to open, or how to see it; [] when none waits."""
+    held = wait.read_json(state_file(config), {})
+    owed = [entry for entry in (held.get("owed") or {}).values() if isinstance(entry, dict)]
+    if not owed:
+        return []
+    lines = [f"Saved for your look while you were away ({len(owed)}); a walk never counts as your look:"]
+    for entry in owed:
+        n, sha = entry["card"], str(entry.get("sha") or "")[:10]
+        step = (entry.get("step") or {}).get("id")
+        where = (f"open {entry['url']}" if entry.get("url") else
+                 f"its batch took it, so look on the integration branch (`{cli.NAME} try`)" if entry.get("landed") else
+                 "it goes on the local stack at the lead's next pass")
+        lines.append(f"- #{n} ({entry['branch']}{' at ' + sha if sha else ''}{', Journey step ' + step if step else ''})"
+                     f": {where}; then `{cli.NAME} preview looked {n} pass` or `fail`")
+    return lines
 
 
 def state_file(config: dict) -> Path:
@@ -304,7 +387,10 @@ def step_held(config: dict, lead: str, person: str, root, pending: list[str], no
             continue  # no screen changed: nothing to look at
         walks, why = wanted(config, person, root, now)
         if not walks:
-            lines.append(f"preview: #{card} stays off the local stack: {why}")
+            kept = why.startswith(AWAY_WHY) and owe(held, {"card": card, "branch": branch, "sha": tip(root, branch),
+                                                           "builder": builder, "files": files, "url": "",
+                                                           "step": journey_step(config, root, changed)}, why, now)
+            lines.append(f"preview: #{card} stays off the local stack: {why}" + ("; saved for their return" * kept))
             continue
         walked = set(held.setdefault("walked", []))
         walk = "loop" if walks == "loop" else "" if card in walked else "once"
@@ -316,6 +402,7 @@ def step_held(config: dict, lead: str, person: str, root, pending: list[str], no
         new.append({"card": card, "branch": branch, "sha": tip(root, branch), "builder": builder, "files": files,
                     "walk": walk, "step": journey_step(config, root, changed)})
     del seen[:-KEEP]
+    lines += owed_back(config, person, root, held, new, now)
     for branch in [b for b in branches if not unbatched(config, root, b)]:
         del branches[branch]  # its batch took it: the next run leaves it out
     if new:
@@ -375,6 +462,7 @@ def collect(config: dict, lead: str, person: str, now: float) -> list[str]:
         if key in found:
             lines += drop_skipped(held, found[key])
             lines += finish(config, lead, person, data["to"], found[key], data.setdefault("told", []))
+            lines += remember(config, person, held, data["to"], found[key], now)
             if not found[key].get("partial"):  # a partial result waits on for its walks
                 del every[key]
         elif now - float(data.get("at") or 0) > REPLY_WAIT:
@@ -637,6 +725,8 @@ def open_card(config: dict, root, folder: Path, shown: dict, card: dict, guided=
     n = card["card"]
     got = {"card": n, "branch": card["branch"], "builder": card["builder"], "mode": card.get("walk") or "",
            "checks": {"revision": revision(root, shown, card)}}
+    if card.get("sha"):
+        got["sha"] = card["sha"]  # the revision the person is shown, for their look and their notes
     if card.get("step"):
         got["step"] = card["step"]
     sha = str(card.get("sha") or "")[:10]
@@ -906,6 +996,33 @@ def open_step(config: dict, args) -> int:
     return opened(link or web, args)
 
 
+def looked(config: dict, args) -> int:
+    """`colony preview looked <card> pass|fail`: the person's own word on the card's preview, the one look that takes
+    it off the saved list, kept with the revision and address they were shown, and as their look at its Journey
+    step (journeys.record_walks), as `colony walked` keeps theirs on a batch."""
+    from colony import journeys
+
+    n = str(args.card).lstrip("#")
+    lock = state_file(config).with_suffix(".lock")
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    with open(lock, "a") as handle, portable.lock(handle):
+        held = wait.read_json(state_file(config), {})
+        was = (held.get("owed") or {}).pop(n, None)
+        entry = was or (held.get("shown") or {}).get(n)
+        if not entry:
+            raise cli.ColonyError(f"#{n} has no preview this computer's lead showed you or saved for you")
+        sha = str(entry.get("sha") or "")
+        held.setdefault("looked", {})[n] = {"result": args.result, "sha": sha, "url": entry.get("url", ""),
+                                            "at": time.time()}
+        wait.write_json(state_file(config), held)
+    step = (entry.get("step") or {}).get("id")
+    if step:
+        journeys.record_walks(config, "look", {step: args.result}, f"preview #{n}")
+    print(f"Your look at #{n} ({entry['branch']}{' at ' + sha[:10] if sha else ''}): {args.result}, kept"
+          + ("; off the saved list" if was else "") + (f"; Journey step {step}'s look is {args.result}" if step else ""))
+    return 0
+
+
 def opened(link: str, args) -> int:
     """Open `link` in the browser when `--open` asks and there is one; 0 either way."""
     if getattr(args, "open", False) and link.startswith(("http://", "https://")):
@@ -917,13 +1034,19 @@ def opened(link: str, args) -> int:
 
 def register(sub) -> None:
     p = sub.add_parser("preview", help="the person's side of Colony Local: `preview step <id>` opens a Journey step "
-                                       "on the preview stack, signed in as its persona")
+                                       "on the preview stack, signed in as its persona, and `preview looked` gives a "
+                                       "card your own look")
     inner = p.add_subparsers(dest="preview_command", metavar="command", required=True)
     q = inner.add_parser("step", help="open one Journey step on the stack this computer last ran: its route, as the "
                                       "persona whose saved progress stands there, with the revision the stack runs")
     q.add_argument("id", help="the step's id in the journey map, such as student.berkeley.sources")
     q.add_argument("--open", action="store_true", help="open it in the browser too")
     q.set_defaults(run=open_step)
+    q = inner.add_parser("looked", help="your own look at a card's preview, pass or fail: it takes the card off the "
+                                        "list saved while you were away, which no walk does")
+    q.add_argument("card", help="the card's number, such as 4416")
+    q.add_argument("result", choices=("pass", "fail"))
+    q.set_defaults(run=looked)
     p = sub.add_parser("preview-run", help="what a preview host runs in the background: start the stack for the "
                                            "queued preview request, open each card's screen, and keep the result")
     p.set_defaults(run=run)
