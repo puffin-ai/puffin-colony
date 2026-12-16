@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 
-from colony import batch, cards, checks, cli, configs, improve, portable, statuspage, transport, wait, watch
+from colony import batch, cards, checks, cli, configs, improve, portable, transport, wait, watch
 from colony.batch import Finding
 
 RUBRIC = ["bugs", "security and privacy", "data loading", "contract and write path",
@@ -1553,7 +1553,6 @@ def test_later_walks_nothing_and_keeps_each_screen_until_colony_walked_even_afte
     assert batch.later_opened(b, "https://github.com/o/r/pull/8") == \
         "its 2 changed screens wait in the later list for the person's walk"
     assert "- /settings, batch b1, https://github.com/o/r/pull/8: walk it there" in batch.later_lines(config)[2]
-    assert "Screens waiting for you: 3" in statuspage.render(config, {}, watch.settings(config), time.time())
     monkeypatch.setattr(batch, "_find_reports", lambda config, name, args=None: None)  # the batch has ended
     assert batch.walked(config, Namespace(name="b1", result="pass", what=[])) == 0
     assert "batch b1's 2 screens are off the later list" in capsys.readouterr().out

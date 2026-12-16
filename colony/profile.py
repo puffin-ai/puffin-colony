@@ -943,13 +943,6 @@ def checks_line(config: dict | None = None, person: str | None = None) -> str:
     return line + (f"; {shown_checks(*away_mode(config, person))} while you are away" if who == "here" else "")
 
 
-def switch_lines(config: dict | None = None) -> list[str]:
-    """Each switch in force as one line, such as `Small changes: self`, for the status page; the screen checks read
-    as checks_line does."""
-    return [checks_line(config) if command == "checks" else f"{label}: {switch(command, config)}"
-            for command, (_, label) in SWITCHES.items()]
-
-
 def stricter(config: dict, name: str, value):
     """colony.toml's `value` for one of LIMITS, or the profile's when that is smaller (limit)."""
     found = limit(config, name)

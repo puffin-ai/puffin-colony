@@ -377,9 +377,9 @@ def test_the_person_gives_their_own_leads_a_yes_to_merge_into_main_that_runs_out
     assert decisions.merge_yes_lines(CONFIG, time.time()) == []
 
 
-def test_the_status_page_shows_who_approved_production_under_a_live_merge_yes(terminal, capsys):
+def test_each_production_approval_under_a_live_merge_yes_shows_while_that_yes_lasts(terminal, capsys):
     """Card #3843: the merge guard logs each production approval it lets through under the person's yes in
-    yes-log.json, and the status page shows it while that yes lasts."""
+    yes-log.json, and its line shows while that yes lasts."""
     terminal.append("yes")
     assert run(capsys, "approve", "merge", "main")[0] == 0
     item = decisions.read_approvals(CONFIG)[0]
@@ -393,8 +393,6 @@ def test_the_status_page_shows_who_approved_production_under_a_live_merge_yes(te
          "session": "ana-main-lead", "person": "ana", "id": "A0", "at": at}])  # under a yes no longer held
     line = f"ana-main-lead approved production for #5 under Ana's yes (A1) at {decisions.until_text(at)}"
     assert decisions.approved_lines(CONFIG, time.time()) == [line]
-    from colony import statuspage, watch
-    assert f"\n{line}.\n" in statuspage.render(CONFIG, {}, watch.settings(CONFIG), time.time())
     assert decisions.approved_lines(CONFIG, item["until"] + 1) == []
 
 
@@ -406,9 +404,7 @@ def test_a_merge_yes_for_one_lead_names_it_and_ends_on_time(terminal, capsys, mo
     line = f"Ana lets ana-web-orchestrator merge into main until {decisions.until_text(until)}"
     assert decisions.merge_yes_lines(CONFIG, time.time()) == [line]
     assert decisions.merge_yes_lines(CONFIG, until + 1) == []
-    from colony import dashboard, statuspage, watch  # the status page and the dashboard show it while it lasts
-    assert f"\n{line}.\n" in statuspage.render(CONFIG, {}, watch.settings(CONFIG), time.time())
-    assert line not in statuspage.render(CONFIG, {}, watch.settings(CONFIG), until + 1)
+    from colony import dashboard  # the dashboard shows it while it lasts
     page = dashboard.render(dashboard.View("demo", "acme/demo", time.time(),
                                            merge_yes=decisions.merge_yes_lines(CONFIG, time.time())))
     assert f'<div class="notes yes" title="Set with colony merges, or given with colony approve merge, which ' \
@@ -448,9 +444,7 @@ def test_the_person_sets_a_lasting_merge_mode_for_one_lead_and_changes_it(termin
     lines = ["Ana sets ana-main-lead's merges into main: off, never",
              "Ana sets ana-web-lead's merges into dev: auto, once its checks passed"]
     assert decisions.merge_mode_lines(config) == lines
-    from colony import dashboard, statuspage, watch  # the status page and the dashboard show them
-    page = statuspage.render(config, {}, watch.settings(config), time.time())
-    assert all(f"\n{line}." in page for line in lines)
+    from colony import dashboard  # the dashboard shows them
     from html import escape
     assert escape(lines[0]) in dashboard.render(dashboard.View("demo", "acme/demo", time.time(),
                                                                merge_yes=decisions.merge_mode_lines(config)))

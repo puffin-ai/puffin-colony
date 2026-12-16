@@ -162,7 +162,7 @@ def test_colony_installs_the_subagent_guard_with_its_other_hooks(tmp_path, monke
 # The shared world for 81 to 85: three accounts of one person, from the capacity tests
 
 from test_capacity import CONFIG, home, host, load, running  # noqa: E402,F401  (home and host are fixtures)
-from colony import accounts, capacity, forecast, presence, statuspage, watch  # noqa: E402
+from colony import accounts, capacity, forecast, presence, watch  # noqa: E402
 
 
 def reading(folder: Path, five=None, week=None, five_resets_in=timedelta(hours=3), week_resets_in=timedelta(days=3),
@@ -413,18 +413,16 @@ def test_every_room_line_says_how_old_its_reading_is(host):
     assert cli.room_text("main", str(host.parent / "main")).endswith(", read 3 min ago")
 
 
-def test_the_watch_and_the_status_page_show_each_readings_age(host, monkeypatch):
+def test_the_watch_shows_each_readings_age(host, monkeypatch):
     reading(host.parent / "main", five=40, week=63, read_ago=180)
     reading(host.parent / "team", five=10, week=10, read_ago=2 * 3600)
     config = load()
     lines = forecast.account_lines(config)
     assert lines[0].startswith("main: 5h 40% (resets ") and lines[0].endswith("read 3 min ago")
     assert "read 2 h ago: stale, past [pool] stale_minutes (15)" in lines[1] and lines[2] == "spare: no reading"
-    page = statuspage.render(config, {}, watch.settings(config), time.time())
-    assert "## Accounts" in page and "- main: 5h 40%" in page and ", read at " in page
     monkeypatch.setattr(watch, "team_now", lambda config, now: ({}, ""))
     monkeypatch.setattr("colony.progress.cards_or_note", lambda config: ([], "no board"))
-    args = argparse.Namespace(json=False, page=False, folded=False)
+    args = argparse.Namespace(json=False, folded=False)
     out = io_run(lambda: watch.watch_command(config, args))
     assert "Accounts on this computer:" in out and "- main: 5h 40%" in out and "read 3 min ago" in out
 

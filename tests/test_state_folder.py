@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from colony import statuspage, wait
+from colony import wait
 
 from conftest import REAL_CLAIM_FOLDER
 
@@ -68,20 +68,3 @@ def test_a_coordination_number_saved_for_another_repo_or_with_none_is_never_used
     assert calls == [("issue", "list")] * 2
     assert wait.read_json(path, None) == {"repo": "ana/trial-2", "number": 12}
 
-
-def test_the_status_page_never_writes_over_an_issue_saved_for_another_repo(home, monkeypatch):
-    patched = []
-
-    def gh(*args):
-        if args[0] == "api":
-            patched.append(args[3])
-            return "{}"
-        return json.dumps([{"number": 8, "title": statuspage.TITLE}]) if args[:2] == ("issue", "list") else ""
-    monkeypatch.setattr(wait, "gh", gh)
-    config = {"project": {"name": "todo", "repo": "ana/trial-2"}}
-    wait.write_json(statuspage.state_path(config), {"number": 3, "digest": "x", "at": 0})  # run 1's, with no repo
-    assert statuspage.publish(config, "# page\n") == "https://github.com/ana/trial-2/issues/8"
-    wait.write_json(statuspage.state_path(config), {"repo": "ana/trial", "number": 3, "digest": "x", "at": 0})
-    statuspage.publish(config, "# page\n", force=True)
-    assert patched == ["repos/ana/trial-2/issues/8"] * 2
-    assert wait.read_json(statuspage.state_path(config), {})["repo"] == "ana/trial-2"
