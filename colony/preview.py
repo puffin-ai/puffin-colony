@@ -5,30 +5,38 @@ named branches, such as `tools/start-puffin-local/start-puffin-local --branch {b
 that runs it, this computer when unset. With no `[preview]` command, nothing here runs. `{branches}` stands for each
 branch the stack holds, and the flag right before it repeats once per branch, so `--branch {branches}` becomes
 `--branch origin/a --branch origin/b` (command_line). The command's output ends on one `preview: {json}` line, with
-`web` the stack's address and `ready` true once it answers (preview_of).
+`web` the stack's address, `ready` true once it answers, and `commit` the commit the stack runs, and optionally
+`held`, the branches it merged, and `skipped`, each branch it left out with its reason (preview_of).
 
 The lead's wait reads its own `done` lines (lead_check). A done line whose branch changes a file under `[gate]
 walk_paths`, every file when that is empty, goes on the preview while the person's screen checks are `here` and they
 count as at this computer (wanted, batch.away_reason); `later` and `away`, and a person away, keep the batch's walk
 as it was. The preview holds every done screen branch not yet batched: one whose commit origin/<base> does not hold
-yet (unbatched), so an earlier card's preview stays on the stack. The lead's computer keeps that list in
-~/.colony/<project>/preview.json.
+yet (unbatched), so an earlier card's preview stays on the stack, with the cards just asked for first (ask). A branch
+the stack skipped leaves the list (drop_skipped), and a card's newer branch replaces its older one. The lead's
+computer keeps that list in ~/.colony/<project>/preview.json.
 
 The request goes to the preview host: on this computer the run starts at once (take); for another computer it is a
 `preview` request on the coordination issue, beside hosting.py's open, stop and check requests, which the host's
 serve pass takes the same way, and answers with a reply once the run ends (replies). One stack runs at a time: a
 request that comes while a run is going waits, and the run goes again with the newest request's branches, so the
 new branch is on its next run. The run, `colony preview-run`, runs in the background on the host (run): the
-command, then for each new card a guide agent that opens the card's changed screen in a visible browser, signed in
-with a test account and never a real one, at the changed step (prompts/preview-guide.md), then, by the person's
+command, then for each new card a check that the stack holds the revision its done line pushed (revision): a card
+the stack skipped, does not hold, or whose commit it can't confirm is blocked, with no guide and no walk. Else a
+guide agent that opens the card's changed screen in a visible browser, signed in
+with a test account and never a real one, at the changed step (prompts/preview-guide.md). The card is ready only
+when the guide shows the step, its address answers (route) and its test data serves the step (data_check); the
+sign-in check and these go in the result and the line to the person (checks_text). Then, by the person's
 walks, the walker on that card's screens (prompts/preview-walk.md): `once` walks a card the first time only, `loop`
 after each of its done lines. Its result goes to ~/.colony/<project>/preview-results.json on the host.
 
 A card's result is kept as soon as its guide reports, marked partial, and again whole once its walks end. Once a
 result is back, the lead's wait pings the person on their Needs issue, with an @-mention of their login, the card,
 the branch and the link, and puts the same line in the lead's digest (finish); the walk's result follows as one more
-line, and nothing is told twice. So a run that dies in a walk still pings the person. With `loop`, a failed walk goes
-back to the card's builder as a line on its card, and the next done line walks it again.
+line, a failed walk with its reason and a ping of its own (walk_line), and nothing is told twice. So a run that dies
+in a walk still pings the person. A blocked card, or a stack that did not start, pings "Preview blocked" and why,
+never a link to a screen. With `loop`, a failed walk goes back to the card's builder as a line on its card, and the
+next done line walks it again.
 """
 from __future__ import annotations
 
@@ -41,6 +49,8 @@ import subprocess
 import sys
 import time
 import traceback
+import urllib.error
+import urllib.request
 import uuid
 from pathlib import Path
 
@@ -52,12 +62,18 @@ QUEUE = "preview-queue"  # the host's side: the request the next run takes, and 
 PREVIEW_LINE = re.compile(r"^\s*preview:\s*(\{.*\})\s*$", re.M)
 DONE_LINE = re.compile(r"\bdone,?\s+([\w.-]+/[\w.-]+)\s+pushed\b", re.I)
 CARD = re.compile(r"(?:^|\s)#(\d+)\b")
+GUIDE_LINE = re.compile(r"^\s*guide:\s*(ready|sign-in|blocked)\b\s*(.*?)\s*$", re.I)
+ACCOUNT_LINE = re.compile(r"^\s*account:\s*(.+?)\s*$", re.I | re.M)
+DATA_LINE = re.compile(r"^\s*data:\s*(ok|missing)\b[\s:—-]*(.*?)\s*$", re.I | re.M)
+CHECKS = ("revision", "sign-in", "route", "data")  # what is checked before the person is asked to look, in order
 START_WAIT = 60  # seconds a runner just started has to note its process id
 RUN_MINUTES = 30  # the most a run of the command may take
 AGENT_MINUTES = 20  # the most the guide or the walker may take on one card
+ROUTE_SECONDS = 15  # the most the run waits for the guide's address to answer
 REPLY_WAIT = 60 * 60  # seconds the lead waits for a host's reply before it gives up on the request
 READ_EVERY = 60  # seconds between the lead's reads of the coordination issue while a request waits
 KEEP = 200  # the done lines the lead remembers reading
+clock = time.monotonic  # what a run's two times are measured by
 END_SIGNALS = [signal.SIGTERM] + ([signal.SIGHUP] if hasattr(signal, "SIGHUP") else [])  # a run's log names them
 
 
@@ -130,6 +146,12 @@ def changed_files(config: dict, root, branch: str) -> list[str]:
     base = config["project"]["base"]
     git(root, "fetch", "-q", "origin", base, branch)
     return git(root, "diff", "--name-only", f"origin/{base}...origin/{branch}").split()
+
+
+def tip(root, branch: str) -> str:
+    """The commit origin/<branch> points at, just fetched (changed_files): the revision a done line asks to see, which
+    the run checks the stack holds before the guide opens anything (revision)."""
+    return git(root, "rev-parse", "--verify", "-q", f"origin/{branch}^{{commit}}", check=False).strip()
 
 
 def unbatched(config: dict, root, branch: str) -> bool:
@@ -222,8 +244,11 @@ def step_held(config: dict, lead: str, person: str, root, pending: list[str], no
         walk = "loop" if walks == "loop" else "" if card in walked else "once"
         if walk:
             held["walked"] = sorted(walked | {card})
+        for older in [b for b, data in branches.items() if data.get("card") == card and b != branch]:
+            del branches[older]  # a newer branch for the card, such as a rebased one, replaces it
         branches[branch] = {"card": card, "builder": builder, "at": now}
-        new.append({"card": card, "branch": branch, "builder": builder, "files": files, "walk": walk})
+        new.append({"card": card, "branch": branch, "sha": tip(root, branch), "builder": builder, "files": files,
+                    "walk": walk})
     del seen[:-KEEP]
     for branch in [b for b in branches if not unbatched(config, root, b)]:
         del branches[branch]  # its batch took it: the next run leaves it out
@@ -235,12 +260,16 @@ def step_held(config: dict, lead: str, person: str, root, pending: list[str], no
 
 def ask(config: dict, held: dict, lead: str, person: str, new: list[dict], now: float) -> list[str]:
     """Send the preview host a request for the new cards, holding every branch on the preview: here, the run takes it
-    at once (take); another computer gets a preview request on the coordination issue (hosting)."""
+    at once (take); another computer gets a preview request on the coordination issue (hosting). The new cards'
+    branches go first: the command merges in the order given and skips a branch that conflicts with what it holds,
+    so a conflict leaves out an older card's branch, not the one just asked for."""
     from colony import hosting, presence
 
     to = host_of(config)
+    asked = list(dict.fromkeys(card["branch"] for card in new))
+    order = asked + [branch for branch in held["branches"] if branch not in asked]
     data = {"id": uuid.uuid4().hex[:12], "to": to, "lead": lead.lower(), "person": person,
-            "branches": [f"origin/{branch}" for branch in held["branches"]], "cards": new, "at": now}
+            "branches": [f"origin/{branch}" for branch in order], "cards": new, "at": now}
     held.setdefault("asked", {})[data["id"]] = {"to": to, "lead": lead.lower(), "cards": [c["card"] for c in new],
                                                 "at": now}
     cards = ", ".join(f"#{c['card']}" for c in new)
@@ -278,6 +307,7 @@ def collect(config: dict, lead: str, person: str, now: float) -> list[str]:
     lines = []
     for key, data in list(asked.items()):
         if key in found:
+            lines += drop_skipped(held, found[key])
             lines += finish(config, lead, person, data["to"], found[key], data.setdefault("told", []))
             if not found[key].get("partial"):  # a partial result waits on for its walks
                 del every[key]
@@ -290,33 +320,69 @@ def collect(config: dict, lead: str, person: str, now: float) -> list[str]:
     return lines
 
 
+def drop_skipped(held: dict, result: dict) -> list[str]:
+    """Take each branch the stack skipped off the preview, so the next run doesn't ask for it again: one branch
+    replaced by a rebased one was asked for, and skipped, in 15 later runs. Its card's next done line puts it back.
+    Returns a digest line for each branch taken off."""
+    branches, lines = held.setdefault("branches", {}), []
+    for skipped in (result.get("preview") or {}).get("skipped") or []:
+        branch = str(skipped.get("branch") or "").removeprefix("origin/") if isinstance(skipped, dict) else ""
+        if branches.pop(branch, None) is not None:
+            lines.append(f"preview: {branch} leaves the local stack, which skipped it: "
+                         f"{skipped.get('reason') or 'no reason given'}")
+    return lines
+
+
 def finish(config: dict, lead: str, person: str, host: str, result: dict, told: list | None = None) -> list[str]:
-    """Tell what a run brought: put a line in the lead's digest for each card, ping the person on their Needs issue
-    only for one whose guide set up its screen or waits on their sign-in, and send a failed `loop` walk back to the
-    card's builder. A run's result can come in parts,
-    a partial one as each card's guide reports and the whole once its walks end, so `told` keeps the pings and walks
-    told already, by the card's place in the request, such as "0: #10 guide", and none is told twice."""
+    """Tell what a run brought: put a line in the lead's digest for each card and ping the person on their Needs
+    issue, with the screen's link when it is open or waits on their sign-in, else with "Preview blocked" and why, and
+    send a failed `loop` walk back to the card's builder. A stack that did not start is blocked for every card asked.
+    A run's result can come in parts, a partial one as each card's guide reports and the whole once its walks end, so
+    `told` keeps the pings and walks told already, by the card's place in the request, such as "0: #10 guide", and
+    none is told twice."""
     told = [] if told is None else told
     shown = result.get("preview") or {}
     if not shown.get("ready"):
-        return [f"preview: the stack on {host} did not start: {result.get('error') or 'its preview line says not ready'}"]
+        if "stack" in told:
+            return []
+        told.append("stack")
+        asked = ", ".join(f"#{n}" for n in result.get("asked") or [])
+        why = str(result.get("error") or "its preview line says not ready")[:400]
+        sentence = f"Preview blocked{' for ' + asked if asked else ''}: the stack on {host} did not start: {why}"
+        return [f"preview: {sentence}" + (ping(config, lead, person, sentence) if asked else "")]
     lines = []
     for at, card in enumerate(result.get("cards") or []):  # a part holds the cards before it, in the same order
-        n, url = card["card"], card.get("url") or shown.get("web", "")
-        how = "is open at its changed screen" if card.get("guide") == "ready" else \
-            "waits on a sign-in for you" if card.get("guide") == "sign-in" else "is on the stack (the guide set up no screen)"
-        sentence = f"#{n} ({card['branch']}) {how} on {host}: {url}"
-        if f"{at}: #{n} guide" not in told:  # a stack with no screen set up gives the person nothing to look at
+        n, url, state = card["card"], card.get("url") or shown.get("web", ""), card.get("state")
+        checked = f" (checked: {checks_text(card)})" if checks_text(card) else ""
+        if state == "ready":
+            sentence = f"#{n} ({card['branch']}) is open at its changed screen on {host}: {url}{checked}" + \
+                times_text(result, card)
+        elif state == "sign-in":
+            sentence = f"#{n} ({card['branch']}) waits on a sign-in for you on {host}: {url}{checked}"
+        else:
+            sentence = f"Preview blocked: #{n} ({card['branch']}) on {host}: {card.get('reason') or 'no reason given'}"
+        if f"{at}: #{n} guide" not in told:
             told.append(f"{at}: #{n} guide")
-            lines.append(f"preview: {sentence}" + (ping(config, lead, person, sentence)
-                                                   if card.get("guide") in ("ready", "sign-in") else ""))
+            lines.append(f"preview: {sentence}" + ping(config, lead, person, sentence))
         if not card.get("walk") or f"{at}: #{n} walk" in told:
             continue
         told.append(f"{at}: #{n} walk")
-        lines.append(f"preview: #{n}'s walk on {host}: {card['walk']}")
+        lines.append(walk_line(config, lead, person, host, card))
         if card.get("walk") == "fail" and card.get("mode") == "loop":
             lines.append(send_back(config, lead, card))
     return lines
+
+
+def walk_line(config: dict, lead: str, person: str, host: str, card: dict) -> str:
+    """The digest line for a card's walk. A failed walk is told to the person too, on its own, with its reason: 12
+    of 14 walks failed, and each was one bare `fail` in the lead's digest, after a line that said the screen was
+    open."""
+    n, walk = card["card"], card["walk"]
+    if walk != "fail":
+        return f"preview: #{n}'s walk on {host}: " + ("left no report" if walk == "no report" else walk)
+    found = "; ".join(card.get("findings") or [])[:400] or f"walk-{n}.md on {host} names no failure"
+    sentence = f"the walk of #{n} ({card['branch']}) on {host} failed: {found}"
+    return f"preview: {sentence}" + ping(config, lead, person, sentence)
 
 
 def ping(config: dict, lead: str, person: str, sentence: str) -> str:
@@ -455,62 +521,214 @@ def keep_result(project: str, data: dict, result: dict) -> None:
 
 def run_once(config: dict, data: dict, root=None, keep=None) -> dict:
     """Run the command for the request's branches, then the guide and the walker for each of its cards. `keep` gets
-    the result so far, marked partial, each time a card's guide reports, before its walk."""
+    the result so far, marked partial, each time a card's guide reports, before its walk. Two times are kept apart:
+    `startup_seconds`, the command's own run until the stack answers, and each ready card's `ready_seconds`, from
+    the run's start until its changed screen passed its checks; the records showed 37 s of the first and 157 s of
+    the second, as medians, and only the first was ever told."""
     root = root or cli.repo_root()
+    began = clock()
+    asked = [card["card"] for card in data["cards"]]
     line = command_line(settings(config)["command"], data["branches"])
     command, shell, env = portable.shell(line, dict(os.environ))
     try:
         proc = subprocess.run(command, shell=shell, cwd=root, env=env, capture_output=True, text=True,
                               errors="replace", timeout=RUN_MINUTES * 60)
     except (OSError, subprocess.SubprocessError) as e:
-        return {"preview": None, "error": f"{line}: {e}", "cards": []}
-    shown = preview_of(proc.stdout)
+        return {"preview": None, "error": f"{line}: {e}", "cards": [], "asked": asked}
+    shown, startup = preview_of(proc.stdout), round(clock() - began)
     if not shown or not shown.get("ready"):
         tail = (proc.stdout + proc.stderr).strip().splitlines()[-3:]
-        return {"preview": shown, "error": f"{line} exited {proc.returncode}: {' / '.join(tail)}", "cards": []}
+        return {"preview": shown, "error": f"{line} exited {proc.returncode}: {' / '.join(tail)}", "cards": [],
+                "asked": asked, "startup_seconds": startup}
     folder = wait.state_path(config["project"]["name"], "preview-reports").with_suffix("") / data["id"]
     folder.mkdir(parents=True, exist_ok=True)
-    say(f"the stack answers on {shown.get('web', '')}")
+    say(f"the stack answers on {shown.get('web', '')}, {startup} s after the run began")
     cards = []
 
     def guided(got: dict) -> None:
-        say(f"#{got['card']}'s guide: {got.get('guide') or 'no report'} {got.get('url', '')}".rstrip())
+        if got.get("state") == "ready":
+            got["ready_seconds"] = round(clock() - began)
+        say(f"#{got['card']}'s guide: {got.get('guide') or 'no report'} {got.get('url', '')}".rstrip()
+            + (f"; blocked: {got.get('reason')}" if got.get("state") == "blocked" else "")
+            + (f"; ready {got['ready_seconds']} s after the run began" if "ready_seconds" in got else ""))
         if keep:
-            keep({"preview": shown, "error": "", "cards": cards + [dict(got)], "partial": True})
+            keep({"preview": shown, "error": "", "cards": cards + [dict(got)], "partial": True,
+                  "startup_seconds": startup})
 
     for card in data["cards"]:
         cards.append(open_card(config, root, folder, shown, card, guided))
-    return {"preview": shown, "error": "", "cards": cards}
+    return {"preview": shown, "error": "", "cards": cards, "startup_seconds": startup}
 
 
 def open_card(config: dict, root, folder: Path, shown: dict, card: dict, guided=None) -> dict:
-    """Open one card's changed screen with the guide, tell `guided` what it found, then walk it when its walk says
-    so."""
+    """Check the stack holds the card's revision, then open its changed screen with the guide, tell `guided` what it
+    found, and walk it when its walk says so. A card the stack lacks is blocked: no guide opens the old screen and no
+    walk runs on it, as three walks did in the records."""
     from colony import batch
 
     n = card["card"]
-    got = {"card": n, "branch": card["branch"], "builder": card["builder"], "mode": card.get("walk") or ""}
+    got = {"card": n, "branch": card["branch"], "builder": card["builder"], "mode": card.get("walk") or "",
+           "checks": {"revision": revision(root, shown, card)}}
+    sha = str(card.get("sha") or "")[:10]
+    if not got["checks"]["revision"]["ok"]:
+        got["state"], got["reason"] = "blocked", got["checks"]["revision"]["detail"]
+        if guided:
+            guided(got)
+        return got
     report = folder / f"guide-{n}.md"
     prompt = batch.fill(cli.package_file("prompts", "preview-guide.md"), web=shown.get("web", ""), card=n,
-                        branch=card["branch"], screens=batch.screens_text(config, card["files"]),
+                        branch=card["branch"], sha=sha, screens=batch.screens_text(config, card["files"]),
                         browser=batch.guide_browser_text(config, f"preview-{n}"), report=report)
-    found = agent(config, "guide", prompt, root, report, batch.parse_guide)
+    found = agent(config, "guide", prompt, root, report, guide_of)
     if found:
-        got["guide"], got["url"] = found
+        got["guide"], got["url"] = found["guide"], found["url"]
+        got["checks"].update({"sign-in": sign_in_check(found), "route": route(found["url"]), "data": data_check(found)})
+    got["state"], got["reason"] = verdict(n, found, got["checks"])
     if guided:
         guided(got)
-    if card.get("walk"):
+    if card.get("walk") and got["state"] != "blocked":
         report = folder / f"walk-{n}.md"
         prompt = batch.fill(cli.package_file("prompts", "preview-walk.md"), web=shown.get("web", ""), card=n,
-                            branch=card["branch"], screens=batch.screens_text(config, card["files"]),
+                            branch=card["branch"], sha=sha, screens=batch.screens_text(config, card["files"]),
                             browser=batch.browser_text(config, folder, f"preview-{n}"), report=report)
         walked = agent(config, "walker", prompt, root, report, batch.parse_walk)
         got["walk"] = walked or "no report"
         say(f"#{n}'s walk: {got['walk']}")
         if walked == "fail":
-            got["findings"] = [f"{f.path}: {f.text}" if f.path else f.text
-                               for f in batch.parse_walk_failures(report.read_text())][:5]
+            got["findings"] = walk_failures(report.read_text())
     return got
+
+
+def guide_of(text: str) -> dict | None:
+    """A preview guide's report: its first line, `guide: ready <url>`, `guide: sign-in <url>` or `guide: blocked
+    <reason>`, and its `account:` and `data:` lines; None when the first line is none of those."""
+    lines = text.strip().splitlines()
+    first = GUIDE_LINE.match(lines[0]) if lines else None
+    if not first:
+        return None
+    guide, rest = first[1].lower(), first[2]
+    account, data = ACCOUNT_LINE.search(text), DATA_LINE.search(text)
+    return {"guide": guide, "url": "" if guide == "blocked" else (rest.split() or [""])[0],
+            "why": rest if guide == "blocked" else "", "account": account[1] if account else "",
+            "data": data[1].lower() if data else "", "missing": data[2] if data else ""}
+
+
+def sign_in_check(found: dict) -> dict:
+    """The sign-in check, from the guide's report: a test account signed in, none needed, or a sign-in page left for
+    the person. Two of the records' walks failed on sign-in alone."""
+    account = found["account"]
+    if found["guide"] == "sign-in":
+        return {"ok": False, "detail": "no test account got in, so the guide left the sign-in page for you"}
+    if not account:
+        return {"ok": None, "detail": "the guide named no account"}
+    if account.lower() == "none":
+        return {"ok": True, "detail": "the screen needs no sign-in"}
+    return {"ok": True, "detail": f"signed in as {account}"}
+
+
+def data_check(found: dict) -> dict:
+    """The test data check, from the guide's report: whether the test account holds what the changed step needs to
+    show the change. Missing data failed two walks in the records, and was behind two more."""
+    if found["data"] == "missing":
+        return {"ok": False, "detail": f"the test data lacks {found['missing'] or 'what the step needs'}"}
+    if found["data"] == "ok":
+        return {"ok": True, "detail": "the test data serves the step"}
+    return {"ok": None, "detail": "the guide did not say whether the test data serves the step"}
+
+
+def route(url: str) -> dict:
+    """The route check: the run asks the guide's address itself. A page that answers, even 401 or 403 to a request
+    with no session, passes; Page not found, a server error or no answer fails, as dev-only routes answered 404 on
+    the stack's production build in two walks."""
+    if not url.startswith(("http://", "https://")):
+        return {"ok": None, "detail": "the guide gave no address to check"}
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))  # the stack is local: no proxy
+    try:
+        with opener.open(url, timeout=ROUTE_SECONDS) as reply:
+            return {"ok": True, "detail": f"{url} answers {reply.status}"}
+    except urllib.error.HTTPError as e:
+        return {"ok": e.code in (401, 403), "detail": f"{url} answers {e.code}"}
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        return {"ok": False, "detail": f"{url} does not answer: {getattr(e, 'reason', e)}"}
+
+
+def verdict(n: int, found: dict | None, checks: dict) -> tuple[str, str]:
+    """The card's state and why: `ready` only when the guide shows the changed step and no check failed, `sign-in`
+    when it waits on the person's sign-in, else `blocked` with the first reason. A check it could not make is no
+    failure, and the line to the person names it."""
+    if not found:
+        return "blocked", f"the guide set up no screen; guide-{n}.md on the preview host says why"
+    if found["guide"] == "blocked":
+        return "blocked", found["why"] or "the guide could not open the changed step"
+    failed = [checks[name]["detail"] for name in ("route", "data") if checks.get(name, {}).get("ok") is False]
+    if failed:
+        return "blocked", failed[0]
+    return found["guide"], ""
+
+
+def times_text(result: dict, card: dict) -> str:
+    """The run's two times, kept apart, for the line to the person: when the stack answered, and when the card's
+    screen was ready to use; "" when neither was measured."""
+    said = [f"stack up in {duration(result['startup_seconds'])}" if "startup_seconds" in result else "",
+            f"screen ready {duration(card['ready_seconds'])} after the run began" if "ready_seconds" in card else ""]
+    return "; " + ", ".join(part for part in said if part) if any(said) else ""
+
+
+def duration(seconds) -> str:
+    """Seconds as `37 s` or `2 min 37 s`."""
+    seconds = int(seconds)
+    return f"{seconds // 60} min {seconds % 60} s" if seconds >= 60 else f"{seconds} s"
+
+
+def checks_text(card: dict) -> str:
+    """The checks made before the person was asked to look, in one line, or "" when none was made."""
+    checks = card.get("checks") or {}
+    return "; ".join(checks[name]["detail"] for name in CHECKS if name in checks)
+
+
+def walk_failures(text: str) -> list[str]:
+    """A failed walk's reasons, at most five: its `flow — what happened — screenshot — file` lines, else the flow
+    lines that say fail, since a walk blocked before the screen often takes no screenshot to name."""
+    from colony import batch
+
+    found = [f"{f.path}: {f.text}" if f.path else f.text for f in batch.parse_walk_failures(text)]
+    found = found or [line.strip(" -*") for line in text.splitlines()[1:] if re.search(r"\bfail", line, re.I)]
+    return [line[:300] for line in found if line][:5]
+
+
+def revision(root, shown: dict, card: dict) -> dict:
+    """Whether the stack holds the revision the card's done line asked to see, as {"ok", "detail"}: the stack's
+    preview line must not list the branch as skipped, must list it among `held` when it gives that list, and its
+    `commit` must hold the branch's commit (holds). Anything it can't confirm fails: in the records one stack lacked
+    the branch asked for and its guide still said ready."""
+    branch, sha, commit = f"origin/{card['branch']}", str(card.get("sha") or ""), str(shown.get("commit") or "")
+    for skipped in shown.get("skipped") or []:
+        if isinstance(skipped, dict) and skipped.get("branch") == branch:
+            return {"ok": False, "detail": f"the stack skipped {branch}: {skipped.get('reason') or 'no reason given'}"}
+    if isinstance(shown.get("held"), list) and branch not in shown["held"]:
+        return {"ok": False, "detail": f"the stack does not hold {branch}"}
+    if not commit:
+        return {"ok": False, "detail": "the stack's preview line names no commit, so its revision can't be confirmed"}
+    if not sha:
+        return {"ok": False, "detail": f"no revision of {branch} was kept from its done line, so none can be confirmed"}
+    code, said = holds(root, commit, sha, card["branch"])
+    if code == 0:
+        return {"ok": True, "detail": f"the stack at {commit[:10]} holds {branch} at {sha[:10]}"}
+    if code == 1:
+        return {"ok": False, "detail": f"the stack at {commit[:10]} does not hold {branch} at {sha[:10]}, the revision "
+                                       "its done line asked for"}
+    return {"ok": False, "detail": f"can't confirm the stack at {commit[:10]} holds {sha[:10]}: {said}"}
+
+
+def holds(root, commit: str, sha: str, branch: str) -> tuple[int, str]:
+    """`git merge-base --is-ancestor sha commit`: 0 when the stack's commit holds the revision, 1 when it does not,
+    else git's error, after one fetch of the branch in case this checkout lacks the commit."""
+    ask = ["git", "merge-base", "--is-ancestor", sha, commit]
+    proc = subprocess.run(ask, cwd=root, capture_output=True, text=True, errors="replace")
+    if proc.returncode not in (0, 1):
+        subprocess.run(["git", "fetch", "-q", "origin", branch], cwd=root, capture_output=True)
+        proc = subprocess.run(ask, cwd=root, capture_output=True, text=True, errors="replace")
+    return proc.returncode, proc.stderr.strip()
 
 
 def agent(config: dict, role: str, prompt: str, root, report: Path, parse):
@@ -541,7 +759,8 @@ def replies(config: dict) -> list[str]:
             continue
         shown = result.get("preview") or {}
         text = f"preview ran on {shown.get('web') or 'no address'}: " + (
-            ", ".join(f"#{c['card']} {c.get('guide') or 'not opened'}" for c in result.get("cards") or [])
+            ", ".join(f"#{c['card']} {c.get('state') or 'not opened'}"
+                      + (f", walk {c['walk']}" if c.get("walk") else "") for c in result.get("cards") or [])
             or result.get("error") or "no cards")
         hosting.post(config, hosting.body("reply", {"id": key, "text": text, "result": result}))
         result["replied"] = True
