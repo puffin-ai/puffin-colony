@@ -109,7 +109,7 @@ A step counts as changed by a branch when the branch changes a file its `files` 
 
 - `colony card new` refuses a step id the map lacks, and names the closest ids. A card with no `Steps:` line gets a note naming the steps whose `files` its `Folders:` and `Files:` lines draw, with the line to add.
 - `colony take` checks the ids again, because the map can change between the card's writing and its take.
-- `colony fast-check`, on a builder's `<helper>/<n>` branch, reads card `n` and fails before any test runs when the branch changes a step the card's line does not name. It names each step and why it changed, and prints the `Steps:` line to put on the card. A card that does not read leaves the line unchecked, with a note.
+- `colony fast-check`, on a builder's `<helper>/<n>` branch, reads card `n` and prints a note when the branch changes a step the card's line does not name. It names each step and why it changed, and prints the `Steps:` line to put on the card, then goes on: the note never fails the check. A changed journey test file draws no step here, since one test may check several steps. A card that does not read leaves the line unchecked, with a note.
 
 A card that adds a screen adds its step to the map in the same branch, and names the new id on its `Steps:` line.
 
@@ -127,7 +127,7 @@ Colony records each check's result, pass, fail or blocked, with the commit, the 
 
 The checks also run at three other times:
 
-- A builder's `colony fast-check` runs the checks of the steps its card's `Steps:` line names, after the line itself passes and before the tests near the change, and fails on a failed one.
+- A builder's `colony fast-check` runs the checks of the steps its card's `Steps:` line names, after the note on the line itself and before the tests near the change, and fails on a failed or blocked one.
 - A lead's `colony batch` runs, in each round whose checks pass, the checks of every step its cards name, in the batch's worktree. A failed one is a check finding for the round's fixers.
 - `colony release` runs the checks of the steps changed since the release branch, and of each step that uses one, before it opens the release pull request, and the whole tree once before production. See [The release gate](#the-release-gate).
 

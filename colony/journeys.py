@@ -12,9 +12,10 @@ on route drift: a route the command prints that no step's `route` covers and no 
 step's `route` the command no longer prints.
 
 A card names the steps it changes on a `Steps:` line, or writes `Steps: none`. `colony card new` and `colony take`
-refuse an id the map lacks (refuse_unknown), and `colony fast-check` fails a branch that changes a step its card's line
-does not name (unnamed_lines). A step counts as changed when a changed file matches its `files` or one of its checks' test files, or when it
-`uses` a changed step (changed_steps). All of it needs `[journeys] dir` set and a map in it; every other project sees no change.
+refuse an id the map lacks (refuse_unknown), and `colony fast-check` notes each step a branch changes that its card's
+line does not name (unnamed_lines). A step counts as changed when a changed file matches its `files` or one of its
+checks' test files, or when it `uses` a changed step (changed_steps). All of it needs `[journeys] dir` set and a map
+in it; every other project sees no change.
 
 `colony journeys run` runs the `by` tests of chosen steps through `[journeys.runners]` and keeps each check's last
 RUNS_KEPT results beside the checks ledger (run_checks), and `colony journeys show` prints each step's state from them
@@ -627,13 +628,16 @@ def branch_card(root: Path) -> int | None:
 
 
 def unnamed_lines(config: dict, root: Path) -> list[str]:
-    """For `colony fast-check`: a line for each step the branch changes that its card's `Steps:` line does not name,
-    with the line to add. Nothing when the project has no map, the branch names no card, or it changes no step."""
+    """For `colony fast-check`'s note: a line for each step the branch changes that its card's `Steps:` line does not
+    name, with the line to add. A changed journey test file draws no step here, since one test may check several
+    steps. Nothing when the project has no map, the branch names no card, or it changes no step."""
     from colony import batch
 
     if (journeys := load(config, root)) is None or (card := branch_card(root)) is None:
         return []
-    why = changes(journeys, batch.branch_changes(root, config["project"]["base"]))
+    tests = {check.test_path for journey in journeys for step in journey.steps for check in step.checks}
+    why = changes(journeys, [path for path in batch.branch_changes(root, config["project"]["base"])
+                             if path not in tests])
     if not why:
         return []
     try:
