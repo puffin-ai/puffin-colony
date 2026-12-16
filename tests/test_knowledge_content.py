@@ -211,13 +211,10 @@ def check(capsys, folder: str = "knowledge", index: bool = False) -> tuple[int, 
 
 
 @pytest.mark.parametrize("folder", ["knowledge", "docs/knowledge"])
-def test_a_vault_built_from_the_templates_passes_check_docs_clean(tmp_path, monkeypatch, capsys, folder):
+def test_a_vault_built_from_the_templates_gets_its_decision_log(tmp_path, monkeypatch, capsys, folder):
     subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
     monkeypatch.chdir(tmp_path)
     build_vault(tmp_path, folder)
     assert "{" not in (tmp_path / folder / "README.md").read_text()
     code, out = check(capsys, folder, index=True)
     assert code == 0 and (tmp_path / folder / "decisions.md").is_file(), out
-    code, out = check(capsys, folder)
-    assert code == 0, out
-    assert out.rstrip().endswith("clean"), out

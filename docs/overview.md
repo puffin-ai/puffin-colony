@@ -182,7 +182,7 @@ flowchart LR
 ```
 
 - There are 29 page types, each with a fixed shape, such as a PRD, a research report, a decision record, a runbook and a threat model.
-- `colony check-docs` runs 11 checks: page types, links, orphans, folder maps, code paths that must exist, size caps, copied text, the rule budget, replaced records and the decision log. A repo can add its own checks as plug-ins.
+- `colony check-docs` runs the repo's own docs checks, as plug-ins, and `--index` writes the decision log.
 - Ideas go in `future-work.md`, never in issues.
 
 More: [knowledge.md](knowledge.md).
@@ -197,7 +197,6 @@ What keeps it safe and small:
 | Never | Push to the base branch (except `colony merge` in Hack), spend model money without your yes, print secrets, or weaken a check. |
 | Suppressions ledger | Lint and type ignores can only shrink. `colony suppressions` fails when a count grows. |
 | Stale cards | A card with no update for 2.5 hours gives the lead a `stale:` line, so a quiet helper gets noticed. |
-| Rule budget | Each rule file stays within its size, checked by `colony check-docs`. |
 | Stuck batches | A batch stops when the checks fail the same way two rounds in a row, when a fixer commits nothing, or after `max_rounds`. |
 
 More: [safety.md](safety.md).

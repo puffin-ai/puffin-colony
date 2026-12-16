@@ -795,17 +795,7 @@ def test_the_example_config_holds_the_new_tables(home):
     assert "board" in config and "prefer_account" not in config["project"]
     knowledge = config["knowledge"]
     assert knowledge["vault"] == "knowledge"
-    assert {name: knowledge[name] for name in vault.CHECKS} == vault.CHECKS  # each check, with its default mode
     assert vault.read_settings(config).vault == "knowledge"
-
-
-def test_every_shipped_rule_fits_the_example_configs_rule_budgets(home):
-    from colony import vault
-
-    settings = vault.read_settings(cli.load_config(PACKAGE / "colony.toml.example"))
-    for path in [*(PACKAGE / "presets").glob("*/rules/*.md"), *(PACKAGE / "knowledge" / "rules").glob("*.md")]:
-        budget = settings.rule_budgets.get(path.stem, settings.rule_chars)
-        assert len(path.read_text()) <= budget, f"{path.relative_to(PACKAGE)} runs past its budget of {budget}"
 
 
 def test_prefer_account_and_drain_are_gone_and_an_old_config_still_loads(host):

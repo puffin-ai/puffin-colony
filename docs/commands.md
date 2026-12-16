@@ -157,8 +157,8 @@ See [hackathon.md](hackathon.md#codex-and-other-agents).
 
 | Command | What it does |
 | --- | --- |
-| `colony check-docs` | Runs the vault's checks, each in its mode, rewrites the decision log, and prints a count per check. |
-| `colony check-docs --staged` | Checks only the staged pages, with the checks that read one page at a time. For a pre-commit hook. |
+| `colony check-docs` | Runs the repo's own docs checks, `[knowledge] plugins`, each in its mode, and prints a count per check. |
+| `colony check-docs --staged` | Runs only each plug-in's one-page checks, on the staged files. For a pre-commit hook. |
 | `colony check-docs --strict` | Fails on the checks set to `warn` too. |
 | `colony check-docs --index` | Only rewrites the decision log, `<vault>/decisions.md`. |
 

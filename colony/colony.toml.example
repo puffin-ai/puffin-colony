@@ -127,19 +127,7 @@ logins = []                        # GitHub logins of the people; a line they po
 [knowledge]
 vault = "knowledge"                # the knowledge vault's folder at the top of the repo
 # future_work = "knowledge/future-work.md"   # `colony idea`'s register; a table under its ## Ideas gets a row
-# Each check `colony check-docs` runs is "off", "warn" or "fail"; --strict fails on warn too.
-page_types = "fail"                # every page declares a type its .types/ folder defines
-links = "fail"                     # every [[link]] and relative link resolves
-orphans = "fail"                   # another page links to every page
-readme_maps = "fail"               # every folder README links each page and subfolder beside it
-code_paths = "fail"                # every repo path a live page names in a code span exists
-size_caps = "warn"                 # each type's size cap, the living spec's among them
-dated_caps = "fail"                # a cap with a from date holds every page created since that day
-copied_text = "fail"               # no paragraph stands on two pages
-rule_budget = "fail"               # every rule stays within its budget in characters, 12000 by default
-replaced_records = "fail"          # a replaced decision record says so
-decision_log = "fail"              # decisions.md is what the decision records generate
-rule_budgets = { performance = 16000 }   # the puffin preset's performance.md runs past the default budget
+# plugins = ["tools/docs_checks.py"]   # the repo's own checks `colony check-docs` runs (docs/configuration.md)
 
 [board]
 # number = 3                       # optional: the GitHub Project the cards live on; without it, `colony board init`

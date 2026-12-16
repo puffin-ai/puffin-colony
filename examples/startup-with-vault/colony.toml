@@ -56,7 +56,6 @@ logins = ["ana", "ben"]
 
 [knowledge]
 vault = "knowledge"
-orphans = "warn"                   # a new page may land before its first link
 
 [safety]
 merge_into = ["dev"]               # leads may merge pull requests into dev; main stays yours

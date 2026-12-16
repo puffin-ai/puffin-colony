@@ -311,26 +311,20 @@ How lines travel between sessions. See [messages.md](messages.md).
 
 ## `[knowledge]`
 
-The knowledge vault and its checks. See [knowledge.md](knowledge.md).
+The knowledge vault and the repo's own docs checks. See [knowledge.md](knowledge.md).
 
 | Key | Example | What it does |
 | --- | --- | --- |
 | `vault` | `"knowledge"` | The vault's folder, from the repo root. Default `knowledge`. |
 | `future_work` | `"knowledge/future-work.md"` | The future-work register `colony idea` and `colony tidy` write to, from the repo root. Unset, they use the one committed register: `future-work.md` or `future-work/README.md` inside the vault, or `.colony/future-work.md` with no vault. They refuse when there is none or several, and never make a file this setting doesn't name. |
-| `<check>` | `orphans = "warn"` | One check's mode: `off`, `warn` or `fail`. The checks are `page_types`, `links`, `orphans`, `readme_maps`, `code_paths`, `size_caps`, `dated_caps`, `copied_text`, `rule_budget`, `replaced_records` and `decision_log`. Every check fails by default except `size_caps`, which warns. A misspelled check name is an error. |
-| `caps` | `{ living-spec = 25000, prd = { chars = 15000, from = "2026-11-05" } }` | Size caps per page type, in characters. A cap with `from` holds only pages created on or after that day, under `dated_caps`. The defaults are 25,000 for `living-spec` and `design-spec`, 12,000 for `feature-spec`, and 3,000 for a README's text above its `## Pages`. |
-| `rules` | `[".colony/rules"]` | The folders that hold rules, which pages may link as `[[name]]` and the rule budget counts. Default `[".colony/rules"]`. |
-| `rule_chars` | `12000` | Each rule's size budget in characters. Default 12,000. |
-| `rule_budgets` | `{ performance = 16000 }` | A budget for one rule, by its file name. The example sets this one for the `puffin` preset's long `performance.md`. |
-| `code_roots` | `["src", "apps"]` | The top folders whose paths `code_paths` checks. Default: every top folder of the repo. |
-| `copy_words` | `20` | The shortest paragraph, in words, that `copied_text` compares. Default 20. |
-| `plugins` | `["tools/docs_checks.py"]` | The repo's own checks, as Python files in the repo. Each file has `CHECKS`, its checks with their default modes, an optional `ONE_PAGE` for the ones `--staged` runs, and `run(check, repo, vault, files)`, which returns `(path, line, message)` problems. Its checks take modes here like the built-in ones, and count in the same tally. A plug-in that crashes fails the run. |
+| `plugins` | `["tools/docs_checks.py"]` | The repo's own checks, as Python files in the repo. Each file has `CHECKS`, its checks with their default modes, an optional `ONE_PAGE` for the ones `--staged` runs, and `run(check, repo, vault, files)`, which returns `(path, line, message)` problems. A plug-in that crashes fails the run. |
+| `<check>` | `no_glass = "warn"` | One plug-in check's mode: `off`, `note`, `warn` or `fail`. A key that names no check is left alone. |
 
 ```toml
 [knowledge]
 vault = "knowledge"
-orphans = "warn"
-caps = { living-spec = 25000 }
+plugins = ["tools/docs_checks.py"]
+no_glass = "warn"
 ```
 
 ## `[journeys]`
