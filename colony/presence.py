@@ -678,9 +678,10 @@ def keep(config: dict, status: Status, state: dict, now: float | None = None) ->
     """Edit this session's status comment in place, or post it the first time, at most every STATUS_EVERY seconds and
     its name's spread, and at once on the fresh issue when the statuses' issue moved (moved). A status that says
     nothing new besides the time (fingerprint) waits for STATUS_KEEPALIVE, which still keeps it live. `state`
-    remembers the comment's id, the last edit and what it said. Returns whether it wrote. Each write first checks that the coordination issue is still open, and a
-    closed one is left for the issue its moved note names (wait.coordination_issue), so a session whose issue a racing
-    rotation closed moves by itself at its next status."""
+    remembers the comment's id, the last edit and what it said. Returns whether it wrote. A write makes no read of its
+    own: the coordination issue's move reaches it through the moved note a wait or a host reads (wait.follow_move),
+    or the 10-minute check of the issue (wait.coordination_issue), which leaves a closed one for the issue its moved
+    note names, so a session whose issue a racing rotation closed moves by itself at its next status after that."""
     from colony import wait
 
     now = time.time() if now is None else now
@@ -688,7 +689,6 @@ def keep(config: dict, status: Status, state: dict, now: float | None = None) ->
     if since < STATUS_EVERY + spread(status) or (same and since < STATUS_KEEPALIVE):
         if not moved(config, state):
             return False
-    where(config, within=0)
     repo, text = config["project"]["repo"], body(status)
     comment = state.get("status_id")
     if moved(config, state):
