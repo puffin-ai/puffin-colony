@@ -766,7 +766,7 @@ def in_review(config: dict, now: float) -> set | None:
 def batch_step(config: dict, card) -> str:
     """Where a done-posted card waits, from the state of the newest batch on this computer that holds it: `no batch
     started`, `batch running`, `batch failed` (stopped, or its process ended), `batch reviewed only`, or `waiting for
-    the person's merge`, since a batch's result is `done` once its pull request is open."""
+    the person's merge`, since a batch's result is `done` or `N findings open` once its pull request is open."""
     from colony import batch, recover
 
     states = []
@@ -781,7 +781,7 @@ def batch_step(config: dict, card) -> str:
         return "no batch started"
     state = max(states, key=lambda found: found[0])[1]
     result = str(state.get("result") or "")
-    if result.startswith("done"):
+    if result.startswith("done") or re.fullmatch(r"\d+ findings? open", result):
         return "waiting for the person's merge"
     if result.startswith("reviewed"):
         return "batch reviewed only"

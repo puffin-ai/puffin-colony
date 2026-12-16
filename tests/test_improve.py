@@ -880,6 +880,8 @@ def test_a_done_card_whose_batch_still_runs_is_no_bug_until_the_batch_ends(done_
     ({"pid": os.getpid(), "result": "stopped: by SIGTERM"}, "batch failed"),
     ({"pid": 0}, "batch failed"),  # no result, and its process ended
     ({"pid": os.getpid(), "result": "done"}, "waiting for the person's merge"),
+    ({"pid": os.getpid(), "result": "3 findings open"}, "waiting for the person's merge"),
+    ({"pid": os.getpid(), "result": "1 finding open"}, "waiting for the person's merge"),
     ({"pid": os.getpid(), "result": "reviewed: open 2, fast check pass"}, "batch reviewed only"),
 ])
 def test_a_done_card_waiting_past_its_prediction_is_named_for_its_batchs_state(done_card, state, step):

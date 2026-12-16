@@ -3524,13 +3524,19 @@ def pr_cmd(b: Batch, body: Path) -> list[str]:
             "--title", f"{b.tag}: batch {b.name} (" + ", ".join(card_lines.label(n) for n in b.cards) + ")", "--body-file", str(body)]
 
 
+def result_line(left: int) -> str:
+    """The result of a batch whose pull request opened: `done` only when no finding is left open, else how many the
+    last round left open as cards (carry_over), so no reader takes a batch with open findings for a finished one."""
+    return f"{left} finding{'s' if left != 1 else ''} open" if left else "done"
+
+
 def open_pr(b: Batch) -> str:
     """Commit the reports, push the batch branch, and open its pull request into the base; return the PR's address."""
     if b.branch == b.project["base"] or not b.branch.startswith(f"{b.tag}/batch-"):
         raise Stop(f"refusing to push {b.branch}")
     body = b.reports / "pr.md"
     body.write_text(pr_body(b), newline="\n")
-    commit_reports(b, "done")
+    commit_reports(b, result_line(len(b.state.get("carried") or [])))
     _run(push_cmd(b), b.wt)
     return _run(pr_cmd(b, body), b.wt).stdout.strip()
 

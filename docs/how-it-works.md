@@ -250,7 +250,7 @@ On a stop, it commits its reports to the batch branch and prints `stopped: <why>
 
 When a round passes, or the last round leaves only review findings, the batch:
 
-1. writes the PR body to `pr.md` and commits the round reports;
+1. writes the PR body to `pr.md` and commits the round reports, with `result: done` in `result.md` only when no finding is left open, and `result: <n> findings open` when the last round left some as cards;
 2. pushes the batch branch, and only that branch;
 3. opens a PR into your base branch, titled `<project>: batch <name> (#41, #42, #44)`;
 4. lands it on green, with no go line from a lead, when `[safety] merge_into` names a branch. The merge guard's own check of its `gh pr merge` must pass first: `merge_into` on the default branch must allow the base, and no freeze may stand in the way; an open bundle only gets a comment naming the batch. GitHub's branch rules then decide. A merge they refuse for now, such as one that waits on required checks, is queued with `--auto`. A batch whose last round left findings open never lands. The batch says on the coordination issue whether it landed, and why it didn't. With `merge_into` empty, the default, the PR waits for you.

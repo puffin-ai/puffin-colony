@@ -2321,6 +2321,9 @@ def test_after_the_last_round_each_open_finding_becomes_a_card_and_the_pr_lists_
     assert stubs["claude"].read_text().count("You are a fast builder") == 2
     assert made[0] == ("Batch b1 left open: line 1 is wrong — tests — change it", "S", "pat-lead", False)
     body = (Path(config["project"]["worktrees"]) / "demo-batch-b1" / ".colony" / "reports" / "b1" / "pr.md").read_text()
+    report = Path(config["project"]["worktrees"]) / "demo-batch-b1" / ".colony" / "reports" / "b1" / "result.md"
+    assert report.read_text().splitlines()[0] == "result: 3 findings open"  # never `done` with findings carried
+    assert improve.batch_step(config, 11) == "waiting for the person's merge"
     carried = body.split("## Left open, now cards\n", 1)[1].split("\n\n", 1)[0]
     assert "- #101 review: `b.txt:1` — line 1 is wrong" in carried and "- #77, already open: review: `b.txt:2`" in carried
     assert "Closes #101" not in body and "## Open problems by round\n3 → 3 → 3\n" in body
