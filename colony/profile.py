@@ -261,6 +261,10 @@ KEYS = (
         "on", choices=("on", "off"), roles=LEAD_ROLES),
 )
 BY_NAME = {key.name: key for key in KEYS}
+# The keys that grant authority: who may merge and where, what may be spent, what waits for the person's yes and what
+# is never raised. No mode sets them, so a mode such as unattended, or being away, changes when Colony asks, never
+# what an agent may do (layer_from, boot.define_mode).
+AUTHORITY = ("merge.policy", "merge.branches", "budgets.dollars_per_day", "decisions.gates", "decisions.never_raise")
 COMBINE_TEXT = {"stricter": "the stricter wins", "smaller": "the smaller wins", "both": "both apply",
                 "common": "only what both name applies", "ask": "the person is asked once"}
 
@@ -593,6 +597,9 @@ def layer_from(data: dict, level: str, label: str, path: Path | None = None) -> 
             continue
         if level == "team" and not key.team:
             layer.problems.append(f"{label}: {name} is a person's own setting, which a team profile can't set")
+            continue
+        if level == "mode" and name in AUTHORITY:
+            layer.problems.append(f"{label}: {name} grants authority, which a mode never sets, so it is not used")
             continue
         clean, problem = check_value(key, value)
         if problem:

@@ -130,10 +130,29 @@ def test_a_person_defines_a_mode_of_their_own_that_beats_a_built_in_one(repo, ca
 
 
 def test_the_teams_mode_comes_from_its_file_in_the_repo(repo, capsys):
-    code, out = run(capsys, "mode", "define", "release-week", "--team", "--set", "merge.policy=pr")
+    code, out = run(capsys, "mode", "define", "release-week", "--team", "--set", "intake.plan=show")
     assert code == 0 and "open a pull request" in out
     assert "release-week" in boot.mode_names(repo, "main")
     assert boot.find_mode("release-week", repo, "main").where == "the team's, .colony/modes/release-week.toml"
+
+
+def test_no_mode_grants_authority_so_being_unattended_or_away_never_widens_what_an_agent_may_do(repo, capsys):
+    personal('[merge]\npolicy = "pr"\n[budgets]\ndollars_per_day = 0\n[decisions]\nautonomy = "routine"\n'
+             'gates = ["new screens"]\n')
+    write(boot.personal_mode_path("night"), '[merge]\npolicy = "branches"\nbranches = ["main"]\n[budgets]\n'
+                                            'dollars_per_day = 500\n[decisions]\nautonomy = "unattended"\n'
+                                            'gates = []\nnever_raise = ["the failing build"]\n')
+    write(repo / profile.TEAM_PATH, '[merge]\nbranches = ["integration"]\n')
+    merged = profile.load(repo, layers=[boot.mode_layer("night", repo, "main")])
+    assert merged.value("merge.policy") == "pr" and merged.value("merge.branches") == ["integration"]
+    assert merged.value("budgets.dollars_per_day") == 0 and merged.value("decisions.gates") == ["new screens"]
+    assert merged.value("decisions.never_raise") is None
+    assert merged.value("decisions.autonomy") == "unattended"  # when to ask is a mode's to change
+    for key in profile.AUTHORITY:
+        assert any(f"{key} grants authority, which a mode never sets" in w for w in merged.warnings), key
+    for pair in ("merge.policy=branches", "budgets.dollars_per_day=50", "decisions.gates=", "decisions.never_raise=x"):
+        with pytest.raises(cli.ColonyError, match="grants authority, which a mode never sets"):
+            run(capsys, "mode", "define", "late", "--set", pair)
 
 
 def test_a_prompt_that_is_a_modes_name_tells_the_lead_to_switch_it_on(repo):

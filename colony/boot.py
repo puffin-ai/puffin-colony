@@ -328,6 +328,9 @@ def define_mode(args, words: list[str], root: Path) -> int:
                                   f"`{cli.NAME} profile keys` lists them")
         if args.team and not key.team:
             raise cli.ColonyError(f"{key.name} is a person's own setting, which a team mode can't set")
+        if key.name in profile.AUTHORITY:
+            raise cli.ColonyError(f"{key.name} grants authority, which a mode never sets: set it in a profile, "
+                                  f"with `{cli.NAME} profile set`")
         profile.set_value(data, key.name, profile.parse_value(key, text))
     today = datetime.now(timezone.utc).date().isoformat()
     for rule in args.rule or []:
