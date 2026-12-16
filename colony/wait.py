@@ -686,7 +686,7 @@ def gh_get(path: str, etag: str | None) -> tuple[int, str | None, list]:
 # docs/configuration.md#github.
 GH_SHARED_ENV = f"{cli.NAME.upper()}_GH_SHARED"  # 0 turns the gate off, as the test suite does for its children
 GH_SHARED = os.environ.get(GH_SHARED_ENV) != "0"  # the gate, the read cache and the rate-limit note are this computer's
-GITHUB_DEFAULTS = {"calls_per_minute": 60, "read_ttl": 15, "max_wait": 60}
+GITHUB_DEFAULTS = {"calls_per_minute": 60, "read_ttl": 60, "max_wait": 60}
 GITHUB = dict(GITHUB_DEFAULTS)  # this run's [github] settings (github_settings)
 GH_CLOCK = SimpleNamespace(now=time.time, sleep=time.sleep)  # what the gate reads and waits on; tests pass a fake
 BACKOFF = 5.0  # the first wait after a rate limit with no reset time, doubled at each limit in a row
@@ -798,6 +798,14 @@ def status_write(args: tuple[str, ...]) -> bool:
     kept fresh, so it spends at most 1 - STATUS_YIELD of the computer's write share, and the rest stays for lines,
     cards and the board: a wait's edits every 15 s once spent all of it (#505)."""
     return any(arg.startswith("body=") and STATUS_MARK in arg for arg in args)
+
+
+def status_edit(args: tuple[str, ...]) -> bool:
+    """Whether a gh call edits a session's status comment in place (status_write, by PATCH). Every reader of the
+    statuses takes them up to [github] read_ttl old, as it does from another computer, so an edit leaves this
+    computer's read copies: the edits alone dropped every copy here every few seconds. A status's first post still
+    drops them, so the name it takes reads as taken here at once (cli.claim_name)."""
+    return status_write(args) and ("PATCH" in args or "--method=PATCH" in args)
 
 
 def login_budget(now: float) -> dict:
@@ -1187,8 +1195,8 @@ def gh(*args: str, input_text: str | None = None, binary: bool = False, timeout:
         attempt += 1
     if key:
         keep_read(key, run.stdout, started, written)
-    elif GH_SHARED and not reads:
-        gh_wrote()  # only a write drops the copies: a read that isn't kept leaves them
+    elif GH_SHARED and not reads and not status_edit(args):
+        gh_wrote()  # only a write drops the copies: a read that isn't kept, or a status edit, leaves them
     return run.stdout
 
 

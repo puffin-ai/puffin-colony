@@ -474,19 +474,19 @@ Optional, usually in `colony.local.toml`, since it is one computer's. Every Colo
 - **A 304 is free.** A wait's poll asks with the last ETag, and GitHub counts no 304, the answer that nothing changed. Neither does the gate: a 304 leaves this computer's share as it was. Nor does a call whose `gh` never started, such as one Windows refuses for its command line: the gate gives back its call and its write, and the call log keeps it as `failed`.
 - **Long fields go on stdin.** Windows takes a command line of at most 32,767 characters. A `gh api` call over 30,000 sends its longest `-f name=value` on stdin as `-F name=@-`, which `gh` reads as the same text, so a long status or status page still goes out.
 - **A call log.** Each call goes in `~/.colony/gh/calls.jsonl`: when, which computer, which call, whether it writes, who made it, as the colony command and its session, such as `wait builder-2 (status)`, the Colony function that asked for it, such as `presence.issue_comments`, and how it ended: `ok`, `304`, `failed` or `rate-limited`. At 5 MB it moves to `calls.1.jsonl`. `colony gh-calls` counts the last hour's calls by call and ending, and its writes by who made them, `--minutes 30` another span. Run it on each computer to see what spends the login.
-- **Shared reads.** A read, such as `gh issue view`, `gh pr list`, `gh project item-list`, a `gh api` GET or a GraphQL query such as the board's items, comes from the copy another session on this computer got under `read_ttl` seconds ago. Any write from this computer drops every copy, so a session never reads its own change stale. The waits' poll of the coordination issue already shares one copy ([messages.md](messages.md#colony-wait)). A status comment is edited only when it says something new, and at least every 10 minutes so it stays live, each name at its own moment ([messages.md](messages.md#presence-heartbeats-and-status-comments)).
+- **Shared reads.** A read, such as `gh issue view`, `gh pr list`, `gh project item-list`, a `gh api` GET or a GraphQL query such as the board's items, comes from the copy another session on this computer got under `read_ttl` seconds ago. Any write from this computer drops every copy, so a session never reads its own change stale, except a status comment's edit in place: the statuses are read up to `read_ttl` old, here as from any other computer. The waits' poll of the coordination issue already shares one copy ([messages.md](messages.md#colony-wait)). A status comment is edited only when it says something new, and at least every 10 minutes so it stays live, each name at its own moment ([messages.md](messages.md#presence-heartbeats-and-status-comments)).
 - **A rate limit waits.** When GitHub refuses a call for its rate limit, the call waits until the login's limit resets, by `gh api rate_limit`, which GitHub doesn't count. For a secondary limit it backs off 5 seconds, then 10, 20, up to 5 minutes, each with up to half again as jitter. Then it runs again, so the call is not lost. Every session on the computer waits it out too, rather than spend calls GitHub would refuse. A wait longer than `max_wait` raises `rate-limited, retry after N s` instead, and the command fails with that line. `colony wait` sleeps it out and reads again. The guard hook's refusal says the same ([safety.md](safety.md#the-merge-guard)).
 
 | Key | Default | What it does |
 | --- | --- | --- |
 | `calls_per_minute` | `60` | The most `gh` calls this computer makes in any 60 seconds, however much of the login's budget is left. |
-| `read_ttl` | `15` | Seconds a read's copy serves every session on this computer. `0` shares none. |
+| `read_ttl` | `60` | Seconds a read's copy serves every session on this computer. `0` shares none. |
 | `max_wait` | `60` | The longest one call waits, in seconds, for the budget or a rate limit, before it fails with `rate-limited, retry after N s`. `colony dashboard` never waits: a read that would fails at once, and the page shows the last good reading. |
 
 ```toml
 [github]
 calls_per_minute = 60
-read_ttl = 15
+read_ttl = 60
 max_wait = 60
 ```
 

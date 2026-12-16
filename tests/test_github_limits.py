@@ -127,6 +127,21 @@ def test_a_read_is_shared_until_its_ttl_or_a_write_and_a_write_is_never_cached(s
     assert wait.read_key(("api", "repos/{owner}/{repo}/pulls")) != wait.read_key(("api", "repos/a/b/pulls"))
 
 
+def test_a_read_lives_a_poll_and_a_status_edit_leaves_it_but_a_first_status_post_drops_it(shared):
+    assert wait.GITHUB["read_ttl"] == 60 > wait.INTERVAL  # a session's own next poll finds its last read's copy
+    status = f"body=**builder-2** status\n\n{wait.STATUS_MARK}{{}} -->"
+    wait.gh("api", "repos/acme/demo/issues/1/comments")
+    shared.clock.sleep(wait.INTERVAL)
+    wait.gh("api", "-X", "PATCH", "repos/acme/demo/issues/comments/9", "-f", status)
+    wait.gh("api", "repos/acme/demo/issues/1/comments")  # the edit left the copy
+    assert len(shared.calls) == 2
+    wait.gh("api", "repos/acme/demo/issues/1/comments", "-f", status)  # a status's first post
+    wait.gh("api", "repos/acme/demo/issues/1/comments")
+    wait.gh("api", "-X", "PATCH", "repos/acme/demo/issues/comments/9", "-f", "body=for lead: done (from builder-2)")
+    wait.gh("api", "repos/acme/demo/issues/1/comments")  # any other write drops it, as before
+    assert len(shared.calls) == 6
+
+
 def test_a_read_kept_as_bytes_leaves_the_other_copies(shared):
     wait.gh("issue", "view", "5", "--repo", "acme/demo")
     wait.gh("api", "repos/acme/demo/contents/colony.toml", binary=True)  # a read, though not kept
