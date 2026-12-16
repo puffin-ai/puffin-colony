@@ -28,7 +28,7 @@ after each of its done lines. Its result goes to ~/.colony/<project>/preview-res
 A card's result is kept as soon as its guide reports, marked partial, and again whole once its walks end. Once a
 result is back, the lead's wait pings the person on their Needs issue, with an @-mention of their login, the card,
 the branch and the link, and puts the same line in the lead's digest (finish); the walk's result follows as one more
-line, and nothing is told twice. So a run that dies in a walk still pings the person. With `loop`, a failed walk goes
+line, a failed walk with its reason and a ping of its own (walk_line), and nothing is told twice. So a run that dies in a walk still pings the person. With `loop`, a failed walk goes
 back to the card's builder as a line on its card, and the next done line walks it again.
 """
 from __future__ import annotations
@@ -334,10 +334,22 @@ def finish(config: dict, lead: str, person: str, host: str, result: dict, told: 
         if not card.get("walk") or f"{at}: #{n} walk" in told:
             continue
         told.append(f"{at}: #{n} walk")
-        lines.append(f"preview: #{n}'s walk on {host}: {card['walk']}")
+        lines.append(walk_line(config, lead, person, host, card))
         if card.get("walk") == "fail" and card.get("mode") == "loop":
             lines.append(send_back(config, lead, card))
     return lines
+
+
+def walk_line(config: dict, lead: str, person: str, host: str, card: dict) -> str:
+    """The digest line for a card's walk. A failed walk is told to the person too, on its own, with its reason: 12
+    of 14 walks failed, and each was one bare `fail` in the lead's digest, after a line that said the screen was
+    open."""
+    n, walk = card["card"], card["walk"]
+    if walk != "fail":
+        return f"preview: #{n}'s walk on {host}: " + ("left no report" if walk == "no report" else walk)
+    found = "; ".join(card.get("findings") or [])[:400] or f"walk-{n}.md on {host} names no failure"
+    sentence = f"the walk of #{n} ({card['branch']}) on {host} failed: {found}"
+    return f"preview: {sentence}" + ping(config, lead, person, sentence)
 
 
 def ping(config: dict, lead: str, person: str, sentence: str) -> str:
@@ -529,9 +541,18 @@ def open_card(config: dict, root, folder: Path, shown: dict, card: dict, guided=
         got["walk"] = walked or "no report"
         say(f"#{n}'s walk: {got['walk']}")
         if walked == "fail":
-            got["findings"] = [f"{f.path}: {f.text}" if f.path else f.text
-                               for f in batch.parse_walk_failures(report.read_text())][:5]
+            got["findings"] = walk_failures(report.read_text())
     return got
+
+
+def walk_failures(text: str) -> list[str]:
+    """A failed walk's reasons, at most five: its `flow — what happened — screenshot — file` lines, else the flow
+    lines that say fail, since a walk blocked before the screen often takes no screenshot to name."""
+    from colony import batch
+
+    found = [f"{f.path}: {f.text}" if f.path else f.text for f in batch.parse_walk_failures(text)]
+    found = found or [line.strip(" -*") for line in text.splitlines()[1:] if re.search(r"\bfail", line, re.I)]
+    return [line[:300] for line in found if line][:5]
 
 
 def agent(config: dict, role: str, prompt: str, root, report: Path, parse):
@@ -562,7 +583,8 @@ def replies(config: dict) -> list[str]:
             continue
         shown = result.get("preview") or {}
         text = f"preview ran on {shown.get('web') or 'no address'}: " + (
-            ", ".join(f"#{c['card']} {c.get('guide') or 'not opened'}" for c in result.get("cards") or [])
+            ", ".join(f"#{c['card']} {c.get('guide') or 'not opened'}" + (f", walk {c['walk']}" if c.get("walk") else "")
+                      for c in result.get("cards") or [])
             or result.get("error") or "no cards")
         hosting.post(config, hosting.body("reply", {"id": key, "text": text, "result": result}))
         result["replied"] = True

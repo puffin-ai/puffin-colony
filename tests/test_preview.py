@@ -175,6 +175,32 @@ def test_a_failed_loop_walk_goes_back_to_the_cards_builder(world):
         [f"preview: the stack on {HERE} did not start: exit 1"]
 
 
+def test_a_failed_walk_reaches_the_person_as_failed_with_its_reason(world):
+    """Records: 12 of 14 walks failed, and each was a bare `fail` in the lead's digest after a line that said the
+    screen was open. A failed walk is told to the person on its own line, with its reason."""
+    result = {"preview": {"web": "http://w", "ready": True}, "cards": [
+        {"card": 4517, "branch": "builder-1/4517", "builder": "builder-1", "mode": "once", "guide": "ready",
+         "url": "u", "walk": "fail", "findings": ["sign-in: the test account is over its daily code ceiling"]},
+        {"card": 12, "branch": "b/12", "builder": "b", "mode": "once", "guide": "ready", "url": "u",
+         "walk": "no report"}]}
+    lines = preview.finish(config(), "lead", "ana", HERE, result)
+    failed = f"the walk of #4517 (builder-1/4517) on {HERE} failed: sign-in: the test account is over its daily code"
+    assert lines[1] == f"preview: {failed} ceiling; pinged @ana-gh on #77"
+    assert world["sent"][1] == (77, f"@ana-gh preview: {failed} ceiling (from lead)")
+    assert lines[3] == f"preview: #12's walk on {HERE}: left no report" and len(world["sent"]) == 3
+
+
+def test_a_walk_blocked_before_the_screen_still_gives_its_reason():
+    """Records: #4517's and #4483's walks failed on sign-in before any screen, with no screenshot to name, so the
+    walk's failure lines gave no finding. The flow lines that say fail are the reason then."""
+    text = ("walk: fail\nCourse sheet, failed read says so: fail, not walked: no sign-in possible; 0 of 4 runs\n"
+            "console errors: none\n")
+    assert preview.walk_failures(text) == ["Course sheet, failed read says so: fail, not walked: no sign-in possible; "
+                                           "0 of 4 runs"]
+    shot = "walk: fail\nflow 1 — the button does nothing — walk-shots/a.png — apps/web/src/page.tsx\n"
+    assert preview.walk_failures(shot)[0].startswith("apps/web/src/page.tsx: flow 1")
+
+
 def test_the_host_queues_a_preview_request_once_and_replies_when_its_run_ends(world, monkeypatch):
     cfg = config(host=HERE)
     data = {"id": "abc", "to": HERE, "lead": "lead", "person": "ana", "branches": ["origin/b/10"],
