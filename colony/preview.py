@@ -73,6 +73,7 @@ ROUTE_SECONDS = 15  # the most the run waits for the guide's address to answer
 REPLY_WAIT = 60 * 60  # seconds the lead waits for a host's reply before it gives up on the request
 READ_EVERY = 60  # seconds between the lead's reads of the coordination issue while a request waits
 KEEP = 200  # the done lines the lead remembers reading
+clock = time.monotonic  # what a run's two times are measured by
 END_SIGNALS = [signal.SIGTERM] + ([signal.SIGHUP] if hasattr(signal, "SIGHUP") else [])  # a run's log names them
 
 
@@ -354,7 +355,8 @@ def finish(config: dict, lead: str, person: str, host: str, result: dict, told: 
         n, url, state = card["card"], card.get("url") or shown.get("web", ""), card.get("state")
         checked = f" (checked: {checks_text(card)})" if checks_text(card) else ""
         if state == "ready":
-            sentence = f"#{n} ({card['branch']}) is open at its changed screen on {host}: {url}{checked}"
+            sentence = f"#{n} ({card['branch']}) is open at its changed screen on {host}: {url}{checked}" + \
+                times_text(result, card)
         elif state == "sign-in":
             sentence = f"#{n} ({card['branch']}) waits on a sign-in for you on {host}: {url}{checked}"
         else:
@@ -519,8 +521,12 @@ def keep_result(project: str, data: dict, result: dict) -> None:
 
 def run_once(config: dict, data: dict, root=None, keep=None) -> dict:
     """Run the command for the request's branches, then the guide and the walker for each of its cards. `keep` gets
-    the result so far, marked partial, each time a card's guide reports, before its walk."""
+    the result so far, marked partial, each time a card's guide reports, before its walk. Two times are kept apart:
+    `startup_seconds`, the command's own run until the stack answers, and each ready card's `ready_seconds`, from
+    the run's start until its changed screen passed its checks; the records showed 37 s of the first and 157 s of
+    the second, as medians, and only the first was ever told."""
     root = root or cli.repo_root()
+    began = clock()
     asked = [card["card"] for card in data["cards"]]
     line = command_line(settings(config)["command"], data["branches"])
     command, shell, env = portable.shell(line, dict(os.environ))
@@ -529,25 +535,29 @@ def run_once(config: dict, data: dict, root=None, keep=None) -> dict:
                               errors="replace", timeout=RUN_MINUTES * 60)
     except (OSError, subprocess.SubprocessError) as e:
         return {"preview": None, "error": f"{line}: {e}", "cards": [], "asked": asked}
-    shown = preview_of(proc.stdout)
+    shown, startup = preview_of(proc.stdout), round(clock() - began)
     if not shown or not shown.get("ready"):
         tail = (proc.stdout + proc.stderr).strip().splitlines()[-3:]
         return {"preview": shown, "error": f"{line} exited {proc.returncode}: {' / '.join(tail)}", "cards": [],
-                "asked": asked}
+                "asked": asked, "startup_seconds": startup}
     folder = wait.state_path(config["project"]["name"], "preview-reports").with_suffix("") / data["id"]
     folder.mkdir(parents=True, exist_ok=True)
-    say(f"the stack answers on {shown.get('web', '')}")
+    say(f"the stack answers on {shown.get('web', '')}, {startup} s after the run began")
     cards = []
 
     def guided(got: dict) -> None:
+        if got.get("state") == "ready":
+            got["ready_seconds"] = round(clock() - began)
         say(f"#{got['card']}'s guide: {got.get('guide') or 'no report'} {got.get('url', '')}".rstrip()
-            + (f"; blocked: {got.get('reason')}" if got.get("state") == "blocked" else ""))
+            + (f"; blocked: {got.get('reason')}" if got.get("state") == "blocked" else "")
+            + (f"; ready {got['ready_seconds']} s after the run began" if "ready_seconds" in got else ""))
         if keep:
-            keep({"preview": shown, "error": "", "cards": cards + [dict(got)], "partial": True})
+            keep({"preview": shown, "error": "", "cards": cards + [dict(got)], "partial": True,
+                  "startup_seconds": startup})
 
     for card in data["cards"]:
         cards.append(open_card(config, root, folder, shown, card, guided))
-    return {"preview": shown, "error": "", "cards": cards}
+    return {"preview": shown, "error": "", "cards": cards, "startup_seconds": startup}
 
 
 def open_card(config: dict, root, folder: Path, shown: dict, card: dict, guided=None) -> dict:
@@ -656,6 +666,20 @@ def verdict(n: int, found: dict | None, checks: dict) -> tuple[str, str]:
     return found["guide"], ""
 
 
+def times_text(result: dict, card: dict) -> str:
+    """The run's two times, kept apart, for the line to the person: when the stack answered, and when the card's
+    screen was ready to use; "" when neither was measured."""
+    said = [f"stack up in {duration(result['startup_seconds'])}" if "startup_seconds" in result else "",
+            f"screen ready {duration(card['ready_seconds'])} after the run began" if "ready_seconds" in card else ""]
+    return "; " + ", ".join(part for part in said if part) if any(said) else ""
+
+
+def duration(seconds) -> str:
+    """Seconds as `37 s` or `2 min 37 s`."""
+    seconds = int(seconds)
+    return f"{seconds // 60} min {seconds % 60} s" if seconds >= 60 else f"{seconds} s"
+
+
 def checks_text(card: dict) -> str:
     """The checks made before the person was asked to look, in one line, or "" when none was made."""
     checks = card.get("checks") or {}
@@ -735,8 +759,8 @@ def replies(config: dict) -> list[str]:
             continue
         shown = result.get("preview") or {}
         text = f"preview ran on {shown.get('web') or 'no address'}: " + (
-            ", ".join(f"#{c['card']} {c.get('state') or 'not opened'}" + (f", walk {c['walk']}" if c.get("walk") else "")
-                      for c in result.get("cards") or [])
+            ", ".join(f"#{c['card']} {c.get('state') or 'not opened'}"
+                      + (f", walk {c['walk']}" if c.get("walk") else "") for c in result.get("cards") or [])
             or result.get("error") or "no cards")
         hosting.post(config, hosting.body("reply", {"id": key, "text": text, "result": result}))
         result["replied"] = True

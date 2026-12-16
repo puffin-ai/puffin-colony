@@ -1,4 +1,5 @@
 """A done screen card goes on the person's local stack, with its changed screen open and a ping (preview.py)."""
+import itertools
 import json
 
 import pytest
@@ -50,6 +51,8 @@ def world(monkeypatch, tmp_path):
     monkeypatch.setattr(preview, "tip", lambda root, branch: SHA)
     monkeypatch.setattr(preview, "holds", lambda root, commit, sha, branch: seen["holds"])
     monkeypatch.setattr(preview, "route", lambda url: {"ok": True, "detail": f"{url} answers 200"})
+    ticks = itertools.count(0, 10)  # each reading of a run's clock is 10 s after the last
+    monkeypatch.setattr(preview, "clock", lambda: next(ticks))
     monkeypatch.setattr(hosting, "post", lambda config, text: seen["posted"].append(text))
     monkeypatch.setattr(hosting.cli, "gh_login", lambda: "ana-gh")
     monkeypatch.setattr(presence, "read_comments", lambda config: seen["comments"])
@@ -255,7 +258,9 @@ def test_a_run_holds_the_branches_and_opens_each_card(world, monkeypatch, tmp_pa
         "sign-in": {"ok": True, "detail": "signed in as the student test account"},
         "route": {"ok": True, "detail": "http://127.0.0.1:4160/x answers 200"},
         "data": {"ok": True, "detail": "the test data serves the step"}},
-        "guide": "ready", "url": "http://127.0.0.1:4160/x", "state": "ready", "reason": "", "walk": "pass"}]
+        "guide": "ready", "url": "http://127.0.0.1:4160/x", "state": "ready", "reason": "", "ready_seconds": 20,
+        "walk": "pass"}]
+    assert result["startup_seconds"] == 10
     json.dumps(result)  # it goes back in a reply's JSON
 
 
@@ -283,7 +288,8 @@ def test_4364_a_run_killed_in_its_walk_still_pings_the_person_and_its_walk_follo
     with pytest.raises(Killed):
         preview.run(cfg)
     ping = (f"#10 (builder-9/10) is open at its changed screen on {HERE}: http://127.0.0.1:4160/onboarding"
-            + checked("builder-9/10", "http://127.0.0.1:4160/onboarding"))
+            + checked("builder-9/10", "http://127.0.0.1:4160/onboarding")
+            + "; stack up in 10 s, screen ready 20 s after the run began")
     assert step(cfg, [], now=1100.0) == [f"preview: {ping}; pinged @ana-gh on #77"]
     assert world["sent"] == [(77, f"@ana-gh preview: {ping} (from lead)")]
     assert "#10's guide: ready http://127.0.0.1:4160/onboarding" in capsys.readouterr().out  # preview-run.log
@@ -481,3 +487,19 @@ def test_the_route_check_asks_the_address_itself():
         server.server_close()
     assert preview.route(f"{web}/ok")["ok"] is False  # nothing answers now
     assert preview.route("")["ok"] is None
+
+
+def test_startup_and_the_time_until_the_screen_is_ready_are_kept_apart(world, monkeypatch, tmp_path):
+    """Records: the stack answered in a median 37 s, and the guide's screen came a median 157 s after the run began;
+    only the stack's own seconds were kept. Both are kept, apart, and the person's line names both."""
+    ticks = iter([0, 37, 157, 200, 210, 220])
+    monkeypatch.setattr(preview, "clock", lambda: next(ticks))
+    result, ran = run_card(monkeypatch, tmp_path, {"web": "http://w", "ready": True, "commit": COMMIT,
+                                                   "seconds": 35})
+    assert result["startup_seconds"] == 37 and result["cards"][0]["ready_seconds"] == 157
+    assert result["preview"]["seconds"] == 35  # the stack's own count stays beside it
+    line = preview.finish(config(), "lead", "ana", HERE, result)[0]
+    assert "; stack up in 37 s, screen ready 2 min 37 s after the run began; pinged" in line
+    blocked, _ = run_card(monkeypatch, tmp_path, {"web": "http://w", "ready": True, "commit": COMMIT},
+                          found=guide(data="missing"))
+    assert "ready_seconds" not in blocked["cards"][0]  # a blocked screen never counts as ready
