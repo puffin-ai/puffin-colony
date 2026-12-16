@@ -10,6 +10,18 @@ COMMAND = "tools/start-puffin-local/start-puffin-local --branch {branches}"
 SHA, COMMIT = "9d0105f0f6aa", "5681dc2d2a"
 
 
+def guide(state="ready", url="http://127.0.0.1:4160/x", account="the student test account", data="ok", missing="",
+          why=""):
+    """What guide_of reads from a guide's report."""
+    return {"guide": state, "url": url, "why": why, "account": account, "data": data, "missing": missing}
+
+
+def checked(branch, url):
+    """The checks a ready card passed, as the line to the person names them."""
+    return (f" (checked: the stack at {COMMIT} holds origin/{branch} at 9d0105f0f6; signed in as the student test "
+            f"account; {url} answers 200; the test data serves the step)")
+
+
 def config(host=HERE, command=COMMAND, walk_paths=("apps/web/",)):
     found = {"project": {"name": "demo", "repo": "ana/demo", "base": "dev"}, "gate": {"walk_paths": list(walk_paths)},
              "people": {"ana": {"login": "ana-gh"}}}
@@ -37,6 +49,7 @@ def world(monkeypatch, tmp_path):
     monkeypatch.setattr(preview, "unbatched", lambda config, root, branch: branch not in seen["batched"])
     monkeypatch.setattr(preview, "tip", lambda root, branch: SHA)
     monkeypatch.setattr(preview, "holds", lambda root, commit, sha, branch: seen["holds"])
+    monkeypatch.setattr(preview, "route", lambda url: {"ok": True, "detail": f"{url} answers 200"})
     monkeypatch.setattr(hosting, "post", lambda config, text: seen["posted"].append(text))
     monkeypatch.setattr(hosting.cli, "gh_login", lambda: "ana-gh")
     monkeypatch.setattr(presence, "read_comments", lambda config: seen["comments"])
@@ -231,14 +244,17 @@ def test_a_run_holds_the_branches_and_opens_each_card(world, monkeypatch, tmp_pa
     monkeypatch.setattr(preview.subprocess, "run",  # on Windows the line goes through the environment (portable.shell)
                         lambda command, env=None, **kw: ran.append(f"{command} {env or ''}") or Done())
     monkeypatch.setattr(preview, "agent", lambda config, role, prompt, root, report, parse:
-                        ("ready", "http://127.0.0.1:4160/x") if role == "guide" else "pass")
+                        guide() if role == "guide" else "pass")
     data = {"id": "r1", "branches": ["origin/b/10", "origin/c/11"],
             "cards": [{"card": 10, "branch": "b/10", "sha": SHA, "builder": "b", "files": ["apps/web/a.tsx"],
                        "walk": "once"}]}
     result = preview.run_once(config(), data, root=tmp_path)
     assert "--branch origin/b/10 --branch origin/c/11" in str(ran[0])
     assert result["cards"] == [{"card": 10, "branch": "b/10", "builder": "b", "mode": "once", "checks": {
-        "revision": {"ok": True, "detail": f"the stack at {COMMIT} holds origin/b/10 at 9d0105f0f6"}},
+        "revision": {"ok": True, "detail": f"the stack at {COMMIT} holds origin/b/10 at 9d0105f0f6"},
+        "sign-in": {"ok": True, "detail": "signed in as the student test account"},
+        "route": {"ok": True, "detail": "http://127.0.0.1:4160/x answers 200"},
+        "data": {"ok": True, "detail": "the test data serves the step"}},
         "guide": "ready", "url": "http://127.0.0.1:4160/x", "state": "ready", "reason": "", "walk": "pass"}]
     json.dumps(result)  # it goes back in a reply's JSON
 
@@ -258,7 +274,7 @@ def test_4364_a_run_killed_in_its_walk_still_pings_the_person_and_its_walk_follo
     def agent(config, role, prompt, root, report, parse):
         if role == "walker":
             raise Killed  # the run ends here, before any result of its own
-        return "ready", "http://127.0.0.1:4160/onboarding"
+        return guide(url="http://127.0.0.1:4160/onboarding")
 
     monkeypatch.setattr(preview.subprocess, "run", lambda *a, **kw: Done())
     monkeypatch.setattr(preview, "agent", agent)
@@ -266,7 +282,8 @@ def test_4364_a_run_killed_in_its_walk_still_pings_the_person_and_its_walk_follo
     step(cfg, [done(10)])
     with pytest.raises(Killed):
         preview.run(cfg)
-    ping = f"#10 (builder-9/10) is open at its changed screen on {HERE}: http://127.0.0.1:4160/onboarding"
+    ping = (f"#10 (builder-9/10) is open at its changed screen on {HERE}: http://127.0.0.1:4160/onboarding"
+            + checked("builder-9/10", "http://127.0.0.1:4160/onboarding"))
     assert step(cfg, [], now=1100.0) == [f"preview: {ping}; pinged @ana-gh on #77"]
     assert world["sent"] == [(77, f"@ana-gh preview: {ping} (from lead)")]
     assert "#10's guide: ready http://127.0.0.1:4160/onboarding" in capsys.readouterr().out  # preview-run.log
@@ -323,7 +340,7 @@ def test_4364_a_card_whose_guide_set_up_no_screen_is_blocked_and_says_why_once(m
     assert preview.finish(config(), "lead", "ana", HERE, result, told) == [] and len(pinged) == 2
 
 
-def run_card(monkeypatch, tmp_path, shown, card=None, guide=("ready", "http://127.0.0.1:4160/x")):
+def run_card(monkeypatch, tmp_path, shown, card=None, found=None):
     """Run one request's run_once with a stack whose preview line is `shown`, recording which agents ran."""
     ran = []
 
@@ -333,7 +350,7 @@ def run_card(monkeypatch, tmp_path, shown, card=None, guide=("ready", "http://12
 
     monkeypatch.setattr(preview.subprocess, "run", lambda *a, **kw: Done())
     monkeypatch.setattr(preview, "agent", lambda config, role, prompt, root, report, parse:
-                        ran.append(role) or (guide if role == "guide" else "pass"))
+                        ran.append(role) or ((found or guide()) if role == "guide" else "pass"))
     card = card or {"card": 4416, "branch": "builder-2/4416", "sha": SHA, "builder": "builder-2",
                     "files": ["apps/web/a.tsx"], "walk": "once"}
     result = preview.run_once(config(), {"id": "r1", "branches": [f"origin/{card['branch']}"], "cards": [card]},
@@ -393,3 +410,74 @@ def test_holds_asks_git_whether_the_stack_commit_holds_the_revision(tmp_path):
     assert preview.holds(tmp_path, new, new, "b/1")[0] == 0
     assert preview.holds(tmp_path, old, new, "b/1")[0] == 1
     assert preview.holds(tmp_path, new, "0" * 40, "b/1")[0] not in (0, 1)
+
+
+def test_the_guide_report_gives_its_state_account_and_data():
+    report = ("guide: ready http://127.0.0.1:4160/student?view=setup\naccount: the berkeley student\n"
+              "data: missing course materials: the fixture uploads none\nopened /student\n")
+    assert preview.guide_of(report) == guide(url="http://127.0.0.1:4160/student?view=setup",
+                                             account="the berkeley student", data="missing",
+                                             missing="course materials: the fixture uploads none")
+    assert preview.guide_of("guide: blocked the screen shows the old code\n")["why"] == "the screen shows the old code"
+    assert preview.guide_of("guide: sign-in http://w/start\n")["account"] == ""
+    assert preview.guide_of("guide: not-ready http://w\n") is None  # what #3868's guide wrote: no screen
+
+
+@pytest.mark.parametrize("found,state,why,walked", [
+    (guide(data="missing", missing="course materials"), "blocked", "the test data lacks course materials", []),
+    (guide(why="the screen shows the old code", state="blocked", url=""), "blocked", "the screen shows the old code",
+     []),
+    (guide(state="sign-in", url="http://127.0.0.1:4160/start", account=""), "sign-in", "", ["walker"]),
+    (guide(account="", data=""), "ready", "", ["walker"]),
+])
+def test_a_card_is_ready_only_when_the_guide_shows_the_step_and_no_check_fails(
+        world, monkeypatch, tmp_path, found, state, why, walked):
+    """Records: 9 of the 12 failed walks were sign-in, test data or an integration off, on screens the guide called
+    ready. Before the person is asked to look, the sign-in, route and data checks run; a failed data or route check,
+    or a guide that says blocked, blocks the card and no walk runs on it."""
+    result, ran = run_card(monkeypatch, tmp_path, {"web": "http://127.0.0.1:4160", "ready": True, "commit": COMMIT,
+                                                   "held": ["origin/builder-2/4416"]}, found=found)
+    card = result["cards"][0]
+    assert (card["state"], card["reason"]) == (state, why) and ran == ["guide"] + walked
+    assert list(card["checks"]) == ["revision", "sign-in", "route", "data"]
+    line = preview.finish(config(), "lead", "ana", HERE, result)[0]
+    assert ("Preview blocked" in line) == (state == "blocked")
+    if state == "ready":  # a check it could not make is said, not passed over
+        assert "the guide named no account" in line and "did not say whether the test data serves the step" in line
+
+
+def test_a_route_that_answers_404_blocks_the_card(world, monkeypatch, tmp_path):
+    """Records: #4416's and #4432's dev routes answered Page not found on the stack's production build."""
+    monkeypatch.setattr(preview, "route", lambda url: {"ok": False, "detail": f"{url} answers 404"})
+    result, ran = run_card(monkeypatch, tmp_path, {"web": "http://w", "ready": True, "commit": COMMIT},
+                           found=guide(url="http://127.0.0.1:4160/dev/library"))
+    assert result["cards"][0]["reason"] == "http://127.0.0.1:4160/dev/library answers 404" and ran == ["guide"]
+
+
+def test_the_route_check_asks_the_address_itself():
+    """The route check against a real local server: a page passes, so does one that wants a session; Page not
+    found, a server error and a closed port fail."""
+    import http.server
+    import threading
+
+    class Pages(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response({"/ok": 200, "/private": 401, "/broken": 500}.get(self.path, 404))
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), Pages)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    web = f"http://127.0.0.1:{server.server_port}"
+    try:
+        assert preview.route(f"{web}/ok") == {"ok": True, "detail": f"{web}/ok answers 200"}
+        assert preview.route(f"{web}/private")["ok"] is True
+        assert preview.route(f"{web}/dev/library") == {"ok": False, "detail": f"{web}/dev/library answers 404"}
+        assert preview.route(f"{web}/broken")["ok"] is False
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert preview.route(f"{web}/ok")["ok"] is False  # nothing answers now
+    assert preview.route("")["ok"] is None

@@ -24,7 +24,9 @@ new branch is on its next run. The run, `colony preview-run`, runs in the backgr
 command, then for each new card a check that the stack holds the revision its done line pushed (revision): a card
 the stack skipped, does not hold, or whose commit it can't confirm is blocked, with no guide and no walk. Else a
 guide agent that opens the card's changed screen in a visible browser, signed in
-with a test account and never a real one, at the changed step (prompts/preview-guide.md), then, by the person's
+with a test account and never a real one, at the changed step (prompts/preview-guide.md). The card is ready only
+when the guide shows the step, its address answers (route) and its test data serves the step (data_check); the
+sign-in check and these go in the result and the line to the person (checks_text). Then, by the person's
 walks, the walker on that card's screens (prompts/preview-walk.md): `once` walks a card the first time only, `loop`
 after each of its done lines. Its result goes to ~/.colony/<project>/preview-results.json on the host.
 
@@ -47,6 +49,8 @@ import subprocess
 import sys
 import time
 import traceback
+import urllib.error
+import urllib.request
 import uuid
 from pathlib import Path
 
@@ -58,9 +62,14 @@ QUEUE = "preview-queue"  # the host's side: the request the next run takes, and 
 PREVIEW_LINE = re.compile(r"^\s*preview:\s*(\{.*\})\s*$", re.M)
 DONE_LINE = re.compile(r"\bdone,?\s+([\w.-]+/[\w.-]+)\s+pushed\b", re.I)
 CARD = re.compile(r"(?:^|\s)#(\d+)\b")
+GUIDE_LINE = re.compile(r"^\s*guide:\s*(ready|sign-in|blocked)\b\s*(.*?)\s*$", re.I)
+ACCOUNT_LINE = re.compile(r"^\s*account:\s*(.+?)\s*$", re.I | re.M)
+DATA_LINE = re.compile(r"^\s*data:\s*(ok|missing)\b[\s:—-]*(.*?)\s*$", re.I | re.M)
+CHECKS = ("revision", "sign-in", "route", "data")  # what is checked before the person is asked to look, in order
 START_WAIT = 60  # seconds a runner just started has to note its process id
 RUN_MINUTES = 30  # the most a run of the command may take
 AGENT_MINUTES = 20  # the most the guide or the walker may take on one card
+ROUTE_SECONDS = 15  # the most the run waits for the guide's address to answer
 REPLY_WAIT = 60 * 60  # seconds the lead waits for a host's reply before it gives up on the request
 READ_EVERY = 60  # seconds between the lead's reads of the coordination issue while a request waits
 KEEP = 200  # the done lines the lead remembers reading
@@ -343,10 +352,11 @@ def finish(config: dict, lead: str, person: str, host: str, result: dict, told: 
     lines = []
     for at, card in enumerate(result.get("cards") or []):  # a part holds the cards before it, in the same order
         n, url, state = card["card"], card.get("url") or shown.get("web", ""), card.get("state")
+        checked = f" (checked: {checks_text(card)})" if checks_text(card) else ""
         if state == "ready":
-            sentence = f"#{n} ({card['branch']}) is open at its changed screen on {host}: {url}"
+            sentence = f"#{n} ({card['branch']}) is open at its changed screen on {host}: {url}{checked}"
         elif state == "sign-in":
-            sentence = f"#{n} ({card['branch']}) waits on a sign-in for you on {host}: {url}"
+            sentence = f"#{n} ({card['branch']}) waits on a sign-in for you on {host}: {url}{checked}"
         else:
             sentence = f"Preview blocked: #{n} ({card['branch']}) on {host}: {card.get('reason') or 'no reason given'}"
         if f"{at}: #{n} guide" not in told:
@@ -559,11 +569,11 @@ def open_card(config: dict, root, folder: Path, shown: dict, card: dict, guided=
     prompt = batch.fill(cli.package_file("prompts", "preview-guide.md"), web=shown.get("web", ""), card=n,
                         branch=card["branch"], sha=sha, screens=batch.screens_text(config, card["files"]),
                         browser=batch.guide_browser_text(config, f"preview-{n}"), report=report)
-    found = agent(config, "guide", prompt, root, report, batch.parse_guide)
+    found = agent(config, "guide", prompt, root, report, guide_of)
     if found:
-        got["guide"], got["url"] = found
-    got["state"], got["reason"] = (got["guide"], "") if found else \
-        ("blocked", f"the guide set up no screen; guide-{n}.md on the preview host says why")
+        got["guide"], got["url"] = found["guide"], found["url"]
+        got["checks"].update({"sign-in": sign_in_check(found), "route": route(found["url"]), "data": data_check(found)})
+    got["state"], got["reason"] = verdict(n, found, got["checks"])
     if guided:
         guided(got)
     if card.get("walk") and got["state"] != "blocked":
@@ -577,6 +587,79 @@ def open_card(config: dict, root, folder: Path, shown: dict, card: dict, guided=
         if walked == "fail":
             got["findings"] = walk_failures(report.read_text())
     return got
+
+
+def guide_of(text: str) -> dict | None:
+    """A preview guide's report: its first line, `guide: ready <url>`, `guide: sign-in <url>` or `guide: blocked
+    <reason>`, and its `account:` and `data:` lines; None when the first line is none of those."""
+    lines = text.strip().splitlines()
+    first = GUIDE_LINE.match(lines[0]) if lines else None
+    if not first:
+        return None
+    guide, rest = first[1].lower(), first[2]
+    account, data = ACCOUNT_LINE.search(text), DATA_LINE.search(text)
+    return {"guide": guide, "url": "" if guide == "blocked" else (rest.split() or [""])[0],
+            "why": rest if guide == "blocked" else "", "account": account[1] if account else "",
+            "data": data[1].lower() if data else "", "missing": data[2] if data else ""}
+
+
+def sign_in_check(found: dict) -> dict:
+    """The sign-in check, from the guide's report: a test account signed in, none needed, or a sign-in page left for
+    the person. Two of the records' walks failed on sign-in alone."""
+    account = found["account"]
+    if found["guide"] == "sign-in":
+        return {"ok": False, "detail": "no test account got in, so the guide left the sign-in page for you"}
+    if not account:
+        return {"ok": None, "detail": "the guide named no account"}
+    if account.lower() == "none":
+        return {"ok": True, "detail": "the screen needs no sign-in"}
+    return {"ok": True, "detail": f"signed in as {account}"}
+
+
+def data_check(found: dict) -> dict:
+    """The test data check, from the guide's report: whether the test account holds what the changed step needs to
+    show the change. Missing data failed two walks in the records, and was behind two more."""
+    if found["data"] == "missing":
+        return {"ok": False, "detail": f"the test data lacks {found['missing'] or 'what the step needs'}"}
+    if found["data"] == "ok":
+        return {"ok": True, "detail": "the test data serves the step"}
+    return {"ok": None, "detail": "the guide did not say whether the test data serves the step"}
+
+
+def route(url: str) -> dict:
+    """The route check: the run asks the guide's address itself. A page that answers, even 401 or 403 to a request
+    with no session, passes; Page not found, a server error or no answer fails, as dev-only routes answered 404 on
+    the stack's production build in two walks."""
+    if not url.startswith(("http://", "https://")):
+        return {"ok": None, "detail": "the guide gave no address to check"}
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))  # the stack is local: no proxy
+    try:
+        with opener.open(url, timeout=ROUTE_SECONDS) as reply:
+            return {"ok": True, "detail": f"{url} answers {reply.status}"}
+    except urllib.error.HTTPError as e:
+        return {"ok": e.code in (401, 403), "detail": f"{url} answers {e.code}"}
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        return {"ok": False, "detail": f"{url} does not answer: {getattr(e, 'reason', e)}"}
+
+
+def verdict(n: int, found: dict | None, checks: dict) -> tuple[str, str]:
+    """The card's state and why: `ready` only when the guide shows the changed step and no check failed, `sign-in`
+    when it waits on the person's sign-in, else `blocked` with the first reason. A check it could not make is no
+    failure, and the line to the person names it."""
+    if not found:
+        return "blocked", f"the guide set up no screen; guide-{n}.md on the preview host says why"
+    if found["guide"] == "blocked":
+        return "blocked", found["why"] or "the guide could not open the changed step"
+    failed = [checks[name]["detail"] for name in ("route", "data") if checks.get(name, {}).get("ok") is False]
+    if failed:
+        return "blocked", failed[0]
+    return found["guide"], ""
+
+
+def checks_text(card: dict) -> str:
+    """The checks made before the person was asked to look, in one line, or "" when none was made."""
+    checks = card.get("checks") or {}
+    return "; ".join(checks[name]["detail"] for name in CHECKS if name in checks)
 
 
 def walk_failures(text: str) -> list[str]:
