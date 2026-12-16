@@ -316,10 +316,9 @@ def summary(config: dict, name: str, helpers: int | None = None, now: float | No
     return "; ".join(parts) or "no forecast: no reading"
 
 
-def account_lines(config: dict, now: float | None = None, relative: bool = True) -> list[str]:
-    """Each account on this computer with its room, how old its reading is, and its forecast, for `colony watch` and
-    the status page. `relative` says the age as `read 3 min ago`; otherwise as the time it was read, which stays
-    true on a page that changes only every few minutes. A reading past [pool] stale_minutes says so."""
+def account_lines(config: dict, now: float | None = None) -> list[str]:
+    """Each account on this computer with its room, how old its reading is, such as `read 3 min ago`, and its
+    forecast, for `colony watch`. A reading past [pool] stale_minutes says so."""
     now = time.time() if now is None else now
     pool = capacity.policy(config)
     lines = []
@@ -332,7 +331,7 @@ def account_lines(config: dict, now: float | None = None, relative: bool = True)
                                                       if found[window][1] else "")
                  for window, short in cli.WINDOWS.items() if window in found]
         age = capacity.reading_age(config, name, now)
-        read = "" if age is None else (f", read {cli.ago(age)} ago" if relative else f", read at {clock(now - age, now)}")
+        read = "" if age is None else f", read {cli.ago(age)} ago"
         text = f"{name}: {', '.join(parts)}{read}"
         if capacity.stale(config, name, pool, now) is not None:
             text += f": stale, past [pool] stale_minutes ({pool.stale_minutes:g}), so placement counts its room unknown"

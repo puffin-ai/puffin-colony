@@ -182,7 +182,7 @@ def running(pid: int) -> bool:
 
 @dataclass(frozen=True)
 class Settings:
-    """[watch]: how the team watch, the reporting rhythm, the watchdog and the status page behave."""
+    """[watch]: how the team watch, the reporting rhythm and the watchdog behave."""
 
     idle_minutes: float = 20.0  # a session quiet this long, with no reason given, is idle
     report_minutes: float = 30.0  # a working helper sends a report at least this often
@@ -190,8 +190,6 @@ class Settings:
     intent_hours: float = 4.0  # a wait or a hold with no end time is checked after this long
     late_after: float = 1.0  # a card past this many times its predicted minutes is late
     every_minutes: float = 2.0  # how often the lead's wait and the watchdog look at the team
-    page: bool = True  # whether the watchdog keeps the status page
-    page_minutes: float = 5.0  # how often the status page may change
     watchdog: bool = True  # whether the lead's wait starts the watchdog when none runs on its computer
     escalate_minutes: float = 60.0  # a lead past due or idle this long: its person hears it (watchdog.silence)
     stray_minutes: float = 60.0  # a helper with no card whose lead is gone this long: `colony who` says to stop it
@@ -202,11 +200,12 @@ class Settings:
 
 
 NUMBERS = {"idle_minutes": (1, None), "report_minutes": (5, None), "agent_minutes": (1, None),
-           "intent_hours": (0.25, None), "late_after": (0.5, 10), "every_minutes": (0.5, 60), "page_minutes": (1, None),
+           "intent_hours": (0.25, None), "late_after": (0.5, 10), "every_minutes": (0.5, 60),
            "escalate_minutes": (5, None), "stray_minutes": (5, None), "orphan_minutes": (5, None),
            "idle_close_minutes": (5, None), "group_stall_minutes": (5, None),
            "quit_hours": (1, None)}
-SWITCHES = ("page", "watchdog")
+SWITCHES = ("watchdog",)
+GONE = ("page", "page_minutes")  # keys an older config may still set, read as nothing
 
 
 def settings(config: dict) -> Settings:
@@ -216,7 +215,7 @@ def settings(config: dict) -> Settings:
     table = config.get("watch") or {}
     if not isinstance(table, dict):
         raise cli.ColonyError(f"{cli.CONFIG_NAME}: [watch] is a table")
-    unknown = sorted(set(table) - set(NUMBERS) - set(SWITCHES))
+    unknown = sorted(set(table) - set(NUMBERS) - set(SWITCHES) - set(GONE))
     if unknown:
         raise cli.ColonyError(f"{cli.CONFIG_NAME}: [watch] has no key {unknown[0]!r}: its keys are "
                               f"{', '.join([*NUMBERS, *SWITCHES])}")
@@ -951,10 +950,10 @@ def team_now(config: dict, now: float, read: tuple[list, str] | None = None) -> 
 
 
 def watch_command(config: dict, args) -> int:
-    """`colony watch [--json] [--page] [--folded]`: every lead and helper with what it does and why, what is worth a
-    look, the cards' progress, and each account on this computer with how old its reading is; --page writes the
-    status page now and prints its link; --folded prints the helper lines the lead's digest folded (chatter.py)."""
-    from colony import chatter, progress, statuspage
+    """`colony watch [--json] [--folded]`: every lead and helper with what it does and why, what is worth a look, the
+    cards' progress, and each account on this computer with how old its reading is; --folded prints the helper lines
+    the lead's digest folded (chatter.py)."""
+    from colony import chatter, progress
 
     if args.folded:
         for line in chatter.folded(config["project"]["name"], wait.state_name(cli.LEAD)):
@@ -964,10 +963,6 @@ def watch_command(config: dict, args) -> int:
     team, note = team_now(config, now)
     if note:
         print(note, file=sys.stderr)
-    if args.page:
-        cards, why = progress.cards_or_note(config)
-        print(statuspage.publish(config, statuspage.render(config, team, s, now, cards, why), force=True))
-        return 0
     found = [item for m in team.values() for item in findings(m, s, now, team)]
     if args.json:
         print(json.dumps({"members": [{**asdict(m), "state": standing(m, s, now, team)[0],
@@ -994,7 +989,7 @@ def watch_command(config: dict, args) -> int:
 
 
 def member_line(member: Member, s: Settings, now: float, team: dict[str, Member]) -> str:
-    """One session's line in `colony watch` and on the status page."""
+    """One session's line in `colony watch`."""
     word, detail = standing(member, s, now, team)
     who = member.name + (f" (helper of {member.lead})" if member.kind == "helper" and member.lead else "")
     where = f" on {member.computer}" if member.computer else ""
@@ -1024,7 +1019,6 @@ def register(sub) -> None:
     p = sub.add_parser("watch", help="every lead and helper with what it does and why, what is worth a look, and the "
                                      "cards' progress")
     p.add_argument("--json", action="store_true", help="print one JSON object")
-    p.add_argument("--page", action="store_true", help="write the status page now and print its link")
     p.add_argument("--folded", action="store_true", help="print the helper lines the lead's digest folded")
     p.set_defaults(run=watch_command)
     progress.register(sub)

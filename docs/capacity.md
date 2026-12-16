@@ -75,7 +75,7 @@ The same rule holds for every session Colony starts beside a lead: a researcher,
 
 ## Fresh readings
 
-A usage reading is a copy saved when it was fetched, and an old copy looks just like a new one. So Colony fetches a live reading before it places a session, and every room line says how old its reading is, such as `main: 5h 40% (resets 23:50 UTC), week 63% (resets Sat 10:00 UTC), read 3 min ago`. That line shows in `colony who`, in every status comment, in the briefing, in `colony capacity`, in `colony watch` and on the status page.
+A usage reading is a copy saved when it was fetched, and an old copy looks just like a new one. So Colony fetches a live reading before it places a session, and every room line says how old its reading is, such as `main: 5h 40% (resets 23:50 UTC), week 63% (resets Sat 10:00 UTC), read 3 min ago`. That line shows in `colony who`, in every status comment, in the briefing, in `colony capacity` and in `colony watch`.
 
 A reading older than `[pool] stale_minutes` (15) never places a session. When a live fetch fails, such as for an account signed out or a computer offline, the account's room counts as unknown, its old numbers are not used, and it comes after every account with a fresh reading. A helper never opens on an account with no reading, or one past `stale_minutes`: it counts as no room, and when no other account has room the helper waits, with each account's reason, which `colony capacity` shows too. A reading is fetched again once it is 10 minutes old, so `stale_minutes` is 10 at the least.
 

@@ -1,5 +1,5 @@
 """The self-improving agent (improve.py): asked once at setup, on by default; each task predicted from similar past
-tasks and recalibrated after each finished one; its steps in the history and on the status page; a slow task, a
+tasks and recalibrated after each finished one; its steps in the history and in the report; a slow task, a
 refused command, a check rerun and a stuck wait logged as Colony bugs with their slowest step; and a round that files
 one issue per top cause and sends the orchestrator one line."""
 import json
@@ -12,7 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from colony import batch, cli, cycle, folders, improve, predict, profile, statuspage, tidy, wait, watch
+from colony import batch, cli, cycle, folders, improve, predict, profile, tidy, wait, watch
 
 T0 = 1_800_000_000.0
 CONFIG = """[project]
@@ -181,16 +181,16 @@ def test_the_settings_come_from_colony_toml_and_are_checked(repo):
             improve.settings({**config, "improve": table})
 
 
-# A finished task's steps, in the history and on the status page
+# A finished task's steps, in the history and in the report
 
 
-def test_a_finished_tasks_steps_land_in_the_history_and_on_the_status_page(repo):
+def test_a_finished_tasks_steps_land_in_the_history_and_in_the_report(repo):
     config = config_with(repo)
     task = finish(config, 7, 3, steps=(("startup reading", 0.5), ("lock waits", 1), ("tests", 0.75)))
     assert task["steps"] == {"startup reading": 0.5, "lock waits": 1.0, "tests": 0.75, "edit": 0.75}
     assert task["slowest"] == "lock waits" and task["minutes"] == 3.0
     assert [r["kind"] for r in improve.read()] == ["open", "step", "step", "step", "task"]
-    page = statuspage.render(config, {}, watch.settings(config), T0 + 600)
+    page = "\n".join(improve.page_lines(config, T0 + 600))
     assert "## Colony's own speed" in page
     assert ("| #7 | S | 3 min | not batched yet | none recorded | 2 min | 1 min | lock waits | startup reading 30 s, "
             "edit 45 s, tests 45 s, lock waits 1 min |") in page
@@ -725,12 +725,12 @@ def test_a_card_logged_late_while_running_is_not_counted_again_when_it_is_done(r
     assert improve.running_check(running, T0 + 11 * 60, everyone("lead-a", "builder-1")) == []  # done is not running
 
 
-def test_a_card_running_late_shows_on_the_status_page_until_it_is_done(running):
+def test_a_card_running_late_shows_in_the_report_until_it_is_done(running):
     improve.running_check(running, T0 + 4 * 60, everyone("lead-a"))
-    page = statuspage.render(running, {}, watch.settings(running), T0 + 5 * 60)
+    page = "\n".join(improve.page_lines(running, T0 + 5 * 60))
     assert "while it runs too." in page and "Running past it now: #7 stuck on no helper alive." in page
     improve.task_done(running, 7, now=T0 + 6 * 60)
-    page = statuspage.render(running, {}, watch.settings(running), T0 + 7 * 60)
+    page = "\n".join(improve.page_lines(running, T0 + 7 * 60))
     assert "Running past it now" not in page
 
 
@@ -958,17 +958,17 @@ def test_a_start_line_to_another_helper_on_a_done_card_leaves_its_wait_as_it_was
     assert [r["session"] for r in kinds("open")] == ["lead-a"]
 
 
-def test_the_waiting_line_goes_to_the_orchestrator_and_the_status_page_until_the_merge(done_card, monkeypatch):
+def test_the_waiting_line_goes_to_the_orchestrator_and_the_report_until_the_merge(done_card, monkeypatch):
     told = []
     monkeypatch.setattr(improve, "orchestrator", lambda config: "ana-orchestrator")
     monkeypatch.setattr(folders, "tell", lambda config, to, sentence, sender: told.append((to, sentence)))
     assert improve.running_check(done_card, T0 + 3600, everyone("lead-a")) == []
     assert told == [("ana-orchestrator", "#7 (builder-1) waits past 1.5 times its prediction since its done line, "
                                          "59 min against 2 min: stuck on no batch started")]
-    page = statuspage.render(done_card, {}, watch.settings(done_card), T0 + 3700)
+    page = "\n".join(improve.page_lines(done_card, T0 + 3700))
     assert "Waiting past it since done: #7 stuck on no batch started." in page
     monkeypatch.setattr(improve, "in_review", lambda config, now: set())  # merged: Done on the board
-    assert "Waiting past it" not in statuspage.render(done_card, {}, watch.settings(done_card), T0 + 3800)
+    assert "Waiting past it" not in "\n".join(improve.page_lines(done_card, T0 + 3800))
 
 
 def test_the_board_is_read_at_most_every_few_minutes(repo, monkeypatch):

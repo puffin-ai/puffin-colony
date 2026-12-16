@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 from conftest import stub_path
-from colony import cli, portable, statuspage, watch
+from colony import cli, portable
 
 PACKAGE = Path(str(resources.files("colony")))
 CONFIG = """
@@ -132,7 +132,7 @@ def run_colony(home, *args, cwd):
                           env={"HOME": str(home), "PATH": stub_path(home / 'bin')}, stdin=subprocess.DEVNULL)
 
 
-def test_colony_checks_prints_here_by_default_keeps_a_new_mode_and_the_status_page_shows_it(config, capsys):
+def test_colony_checks_prints_here_by_default_and_keeps_a_new_mode(config, capsys):
     """Card 4031: who looks, here, later or away, is set apart from how hard the walker looks, once or loop, and
     `colony checks away loop` sets both as one setting; a bare `away` loops. `away-mode` sets what here becomes while
     the person is away, away loop by default."""
@@ -141,12 +141,9 @@ def test_colony_checks_prints_here_by_default_keeps_a_new_mode_and_the_status_pa
         return capsys.readouterr().out
 
     assert checks() == "Screen checks: here once; away loop while you are away\nScreens waiting for you: none\n"
-    assert "Screen checks: here once; away loop while you are away\n" in statuspage.render(
-        config, {}, watch.settings(config), time.time())
     assert checks("away", "once").startswith("Screen checks: away once: wrote ")
     assert checks("away").startswith("Screen checks: away loop: wrote ")  # a bare who drops the walk to its default
     assert checks("later").startswith("Screen checks: later: wrote ")
-    assert "Screen checks: later\n" in statuspage.render(config, {}, watch.settings(config), time.time())
     assert checks("here", "loop").startswith("Screen checks: here loop; away loop while you are away: wrote ")
     # PR 401's review: a walk alone means away with that walk, as `colony checks once|loop` did in 0.14
     assert checks("once").startswith("Screen checks: away once: wrote ")
@@ -159,13 +156,10 @@ def test_colony_checks_prints_here_by_default_keeps_a_new_mode_and_the_status_pa
         assert "takes <here|later|away> [once|loop]" in "".join(capsys.readouterr())
 
 
-def test_colony_small_prints_self_by_default_keeps_helper_and_the_status_page_shows_it(config, capsys):
+def test_colony_small_prints_self_by_default_and_keeps_helper(config, capsys):
     assert cli.main(["small"]) == 0 and capsys.readouterr().out == "Small changes: self\n"
-    assert "Screen checks: here once; away loop while you are away\nSmall changes: self\n" in statuspage.render(
-        config, {}, watch.settings(config), time.time())
     assert cli.main(["small", "helper"]) == 0 and capsys.readouterr().out.startswith("Small changes: helper: wrote ")
     assert cli.main(["small"]) == 0 and capsys.readouterr().out == "Small changes: helper\n"
-    assert "Small changes: helper\n" in statuspage.render(config, {}, watch.settings(config), time.time())
     assert cli.main(["checks"]) == 0 and capsys.readouterr().out.startswith("Screen checks: here once;")
     with pytest.raises(SystemExit):
         cli.main(["small", "nobody"])

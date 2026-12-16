@@ -36,7 +36,7 @@ Colony keeps each repo's state on this computer in `~/.colony/<name>/`, such as 
 
 A folder an older Colony made records no repo. A repo claims it, with no step for you, when its saved lines name that repo more often than any other, so its state keeps working. When they name another repo as often, the repo starts in a fresh `<name>@<owner>-<repo>` folder instead.
 
-Colony saves an issue number with its repo, such as the coordination issue's and the status page's, and uses a saved number only for that repo. A number saved for another repo, or by an older Colony with no repo, is never used to post or edit. Colony finds the issue again by its title in this repo.
+Colony saves an issue number with its repo, such as the coordination issue's, and uses a saved number only for that repo. A number saved for another repo, or by an older Colony with no repo, is never used to post or edit. Colony finds the issue again by its title in this repo.
 
 `check_env_file` is often a path on one computer, so each computer can set its own: put `[project] check_env_file = "<path>"` in `.colony/colony.local.toml`, which counts over the team's value and which git never tracks (`colony config local` makes it). When the team's file is missing on a computer that sets no value of its own, that computer's own checks, such as `colony fast-check`, `colony merge` and a batch's rounds, run without it. Colony prints one note naming the setting and the local file. A value in `colony.local.toml` that names a missing file still stops with an error, since that is a typo on this computer. A host never runs another computer's batch checks that need the file without it: it answers "can't run here", naming the area that needs it, and the batch moves on to a computer that has it, because the file can carry the private test database settings. Its status says whether it has the file, so a batch doesn't ask it such a round in the first place. Which checks need it is `check_env_areas`: with `check_env_areas = ["backend"]`, a host without the file still runs a round that checks only `web`. With no `check_env_areas`, every check needs it.
 
@@ -627,7 +627,7 @@ Both also read the [`[services]`](#services) tables, the same ones `colony servi
 
 ## `[watch]`
 
-Optional. How the team watch, the reporting rhythm, the watchdog and the status page behave. Every key has a default. See [watch.md](watch.md).
+Optional. How the team watch, the reporting rhythm and the watchdog behave. Every key has a default. See [watch.md](watch.md).
 
 | Key | Default | What it does |
 | --- | --- | --- |
@@ -637,21 +637,19 @@ Optional. How the team watch, the reporting rhythm, the watchdog and the status 
 | `intent_hours` | `4` | A wait or a hold with no end time is checked after this long. |
 | `late_after` | `1` | A card In progress past this many times its predicted minutes is late, and its lead hears once, and once more at twice that. |
 | `every_minutes` | `2` | How often the lead's wait and the watchdog look at the team. |
-| `page` | `true` | Whether the watchdog keeps the status page, the pinned `Colony: status` issue. |
-| `page_minutes` | `5` | How often the status page may change. |
 | `watchdog` | `true` | Whether the lead's wait starts the watchdog when none runs on its computer. |
-| `escalate_minutes` | `60` | A lead or an orchestrator whose wait or hold is this long past due, or that has sat idle with no helper busy and no reason given this long past `idle_minutes`, has its person mentioned on GitHub and an urgent line on the status page. See [watch.md](watch.md#who-hears-a-silent-lead). |
+| `escalate_minutes` | `60` | A lead or an orchestrator whose wait or hold is this long past due, or that has sat idle with no helper busy and no reason given this long past `idle_minutes`, has its person mentioned on GitHub. See [watch.md](watch.md#who-hears-a-silent-lead). |
 | `stray_minutes` | `60` | A live helper with no card, waiting or holding for this long while its lead shows no live status, because the lead was stopped or its group is done, is named in `colony who` as one to stop, with the `colony stop` command for it. |
 | `orphan_minutes` | `60` | A helper whose lead has shown no live status for this long, its status gone stale or cleared, is stopped by its own computer's `colony host` at its next report, and the host says so on the coordination issue. One whose folder holds uncommitted work is kept, said once. |
 | `idle_close_minutes` | `30` | A helper with no open card on any lead's board this long, whose last card for its lead is done, is named in its lead's wait in a `done:` line to close, one of standing order p35's reasons. Before then its own `done` line takes its lead's next ready card, or moves it to a live lead of the same person with ready cards and no free helper. |
-| `group_stall_minutes` | `60` | A started plan group, not done, whose lead and helpers have sent no report or intent change for this long, gets one urgent line to its orchestrator and on the status page, unless its lead declared a wait or a hold. See [watch.md](watch.md#a-stalled-group). |
+| `group_stall_minutes` | `60` | A started plan group, not done, whose lead and helpers have sent no report or intent change for this long, gets one urgent line to its orchestrator, unless its lead declared a wait or a hold. See [watch.md](watch.md#a-stalled-group). |
 | `quit_hours` | `24` | A watchdog started without `--stay` ends after this long with no session alive on its computer. |
 
 ```toml
 [watch]
 idle_minutes = 30
 report_minutes = 45
-page = false
+watchdog = false
 ```
 
 ## `[dashboard]`

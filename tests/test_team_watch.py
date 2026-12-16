@@ -170,11 +170,17 @@ def test_an_intent_change_has_the_status_comment_edited_at_the_next_poll(home):
 
 def test_settings_have_defaults_and_refuse_a_wrong_key_or_value():
     assert watch.settings({}) == watch.Settings()
-    assert watch.settings({"watch": {"idle_minutes": 30, "page": False}}).idle_minutes == 30.0
-    for table, message in (({"idel_minutes": 3}, "has no key 'idel_minutes'"), ({"page": "yes"}, "true or false"),
+    assert watch.settings({"watch": {"idle_minutes": 30, "watchdog": False}}).idle_minutes == 30.0
+    for table, message in (({"idel_minutes": 3}, "has no key 'idel_minutes'"), ({"watchdog": "yes"}, "true or false"),
                            ({"report_minutes": 1}, "report_minutes")):
         with pytest.raises(cli.ColonyError, match=message):
             watch.settings({"watch": table})
+
+
+def test_a_config_that_still_sets_a_removed_status_page_key_loads_and_the_key_does_nothing():
+    """The status page is gone: an older colony.toml with `[watch] page` or `page_minutes` still loads."""
+    assert watch.settings({"watch": {"page": True, "page_minutes": 5, "idle_minutes": 30}}) == \
+        watch.Settings(idle_minutes=30.0)
 
 
 # The lead's wait
