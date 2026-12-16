@@ -278,12 +278,6 @@ within_hours = 24                  # how far back both look for sessions that sh
 # migrations = []                  # the project's own migration paths or globs, such as "db/changes/*"
 # long_lived = []                  # other long-lived branches each release goes into, such as "staging"
 #
-# [health]                         # `colony health`: keep the shared branch green
-# branches = []                    # the shared branches; empty is the integration branch
-# source = "auto"                  # "ci", "local" (the full suite here), or "auto": CI when the commit has checks
-# every_minutes = 60               # how often `colony health watch` looks
-# pause = true                     # a red branch pauses every lead's merges until it passes, except named fixes
-#
 # [steps]                          # `colony step`: steps only a person can take
 # issue = 0                        # the issue that holds them; 0 finds or opens `Colony: person steps`
 # dry_runs = {}                    # the project's own tests for a step, such as { "./deploy.sh" = "./deploy.sh --check" }

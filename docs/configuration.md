@@ -717,7 +717,7 @@ The test accounts and fixtures the person prepared live in `.colony/fixtures.tom
 
 ## Releases and branch health
 
-Optional. These keys set the release, the merge freeze, the long-lived branches, the shared branch's health, steps for the person, and plain status messages. [releases.md](releases.md) says how each works.
+Optional. These keys set the release, the merge freeze, the long-lived branches, steps for the person, and plain status messages. [releases.md](releases.md) says how each works.
 
 The branches come from `[project]`:
 
@@ -735,15 +735,6 @@ The branches come from `[project]`:
 | `freeze_hours` | `12` | How long a freeze lasts unless it is lifted first, so a forgotten one never blocks the team for long. |
 | `migrations` | `[]` | Paths or globs of the project's migrations, such as `["db/changes/*"]`, besides the ones Colony knows by their path, such as `migrations/` or `.sql`. The release's description lists them. |
 | `long_lived` | `[]` | Other long-lived branches each release goes into too, such as `["staging"]`. `colony release --after` and `colony branches --sync` bring the release branch into each. |
-
-### `[health]`
-
-| Key | Default | What it does |
-| --- | --- | --- |
-| `branches` | the integration branch | The shared branches `colony health` keeps green. |
-| `source` | `"auto"` | Where a commit's result comes from: `"ci"` the code host's checks, `"local"` the full suite on this computer, `"auto"` CI when the commit has any checks, else the suite here. |
-| `every_minutes` | `60` | How often `colony health watch` looks. |
-| `pause` | `true` | A red branch pauses every lead's `colony merge` and `colony batch` until it passes again, except named fixes. |
 
 ### `[steps]`
 
@@ -767,9 +758,6 @@ release = "main"
 [release]
 long_lived = ["staging"]
 migrations = ["db/changes/*"]
-
-[health]
-source = "ci"
 ```
 
 ## What the sessions' environment holds

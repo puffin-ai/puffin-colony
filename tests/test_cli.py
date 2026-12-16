@@ -666,7 +666,7 @@ def test_lead_keeps_the_api_key_only_when_the_config_says_so(home, host, config,
 
 COMMANDS = ("join", "open", "helpers", "view", "claim", "orchestrator", "o", "image", "take", "research", "spec", "tester", "wait", "gh-calls", "say", "private", "post", "batch", "walked", "status", "fast-check", "check", "ci", "merge", "land", "share", "need", "stop", "handoff", "live", "gate", "sync", "try", "tier",
             "needs", "handover", "stats", "retro", "board", "check-docs", "suppressions", "hooks", "upgrade", "safety", "who", "whoami",
-            "tidy", "idea", "card", "release", "freeze", "branches", "health", "step", "plain", "profile", "checks", "small", "prefer", "capacity", "services", "lock", "wake", "open-later", "waves", "accounts",
+            "tidy", "idea", "card", "release", "freeze", "branches", "step", "plain", "profile", "checks", "small", "prefer", "capacity", "services", "lock", "wake", "open-later", "waves", "accounts",
             "crash-report", "resume",
             "boot", "summary", "mode", "plan", "orders", "session-hook", "ask", "decisions", "answer", "never-raise",
             "spend", "approve", "merges", "intent", "report", "watch", "progress", "watchdog", "dashboard",

@@ -1,8 +1,8 @@
 # Releases and branch health
 
-Colony drafts the release pull request from the merged work, pauses new landings while the release is checked, and can release a chosen part of the work. After a release, it brings the release back into the other long-lived branches through pull requests. It watches the shared branch, tells the lead whose change broke it, and pauses landings while it fails. It hands the person the steps only a person can take, tested first and kept on the code host. And it checks status messages for internal shorthand before they reach the person.
+Colony drafts the release pull request from the merged work, pauses new landings while the release is checked, and can release a chosen part of the work. After a release, it brings the release back into the other long-lived branches through pull requests. It hands the person the steps only a person can take, tested first and kept on the code host. And it checks status messages for internal shorthand before they reach the person.
 
-The code is in `colony/release.py`, `colony/freeze.py`, `colony/branches.py`, `colony/health.py`, `colony/steps.py` and `colony/plain.py`. The settings are in [configuration.md](configuration.md#releases-and-branch-health), and the commands are in [commands.md](commands.md#releases-and-branch-health).
+The code is in `colony/release.py`, `colony/freeze.py`, `colony/branches.py`, `colony/steps.py` and `colony/plain.py`. The settings are in [configuration.md](configuration.md#releases-and-branch-health), and the commands are in [commands.md](commands.md#releases-and-branch-health).
 
 ## Why
 
@@ -12,7 +12,6 @@ In one long run, a team of leads learned these lessons the hard way:
 - A merge that landed while the release's checks ran forced another long run of them.
 - A release had to take everything waiting, even work that wasn't ready to go out.
 - The long-lived branches drifted apart, and the drift turned into conflicts at release time.
-- The shared branch stayed red for hours, and nobody knew whose change broke it.
 - Steps handed to the person were untested, lived in a chat, and didn't say who should take them.
 - Status messages used internal shorthand, such as task codes and arrows, that the person had to ask about.
 
@@ -78,7 +77,7 @@ There are three kinds of hold:
 | --- | --- | --- |
 | `release` | `colony release` | `colony release --after`, `colony freeze off`, or by itself after `[release] freeze_hours` (12) |
 | `freeze` | A lead or the person, with `colony freeze on` | `colony freeze off`, or by itself after `[release] freeze_hours`, or `--hours` |
-| `red` | `colony health`, when the branch fails its checks | When the branch passes again, or `colony freeze off --red` for a false alarm |
+| `red` | An older Colony's `colony health`, when the branch failed its checks | `colony freeze off --red` |
 
 While a branch is held, `colony merge` refuses to land on it, and `colony batch` refuses to start a batch into it. The refusal says who holds it, why and until when. A fix still gets through once it is named: `colony freeze allow <branch>`, or a card as its number. Each change to a hold posts one `@all` line, so every lead hears it. `colony freeze check <name>` answers with its exit code, for other tools such as a merge guard.
 
@@ -112,24 +111,6 @@ Colony never merges into a long-lived branch, and never pushes to one. It builds
 - An open sync pull request for the same two branches is reused, and brought up to the newest release branch when it lacks it.
 - A conflict only in `[project] generated` files takes the release branch's side and runs `[project] regen`.
 - Any other conflict leaves the branch holding the release branch alone, and the description names each file to settle.
-
-## Keeping the shared branch green
-
-`colony health run` looks at the newest commit of each shared branch, `[health] branches` (the integration branch by default), and finds out whether it passes its checks. `[health] source` says how:
-
-| Source | Where the result comes from |
-| --- | --- |
-| `auto` (the default) | The code host's checks on the commit when it has any, else the full suite on this computer |
-| `ci` | The code host's checks on the commit, from any CI |
-| `local` | The full suite on this computer, `[project] checks` for every area, run in the background |
-
-A result on a commit is read again, never run again: the ledger keeps it.
-
-When a branch fails, Colony finds the likely cause. It reads the failing tests' files and finds the pull requests that changed one of those tests, or a file one of them covers. With no such match, the suspects are the pull requests merged since the branch last passed. It sends each suspect's lead one line, naming the failure and the pull request, and every lead one `@all` line. With `[health] pause` on, the default, it puts a `red` hold on the branch, so every lead's `colony merge` and `colony batch` pause until it passes again, except the fixes `colony freeze allow` names. Each red commit is told once, across every computer, since the hold on origin names it.
-
-When the branch passes again, Colony lifts the hold and tells every lead.
-
-`colony health watch` runs that every `[health] every_minutes` (60), and every 2 minutes while a run is going. Run it as one lead's background command. A look that fails, as when origin can't be reached, is tried again in 2 minutes. With nothing new on a branch, a look costs one fetch. To run it on a schedule elsewhere, such as a nightly CI job, run `colony health run`: it exits 0 when green, 1 when red, and 3 while the checks are still running. `colony health status` prints what each branch last showed on this computer, and what is held.
 
 ## Steps for the person
 

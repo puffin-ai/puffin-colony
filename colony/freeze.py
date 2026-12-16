@@ -1,12 +1,13 @@
-"""colony freeze: pause new landings on a shared branch, for every person's leads, while a release is checked or while
-the branch fails its checks.
+"""colony freeze: pause new landings on a shared branch, for every person's leads, while a release is checked or by
+hand.
 
 A hold pauses landings on one branch. There are three kinds:
 
 - `freeze`: a lead or the person froze the branch by hand, with `colony freeze on`;
 - `release`: `colony release` froze the integration branch while the release's checks run, so no lead's merge forces
   another long test run; `colony release --after` lifts it;
-- `red`: `colony health` found the branch failing its checks, and pauses new landings until it passes again.
+- `red`: the branch failed its checks, a hold an older Colony's `colony health` put; `colony freeze off --red`
+  lifts one still on origin.
 
 The holds live on the code host, as one commit on origin's `refs/colony/holds` whose message holds them as JSON, so
 every computer reads the same holds, whoever's leads run there. A change reads the holds, changes them, and writes
@@ -16,7 +17,7 @@ push to refs/colony/*: a new commit on top of the one read, then GraphQL's updat
 commit read (its beforeOid), as REST's fast-forward check doesn't hold outside refs/heads/. Elsewhere it is a git push
 with a lease. A refused write holds nothing, and its command stops with the code host's reason.
 A `freeze` or `release` hold ends by itself at its `until` time, `[release] freeze_hours` after it started by
-default, so a forgotten freeze never blocks the team for long. A `red` hold stays until the branch passes again.
+default, so a forgotten freeze never blocks the team for long. A `red` hold stays until it is lifted.
 
 While a branch holds a hold, `colony merge` refuses to land on it and `colony batch` refuses to start for it, except
 for the fixes the hold names: a branch name, or a card as `#<n>`, which `colony freeze allow` adds. Each change to a
