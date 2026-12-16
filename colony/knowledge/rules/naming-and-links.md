@@ -3,7 +3,7 @@ type: rule
 created: 2026-11-05
 description: The rules for file and folder names, name uniqueness, and link integrity, with Obsidian-style wikilinks. Read before creating, renaming, or linking a page.
 assisted-by: claude-code:claude-fable-5
-enforced-by: colony check-docs for resolving links and inbound links, human review in the pull request
+enforced-by: human review in the pull request
 paths:
   - "**/{knowledge}/**"
   - "**/.colony/rules/**"
@@ -42,4 +42,4 @@ Every file and folder inside `{knowledge}/` and `.colony/rules/`, and every huma
 
 ## How it is enforced
 
-`colony check-docs`, in the mode the repository sets, refuses a wikilink that resolves to no page and a page that no other page links. Human review in the pull request checks what the script leaves to people: that every name is kebab-case and unique, that a new name is a kebab-case form of its page's title, that no wikilink points at a readme, and that a link naming a heading finds that heading on its target page.
+Human review in the pull request checks that every wikilink resolves to a page, that another page links each page, that every name is kebab-case and unique, that a new name is a kebab-case form of its page's title, that no wikilink points at a readme, and that a link naming a heading finds that heading on its target page.

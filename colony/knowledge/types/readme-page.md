@@ -3,7 +3,7 @@ type: type-definition
 created: 2026-11-05
 description: How to write a readme page. Read before adding an entry page to a folder.
 assisted-by: claude-code:claude-fable-5
-enforced-by: colony check-docs for the folder map, human review in the pull request
+enforced-by: human review in the pull request
 ---
 
 # Readme page

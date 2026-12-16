@@ -3,7 +3,7 @@ type: rule
 created: 2026-11-05
 description: Where every page lives, what each layer promises, how a decision is found, and how every change to a page lands through a pull request. Read before creating a page or moving one between layers.
 assisted-by: claude-code:claude-fable-5
-enforced-by: colony check-docs for replaced decision records and the decision log, human review in the pull request
+enforced-by: human review in the pull request
 paths:
   - "**/{knowledge}/**"
 ---
@@ -21,7 +21,7 @@ Every knowledge page must live in exactly one layer from the table below.
 | Layer | What it holds |
 | --- | --- |
 | `{knowledge}/wiki/` | The decided product truth, with each [[decision-record]] beside the pages it decides |
-| `{knowledge}/decisions.md` | The decision log, which `colony check-docs` writes from every decision record |
+| `{knowledge}/decisions.md` | The decision log, which `colony check-docs --index` writes from every decision record |
 | `{knowledge}/future-work.md` and `{knowledge}/future-work/` | Ideas, deferred features, and the reason each deferred item waits |
 | `{knowledge}/archive/` | Rejected ideas, retired features, and replaced names with their reasons and evidence, closed plan folders under `plans/`, and decision records replaced in full under `decisions/` |
 | `{knowledge}/raw/` | Outside material frozen at capture, as [[source]] pages grouped by origin |
@@ -45,7 +45,7 @@ The writer of a decision record must keep each way a reader finds it true:
 - The title states the decision as one sentence, and the frontmatter `description` states the call and when to read it.
 - The readme of the record's area folder lists it under Pages, with the call it settles.
 - A replaced record opens with a link to its replacement, and the new record names what it replaces.
-- `{knowledge}/decisions.md`, the decision log, lists every record by area, the active ones first and each replaced one marked. Nobody must edit it by hand, because `colony check-docs` writes it from the records and a hand edit is lost on the next run.
+- `{knowledge}/decisions.md`, the decision log, lists every record by area, the active ones first and each replaced one marked. Nobody must edit it by hand, because `colony check-docs --index` writes it from the records and a hand edit is lost on the next run.
 
 ### One path for every change
 
@@ -93,8 +93,8 @@ Every markdown page inside `{knowledge}/` and `.colony/rules/`, and every human 
 ## What is exempt
 
 - The root pages `README.md`, `AGENTS.md`, and `CLAUDE.md`, because GitHub and agent tooling fix their place at the repository root. They still change through a pull request.
-- The decision log, from the rules on hand-written pages, because `colony check-docs` writes it.
+- The decision log, from the rules on hand-written pages, because `colony check-docs --index` writes it.
 
 ## How it is enforced
 
-`colony check-docs` refuses a replaced decision record that names no replacement, a record replaced in full outside the archive, and a decision log that differs from what the records generate. Human review in the pull request checks the rest: the folder, the type, open question markers, future-work rows, findings tables, and stale copies.
+Human review in the pull request checks that a replaced decision record names its replacement, that a record replaced in full sits in the archive, that the decision log is what `colony check-docs --index` writes, and the rest: the folder, the type, open question markers, future-work rows, findings tables, and stale copies.

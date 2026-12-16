@@ -23,7 +23,7 @@ flowchart TD
 
 **What you do:** talk to the lead in plain words, answer what it can't decide, and merge. Setup also adds:
 
-- **A knowledge vault**, `knowledge/`, of typed pages with `[[links]]` that Obsidian reads, checked by `colony check-docs`. See [knowledge.md](knowledge.md).
+- **A knowledge vault**, `knowledge/`, of typed pages with `[[links]]` that Obsidian reads, and the repo's own docs checks run by `colony check-docs`. See [knowledge.md](knowledge.md).
 - **Rules in three levels**, from a short core in every session to full rules on demand, from the `lean` or `puffin` preset or your own. See [presets.md](presets.md).
 - **A board and a Needs issue.** Cards live on a GitHub Project, and the decisions only you make go to `Needs <you>`, each with a default. See [cycle.md](cycle.md).
 - **Guards.** A wait guard, hooks that tell the lead when a builder is stuck, and a ledger that fails when lint suppressions grow. Colony never pushes to your base branch, except `colony merge` in Hack, and its merge guard keeps every agent from merging into a branch you haven't allowed. Its kill guard refuses a kill by name or pattern, and after a crash `colony crash-report` says what stopped and why, and `colony resume` reopens it. See [safety.md](safety.md).

@@ -3,7 +3,7 @@ type: type-definition
 created: 2026-11-05
 description: How to write a living spec. Read before describing a capability of the system as built, or before changing an area of the code.
 assisted-by: claude-code:claude-fable-5
-enforced-by: colony check-docs for the size cap, human review in the pull request
+enforced-by: human review in the pull request
 ---
 
 # Living spec

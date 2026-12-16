@@ -11,7 +11,7 @@ Setup offers the vault as one item of its yes-or-no list, default yes. With no d
 3. In an adopted folder, it moves, renames, retypes and deletes nothing. It counts the pages with no `type`, and names that count in the setup PR as follow-up work.
 4. It links each knowledge rule into `.claude/rules/`, so Claude Code loads the rule when an agent opens a matching file.
 5. It adds `knowledge/archive/` to `.ignore`, so a default search finds only live pages.
-6. It sets `[knowledge] vault`, writes the decision log with `colony check-docs --index`, and runs `colony check-docs`. A fresh vault passes clean.
+6. It sets `[knowledge] vault`, and writes the decision log with `colony check-docs --index`.
 
 ## The layers
 
@@ -20,7 +20,7 @@ A page's folder tells every reader what kind of knowledge it holds, before they 
 | Folder | Answers | Holds |
 | --- | --- | --- |
 | `wiki/` | What we decided | The decided product truth, by area, with each decision record beside the pages it decides |
-| `decisions.md` | Where a decision is | The decision log, written by `colony check-docs` |
+| `decisions.md` | Where a decision is | The decision log, written by `colony check-docs --index` |
 | `future-work.md` | What we might do | Ideas and deferred work, each with its stage, why it waits, and what would reopen it |
 | `specs/plans/` | What a feature had to deliver | Each feature's spec, its reconciliation report, and each launch plan |
 | `specs/checklists/` | Where a build stands | One build checklist per build, and one owner checklist per field |
@@ -68,7 +68,7 @@ The retro after each batch works the same way: each lesson becomes a rule line p
 
 ## The decision log
 
-`knowledge/decisions.md` lists every decision record in the vault. Nobody writes it by hand: `colony check-docs` builds it from the records.
+`knowledge/decisions.md` lists every decision record in the vault. Nobody writes it by hand: `colony check-docs --index` builds it from the records.
 
 - It has one section per wiki area, then General. Each line is `- [[record]]: <the first sentence of its description>`.
 - In each section, the active records come first, then the replaced ones, each marked with what replaced it.
@@ -76,7 +76,7 @@ The retro after each batch works the same way: each lesson becomes a rule line p
 - The new record's opening line names what it replaces: `This record replaces [[old-record]]`.
 - A record replaced in part stays beside its current record. A record replaced in full moves to `archive/decisions/`, once the new record restates every older part still in force.
 
-Every full run of `colony check-docs` rewrites the log, and fails when the log it found differed. Commit the new file, and the next run passes.
+Run `colony check-docs --index` after a decision record changes, and commit the new file.
 
 ## The rules
 
@@ -96,23 +96,9 @@ Two lines from `docs-life-cycle.md` bind every batch. A builder updates the livi
 
 ## `colony check-docs`
 
-| Check | Default | What it checks |
-| --- | --- | --- |
-| `page_types` | fail | Every page declares a type that `.types/` defines |
-| `links` | fail | Every `[[link]]` and relative link resolves, to its heading too, and no two pages share a name |
-| `orphans` | fail | Another page links to every page. The repo's `README.md`, `AGENTS.md` and `CLAUDE.md` count. |
-| `readme_maps` | fail | Every folder README links each page and subfolder beside it |
-| `code_paths` | fail | Every repo path a live page names in code ticks exists. Plans, research, sources and the archive are exempt. |
-| `size_caps` | warn | Each type's size cap, such as 25,000 characters for a living spec |
-| `dated_caps` | fail | A cap with a `from` date holds every page created on or after that day |
-| `copied_text` | fail | No paragraph of 20 words or more stands on two pages. Sources and the archive are exempt. |
-| `rule_budget` | fail | Every rule stays within its size budget, 12,000 characters by default |
-| `replaced_records` | fail | A replaced decision record says so and links its replacement, and one replaced in full sits in the archive |
-| `decision_log` | fail | `decisions.md` is what the decision records generate |
+`colony check-docs` runs the repo's own checks, the plug-ins `[knowledge] plugins` names. Colony itself ships no check. Each check's mode is `off`, `note`, `warn` or `fail`, set in `[knowledge]`. A `note` warns even under `--strict`. See [configuration.md](configuration.md#knowledge). The run prints each problem as `path:line: what is wrong`, then one count per check, and exits 1 when a check set to `fail` found a problem. With no plug-in, it says so and checks nothing.
 
-Each check's mode is `off`, `note`, `warn` or `fail`, set in `[knowledge]`. A `note` warns even under `--strict`. See [configuration.md](configuration.md#knowledge). The run prints each problem as `path:line: what is wrong`, then one count per check, and exits 1 when a check set to `fail` found a problem.
-
-- `--staged` checks only the staged pages, with the six checks that read one page at a time: page types, links, code paths, both caps, and the rule budget. It suits a pre-commit hook.
+- `--staged` runs only each plug-in's `ONE_PAGE` checks, on the staged files. It suits a pre-commit hook.
 - `--strict` turns every `warn` into `fail`, and leaves each `note` a warning.
 - `--index` only rewrites the decision log.
 
@@ -130,4 +116,4 @@ def run(check, repo, vault, files):
     return []
 ```
 
-Its checks take their modes from `[knowledge]` like the built-in ones, print the same way, and count in the same tally. Under `--staged`, a plug-in runs whenever any file is staged, so it can check staged files outside the vault. A plug-in check whose name clashes with another check, or which crashes, stops the run with an error, so a broken check never passes.
+Its checks take their modes from `[knowledge]`, and count in the tally. Under `--staged`, a plug-in runs whenever any file is staged, so it can check staged files outside the vault. A plug-in check whose name clashes with another check, or which crashes, stops the run with an error, so a broken check never passes.

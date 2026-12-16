@@ -140,12 +140,6 @@ def world(tmp_path, monkeypatch):
     return World(tmp_path, clone, origin, bin_dir)
 
 
-def colony(config: dict, *argv: str) -> int:
-    """Run one `colony branches …` command line, as the command line parses it."""
-    args = cli.build_parser().parse_args(["branches", *argv])
-    return args.run(config, args)
-
-
 # Which branches are long-lived
 
 
@@ -286,62 +280,6 @@ def test_a_conflict_on_an_open_sync_pull_request_stops_with_the_files_to_settle(
                                               r"them on demo/sync-prod-into-main-1"):
         branches.sync_pr(world.config(), world.clone, "prod", "main")
     assert world.tip("demo/sync-prod-into-main-1") == before
-
-
-# How far each long-lived branch is
-
-
-def test_drift_counts_what_each_branch_lacks_and_what_sits_on_it_alone(world):
-    config = world.config(extra='[release]\nlong_lived = ["staging", "qa"]')
-    git(world.clone, "push", "-q", "origin", "origin/prod:refs/heads/staging")
-    world.on("prod", {"fix.txt": "fix\n"}, "hotfix one")
-    world.on("prod", {"fix2.txt": "fix\n"}, "hotfix two")
-    world.on("main", {"b.txt": "work\n"}, "work on main")  # unreleased work is no drift on the integration branch
-    world.on("staging", {"s.txt": "only here\n"}, "a staging-only change")
-    found = branches.names(config, world.clone)
-    assert branches.drift(world.clone, found) == [
-        "main: lacks 2 commits of prod",
-        "staging: lacks 2 commits of prod, and has 1 commit no other long-lived branch has, which conflict at release "
-        "time",
-        "qa: not on origin"]
-
-
-def test_a_branch_in_step_holds_all_of_the_release_branch(world):
-    assert branches.drift(world.clone, branches.names(world.config(), world.clone)) == ["main: holds all of prod"]
-
-
-# colony branches
-
-
-def test_colony_branches_prints_the_drift_and_opens_nothing(world, capsys):
-    world.on("prod", {"fix.txt": "fix\n"}, "hotfix")
-    assert colony(world.config()) == 0
-    assert capsys.readouterr().out == "release: prod, integration: main\n  main: lacks 1 commit of prod\n"
-    assert world.created() == []
-
-
-def test_colony_branches_sync_opens_a_pull_request_into_each_branch_that_lacks_the_release(world, capsys):
-    config = world.config(extra='[release]\nlong_lived = ["staging", "qa"]')
-    git(world.clone, "push", "-q", "origin", "main:refs/heads/staging")
-    world.on("prod", {"fix.txt": "fix\n"}, "hotfix")
-    git(world.clone, "push", "-q", "origin", "origin/prod:refs/heads/main")  # main got the fix already
-    assert colony(config, "--sync") == 0
-    out = capsys.readouterr().out
-    assert "main holds prod: nothing to bring" in out
-    assert "staging: https://github.com/acme/demo/pull/30" in out
-    [create] = world.created()
-    assert create[create.index("--base") + 1] == "staging"
-
-
-def test_colony_branches_dry_run_runs_nothing(world, capsys):
-    config = world.config(extra='[release]\nlong_lived = ["staging"]')
-    assert colony(config, "--sync", "--dry-run") == 0
-    out = capsys.readouterr().out
-    assert out.startswith("colony branches: dry run, nothing runs.\n  $ git fetch origin\n  release: prod, "
-                          "integration: main, long-lived: staging\n")
-    assert "open a pull request from demo/sync-prod-into-main-<time> into main when it lacks prod" in out
-    assert "into staging when it lacks prod" in out
-    assert world.gh_calls() == [] and world.sync_branches() == []
 
 
 def test_a_forks_pull_request_named_like_a_sync_branch_is_never_reused(world):

@@ -3,7 +3,7 @@ type: type-definition
 created: 2026-11-05
 description: How to write a rule page. Read before adding a vault rule or restructuring one.
 assisted-by: claude-code:claude-fable-5
-enforced-by: colony check-docs for the code paths a rule names and the rule budget, human review in the pull request
+enforced-by: human review in the pull request
 ---
 
 # Rule
@@ -48,11 +48,11 @@ reviewed-against:   # present only on a rule tied to a framework's behavior, one
 - Every requirement sentence must name who acts and end on an outcome a reviewer can check.
 - The page must state the cost of breaking the rule, because a rule with no stated cost gets treated as taste.
 - The page must name an enforcer, either a script by path or a human gate by name, and must not name a check that does not exist yet.
-- The writer must name in a code span only a repository path that exists, and must fix every such path a move breaks, because a rule that names a moved file binds nothing. `colony check-docs` warns on a path that is gone.
+- The writer must name in a code span only a repository path that exists, and must fix every such path a move breaks, because a rule that names a moved file binds nothing.
 - The page must not contain product facts, and product pages must not contain vault rules.
 - Escape phrases must not appear, as the [[writing]] rule requires, and "generally" is banned on rule pages as well, because an escape phrase cannot be checked.
 - The writer must change a rule by editing its page, never by adding a second page about the same area.
-- The writer must keep the rules within the rule budget `colony check-docs` sets, because every line an agent loads costs it time on every task.
+- The writer must keep the rules short, because every line an agent loads costs it time on every task.
 - Every rule page must itself obey every rule the rules folder states.
 
 ## Slices

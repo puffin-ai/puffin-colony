@@ -3,7 +3,7 @@ type: rule
 created: 2026-11-05
 description: The language rules every page of the vault and every rule follows. Read before writing or reviewing any page.
 assisted-by: claude-code:claude-fable-5
-enforced-by: colony check-docs for the page size caps and copied paragraphs, human review in the pull request
+enforced-by: human review in the pull request
 paths:
   - "**/{knowledge}/**"
   - "**/.colony/rules/**"
@@ -96,4 +96,4 @@ Every markdown page inside `{knowledge}/` and `.colony/rules/`, the root pages `
 
 ## How it is enforced
 
-`colony check-docs` checks the page size caps and refuses a paragraph copied from another page, in the mode the repository sets. Human review in the pull request reads for the mechanical items, the banned words, dates, wordplay, and metaphor, checks force words, and flags each sentence read twice.
+Human review in the pull request checks page sizes and paragraphs copied from another page, reads for the mechanical items, the banned words, dates, wordplay, and metaphor, checks force words, and flags each sentence read twice.

@@ -113,7 +113,7 @@ On a yes to `knowledge`. Its templates are in `{package}/knowledge/`: `templates
 4. **Adopt an existing folder**, when the person chose it. Never move, rename, overwrite, or retype a page that is already there, and never delete one. Count the pages that carry no `type` in their frontmatter, and name that count in the pull request body as follow-up work the lead can offer. Move no decision record: the authority rule's place for one, the wiki folder of its area, applies to new records.
 5. **Load the rules by path.** For each knowledge rule whose frontmatter lists `paths`, add a relative symbolic link `.claude/rules/<name>.md` pointing at `../../{dir}/rules/<name>.md`, so Claude Code loads the rule when an agent opens a matching file. Keep every file already in `.claude/rules/`.
 6. **Keep the archive out of search.** Add the line `<vault>/archive/` to the repo's `.ignore` file, creating it when it is missing.
-7. **Write the decision log and check the vault.** Run `{name} check-docs --index`, which writes `<vault>/decisions.md` from the decision records, even when there are none yet, since the vault's readme links it. Then run `{name} check-docs`, which prints a count per check. A fresh vault passes clean. Add the log to the commit, and quote the last line of the check in the pull request body. A failure on an adopted folder does not stop setup: name its count per check in the body as follow-up work.
+7. **Write the decision log.** Run `{name} check-docs --index`, which writes `<vault>/decisions.md` from the decision records, even when there are none yet, since the vault's readme links it. Add the log to the commit.
 
 ## 7. Add the tools and the guards
 
@@ -130,7 +130,7 @@ On a yes to `pointer`, add `@{dir}/core.md` at the top of `CLAUDE.md` and `` Thi
 ## 9. Open the pull request
 
 - Make a branch `{name}/setup` from `origin/<base>`, commit only the files you wrote with the message `chore: set up {display}`, and push that branch: `git push -u origin HEAD:refs/heads/{name}/setup`. Never push to the base branch.
-- Open the PR into the base branch with `gh pr create`. Its body lists each file and one line on what it holds, the board link, the last line of `{name} check-docs`, and any follow-up work.
+- Open the PR into the base branch with `gh pr create`. Its body lists each file and one line on what it holds, the board link, and any follow-up work.
 - End the session's work with exactly this message, its 3 lines filled in, and nothing after it:
 
       You're set: wrote <each file and folder written, comma-separated>.

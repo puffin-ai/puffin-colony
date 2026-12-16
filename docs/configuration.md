@@ -311,26 +311,20 @@ How lines travel between sessions. See [messages.md](messages.md).
 
 ## `[knowledge]`
 
-The knowledge vault and its checks. See [knowledge.md](knowledge.md).
+The knowledge vault and the repo's own docs checks. See [knowledge.md](knowledge.md).
 
 | Key | Example | What it does |
 | --- | --- | --- |
 | `vault` | `"knowledge"` | The vault's folder, from the repo root. Default `knowledge`. |
 | `future_work` | `"knowledge/future-work.md"` | The future-work register `colony idea` and `colony tidy` write to, from the repo root. Unset, they use the one committed register: `future-work.md` or `future-work/README.md` inside the vault, or `.colony/future-work.md` with no vault. They refuse when there is none or several, and never make a file this setting doesn't name. |
-| `<check>` | `orphans = "warn"` | One check's mode: `off`, `warn` or `fail`. The checks are `page_types`, `links`, `orphans`, `readme_maps`, `code_paths`, `size_caps`, `dated_caps`, `copied_text`, `rule_budget`, `replaced_records` and `decision_log`. Every check fails by default except `size_caps`, which warns. A misspelled check name is an error. |
-| `caps` | `{ living-spec = 25000, prd = { chars = 15000, from = "2026-11-05" } }` | Size caps per page type, in characters. A cap with `from` holds only pages created on or after that day, under `dated_caps`. The defaults are 25,000 for `living-spec` and `design-spec`, 12,000 for `feature-spec`, and 3,000 for a README's text above its `## Pages`. |
-| `rules` | `[".colony/rules"]` | The folders that hold rules, which pages may link as `[[name]]` and the rule budget counts. Default `[".colony/rules"]`. |
-| `rule_chars` | `12000` | Each rule's size budget in characters. Default 12,000. |
-| `rule_budgets` | `{ performance = 16000 }` | A budget for one rule, by its file name. The example sets this one for the `puffin` preset's long `performance.md`. |
-| `code_roots` | `["src", "apps"]` | The top folders whose paths `code_paths` checks. Default: every top folder of the repo. |
-| `copy_words` | `20` | The shortest paragraph, in words, that `copied_text` compares. Default 20. |
-| `plugins` | `["tools/docs_checks.py"]` | The repo's own checks, as Python files in the repo. Each file has `CHECKS`, its checks with their default modes, an optional `ONE_PAGE` for the ones `--staged` runs, and `run(check, repo, vault, files)`, which returns `(path, line, message)` problems. Its checks take modes here like the built-in ones, and count in the same tally. A plug-in that crashes fails the run. |
+| `plugins` | `["tools/docs_checks.py"]` | The repo's own checks, as Python files in the repo. Each file has `CHECKS`, its checks with their default modes, an optional `ONE_PAGE` for the ones `--staged` runs, and `run(check, repo, vault, files)`, which returns `(path, line, message)` problems. A plug-in that crashes fails the run. |
+| `<check>` | `no_glass = "warn"` | One plug-in check's mode: `off`, `note`, `warn` or `fail`. A key that names no check is left alone. |
 
 ```toml
 [knowledge]
 vault = "knowledge"
-orphans = "warn"
-caps = { living-spec = 25000 }
+plugins = ["tools/docs_checks.py"]
+no_glass = "warn"
 ```
 
 ## `[journeys]`
@@ -696,19 +690,13 @@ auto_start = "waits"
 remind_minutes = 60
 ```
 
-## `[testers]`
-
-Optional. How testers share a release's findings list. See [testing.md](testing.md#the-findings-list).
-
-| Key | Default | What it does |
-| --- | --- | --- |
-| `claim_minutes` | `60` | How long a tester's claim on a card holds with no result. After it, the card is free for another tester, so a tester that stopped never keeps one. |
+## Test accounts and fixtures
 
 The test accounts and fixtures the person prepared live in `.colony/fixtures.toml`, which `colony fixtures add` writes. See [testing.md](testing.md#test-accounts-and-fixtures).
 
 ## Releases and branch health
 
-Optional. These keys set the release, the merge freeze, the long-lived branches, the shared branch's health, steps for the person, and plain status messages. [releases.md](releases.md) says how each works.
+Optional. These keys set the release, the merge freeze, and the long-lived branches. [releases.md](releases.md) says how each works.
 
 The branches come from `[project]`:
 
@@ -725,30 +713,7 @@ The branches come from `[project]`:
 | `freeze` | `true` | `colony release` freezes the integration branch for every person's leads while the release's checks run. |
 | `freeze_hours` | `12` | How long a freeze lasts unless it is lifted first, so a forgotten one never blocks the team for long. |
 | `migrations` | `[]` | Paths or globs of the project's migrations, such as `["db/changes/*"]`, besides the ones Colony knows by their path, such as `migrations/` or `.sql`. The release's description lists them. |
-| `long_lived` | `[]` | Other long-lived branches each release goes into too, such as `["staging"]`. `colony release --after` and `colony branches --sync` bring the release branch into each. |
-
-### `[health]`
-
-| Key | Default | What it does |
-| --- | --- | --- |
-| `branches` | the integration branch | The shared branches `colony health` keeps green. |
-| `source` | `"auto"` | Where a commit's result comes from: `"ci"` the code host's checks, `"local"` the full suite on this computer, `"auto"` CI when the commit has any checks, else the suite here. |
-| `every_minutes` | `60` | How often `colony health watch` looks. |
-| `pause` | `true` | A red branch pauses every lead's `colony merge` and `colony batch` until it passes again, except named fixes. |
-
-### `[steps]`
-
-| Key | Default | What it does |
-| --- | --- | --- |
-| `issue` | `0` | The issue that holds the person steps. `0` finds the open `Colony: person steps` issue, or opens one. |
-| `dry_runs` | `{}` | The project's own dry runs, as command starts and their tests, such as `{ "./deploy.sh" = "./deploy.sh --check" }`. They come before the ones Colony knows. |
-
-### `[plain]`
-
-| Key | Default | What it does |
-| --- | --- | --- |
-| `allow` | `[]` | Words `colony plain check` lets through, such as the project's own names in capitals. |
-| `jargon` | `[]` | The team's own shorthand, which `colony plain check` flags. |
+| `long_lived` | `[]` | Other long-lived branches each release goes into too, such as `["staging"]`. `colony release --after` brings the release branch into each. |
 
 ```toml
 [project]
@@ -758,9 +723,6 @@ release = "main"
 [release]
 long_lived = ["staging"]
 migrations = ["db/changes/*"]
-
-[health]
-source = "ci"
 ```
 
 ## What the sessions' environment holds

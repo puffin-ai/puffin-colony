@@ -3,7 +3,7 @@ type: type-definition
 created: 2026-11-05
 description: How to write a design spec. Read before describing what a user sees and what happens when they act.
 assisted-by: claude-code:claude-fable-5
-enforced-by: colony check-docs for the size cap, human review in the pull request
+enforced-by: human review in the pull request
 ---
 
 # Design spec

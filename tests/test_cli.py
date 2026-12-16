@@ -661,14 +661,14 @@ def test_lead_keeps_the_api_key_only_when_the_config_says_so(home, host, config,
 
 # Colony 0.2's wiring: every command, the researcher and spec sessions, their roles, and the account choice
 
-COMMANDS = ("join", "open", "helpers", "view", "claim", "orchestrator", "o", "image", "take", "research", "spec", "tester", "wait", "gh-calls", "say", "private", "post", "batch", "walked", "status", "fast-check", "check", "ci", "merge", "land", "share", "need", "stop", "handoff", "live", "gate", "sync", "try", "tier",
+COMMANDS = ("join", "open", "helpers", "view", "claim", "orchestrator", "o", "image", "take", "research", "spec", "wait", "gh-calls", "say", "private", "post", "batch", "walked", "status", "fast-check", "check", "ci", "merge", "land", "share", "need", "stop", "handoff", "live", "gate", "sync", "try", "tier",
             "needs", "handover", "stats", "retro", "board", "check-docs", "suppressions", "hooks", "upgrade", "safety", "who", "whoami",
-            "tidy", "idea", "card", "release", "freeze", "branches", "health", "step", "plain", "profile", "checks", "small", "away", "back", "prefer", "capacity", "services", "lock", "wake", "open-later", "waves", "accounts",
+            "tidy", "idea", "card", "release", "freeze", "profile", "checks", "small", "away", "back", "prefer", "capacity", "services", "lock", "wake", "open-later", "waves", "accounts",
             "crash-report", "resume",
             "boot", "summary", "mode", "plan", "orders", "session-hook", "ask", "decisions", "answer", "never-raise",
             "spend", "approve", "merges", "intent", "report", "watch", "progress", "watchdog", "dashboard",
             "leads", "lend", "borrow", "worktree", "host", "host-session", "config", "journeys", "setup", "fix-links", "skill-install", "tools", "playbook", "ack", "redeliver", "waits", "nudge",
-            "fixtures", "findings", "repos", "improve", "preview-run")
+            "fixtures", "repos", "improve", "preview-run")
 
 
 def test_the_command_line_holds_every_tracks_commands(capsys):
@@ -723,16 +723,6 @@ def test_a_leads_researcher_starts_with_its_leads_standing_orders(config, capsys
     assert "\n\nStanding orders for ana's helper" in prompt and "the full suite once per batch" in prompt
 
 
-def test_tester_opens_a_tester_whose_brief_holds_the_release(config, capsys):
-    url = "https://github.com/acme/demo/pull/20"
-    assert cli.main(["tester", url, "--dry-run", "--person", "ana"]) == 0
-    out = capsys.readouterr().out
-    assert "command: claude --remote-control demo-tester --model m --effort medium " in out
-    assert "You are the tester for demo." in out and f"The release: {url}" in out
-    assert 'lead "blocked: <the step, and whose it is>"' in out and "one findings list" in out
-    assert "colony fixtures" in out and "colony findings next <release number>" in out
-    assert "{release}" not in out and "{project}" not in out
-    assert "dry run: tester on account first" in out
 
 
 def test_spec_names_the_vault_colony_toml_sets(host, capsys):
@@ -787,22 +777,11 @@ def test_the_example_config_holds_the_new_tables(home):
 
     config = cli.load_config(PACKAGE / "colony.toml.example")
     assert config["roles"]["researcher"]["model"] and config["roles"]["spec"]["effort"]
-    assert config["roles"]["tester"]["model"] and config["roles"]["tester"]["effort"]
     assert "transport" not in config["messages"]  # every line goes by GitHub
     assert "board" in config and "prefer_account" not in config["project"]
     knowledge = config["knowledge"]
     assert knowledge["vault"] == "knowledge"
-    assert {name: knowledge[name] for name in vault.CHECKS} == vault.CHECKS  # each check, with its default mode
     assert vault.read_settings(config).vault == "knowledge"
-
-
-def test_every_shipped_rule_fits_the_example_configs_rule_budgets(home):
-    from colony import vault
-
-    settings = vault.read_settings(cli.load_config(PACKAGE / "colony.toml.example"))
-    for path in [*(PACKAGE / "presets").glob("*/rules/*.md"), *(PACKAGE / "knowledge" / "rules").glob("*.md")]:
-        budget = settings.rule_budgets.get(path.stem, settings.rule_chars)
-        assert len(path.read_text()) <= budget, f"{path.relative_to(PACKAGE)} runs past its budget of {budget}"
 
 
 def test_prefer_account_and_drain_are_gone_and_an_old_config_still_loads(host):

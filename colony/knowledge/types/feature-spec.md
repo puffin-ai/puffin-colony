@@ -3,7 +3,7 @@ type: type-definition
 created: 2026-11-05
 description: How to write a feature spec, the one page of FEATURE work built in one task, which states the problem, the behavior with its requirement identifiers, the constraints, the non-goals, and the acceptance checks that trace each requirement to its tests, in at most 12,000 bytes. Read before planning FEATURE work that one task builds.
 assisted-by: claude-code:claude-fable-5
-enforced-by: colony check-docs for the size cap, human review in the pull request
+enforced-by: human review in the pull request
 ---
 
 # Feature spec

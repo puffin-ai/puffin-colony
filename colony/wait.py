@@ -2252,12 +2252,7 @@ def checked(line: str, sentence: str) -> str:
 
 
 def person_warning(config: dict, to: str, said: list[str], code: int = 0) -> int:
-    """After a line went out, the plain-words check (plain.warn) on the sentences of one for a person, `@login` or
-    `@all`, printed as a warning beside it and never a stop; then `code`, the post's own exit code."""
-    if to.startswith("@"):
-        from colony import plain
-
-        plain.warn(config, " ".join(said))
+    """After a line went out, `code`, the post's own exit code."""
     return code
 
 
