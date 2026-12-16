@@ -2317,7 +2317,9 @@ def test_after_the_last_round_each_open_finding_becomes_a_card_and_the_pr_lists_
     monkeypatch.setenv("COLONY_STUB_MODE", "stubborn")
     config["gate"]["max_rounds"] = 5  # Colony runs 3 at most
     assert batch.run_batch(config, batch_args(repo, "11=card/a", "12=card/b")) == 0
-    assert "round 3 of 3 left 3 findings open, now cards the pull request lists." in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "round 3 of 3 left 3 findings open, now cards the pull request lists." in out
+    assert out.count("[gate] max_rounds = 5 is above Colony's cap of 3; running 3") == 1  # said once, never cut silently
     assert stubs["claude"].read_text().count("You are a fast builder") == 2
     assert made[0] == ("Batch b1 left open: line 1 is wrong — tests — change it", "S", "pat-lead", False)
     body = (Path(config["project"]["worktrees"]) / "demo-batch-b1" / ".colony" / "reports" / "b1" / "pr.md").read_text()

@@ -3831,7 +3831,11 @@ def run_rounds(b: Batch) -> int:
     still open, each becomes a card (carry_over) and the PR opens listing them; failing checks or a failing walk in
     the last round stop the batch, and a resume after the person passed that walk opens the PR (walk_overridden).
     However it ends, no step stays marked running in state.json."""
-    rounds = min(int(b.config["gate"].get("max_rounds", MAX_ROUNDS)), MAX_ROUNDS)
+    asked = int(b.config["gate"].get("max_rounds", MAX_ROUNDS))
+    rounds = min(asked, MAX_ROUNDS)
+    if asked > MAX_ROUNDS:
+        print(f"colony batch {b.name}: [gate] max_rounds = {asked} is above Colony's cap of {MAX_ROUNDS}; running "
+              f"{MAX_ROUNDS}", flush=True)
     try:
         resume(b) if b.resume else assemble(b)
         note_remote_database(b)
