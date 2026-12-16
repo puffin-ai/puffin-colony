@@ -184,7 +184,7 @@ git fetch origin && git -C "$(colony worktree path next-<batch>)" merge --no-ff 
 
 ## 8. The gate loop
 
-Every 3 to 5 done cards, or when you ask, the lead runs the gate in the background:
+Once a card is done, or when you ask, the lead runs the gate in the background, with every card done by then (most batches hold one card):
 
 ```sh
 colony batch --name 2026-11-05 --card 41=builder-2/41 --card 42=builder-3/42 --card 44=builder-2/44

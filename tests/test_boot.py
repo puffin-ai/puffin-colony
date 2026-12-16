@@ -1027,3 +1027,9 @@ def test_the_docs_name_every_command_of_this_workstream():
         assert f"`colony {command}" in commands, command
     for page in ("boot.md", "decisions.md"):
         assert f"(docs/{page})" in (root / "README.md").read_text()
+
+
+def test_the_lead_batches_a_done_card_at_once_as_leads_do():
+    """70% of batches hold one card, so "every 3 to 5 done cards" told leads to wait for cards they never waited for."""
+    lead = section("Lead")
+    assert "Every 3 to 5 done cards" not in lead and "most batches hold one card" in lead
