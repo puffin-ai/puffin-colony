@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from colony import build, checks, cli, cycle
+from colony import batch, build, checks, cli, cycle
 from test_batch import RUBRIC, commit, git
 
 CLAUDE_STUB = r'''#!/usr/bin/env python3
@@ -956,7 +956,7 @@ def test_a_resume_runs_on_the_builders_own_account_after_a_move(tmp_path, repo, 
 def test_a_ready_build_records_its_gate_at_the_reviewed_head_for_the_ready_guard(
         tmp_path, repo, config, stubs, own_home):
     code, record = run(config, tmp_path, repo)
-    gates = json.loads((own_home / ".colony" / "demo" / "gates.json").read_text())
+    gates = json.loads(batch.gates_path("demo").read_text())  # each test keeps the gate record in its own folder
     assert list(gates) == [record["final_head"]] and gates[record["final_head"]]["branch"] == "demo/build-bunch"
 
 
