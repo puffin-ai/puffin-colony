@@ -328,16 +328,23 @@ def mcp_step(unanswered: list[str], root: str, account: str, config_dir: str) ->
 def trusted(config_dir: str, root: str, windows: bool = portable.WINDOWS) -> bool:
     """Whether the account has trusted `root`, a folder above it, or the main checkout of its clone, which Claude Code
     trusts a worktree by, so a session there opens without Claude Code's one-time trust question:
-    hasTrustDialogAccepted in the folder's project entry in the account's state file. Nothing here changes a setting;
-    trust.answer does, for the person's own repository."""
+    hasTrustDialogAccepted in the folder's project entry in the account's state file. The closest folder with an
+    answer decides: a trusted / does not count for a folder under a /Users/ana marked not trusted, where Claude Code
+    still asks. Nothing here changes a setting; trust.answer does, for the person's own repository."""
     from colony.folders import main_checkout
 
     projects = _state(config_dir).get("projects")
+    if not isinstance(projects, dict):
+        return False
+
+    def answer(folder: Path) -> bool | None:  # the folder's own answer, or None when its entries give none
+        found = [entry.get("hasTrustDialogAccepted") for key, entry in projects.items()
+                 if isinstance(entry, dict) and portable.same_path(key, str(folder), windows)]
+        return True if any(one is True for one in found) else False if any(one is False for one in found) else None
+
     main = main_checkout(Path(root)) if Path(root).is_dir() else None
-    folders = [str(folder) for folder in [Path(root), *Path(root).parents, *([main] if main else [])]]
-    return isinstance(projects, dict) and any(
-        isinstance(entry, dict) and entry.get("hasTrustDialogAccepted") is True
-        and any(portable.same_path(key, folder, windows) for folder in folders) for key, entry in projects.items())
+    chains = [[Path(root), *Path(root).parents], *([[main, *main.parents]] if main else [])]
+    return any(next((found for found in map(answer, chain) if found is not None), False) for chain in chains)
 
 
 def trust_step(title: str, where: str, account: str, why: str) -> str:
@@ -768,6 +775,9 @@ def launch(config: dict, args, session: str, role: str, prompt: str, title: str 
 
         if low := capacity.memory_floor(config):
             raise hosting.NoRoom(low)
+        checked = getattr(args, "room_checked", False) or getattr(args, "resume", "")  # a resume reopens a helper that had a slot
+        if not checked and (full := capacity.full_here(config)):  # whoever asks
+            raise hosting.NoRoom(f"{opened_name(session, title)} did not open: {full}")
     env = session_env(person, session, config_dir, lead, account)
     if computer := os.environ.get(f"{NAME.upper()}_COMPUTER"):  # a test host's sessions keep its name
         env[f"{NAME.upper()}_COMPUTER"] = computer
@@ -1802,8 +1812,9 @@ def open_builder(config: dict, args) -> int:
         return capacity.queue_open(config, args, args.name, lead, named_account)
     # never past this computer's slots unless a host takes it; an open here, never a host's, waits past the load limit
     if not args.dry_run and capacity.refuse_past_room(config, args, args.name) is None:
-        capacity.wait_for_room(capacity.load_limit(config), {"pid": os.getpid(), "session": args.name, "lead": lead,
-                                                             "command": f"{NAME} open {args.name}"})
+        waited = capacity.wait_for_room(capacity.load_limit(config), {"pid": os.getpid(), "session": args.name,
+                                                                      "lead": lead, "command": f"{NAME} open {args.name}"})
+        args.room_checked = not waited  # just counted; after a wait in the load queue, launch counts again
     if lead and not args.dry_run:
         wait.expect_status(config["project"]["name"], lead, args.name)
     if last is not None:

@@ -538,6 +538,10 @@ def test_a_batch_loops_a_fix_to_its_card_and_opens_the_pr(repo, config, stubs, c
     assert "fix b" in log and "docs(colony): batch b1 reports" in log
     assert git(origin, "show", "demo/batch-b1:gen/api.json") == '{"b": 1}'
     assert "demo/fix-b1-12-r1" in git(repo, "branch", "--list", "demo/fix-*")
+    from colony import wait  # the ready guard lets a session mark a pull request ready at the head the batch gated
+
+    gates = wait.read_json(wait.state_path("demo", batch.GATES), {})
+    assert gates[git(origin, "rev-parse", "demo/batch-b1")]["batch"] == "b1"
     reports = Path(config["project"]["worktrees"]) / "demo-batch-b1" / ".colony" / "reports" / "b1"
     body = (reports / "pr.md").read_text()
     result = (reports / "result.md").read_text()
