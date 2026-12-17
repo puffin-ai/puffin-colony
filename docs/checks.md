@@ -116,6 +116,25 @@ Two more rules keep runs from piling up:
 
 A batch reuses a pass for its head's code, and the answer of its start-commit check, which tells whether a failure was there before the cards. So a second batch from the same start never runs that check again.
 
+## A bug card's reproduction
+
+A bug card's builder shows the bug failing before the fix and passing after with `colony check reproduce "<command>"`. Colony runs the command you typed in this checkout, shows its output as it comes, and keeps the result in the ledger above under the card's number: the command, the commit, the tree and whether the checkout held uncommitted changes, all read before the command runs, then its exit code, its last 10 lines and when. `--at origin/main` runs it on the code before the fix, in a detached worktree of its own after `[project] install`, which goes away after, so your checkout is never touched; a failing run you record before your first edit counts the same. `--card N` names the card on a branch that is not `<helper>/<n>`, and with no command it runs nothing and lists the card's runs. It never refuses on the result.
+
+From the card's runs, Colony reads one verdict at a head, by its code, the way the gate does:
+
+| Verdict | When |
+| --- | --- |
+| `reproduced and fixed` | The newest run on the head's code passed, and the same command failed on other code before. |
+| `not reproduced: passes, never seen failing` | It passes on the head's code, and no failure of that command was recorded. A pass alone is never a fix. |
+| `still failing` | The newest run on the head's code failed. |
+| `no reproduction recorded` | No run on the head's code, or only runs on uncommitted changes, which never count. |
+
+`colony check reproduce` with no command prints the verdict at this head, or at `--at <branch>`.
+
+A bug card's done line carries its verdict, `done, … (reproduction: reproduced and fixed: failed at 1a2b3c4, passes at 5d6e7f8)`, so the lead's digest shows it. The batch reviewer reads each bug card's `Report:` line before the diff, checks the verdict, and counts a card whose verdict is not `reproduced and fixed` as an open problem. The pull request lists each bug card with its verdict under `## Bug cards`. Missing evidence never refuses a command: it is shown and counted in review.
+
+Colony never runs the card's own `Reproduce:` line: a card's body is anyone's to edit on GitHub, so it runs only what the builder types, and says when that differs from the card's line.
+
 ## Checks on another computer
 
 A batch round's checks, the fast check and the full checks alike, run on the live computer with the most room, as a new helper does ([hosts](capacity.md#hosts)). Each [host](capacity.md#hosts)'s status comment gives its free test slots and its load per core. A free test slot counts the runs already in its queue: a slot held or owed to one is not free.
