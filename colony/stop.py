@@ -252,6 +252,7 @@ def close(config: dict, names: list[str], force: bool = False, missing_ok: bool 
             recover.note_stopped(config, agent, recover.session_name() or "a person")
         except (OSError, ValueError) as e:
             print(f"{cli.NAME} stop: the session ledger didn't note {name}'s stop: {e}", file=sys.stderr)
+    capacity.forget_opening(config, sorted(done))  # a stopped helper's slot frees at once, listed or not
     if given and missing_ok:  # `plan done` of a group whose lead runs on no session here still closes its helpers
         led += [one for one in (name.removeprefix(f"{project}-") for name in missing) if capacity.is_lead(one)]
     from colony import boot
