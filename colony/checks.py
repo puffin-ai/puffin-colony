@@ -71,6 +71,7 @@ ENDED = ("pass", "fail", "not run", "cancelled", "stopped")
 RUNNING_EXIT = 3  # a command's exit code when its run goes on in the background past the budget
 NOT_RUN_EXIT = batch.NOT_RUN_EXIT
 POLL = 0.2  # seconds between two looks at a run's output and state
+LEFT_BEHIND = 2.0  # seconds a reproduction's output is read after the command itself ended (reproduce)
 START_GRACE = 30  # seconds a run may stay "starting" before a reader counts it as stopped
 CANCEL_WAIT = 10  # seconds a cancel waits for the runner to record the end: stop_pid_group's 5 s, and the drain's 2 s
 LEDGER_KEPT = 500  # the newest results the ledger keeps
@@ -1211,15 +1212,37 @@ def reproduce(config: dict, root: Path, card: int, command: str, matches: bool |
     """Run the builder's own reproduction command in `root`, its output shown as it comes, and keep the result in the
     ledger: the command, the commit, the tree and whether it held uncommitted changes, all read before the command
     runs (or given as `ran_on`, read before an install), since it may leave files behind, then its exit code, its last
-    lines, when and how long."""
+    lines, when and how long. A process the command left behind, such as a server it started, may hold its output
+    open for ever: the output stops being read LEFT_BEHIND seconds after the command itself ended."""
     commit, tree, dirty = ran_on or code_id(root)
     began, tail = time.time(), []
     args, shell, env = portable.shell(command, batch.checks_env(config, root))
-    with subprocess.Popen(args, shell=shell, cwd=root, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                          text=True, errors="replace") as proc:
+    proc = subprocess.Popen(args, shell=shell, cwd=root, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                            text=True, errors="replace")
+    lines: queue.Queue = queue.Queue()
+
+    def read() -> None:
         for line in proc.stdout:
-            print(line, end="", flush=True)
-            tail = [*tail, line.rstrip("\n")][-REPRO_TAIL:]
+            lines.put(line)
+        lines.put(None)
+
+    threading.Thread(target=read, daemon=True).start()  # closed only once read: closing it waits on a read
+    ended = None  # when the command itself ended
+    while True:
+        try:
+            line = lines.get(timeout=POLL)
+        except queue.Empty:
+            if proc.poll() is not None:
+                ended = ended or time.monotonic()
+                if time.monotonic() - ended > LEFT_BEHIND:
+                    break
+            continue
+        if line is None:
+            proc.stdout.close()
+            break
+        print(line, end="", flush=True)
+        tail = [*tail, line.rstrip("\n")][-REPRO_TAIL:]
+    proc.wait()
     entry = {"kind": "reproduce", "label": "reproduction", "card": card, "command": command, "commit": commit,
              "tree": tree, "dirty": dirty, "exit": proc.returncode, "result": "pass" if proc.returncode == 0 else "fail",
              "tail": "\n".join(tail)[-1500:], "at": began, "seconds": round(time.time() - began, 2), "matches": matches}
