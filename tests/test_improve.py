@@ -781,7 +781,7 @@ def test_a_done_card_no_batch_picks_up_is_a_bug_once_named_no_batch_started(done
 
 
 def test_a_done_card_waits_on_no_batch_while_its_lead_still_builds_another_card(done_card, monkeypatch):
-    """Card 4099, puffin-colony#411: the playbook has a lead batch every 3 to 5 done cards, so its first done card
+    """Card 4099, puffin-colony#411: the playbook had a lead batch every 3 to 5 done cards, so its first done card
     waits for the others. That wait was logged as `no batch started` at 1.5 times the card's own build time, mostly
     while the same lead's next card was still being built. It counts only once the lead has no card running, from
     the lead's newest done line, and another lead's card holds it up no more."""

@@ -22,7 +22,7 @@ repo for the top causes, so a slow or refused path gets fixed instead of repeate
   request merged, and each merged revert of its pull request, which `colony tidy` adds when it finds one
   (tidy.finished_steps, tidy.revert_steps). Each comes later than the task, as a `quality` record for the same card,
   and quality_of joins them to the task they follow; a reopen is recorded at its own time, and a revert at the time
-  the pull request it reverts merged. `colony improve`, the status page and the dashboard's Improve panel show it
+  the pull request it reverts merged. `colony improve` and the dashboard's Improve panel show it
   beside the task's time (quality_words), all from one report (report).
 - **The steps.** open, startup reading, edit, tests, lock waits, review, merge, release and upgrade. `colony lock`
   times its wait as `lock waits`, and a command under a lock named for tests as `tests`; a background check run, such
@@ -951,8 +951,8 @@ def waiting_check(config: dict, records: list[dict], now: float, factor: float) 
     stands (batch_step), so a card no batch ever picks up is a bug too. A card with nothing to merge here
     (nothing_to_merge) waits on no batch, and is skipped. Its lines. The board is read only when such a card is due.
 
-    The playbook has a lead batch every 3 to 5 done cards, so a done card no batch holds yet waits for its lead's
-    other cards, not stuck: while the lead that opened it has a card still running (open_tasks) it is no bug, and
+    A lead may hold a done card for the batch its other cards join, so a done card no batch holds yet waits for its
+    lead's other cards, not stuck: while the lead that opened it has a card still running (open_tasks) it is no bug, and
     after that its wait counts from that lead's newest done line, the moment its batch could start (#411).
 
     A card whose batch still runs is no bug yet: a batch takes its rounds, reviews and walks, which a card's own
@@ -1633,7 +1633,7 @@ def stats_words(stats: dict | None) -> str:
 class Trend:
     """Each cause of the last round and the one before, against the round before and against the last release, the
     mean a round of the rounds an earlier Colony version ran, so each release is measured against the one before: the
-    table `colony improve`, the status page (trend_lines) and the dashboard's Improve panel show."""
+    table `colony improve` (trend_lines) and the dashboard's Improve panel show."""
 
     version: str | None
     previous: str | None  # the release before, when its rounds are in the history
@@ -1675,7 +1675,7 @@ def trend(records: list[dict]) -> Trend | None:
 
 
 def trend_lines(records: list[dict]) -> list[str]:
-    """The trend by cause (trend) as the status page's Markdown table; [] before the first round that recorded its
+    """The trend by cause (trend) as `colony improve`'s Markdown table; [] before the first round that recorded its
     causes."""
     return trend_lines_of(trend(records))
 
@@ -1688,7 +1688,7 @@ def trend_lines_of(found: Trend | None) -> list[str]:
             "| " + " | ".join("---" for _ in found.head) + " |"] + ["| " + " | ".join(row) + " |" for row in found.rows]
 
 
-# What `colony improve`, the status page and the dashboard's Improve panel show: one report, from the history
+# What `colony improve` and the dashboard's Improve panel show: one report, from the history
 
 
 ROUNDS_SHOWN = 5  # the newest rounds a report keeps, with the bugs since the last one
@@ -1775,7 +1775,7 @@ def rounds_of(records: list[dict], top: int, now: float) -> list[RoundRow]:
 
 
 def report(config: dict, now: float, shown: int = 10) -> Report | None:
-    """The one report `colony improve`, the status page (page_lines) and the dashboard's Improve panel all show, from
+    """The one report `colony improve` (page_lines) and the dashboard's Improve panel both show, from
     the history. None with improve off or nothing logged."""
     if not enabled(config):
         return None
@@ -1812,7 +1812,7 @@ def round_words(row: RoundRow) -> str:
 
 
 def page_lines(config: dict, now: float, shown: int = 10) -> list[str]:
-    """The status page's section and `colony improve`'s text, from report: the last finished tasks with their quality,
+    """`colony improve`'s text, from report: the last finished tasks with their quality,
     steps and any Colony bug their overrun logged, the overhead, each round's top causes, and the trend by cause
     (trend_lines). [] with improve off or nothing logged."""
     found = report(config, now, shown)
@@ -1851,15 +1851,6 @@ def page_lines(config: dict, now: float, shown: int = 10) -> list[str]:
         if row.open:
             lines += ["", f"Colony bugs since the last round: {round_words(row)}."]
     return lines + trend_lines_of(found.trend)
-
-
-def status_lines(config: dict, now: float) -> list[str]:
-    """The status page's part: page_lines, or [] and a note on stderr when the history can't be read."""
-    try:
-        return page_lines(config, now)
-    except (cli.ColonyError, OSError, ValueError, KeyError, TypeError) as e:
-        print(f"{cli.NAME}: the status page shows no self-improve section: {e}", file=sys.stderr)
-        return []
 
 
 # colony improve
