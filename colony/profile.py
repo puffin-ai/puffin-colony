@@ -204,6 +204,16 @@ KEYS = (
          "start": "Start each request at once, without showing the plan first, unless the person asks to see it; "
                   "post the plan for the record."},
         "start", choices=("show", "start"), roles=LEAD_ROLES),
+    # Whether the prompt hook keeps the person's typed messages on this computer for 48 hours, to check a plan's or a
+    # card's `Asked:` line against them (asked.py). Off unless the person turns it on.
+    Key("intake.keep_words", "choice", "stricter", "Whether Colony keeps your last 20 typed messages to a lead, on "
+        "this computer only and for 48 hours, to check that a plan's or a card's `Asked:` line is your own words: "
+        "`off`, the default, keeps nothing, deletes what it kept, and shows such a line as unverified; `on` keeps "
+        "them.",
+        {"off": "Colony keeps no copy of what the person types, so an `Asked:` line is shown as unverified.",
+         "on": "Colony keeps the person's last 20 typed messages on this computer for 48 hours, to check `Asked:` "
+               "lines."},
+        "off", choices=("off", "on"), roles=LEAD_ROLES),
     # The person's screen checks, which `colony checks` sets and colony batch reads each round (screen_checks): who
     # looks at a batch's changed screens, and how hard the walker looks when it walks.
     Key("checks.screens", "choice", "ask", "Who looks at a batch's changed screens: `here` has a guide open them in a "
@@ -240,10 +250,10 @@ KEYS = (
         "{value}.", "23:00-08:00", roles=LEAD_ROLES, team=False),
     # The person's small-change switch, which `colony small` sets (switch).
     Key("changes.small", "choice", "ask", "Who writes a small change: `self` lets the lead or orchestrator the person "
-        "talks with write a change of about 30 lines or less itself, run the fast check and land it, with no card or "
-        "helper; `helper` hands every change to a helper.",
-        {"self": "Write a change of about 30 lines or less yourself, with no card or helper: run the fast check and "
-                 "land it. Hand anything larger to a helper.",
+        "talks with write a TINY change itself, as `colony tier` reads it, run the fast check and land it, with no "
+        "card or helper; `helper` hands every change to a helper.",
+        {"self": "Write a TINY change yourself, as `colony tier` reads it, with no card or helper: run the fast check "
+                 "and land it. Hand anything larger to a helper.",
          "helper": "Hand every change to a helper as a card, even a small one."},
         "self", choices=("self", "helper"), roles=LEAD_ROLES, team=False),
     Key("decisions.gates", "names", "both", "Kinds of work drafted first and built only after the person's yes on "
@@ -1566,7 +1576,22 @@ def set_cmd(args) -> int:
     value = parse_value(key, args.value)
     path, level, _ = change(args, lambda data, level: set_value(data, key.name, value))
     print(f"{key.name} = {shown(value)}: {written(path, level)}")
+    if key.name == "intake.keep_words":  # say plainly what it keeps, where and for how long (asked.py)
+        from colony import asked
+
+        print(asked.statement(asked_where()))
     return 0
+
+
+def asked_where() -> str:
+    """Where this repo's kept messages would be, for the statement setup and `profile set` print; the general path
+    outside a set-up repo."""
+    from colony import asked
+
+    try:
+        return display(asked.folder(cli.load_config()))
+    except (cli.ColonyError, OSError, ValueError, KeyError, SystemExit):
+        return "~/.colony/<project>/asked"
 
 
 def unset_cmd(args) -> int:
@@ -1738,6 +1763,10 @@ def setup_cmd(args) -> int:
     branches = answers.get("merge.branches") if answers.get("merge.policy") == "branches" else None
     if branches:
         print(merge_change(branches))
+    from colony import asked
+
+    print(f"Your typed messages: {asked.statement(asked_where())} Turn it on with `{cli.NAME} profile set "
+          f"{asked.SETTING} on`.")
     print(f"Next: `{cli.NAME} profile import` finds preferences in your agent tool's memory and instruction files, "
           "and adds each one only after your yes.")
     return 0
@@ -2005,7 +2034,8 @@ def register(sub) -> None:
     p = sub.add_parser("small", help="set who writes a small change, self or helper, in your own profile; with no "
                                      "value, print the one in force")
     p.add_argument("mode", nargs="?", choices=BY_NAME["changes.small"].choices,
-                   help="self: the lead or orchestrator writes a change of about 30 lines itself and lands it; "
+                   help="self: the lead or orchestrator writes a TINY change itself, as `colony tier` reads it, and "
+                        "lands it; "
                         "helper: every change goes to a helper")
     person(p)
     p.set_defaults(run=switch_cmd)

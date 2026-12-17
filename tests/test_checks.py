@@ -1066,6 +1066,34 @@ def test_a_reproduction_needs_a_card(repo, config, monkeypatch):
         ("pytest -k week", "origin/main", 9)
 
 
+def test_an_owner_reproduces_a_bug_with_no_card_on_its_own_branch_and_the_pull_request_lists_it(card, config,
+                                                                                                capsys, monkeypatch):
+    """The session that owns a bug needs no card to start, and still reproduces it first: the runs are kept under its
+    branch, and a batch of that cardless branch lists the verdict as it lists a bug card's."""
+    monkeypatch.setattr(wait, "gh", lambda *args, **kwargs: pytest.fail("no card to read"))
+    git(card, "checkout", "-q", "-b", "ana-main-lead/week", "main")
+    checks.check_reproduce(config, repro_args("test -f src/fixed.txt"))
+    assert "recorded for `ana-main-lead/week`; at this head: still failing" in capsys.readouterr().out
+    commit(card, {"src/fixed.txt": "x\n"}, "the fix")
+    checks.check_reproduce(config, repro_args("test -f src/fixed.txt"))
+    assert [run["exit"] for run in checks.reproductions(config, "ana-main-lead/week")] == [1, 0]
+    [line] = checks.reproduction_lines(config, card, {"ana-main-lead/week": "ana-main-lead/week"})
+    assert line.startswith("- `ana-main-lead/week`: reproduced and fixed: failed at ")
+    assert checks.reproduction_lines(config, card, {"builder-1/typo": "builder-1/typo"}) == []  # no runs, no line
+    # The verdict rules hold for cardless work too: a failure on a commit the fix no longer descends from proves nothing.
+    git(card, "checkout", "-q", "-b", "ana-main-lead/other", "main")
+    commit(card, {"src/other.txt": "x\n"}, "a first try, dropped later")
+    checks.check_reproduce(config, repro_args("test -f src/fixed.txt"))
+    git(card, "reset", "-q", "--hard", "main")
+    commit(card, {"src/fixed.txt": "x\n"}, "the fix, on a fresh start")
+    checks.check_reproduce(config, repro_args("test -f src/fixed.txt"))
+    [line] = checks.reproduction_lines(config, card, {"ana-main-lead/other": "ana-main-lead/other"})
+    assert line.startswith("- `ana-main-lead/other`: not reproduced: passes, never seen failing")
+    git(card, "checkout", "-q", "main")
+    with pytest.raises(cli.ColonyError, match="or on your own branch, never main"):
+        checks.check_reproduce(config, repro_args("true"))
+
+
 def repro_run(tree, exit, command="pytest -k week", dirty=False, commit="", matches=True, at=None):
     """One reproduction record, as the ledger keeps it; `at` counts up from the order the records are made."""
     repro_run.at = at if at is not None else getattr(repro_run, "at", 0) + 1

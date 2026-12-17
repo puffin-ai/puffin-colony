@@ -5,6 +5,8 @@ description: A loop for hard bugs and slowdowns, from a red feedback loop to a r
 
 # Diagnosing bugs
 
+Its name and structure follow Matt Pocock's skill of the same name in https://github.com/mattpocock/skills, MIT licence, copyright (c) 2026 Matt Pocock. The full notice is in THIRD-PARTY-NOTICES, shipped with Puffin Colony.
+
 Work the phases in order. Skip one only when you can say why, and say it in your report.
 
 ## Redact first

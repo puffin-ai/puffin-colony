@@ -295,14 +295,23 @@ def card_new(config: dict, args) -> int:
     """`colony card new "<title>" --body … --size S|M|L [--summary <words>] [--lead <name>] [--waits-for N,N]`: make a
     card and put it on the board as To do, with its Lead and Size. It refuses a body with no `Folders:` line, since
     `colony take` refuses such a card later, a bug card with no `Reproduce:` line (cards.refuse_unreproduced), at the
-    lead's open-card limit, and on a duplicate of an open issue. It
+    lead's open-card limit, and on a duplicate of an open issue. Its first line is `Asked:`, the person's words,
+    checked against what they typed (asked.card_line): --asked gives it, else the body's own, else a bug card's
+    `Report:` line stands for it, else the lead's plan gives it, else a note says what to add. It
     names each open card that plans to touch the same folders or files, and with --waits-for writes the card's `Waits
     for:` line, so the card starts once those land. --summary writes a `Summary:` line first, the plain words the
     dashboard shows for the card (progress.summary_of)."""
+    from colony import asked, boot
+
     lead = (args.lead or wait.lead_name(config, args)).lower()
-    _, lines = new_card(config, args.title, args.body, args.size, lead, getattr(args, "summary", None) or "",
+    plan = boot.read_plan(config, lead)
+    if plan and plan["groups"] and all(g.get("done_at") for g in plan["groups"]):
+        plan = None  # a finished plan's request is no longer this card's
+    body, notes = (args.body, []) if wait.hack(config) else asked.card_line(
+        config, args.body, getattr(args, "asked", None) or "", plan)
+    _, lines = new_card(config, args.title, body, args.size, lead, getattr(args, "summary", None) or "",
                         getattr(args, "waits_for", None) or [])
-    print("\n".join(lines))
+    print("\n".join([*lines, *notes]))
     return 0
 
 
@@ -1533,6 +1542,9 @@ def add_commands(sub) -> None:
     q.add_argument("--person", help="whose lead you are, when colony.toml names several people")
     q.add_argument("--waits-for", type=wait.card_numbers, metavar="N,N",
                    help="the cards this one waits for, such as 12,13: it starts once they land")
+    q.add_argument("--asked", metavar="WORDS", help="the person's own words for this work, quoted as they typed "
+                                                    "them: the card's first line, `Asked:`, which the reviewer reads "
+                                                    "first")
     q.set_defaults(run=card_new)
     from colony import cards
 

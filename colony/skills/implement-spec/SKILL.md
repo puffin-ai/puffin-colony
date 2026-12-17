@@ -5,6 +5,8 @@ description: Turn an approved spec into cards, run them through builders in para
 
 # Implement a spec
 
+Its name and structure follow Matt Pocock's skill of the same name in https://github.com/mattpocock/skills, MIT licence, copyright (c) 2026 Matt Pocock. The full notice is in THIRD-PARTY-NOTICES, shipped with Puffin Colony.
+
 The goal is one batch pull request that implements the whole spec. Start only when the person has approved the spec's requirements; before that, the spec goes back to them.
 
 ## The tasks are a graph

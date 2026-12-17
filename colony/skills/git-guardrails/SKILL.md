@@ -5,6 +5,8 @@ description: Set up a Claude Code hook that refuses destructive git commands, su
 
 # Git guardrails
 
+Its name and structure follow Matt Pocock's skill of the same name in https://github.com/mattpocock/skills, MIT licence, copyright (c) 2026 Matt Pocock. The full notice is in THIRD-PARTY-NOTICES, shipped with Puffin Colony.
+
 A PreToolUse hook reads each Bash call before it runs, and exit code 2 refuses it. This one refuses:
 
 - a force push: `--force`, `-f`, `--force-with-lease`, or a `+` refspec

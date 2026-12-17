@@ -154,6 +154,10 @@ def test_card_new_takes_a_bug_card_the_lead_could_not_reproduce_when_it_says_wha
     assert len(gh.called("issue", "create")) == 2
 
 
+NO_ASKED = ("note: this card has no `Asked:` line: add `--asked \"<the person's words>\"`, so the reviewer checks the "
+            "change against what they asked.")
+
+
 def test_card_new_makes_the_issue_and_puts_it_on_the_board_as_to_do_with_its_lead_and_size(gh, capsys):  # noqa: F811
     quiet(gh, items=[card(1, "In progress")])
     gh.answer("issue create", "https://github.com/acme/demo/issues/41\n")
@@ -171,7 +175,7 @@ def test_card_new_makes_the_issue_and_puts_it_on_the_board_as_to_do_with_its_lea
                                                  head + ["F5", "--single-select-option-id", "F5-1"],
                                                  head + ["F6", "--text", "2026-11-05 14:05 UTC"]]
     assert capsys.readouterr().out.strip().splitlines() == [
-        "#41 builder-2: the login form (Status=To do, Lead=ana-lead, Size=M)", derived]
+        "#41 builder-2: the login form (Status=To do, Lead=ana-lead, Size=M)", derived, NO_ASKED]
 
 
 def test_card_new_warns_the_lead_about_a_word_take_reads_as_no_path(gh, capsys, tmp_path, monkeypatch):  # noqa: F811
@@ -222,7 +226,8 @@ def test_card_new_prints_the_median_of_the_last_cards_of_its_size_beside_the_pre
     args = parse("card", "new", "builder-2: the export", "--body", "Folders: src/\npredicted: M, 45 min", "--size",
                  "M")
     assert args.run(CONFIG, args) == 0
-    assert capsys.readouterr().out.splitlines()[-1] == "predicted 45 min; the last 3 M cards took a median of 120 min"
+    assert capsys.readouterr().out.splitlines()[-2:] == [
+        "predicted 45 min; the last 3 M cards took a median of 120 min", NO_ASKED]
 
 
 @pytest.mark.parametrize("title", ["builder-1: Add dark-mode to settings!", "ADD DARK MODE TO SETTINGS",

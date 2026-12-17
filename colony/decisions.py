@@ -452,10 +452,13 @@ def answer_cmd(config: dict, args) -> int:
     return 0
 
 
-def answer(config: dict, ref: str, words: str = "", took_default: bool = False, how: str = "said in chat") -> dict:
+def answer(config: dict, ref: str, words: str = "", took_default: bool = False, how: str = "said in chat",
+           post: bool = True) -> dict:
     """Record a pending decision's answer and post its record line (post_record): the person's `words`, exactly as
     given, or that no answer came in time and the pick stands, or, with neither, that it is taken back. Both
-    `colony answer` and the dashboard's answer buttons (`how` "on the dashboard") come here. It returns the item."""
+    `colony answer` and the dashboard's answer buttons (`how` "on the dashboard") come here, and so does `colony plan
+    stretch`, with `post` False, for a proposal shown in chat and never put on the Needs issue. It returns the
+    item."""
     minutes = profile.load(config=config).value("decisions.answer_wait_minutes", 30)
 
     def edit(held: dict) -> dict:
@@ -478,6 +481,8 @@ def answer(config: dict, ref: str, words: str = "", took_default: bool = False, 
 
     item = change_ledger(config, edit)
     person = item.get("person") or ""
+    if not post:
+        return item
     if words:
         post_record(config, item, f"{cli_title(person)} answered {item['id']} ({item['answer']['how']}): "
                                   f"\"{words}\"", full=words)

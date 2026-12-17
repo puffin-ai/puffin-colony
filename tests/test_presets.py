@@ -1,5 +1,6 @@
 """Tests for the presets' three rule levels (core, essentials, rules) and the skills the package ships."""
 import re
+import tomllib
 from importlib import resources
 from pathlib import Path
 
@@ -120,11 +121,17 @@ def test_every_shipped_skill_has_a_skill_md_with_its_name_and_a_description(name
 
 def test_the_starter_set_is_every_shipped_skill_beside_the_role_skills():
     assert set(guards.STARTER_SKILLS) == set(shipped_skills()) - set(cli.ROLE_SKILLS) - {cli.SETUP_SKILL}
-    assert len(guards.STARTER_SKILLS) == 10
+    assert len(guards.STARTER_SKILLS) == 13
 
 
 def skill_description(name: str) -> str:
     return re.search(r"^description: (.*)$", (SKILLS / name / "SKILL.md").read_text(), re.M)[1]
+
+
+def person_only(name: str) -> bool:
+    """Whether only the person may invoke the skill, `disable-model-invocation: true`: Claude Code keeps its
+    description out of the context until the person invokes it, so it costs no always-loaded words."""
+    return re.search(r"^disable-model-invocation: true$", (SKILLS / name / "SKILL.md").read_text(), re.M) is not None
 
 
 def pointer_line() -> str:
@@ -135,8 +142,13 @@ def pointer_line() -> str:
 @pytest.mark.parametrize("preset", sorted(ALWAYS_LOADED_BUDGET))
 def test_the_always_loaded_words_stay_under_the_budget(preset):
     words = len((PRESETS / preset / "core.md").read_text().split()) + len(pointer_line().split()) + 2
-    words += sum(len(skill_description(name).split()) for name in shipped_skills())
+    words += sum(len(skill_description(name).split()) for name in shipped_skills() if not person_only(name))
     assert words <= ALWAYS_LOADED_BUDGET[preset], words
+
+
+def test_the_skills_only_the_person_invokes_are_the_ones_the_prompt_hook_names():
+    assert sorted(name for name in shipped_skills() if person_only(name)) == ["reframe", "sharpen", "stretch"]
+    assert set(cli.PLAYBOOK_SKILLS) == {"reframe", "sharpen", "stretch", "grill-me"}
 
 
 def test_the_lean_core_is_a_third_shorter_than_before_its_role_lines_moved():
@@ -177,3 +189,47 @@ def test_the_playbook_puts_every_worktree_in_the_worktrees_folder():
     # A hack helper's worktree comes from `colony worktree add`, which puts it in the folder from any checkout.
     assert "colony worktree add <login>-<task> origin/{base}" in playbook and "`{worktrees}`" in playbook
     assert "colony worktree add next-<batch> origin/{base} --detach" in playbook
+
+
+# The adopted skills and their notices
+
+
+def test_colony_playbook_prints_an_adopted_skill_without_its_front_matter(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(cli, "repo_root", lambda: tmp_path)  # no playbook installed: the package's copies
+    for name, first in (("stretch", "Adopted from `be-delusional` by Dan McAteer"),
+                        ("sharpen", "Adopted from pstack's `sharpen` skill by Lauren Tan")):
+        run = cli.build_parser().parse_args(["playbook", name])
+        assert run.run({"project": {}}, run) == 0
+        out = capsys.readouterr().out
+        assert out.startswith(first) and f"name: {name}" not in out and "## In Colony" in out
+
+
+def credited() -> list[str]:
+    return sorted(path.parent.name for path in SKILLS.glob("*/SKILL.md") if "THIRD-PARTY-NOTICES" in path.read_text())
+
+
+def test_the_notices_name_every_credited_file_with_its_licence_and_ship_in_the_package():
+    notices = (PACKAGE.parent / "THIRD-PARTY-NOTICES").read_text()
+    assert credited() == sorted(["sharpen", "reframe", "stretch", "grill-me", "diagnosing-bugs", "tdd", "prototype",
+                                 "retro", "implement-spec", "writing-for-agents", "code-review", "git-guardrails"])
+    for name in credited():
+        assert f"colony/skills/{name}/SKILL.md" in notices, name
+    assert "colony/prompts/spec.md" in notices
+    for holder in ("Copyright (c) 2026 Lauren Tan", "Copyright (c) 2026 Dan McAteer", "Copyright (c) 2026 Matt Pocock",
+                   "Copyright GitHub, Inc."):
+        assert holder in notices, holder
+    assert notices.count("Permission is hereby granted, free of charge") == 4
+    project = tomllib.loads((PACKAGE.parent / "pyproject.toml").read_text())["project"]
+    assert "THIRD-PARTY-NOTICES" in project["license-files"]  # a wheel puts it in dist-info/licenses/
+
+
+def test_each_adopted_skill_keeps_the_original_text_and_names_its_source_commit():
+    for name, source in (("sharpen", "cursor/plugins/blob/bf0c7cd8"), ("reframe", "cursor/plugins/blob/9e278fe4"),
+                         ("stretch", "DannyMac180/skills/blob/6ac2463d")):
+        text = (SKILLS / name / "SKILL.md").read_text()
+        assert source in text and "MIT licence" in text and person_only(name)
+    sharpen = (SKILLS / "sharpen" / "SKILL.md").read_text()
+    assert "1. Say what a top professional in this field would do here that I'm not asking for." in sharpen
+    stretch = (SKILLS / "stretch" / "SKILL.md").read_text()
+    assert "Stop after the rewrite. Offer in one line to run it now" in stretch
+    assert "Being away is never a yes" in stretch

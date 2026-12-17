@@ -40,28 +40,33 @@ CLAUDE_SESSION_ID = re.compile(r"[A-Za-z0-9-]{1,100}")
 LEAD = "lead"
 ORCHESTRATOR = "orchestrator"  # an orchestrator's name is <person>-<area>-orchestrator, and it runs as a lead
 LEAD_PROMPT = ("Run `colony` and do what it prints, then run `colony playbook lead`, your part of {dir}/playbook.md, "
-               "and start. Reproduce a bug report yourself, under the conditions the reporter had, before you make its "
-               "card.")
+               "and start. Reproduce a bug report yourself, under the conditions the reporter had, before you fix it "
+               "or make its card.")
 BUILDER_PROMPT = ("Run `colony playbook builder`, your part of {dir}/playbook.md. You are {builder}. Start the wait. "
                   "Before you change anything on a card, study its files and the pages that decide them. A bug card "
                   "starts with the diagnosing-bugs skill: reproduce the bug before you edit.")
 # The playbook sections each role reads at start (`colony playbook <role>`): its own, and the shared ones it needs.
 # The intro comes first; any other section prints by its name.
-PLAYBOOK_ROLES = {"lead": ("Lead", "Lines", "Stop list", "Talking with the person", "Recovery"),
+PLAYBOOK_ROLES = {"lead": ("Lead", "Lines", "Stop list", "Talking with the person", "The person's words", "Recovery"),
                   "builder": ("Builder", "Lines", "Stop list"),
                   "orchestrator": ("Orchestrator", "Requests", "Needs you", "Lines", "Stop list",
-                                   "Talking with the person", "Recovery"),
+                                   "Talking with the person", "The person's words", "Recovery"),
                   "hack": ("Hack", "Lines", "Stop list", "Talking with the person")}
+# The skills `colony playbook <name>` prints, which the prompt hook names when the person asks for one (boot.PHRASES):
+# a skill only the person may invoke can't be loaded by the model, so the hook's line runs this instead.
+PLAYBOOK_SKILLS = ("sharpen", "reframe", "stretch", "grill-me")
 # A builder's prompt when `colony open` continues its last conversation (recover.continuable): it knows the playbook.
 CONTINUE_PROMPT = ("You are {builder}, and `{name} open` continued your last conversation, which still has room. "
                    "Start the wait again and carry on from your last line.")
 # A small card's first prompt (cards.starts_lean): the card, its paths and their rule lines follow it, so the builder
 # starts with no reading call.
 LEAN_PROMPT = ("You are {builder}, on card #{card}, a small card. Start the wait, run `{name} take {card}` and make "
-               "the worktree it prints. Read only this card and the files it names: skip {dir}/playbook.md, the rules "
-               "and the repo map unless the card or a check sends you there. When it is done, run `{name} fast-check`, "
-               "commit, push as `git push -u origin HEAD:refs/heads/{builder}/{card}`, and post `{name} post {card} "
-               "lead \"done, {builder}/{card} pushed, <the fast check's last line>\"`.")
+               "the worktree it prints. Start from this card and the files it names, and read anywhere in the repo the "
+               "change needs; skip {dir}/playbook.md, the rules and the repo map unless the card or a check sends you "
+               "there. When it is done, run `{name} fast-check`, commit, push as `git push -u origin "
+               "HEAD:refs/heads/{builder}/{card}`, and post `{name} post {card} lead \"done, {builder}/{card} pushed, "
+               "<the fast check's last line>\"`. When a batch sends you this card's findings, fix them on this "
+               "branch, push, and post the done line again naming the request id it gives.")
 WARM_PROMPT = ("You open warm, with no card yet: read your role's skill and the project summary, `{name} summary`, "
                "now, then run `{name} intent holding \"warm\"` and wait for a start line. A card then starts in "
                "seconds.")
@@ -1683,7 +1688,8 @@ def playbook(config: dict, args) -> int:
     """`colony playbook <role or section> ...`: print only the named parts of this repo's installed playbook, so a
     session reads its own part and not the whole file. A role, lead, builder, orchestrator or hack, prints the intro,
     its own section and the shared ones it needs (PLAYBOOK_ROLES), and in hack mode lead and builder mean hack. Any
-    other word names one section, such as tiers or capacity. With no playbook installed it reads the package's."""
+    other word names one section, such as tiers or capacity, and a skill the prompt hook names (PLAYBOOK_SKILLS), such
+    as sharpen, prints the package's copy of that skill. With no playbook installed it reads the package's."""
     path = repo_root() / DIR / "playbook.md"
     if path.is_file():
         text = path.read_text(encoding="utf-8")
@@ -1697,6 +1703,10 @@ def playbook(config: dict, args) -> int:
         if word in ("lead", "builder"):
             word = section(config, word.title()).lower()
         names = [name.lower() for name in PLAYBOOK_ROLES.get(word, (word,))]
+        if word.replace(" ", "-") in PLAYBOOK_SKILLS and word not in parts:  # a skill the prompt hook names
+            out.append(re.sub(r"\A---\n.*?\n---\n", "", package_file("skills", word.replace(" ", "-"), "SKILL.md"),
+                              flags=re.S).strip())
+            continue
         if names[0] not in parts:  # an older copy may lack a shared section, which a role then goes without
             known = ", ".join(dict.fromkeys([*PLAYBOOK_ROLES, *parts]))
             raise ColonyError(f"{path} has no {names[0]} section; name a role or a section: {known}")
@@ -3048,6 +3058,8 @@ def build_parser() -> argparse.ArgumentParser:
     improve.register(sub)
     from colony import preview  # a done screen card on the person's local stack: `colony preview-run`
     preview.register(sub)
+    from colony import measure  # the time, cost and outcomes from the batch reports: `colony measure`
+    measure.register(sub)
     mark_no_dry_run(parser)
     return parser
 

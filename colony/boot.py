@@ -18,7 +18,11 @@ request intake, and the standing orders a lead passes its helpers (docs/boot.md)
   (mode_layer).
 - **Request intake** (`colony plan`) turns one request into task groups, each with the folders it owns, its done-when
   results and its helpers, and starts them: an orchestrator opens one lead per group, which reports to it, and a lead
-  gets one card per group. It shows the plan first only when the profile, the mode or the request asks.
+  gets one card per group. It shows the plan first only when the profile, the mode or the request asks. The plan
+  keeps a record every card cut from it carries: the person's words as `Asked:`, checked against what they typed
+  (asked.py), each question settled (`colony plan clarify`) and an approved stretch (`colony plan stretch`), and
+  `plan start` prints the one-line confirmation the person hears. The prompt hook names the phrases that switch a
+  part on or off, such as "just do it" or "push this further" (phrases).
 - **Orders reach helpers**: a helper's first prompt carries its lead's standing orders for helpers and the approvals
   the person gave at their own terminal on that computer (helper_brief). The lead publishes its standing orders, as
   text alone, for helpers on other computers, which read them only from the lead's own person's comment
@@ -224,12 +228,62 @@ MODE_WORD = re.compile(r"^\s*(mode\s+)?([a-z0-9][a-z0-9-]{0,39})(\s+mode)?\s*[.!
 AWAY_WORDS = re.compile(r"^\s*(i['’]?m\s+|i\s+am\s+)?(going\s+to\s+(sleep|bed)|off\s+to\s+(sleep|bed)|away|afk|"
                         r"signing\s+off|good\s*night)(\s+(until|till)\s+(\d{1,2}:\d{2}))?\s*[.!]*\s*$", re.I)
 BACK_WORDS = re.compile(r"^\s*(i['’]?m\s+|i\s+am\s+)?back\s*[.!]*\s*$", re.I)
+# Request intake's phrases (docs/boot.md#the-persons-words): each kind, its words, and the line the lead hears. One
+# counts only as the person's whole message or as its whole first or last sentence or clause, with words such as
+# "ok" or "please" around it, so "push this to main" or "I'll go deeper into the logs later" never match.
+PHRASES = (
+    ("skip", r"just (?:do|build) it|no (?:more )?questions|skip the questions",
+     "The person said to just do it: ask no question on this request. Take your own pick on anything open, say it in "
+     f"one line, and when it becomes a plan record that with `{cli.NAME} plan clarify --skipped`."),
+    ("grill", r"grill me|interview me",
+     f"The person asked to be grilled: run `{cli.NAME} playbook grill-me` and follow it before any card."),
+    ("sharpen", r"go deeper|sharpen (?:this|it)|be ambitious|what would an expert do",
+     f"The person asked to go deeper: run `{cli.NAME} playbook sharpen` and follow it on their request, then put "
+     "what it finds in the plan's done-when results and a `Method:` line on each card."),
+    ("reframe", r"reframe (?:this|it)|what(?:'s| is) this called",
+     f"The person asked for the expert words: run `{cli.NAME} playbook reframe` and follow it on their request."),
+    ("stretch", r"push (?:this|it) (?:further|harder)|be delusional|(?:10|100)x (?:this|it)",
+     f"The person asked to push this further: run `{cli.NAME} playbook stretch` and follow it. Measure a baseline "
+     f"first; `{cli.NAME} plan stretch` then shows the target with Colony's floors as a proposal, and records it "
+     "only with the person's yes in their own words, given after you show them that proposal."),
+    ("stop", r"stop pushing",
+     "The person asked you to stop pushing: run and offer no stretch for the rest of this session."),
+    ("always", r"always push my features further",
+     f"Offer the person once to keep this as a standing order, and on a yes run `{cli.NAME} prefer add \"Offer to push "
+     "each of my features further, from a measured baseline and with Colony's floors\"`."),
+)
+AROUND = r"(?:(?:ok(?:ay)?|yes|yeah|yep|sure|alright|so|and|then|now|please|pls)[\s,]+)*"
+AFTER = r"(?:[\s,]+(?:please|pls|now|then|thanks|thx))*\s*[.!?]*\s*"
+PHRASE_WORDS = [(kind, re.compile(rf"^\s*{AROUND}(?:{words}){AFTER}$", re.I), line) for kind, words, line in PHRASES]
+CLAUSES = re.compile(r"(?<=[.!?;])\s+|\n+|,\s+|\s+[-–—]+\s+|:\s+")
+
+
+def phrases(prompt: str) -> list[str]:
+    """The kinds of request-intake phrase the person's message holds (PHRASES): the whole message, or its whole
+    first or last sentence or clause, matches one. Plain matching, no model and no network, inside the hook's
+    budget."""
+    text = (prompt or "").replace("’", "'").strip()
+    if not text or len(text) > 2000:
+        return []
+    parts = [part for part in CLAUSES.split(text) if part.strip()]
+    tried = [text, *parts[:1], *parts[-1:]]
+    return [kind for kind, pattern, _ in PHRASE_WORDS if any(pattern.match(part) for part in tried)]
 
 
 def prompt_lines(config: dict, prompt: str) -> list[str]:
     """The prompt hook's part: when the person's whole message says they are away, such as `going to sleep`, or back,
-    tell the lead to run `colony away` or `colony back`; when it is a mode's name, such as `speed` or `mode speed`,
-    tell the lead to switch it on; `mode off` switches the mode off. It never raises."""
+    tell the lead to run `colony away` or `colony back`; when it holds a request-intake phrase (phrases), such as
+    `just do it`, `go deeper` or `push this further`, the line for each, noted by its kind in the session ledger; when
+    it is a mode's name, such as `speed` or `mode speed`, tell the lead to switch it on; `mode off` switches the mode
+    off. It never raises."""
+    if said := phrases(prompt):
+        try:
+            from colony import asked
+
+            asked.note_phrases(config, said)
+        except EXPIRED as e:
+            print(f"{cli.NAME} hooks unread: the phrase was not noted: {e}", file=sys.stderr)
+        return [line for kind, _, line in PHRASE_WORDS if kind in said]
     if away := AWAY_WORDS.match(prompt or ""):
         until = f" --until {away[7]}" if away[7] else ""
         return [f"The person says they are away: run `{cli.NAME} away{until}`, so no one asks them until they are "
@@ -776,7 +830,8 @@ def plan_cmd(config: dict, args) -> int:
         if me() and me() != cli.LEAD:
             raise cli.ColonyError(f"{me()} is a helper: only a lead makes and starts a plan")
     return {"new": plan_new, "group": plan_group, "show": plan_show, "start": plan_start, "done": plan_done,
-            "approve": plan_approve, "move": plan_move}[action](config, args, lead)
+            "approve": plan_approve, "move": plan_move, "clarify": plan_clarify,
+            "stretch": plan_stretch}[action](config, args, lead)
 
 
 def plan_new(config: dict, args, lead: str) -> int:
@@ -795,11 +850,20 @@ def plan_new(config: dict, args, lead: str) -> int:
         person = cli.person_of(config, args)
     except cli.ColonyError:
         person = ""
+    from colony import asked
+
+    words = asked.check(config, request)
     held = {"request": args.request.strip(), "lead": lead, "person": person, "shape": shape, "show_first": why,
-            "created": time.time(), "approved": None, "groups": []}
+            "created": time.time(), "approved": None, "groups": [],
+            "asked": {"words": words.words, "status": words.status, "at": words.at}}
+    if "skip" in words.phrases:  # the message said "just do it": no question on this request
+        held["clarified"] = [{"skipped": True, "at": time.time()}]
     write_plan(config, lead, held)
     most, helpers = merged.value("team.max_leads", 3), merged.value("team.helpers_per_lead", 4)
     print(f"Plan for \"{held['request']}\", kept word for word.")
+    print(f"{words.line()}: {words.said()}.")
+    if held.get("clarified"):
+        print("The person said to just do it: recorded `Clarified: skipped by the person`, so ask no question.")
     if shape == "orchestrator":
         print(f"Team shape: orchestrator. Split it into task groups, each with its own lead that runs at most "
               f"{helpers} helpers and reports to you; at most {most} leads run at once, and later groups start as "
@@ -870,6 +934,11 @@ def plan_show(config: dict, args, lead: str) -> int:
         return 0
     groups = [g for g in held["groups"] if not args.group or g["name"] == args.group]
     print(f"Plan of {held['lead']} for \"{held['request']}\" ({held['shape']}):")
+    void = stretch_void(config, held)
+    for line in record_lines({k: v for k, v in held.items() if not (void and k == "stretched")}):
+        print(f"  {line}")
+    if void:
+        print(f"  Stretch void, carried by no card: {void}")
     for line in plan_lines({"groups": groups}):
         print(f"- {line}")
     if not held["groups"]:
@@ -878,6 +947,242 @@ def plan_show(config: dict, args, lead: str) -> int:
         print(f"The person's yes: \"{held['approved']['words']}\".")
     elif held.get("show_first"):
         print(f"It starts after the person's yes ({held['show_first']}).")
+    return 0
+
+
+def clarified_line(item: dict) -> str:
+    """One `Clarified:` line of a plan's record, spec-kit's question and answer shape."""
+    if item.get("skipped"):
+        return "Clarified: skipped by the person"
+    how = ("default, not asked" if item.get("default")
+           else f"asked {time.strftime('%H:%M', time.localtime(item.get('at') or 0))}")
+    return f"Clarified: {item['question']} → {item['answer']} ({how})"
+
+
+def stretched_line(item: dict) -> str:
+    """A plan's `Stretched:` line: the target, its baseline, its floors and the person's yes, with its decision."""
+    from colony import asked
+
+    how = "approved, unverified" if item.get("status") == asked.TRUST else "approved"
+    return (f"Stretched: {item['target']}; baseline {item['baseline']}; floors: {'; '.join(item['floors'])}; proof: "
+            f"{item['proof']} ({how} in {item.get('decision', '?')}: \"{item['approved']}\")")
+
+
+def record_lines(held: dict) -> list[str]:
+    """A plan's record of the request, which every card cut from it carries: the person's words (`Asked:`), each
+    question settled (`Clarified:`) and the approved stretch (`Stretched:`). A plan from before them has none."""
+    from colony import asked
+
+    lines = []
+    if held.get("asked"):
+        mine = held["asked"]
+        lines.append(asked.Asked(mine["words"], mine.get("status", asked.LEADS), mine.get("at")).line())
+    lines += [clarified_line(item) for item in held.get("clarified") or [] if isinstance(item, dict)]
+    if held.get("stretched"):
+        lines.append(stretched_line(held["stretched"]))
+    return lines
+
+
+CONFIRM_WORDS = 40  # the most words the confirmation line has
+
+
+def confirmation(held: dict) -> str:
+    """The one line the person hears when the plan starts, in their terms: their words in quotes, what was added to
+    them, the groups and the first done-when result, and how to undo it. Under CONFIRM_WORDS words: the later parts
+    go first, then the quote is cut."""
+    from colony import asked
+
+    mine = held.get("asked") or {}
+    words, status = mine.get("words") or held["request"], mine.get("status")
+    note = {asked.TRUST: " (unverified: Colony keeps no copy of what you type)",
+            asked.LEADS: " (in my words, not yours)"}.get(status, "")
+    parts = [item["answer"] for item in held.get("clarified") or [] if isinstance(item, dict) and item.get("answer")]
+    if held.get("stretched"):
+        parts.append(f"{held['stretched']['target']}, with the checks and your budget as floors")
+    groups = [g for g in held["groups"] if not g.get("done_at")]
+    parts.append(f"{len(groups)} group{'s' if len(groups) != 1 else ''}")
+    if groups and groups[0].get("done"):
+        parts.append(f"done when {groups[0]['done'][0]}")
+    quote = words.split()
+
+    def line() -> str:
+        cut = " ".join(quote) + ("..." if len(quote) < len(words.split()) else "")
+        return f"Got it: \"{cut}\"{note} — {', '.join(parts)}. Say no to change it."
+
+    while len(line().split()) > CONFIRM_WORDS and len(parts) > 1:
+        parts.pop()
+    while len(line().split()) > CONFIRM_WORDS and len(quote) > 4:
+        quote = quote[:-1]
+    return line()
+
+
+def floors(config: dict) -> list[str]:
+    """What a stretch must not break, filled from what Colony already enforces: the fast and full checks, the Journey
+    evidence when the repo has a map, the bug cards' reproductions, the person's budget and their authority settings."""
+    from colony import journeys
+
+    project, merged = config.get("project") or {}, profile.load(config=config)
+    fast, full = project.get("fast_check"), project.get("checks")
+    found = [f"the fast check passes (`{fast}`)"] if fast and fast != full else []
+    found += [f"the full check passes (`{full}`)"] if full else []
+    try:
+        if (cli.repo_root() / journeys.read_settings(config).dir).is_dir():
+            found.append(f"every Journey step the change touches keeps its evidence (`{cli.NAME} journeys`)")
+    except (cli.ColonyError, OSError, ValueError, KeyError, TypeError):
+        pass
+    found.append(f"`{cli.NAME} check reproduce` still says `reproduced and fixed` on every bug card it touches")
+    budget = merged.value("budgets.dollars_per_day", 0)
+    found.append(f"spend stays within ${budget:g} a day without the person's yes" if budget
+                 else "no paid spend without the person's yes")
+    found.append(f"merge, spend, release and scope settings unchanged (merge.policy "
+                 f"{merged.value('merge.policy', 'pr')})")
+    return found
+
+
+def plan_clarify(config: dict, args, lead: str) -> int:
+    held = read_plan(config, lead)
+    if held is None:
+        raise cli.ColonyError(f"no plan yet: `{cli.NAME} plan new \"<the request>\"` starts one")
+    question, answer = " ".join((args.question or "").split()), " ".join((args.answer or "").split())
+    if args.skipped:
+        item = {"skipped": True, "at": time.time()}
+    elif question and answer:
+        item = {"question": question, "answer": answer, "default": args.default, "at": time.time()}
+    else:
+        raise cli.ColonyError(f"give the question and the answer: `{cli.NAME} plan clarify \"<question>\" "
+                              "\"<answer>\"`, with --default when you took your own pick, or --skipped when the person "
+                              "said to just do it")
+    held.setdefault("clarified", []).append(item)
+    write_plan(config, lead, held)
+    print(f"Recorded: {clarified_line(item)}. Every card cut from the plan carries it.")
+    return 0
+
+
+def stretch_terms(config: dict, held: dict, item: dict) -> dict:
+    """What a stretch approval is an approval of: the person, the lead, the plan (its request and when it was made),
+    the baseline, the target, the floors (Colony's, which carry the budget and the authority settings, and the lead's)
+    and the proof. A change to any of them voids it (stretch_void)."""
+    return {"person": held.get("person") or "", "lead": held.get("lead") or "", "plan": held.get("created"),
+            "request": held["request"], "baseline": item["baseline"], "target": item["target"],
+            "floors": list(item["floors"]), "proof": item["proof"]}
+
+
+def stretch_key(terms: dict) -> str:
+    """A short fingerprint of a stretch's terms, kept on its decision and on the plan."""
+    return hashlib.sha256(json.dumps(terms, sort_keys=True, default=str).encode()).hexdigest()[:12]
+
+
+def stretch_void(config: dict, held: dict) -> str:
+    """Why the plan's approved stretch no longer holds, or "": its decision is not the person's yes, or its terms,
+    the floors read again now among them, differ from the ones the person approved."""
+    from colony import decisions
+
+    item = held.get("stretched")
+    if not item:
+        return ""
+    if not item.get("decision") or not decisions.approved(config, item["decision"]):
+        return "it has no answered yes in the decisions ledger"
+    extra = item.get("extra_floors") or []
+    now = stretch_terms(config, held, {**item, "floors": [*floors(config), *extra]})
+    if stretch_key(now) != item.get("key"):
+        changed = [k for k, v in now.items() if v != (item.get("terms") or {}).get(k)]
+        return f"its {', '.join(changed) or 'terms'} changed since the person said yes"
+    return ""
+
+
+def check_stretch(config: dict, held: dict, lead: str, write: bool = True) -> None:
+    """Drop the plan's stretch when it is void (stretch_void), saying why, so no card carries a target the person
+    did not approve as it now stands; `write` False drops it for this run alone, as a dry run does."""
+    why = stretch_void(config, held)
+    if why:
+        print(f"The stretch \"{held['stretched']['target']}\" is void: {why}. Show the person the proposal again "
+              f"with `{cli.NAME} plan stretch`, and record it only on their new yes.")
+        held.pop("stretched")
+        if write:
+            write_plan(config, lead, held)
+
+
+def plan_stretch(config: dict, args, lead: str) -> int:
+    """`colony plan stretch --baseline … --target … [--floor …] [--proof …] [--approved "<their words>"]`. Without
+    --approved it shows the stretch and keeps it as a pending `scope` decision in the decisions ledger (decisions.py),
+    tied to this plan, person, baseline, target, floors and proof, for the lead to show the person. With --approved
+    it records the person's answer to that same pending proposal: only a yes, read as one (decisions.reads_yes), typed
+    after the proposal was shown when Colony keeps what they type, and never while they are away, becomes the
+    plan's `Stretched:` line; a no closes the proposal; any other change to its terms needs a new proposal."""
+    from colony import asked, cards, decisions
+
+    held = read_plan(config, lead)
+    if held is None:
+        raise cli.ColonyError(f"no plan yet: `{cli.NAME} plan new \"<the request>\"` starts one")
+    baseline, target = " ".join((args.baseline or "").split()), " ".join((args.target or "").split())
+    if baseline.lower() in cards.PLACEHOLDERS:
+        raise cli.ColonyError("a stretch starts from a measured baseline: give --baseline \"<the command you ran>: "
+                              "<what it printed>\", such as --baseline \"pytest tests/bench.py: 41 s to the first "
+                              "preview\", measured before any target is set")
+    if not target:
+        raise cli.ColonyError("give the target, one number on one axis or one quantifier, such as --target \"10x "
+                              "less time to the first preview\" or --target \"every past bug in git log has a test\"")
+    extra = [" ".join(f.split()) for f in args.floor or [] if f.strip()]
+    item = {"baseline": baseline, "target": target, "floors": [*floors(config), *extra],
+            "proof": " ".join((args.proof or "").split()) or f"the baseline's measurement, run again: {baseline}"}
+    terms = stretch_terms(config, held, item)
+    key = stretch_key(terms)
+    pending = [d for d in decisions.read_ledger(config)["items"] if d.get("stretch") and d.get("lead") == lead
+               and d.get("status") == decisions.PENDING]
+    if not args.approved:
+        for old in pending:  # one proposal waits at a time: a new one replaces any other
+            if old.get("key") != key:
+                decisions.answer(config, old["id"], post=False)
+        same = next((d for d in pending if d.get("key") == key), None)
+        proposal = same or decisions.record(
+            config, kind="scope", question=f"raise the target of \"{held['request']}\" to: {target}",
+            default="keep the target as asked", status=decisions.PENDING, lead=lead, person=held.get("person") or "",
+            why=f"baseline {baseline}; proof {item['proof']}", verdict=decisions.HOLD, stretch=terms, key=key)
+    print(f"Stretch for \"{held['request']}\":")
+    print(f"- Baseline: {item['baseline']}\n- Target: {item['target']}\n- Proof: {item['proof']}")
+    print("- Floors, each of which holds or the stretch stops:")
+    print("\n".join(f"  - {line}" for line in item["floors"]))
+    print("- If the target is missed: report the best measured value and the bottleneck with its evidence, as "
+          "`Stretched: missed, best <value> of <target>, bottleneck <what>`, never as done.")
+    if not args.approved:
+        print(f"Not recorded: kept as proposal {proposal['id']}, which waits on the person. Show them this now, in one "
+              f"line, and ask. On their new yes run the same command with --approved \"<their reply, exactly>\". A yes "
+              "from before this proposal, a no, or a change to the baseline, target, floors, proof, plan or person "
+              "is never a yes to it. Being away is never a yes.")
+        return 0
+    proposal = next((d for d in pending if d.get("key") == key), None)
+    if proposal is None:
+        shown = f" ({', '.join(d['id'] for d in pending)} has other terms)" if pending else ""
+        raise cli.ColonyError(f"no proposal with these terms waits on the person{shown}: run the same command without "
+                              "--approved, show them the proposal it prints, and pass their new reply with --approved")
+    words = " ".join(args.approved.split())
+    said = decisions.reads_yes(words)
+    if said is False:
+        decisions.answer(config, proposal["id"], words=words, how="said in chat", post=False)
+        raise cli.ColonyError(f"\"{words}\" is a no: {proposal['id']} is closed with it and nothing is stretched")
+    if said is None:
+        raise cli.ColonyError(f"\"{words}\" reads as neither yes nor no, so nothing is recorded: ask the person once "
+                              f"more, yes or no, to {proposal['id']}")
+    yes = asked.check(config, words, after=float(proposal.get("at") or 0))
+    if yes.status == asked.LEADS:
+        raise cli.ColonyError(f"a stretch is recorded only with the person's yes in their own words, typed after "
+                              f"{proposal['id']} was shown, and \"{yes.words}\" is not in what they typed since: ask "
+                              "them, and pass their reply exactly with --approved")
+    away = profile.stated_away(config, held.get("person") or "")
+    if away is not None and (yes.status == asked.TRUST or (yes.at or 0) < (away.get("since") or 0)):
+        raise cli.ColonyError(f"the person said they are away, and being away is never a yes to a stretch: keep it "
+                              f"as an offer with `{cli.NAME} ask`, and record it with --approved on their own yes "
+                              "when they are back")
+    how = "typed after the proposal" if yes.status == asked.TYPED else f"unverified: {asked.SETTING} is off"
+    decisions.answer(config, proposal["id"], words=words, how=how, post=False)
+    held["stretched"] = {**item, "approved": words, "status": yes.status, "at": time.time(),
+                         "decision": proposal["id"], "key": key, "terms": terms, "extra_floors": extra}
+    write_plan(config, lead, held)
+    print(f"Recorded: {stretched_line(held['stretched'])}.")
+    if held.get("started"):
+        print("The plan has started already: add that line to each card it changes.")
+    if yes.status == asked.TRUST:
+        print(f"Their yes is {yes.said()}.")
     return 0
 
 
@@ -913,12 +1218,15 @@ def lead_brief(config: dict, held: dict, group: dict) -> str:
     draft = (" This group is drafted first: write the draft only, send it to the orchestrator, and build nothing until "
              f"{orchestrator} tells you the person said yes." if group.get("draft") and not group.get("approved")
              else "")
+    record = (f"Put these lines first on each card you make, which the reviewer reads first: "
+              f"{' | '.join(record_lines(held))}. " if held.get("asked") else "")
     return (f"You lead one task group of {orchestrator}'s plan. First run `{cli.NAME} claim {group['name']} "
             f"{' '.join(group['folders'])}` inside this session, then run `{cli.NAME} playbook lead`, and "
-            f"start. {study_step(config, group['folders'])} The request: \"{held['request']}\". Your group: "
+            f"start. {study_step(config, group['folders'])} The request: \"{held['request']}\". {record}Your group: "
             f"{group['name']}, in {', '.join(group['folders'])}. "
             f"Done when: {done}.{draft} Run at most {group['helpers']} helpers, and hand every hands-on task to them, "
-            f"besides a change of about 30 lines under the person's `{cli.NAME} small self`, which you write yourself. "
+            f"besides a TINY change, as `{cli.NAME} tier` reads it, under the person's `{cli.NAME} small self`, which "
+            f"you write yourself. "
             f"Report to {orchestrator} with `{cli.NAME} say {orchestrator} "
             f"\"{group['name']}: <what>\"` when a done-when result is met, when you are blocked, and when the group is "
             f"done, and ask {orchestrator}, never the person, unless it tells you to. `{cli.NAME} plan show --of "
@@ -942,7 +1250,10 @@ def plan_start(config: dict, args, lead: str) -> int:
 
             decisions.record(config, kind="plan", question=f"start the plan for \"{held['request']}\"",
                              default="start", status="answered", answer=args.approved, lead=lead)
+    check_stretch(config, held, lead, write=not args.dry_run)
     waiting = [g for g in held["groups"] if not g.get("started") and not g.get("done_at")]
+    if waiting and not held.get("started"):
+        print(f"Tell the person, as the first sentence of your reply: {confirmation(held)}")
     if held["shape"] == "orchestrator":
         reopened = reopen_groups(config, args, held, lead)  # a started group whose lead never claimed, or died
         for group in waiting:  # every group joins the plan's queue now, in plan order (open_groups opens it)
@@ -955,8 +1266,9 @@ def plan_start(config: dict, args, lead: str) -> int:
         print(f"Keep `{cli.NAME} wait` running: their reports come as lines. Mark a finished group with `{cli.NAME} "
               "plan done <group>`, which starts the next queued group.")
     else:
+        record = "\n".join(record_lines(held))
         for i, group in enumerate(waiting, 1):
-            body = (f"{held['request']}. Task group {group['name']}. Done when: "
+            body = ((f"{record}\n\n" if record else "") + f"{held['request']}. Task group {group['name']}. Done when: "
                     + " ".join(f"{n}) {text}" for n, text in enumerate(group["done"], 1))
                     + (" Draft it first: build nothing until the person's yes." if group.get("draft") else "")
                     + f" Folders: {', '.join(group['folders'])}. predicted: M, 60 min")
@@ -1826,6 +2138,23 @@ def register(sub) -> None:
     a = actions.add_parser("approve", help="record the person's yes on a group's draft")
     a.add_argument("name", help="the group")
     a.add_argument("words", help="the person's yes, word for word")
+    a = actions.add_parser("clarify", help="record one question settled for the request, asked or your default")
+    a.add_argument("question", nargs="?", help="the question, such as \"speed means?\"")
+    a.add_argument("answer", nargs="?", help="the answer: the person's, or your pick with --default")
+    a.add_argument("--default", action="store_true", help="you took your own pick; the person wasn't asked")
+    a.add_argument("--skipped", action="store_true", help="the person said to just do it: no question asked")
+    a = actions.add_parser("stretch", help="push the request by an order of magnitude, from a measured baseline and "
+                                           "with Colony's floors; recorded only with the person's yes")
+    a.add_argument("--baseline", metavar="MEASURED", help="the command you ran and what it printed, before the target")
+    a.add_argument("--target", metavar="TARGET", help="one number on one axis or one quantifier, such as \"10x less "
+                                                      "time to the first preview\"")
+    a.add_argument("--floor", action="append", metavar="RULE", help="one more thing that must not break; the "
+                                                                    "checks, Journeys, reproductions, budget and "
+                                                                    "authority are there already")
+    a.add_argument("--proof", metavar="MEASUREMENT", help="what shows the target met; the baseline's measurement by "
+                                                         "default")
+    a.add_argument("--approved", metavar="WORDS", help="the person's yes, word for word; without it nothing is "
+                                                       "recorded")
     for name, parser in actions.choices.items():
         parser.set_defaults(dry_run=False, replace=False, show_first=False, approved=None)
     p = sub.add_parser("orders", help="the standing orders this lead passes its helpers")
