@@ -4316,13 +4316,22 @@ def open_pr(b: Batch) -> str:
     return _run(pr_cmd(b, body), b.wt).stdout.strip()
 
 
+def gates_path(project: str) -> Path:
+    """The gate record, ~/.colony/<project>/gates.json: {<full head sha>: {"batch", "branch", "at"}}, one entry for each
+    head commit a gate passed and opened its pull request at. record_gate writes it, and the guard reads it from the
+    same place (wait_guard.gated), so any other gate that writes it keeps this shape."""
+    from colony import wait
+
+    return wait.state_path(project, GATES)
+
+
 def record_gate(b: Batch) -> None:
     """Note the head commit the batch pushed for its pull request in this computer's gate record,
     ~/.colony/<project>/gates.json, by its full sha: the guard lets a session open a pull request that is no draft, or
     mark one ready, only at a commit this record holds (wait_guard.ready_refusal)."""
     from colony import wait
 
-    path = wait.state_path(b.project["name"], GATES)
+    path = gates_path(b.project["name"])
     held = wait.read_json(path, {})
     held = held if isinstance(held, dict) else {}
     wait.write_json(path, {**held, b.git("rev-parse", "HEAD"): {"batch": b.name, "branch": b.branch,

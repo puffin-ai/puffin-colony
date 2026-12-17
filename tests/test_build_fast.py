@@ -60,6 +60,13 @@ if prompt.startswith("Read your brief at"):
     owned = [f.strip() for line in re.findall(r"^Files it owns: (.+)$", mine, re.M) for f in line.split(",")]
     if "same-file" in build_mode:
         owned = ["shared.txt"]
+    if "shared-edit" in build_mode:  # each part changes its own line of shared.txt: a clean merge of both
+        n = int(Path(checkout).name.rsplit("-p", 1)[1])
+        lines = Path(checkout, "shared.txt").read_text().splitlines()
+        lines[(n - 1) * 3] = f"part {n} was here"
+        Path(checkout, "shared.txt").write_text("\n".join(lines) + "\n")
+    if "big" in build_mode:
+        Path(checkout, "big.py").write_text("".join(f"x{i} = {i}\n" for i in range(210)))
     if "nothing" not in build_mode or not any(n in checkout for n in os.environ.get("STUB_NOTHING", "-").split(",")):
         write_commit(checkout, owned or ["feature.txt"], f"built {Path(checkout).name}\n", "build: the cards")
         if "late-commit" in build_mode:
@@ -135,7 +142,8 @@ def repo(tmp_path, monkeypatch):
     origin, clone = tmp_path / "origin.git", tmp_path / "repo"
     git(tmp_path, "init", "-q", "--bare", "-b", "main", str(origin))
     git(tmp_path, "init", "-q", "-b", "main", str(clone))
-    commit(clone, {"m1.py": "x = 1\n", "m2.py": "x = 2\n", "m3.py": "x = 3\n", "shared.txt": "base\n",
+    commit(clone, {"m1.py": "x = 1\n", "m2.py": "x = 2\n", "m3.py": "x = 3\n",
+                   "shared.txt": "".join(f"line {i}\n" for i in range(9)),
                    "docs/guide.md": "# Guide\n"}, "base")
     git(clone, "remote", "add", "origin", str(origin))
     git(clone, "push", "-q", "origin", "main")
@@ -154,6 +162,7 @@ def stubs(tmp_path, monkeypatch):
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setenv("STUB_LOG", str(logs["claude"]))
     monkeypatch.setenv("STUB_GH_LOG", str(logs["gh"]))
+    monkeypatch.setenv("STUB_ORIGIN", str(tmp_path / "origin.git"))  # GitHub's head of the pull request, for real
     return logs
 
 
@@ -200,10 +209,10 @@ def gh_calls(stubs) -> list[list[str]]:
 
 def test_fast_is_opt_in_by_flag_or_setting_and_its_parts_are_checked(tmp_path):
     config = make_config(tmp_path)
-    assert build.settings(config)["mode"] == "serial" and build.settings(config)["fast"] == {"parts": 3}
+    assert build.settings(config)["mode"] == "serial" and build.settings(config)["fast"] == {"parts": 3, "size": "part"}
     assert build.settings(make_config(tmp_path, 'mode = "fast"\nfast = { parts = 2 }'))["fast"]["parts"] == 2
-    for bad in ('mode = "turbo"', "fast = { parts = 7 }", "fast = { parts = 0 }"):
-        with pytest.raises(cli.ColonyError, match="mode is|fast is"):
+    for bad in ('mode = "turbo"', "fast = { parts = 7 }", "fast = { parts = 0 }", 'fast = { size = "whole" }'):
+        with pytest.raises(cli.ColonyError, match="mode is|fast is|fast.size is"):
             build.settings(make_config(tmp_path, bad))
     parsed = cli.build_parser().parse_args(["build", "--fast", "--request", "words.md"])
     assert (parsed.fast, parsed.request, parsed.plan) == (True, "words.md", None)
@@ -284,11 +293,13 @@ def test_three_parts_build_and_review_at_once_and_the_merged_head_is_ready(tmp_p
     assert git(repo, "ls-remote", "origin", "demo/build-bunch").split()[0] == final
     assert record["checks"][-1]["head"] == final and record["checks"][-1]["result"] == "pass"
     assert fast.uncovered(Namespace(base_sha=record["base"], wt=tmp_path / "wt" / "demo-build-bunch",
-                                    git=lambda *a, check=True: git(tmp_path / "wt" / "demo-build-bunch", *a)),
+                                    git=lambda *a, check=True: git(tmp_path / "wt" / "demo-build-bunch", *a), project={}),
                           record["reviews"], final) == []
     # GitHub: the draft, the evidence record and the ready mark, nothing else; only the build's branch is pushed.
-    assert [c[:3] for c in gh_calls(stubs)] == [["api", "repos/example/demo/pulls", "-X"], ["api", "-X", "PATCH"],
-                                                ["pr", "ready", "7"]]
+    # GitHub: the draft, a read of its head (it must be the final head), the evidence record and the ready mark.
+    assert [c[:3] for c in gh_calls(stubs)] == [["api", "repos/example/demo/pulls", "-X"], ["pr", "view", "7"],
+                                                ["api", "-X", "PATCH"], ["pr", "ready", "7"]]
+    assert record["final_head"] == final
     assert not git(repo, "ls-remote", "origin", "demo/build-bunch-p1").strip()
     assert [p["status"] for p in record["parts"]] == ["reviewed"] * 3
     # Tokens and dollars per role, each session once.
@@ -347,11 +358,11 @@ def test_a_review_that_does_not_cover_the_final_head_leaves_it_blocked_in_fast_m
         tmp_path, repo, stubs, monkeypatch):
     monkeypatch.setenv("STUB_REVIEW", "m3.py=wrong-head")
     code, record = run(make_config(tmp_path), tmp_path, repo)
-    assert record["status"] == build.PERSON and "not the range it was given" in record["why"]
+    assert record["status"] == build.BLOCKED and "not the range it was given" in record["why"]
     assert record["ready_seconds"] is None and ["pr", "ready", "7"] not in [c[:3] for c in gh_calls(stubs)]
     # The rule itself: content no proven review read, as the final head holds it, is uncovered.
     wt = tmp_path / "wt" / "demo-build-bunch"
-    b = Namespace(base_sha=record["base"], wt=wt, git=lambda *a, check=True: git(wt, *a))
+    b = Namespace(base_sha=record["base"], wt=wt, git=lambda *a, check=True: git(wt, *a), project={})
     head = git(wt, "rev-parse", "HEAD")
     proven = [x for x in record["reviews"] if not x["why"]]
     commit(wt, {"m1.py": "changed after the review\n"}, "late")
@@ -457,3 +468,45 @@ def test_risk_a_fix_brings_in_is_read_again_and_waits_for_the_person(tmp_path, r
     first, second = [x for x in record["reviews"] if x["part"] == 1]
     assert (first["seats"], second["seats"]) == (1, 2)  # the fix's read had two reviewers
     assert record["ready_seconds"] is None
+
+
+def test_a_file_two_parts_change_cleanly_gets_a_review_of_its_merged_content(tmp_path, repo, stubs, monkeypatch):
+    monkeypatch.setenv("STUB_BUILD", "shared-edit")
+    plan = write(tmp_path, THREE.rsplit("\n[[cards]]", 1)[0], "two.toml")
+    code, record = run(make_config(tmp_path), tmp_path, repo, plan=plan, name="two")
+    assert record["status"] == build.READY, record["why"]
+    assert not any("merge conflict" in e["what"] for e in record.get("events", []))
+    wt = tmp_path / "wt" / "demo-build-two"
+    final = git(wt, "rev-parse", "HEAD")
+    merged = (wt / "shared.txt").read_text()
+    assert "part 1 was here" in merged and "part 2 was here" in merged  # neither part's reviewer saw this content
+    (integration,) = [x for x in record["reviews"] if x["part"] == 0]
+    assert (integration["base"], integration["head"], integration["paths"]) == (record["base"], final, ["shared.txt"])
+    diff = (tmp_path / "wt" / "demo-build-two-reports" / "integration-review-1.diff").read_text()
+    assert "+part 1 was here" in diff and "+part 2 was here" in diff  # the merged content, both parts' lines
+    assert record["checks"][-1]["head"] == final and record["final_head"] == final
+
+
+def test_every_resumed_reviewers_reply_is_recorded_with_the_exact_range_it_covered(tmp_path, repo, stubs, monkeypatch):
+    monkeypatch.setenv("STUB_REVIEW", "m1.py=blocking")
+    code, record = run(make_config(tmp_path), tmp_path, repo)
+    assert record["status"] == build.READY, record["why"]
+    first, second = [x for x in record["reviews"] if x["part"] == 1]
+    assert first["resumed"] == [False] and second["resumed"] == [True]
+    assert second["sessions"] == first["sessions"]  # the same reviewer session, resumed
+    assert second["base"] == first["head"] != second["head"] and second["paths"] == ["m1.py"]
+    part = tmp_path / "wt" / "demo-build-bunch-p1"
+    assert second["head"] == git(part, "rev-parse", "HEAD") and first["base"] == record["base"]
+    reread = [c for c in calls(stubs) if c["role"] == "reviewer" and c["resume"]]
+    brief = Path(reread[0]["prompt"].split(" at ", 1)[1].split(" and follow")[0]).read_text()
+    assert f"Set `reviewed_base` to {first['head']} and `reviewed_head` to {second['head']}, exactly" in brief
+
+
+def test_the_size_rule_gives_a_big_part_two_reviewers_and_never_asks_the_person(tmp_path, repo, stubs, monkeypatch):
+    monkeypatch.setenv("STUB_BUILD", "big")
+    plan = write(tmp_path, THREE.split("\n[[cards]]")[0] + "\n[[cards]]" + THREE.split("\n[[cards]]")[1], "one.toml")
+    code, record = run(make_config(tmp_path), tmp_path, repo, plan=plan, name="big")
+    assert record["status"] == build.READY, record["why"]
+    assert record["reviews"][0]["seats"] == 2 and record["size_rule"] == "[build] fast.size = 'part'"
+    code, record = run(make_config(tmp_path, 'fast = { size = "none" }'), tmp_path, repo, plan=plan, name="big2")
+    assert record["status"] == build.READY and record["reviews"][0]["seats"] == 1

@@ -85,7 +85,9 @@ class Part:
     branch: str
     wt: Path
     builder_session: str = ""
+    builder_account: tuple = ()  # the account its builder's session ran on, which every resume of it runs on
     reviewer_sessions: dict = field(default_factory=dict)
+    reviewer_accounts: dict = field(default_factory=dict)
     reviews: list = field(default_factory=list)
     answers: dict = field(default_factory=dict)
     checks: list = field(default_factory=list)
@@ -167,12 +169,20 @@ def part_names(b: build.Build, k: int) -> tuple[str, Path]:
 
 def taken(b: build.Build, count: int) -> str:
     """Why the build's name is taken here, as build.taken says, or a part's branch or worktree is there already."""
-    if why := build.taken(b):
-        return why
+    steps, there = [], ""
     for k in range(1, count + 1):
         branch, wt = part_names(b, k)
-        if wt.exists() or batch._git(b.root, "branch", "--list", branch, check=False):
-            return f"{wt if wt.exists() else branch} is there already: pass another --name"
+        if wt.exists():
+            there = there or str(wt)
+            steps.append(f"git worktree remove --force {shlex.quote(str(wt))}")
+        if batch._git(b.root, "branch", "--list", branch, check=False):
+            there = there or branch
+            steps.append(f"git branch -D {branch}")
+    if why := build.taken(b):
+        return why + ("; " + "; ".join(steps) if steps else "")
+    if there:
+        return f"{there} is there already: pass another --name, or, once that build is done with, remove it: " + \
+            "; ".join(steps)
     return ""
 
 
@@ -196,7 +206,7 @@ def prepare(run: Run) -> Job:
         b.state["pid"] = os.getpid()
         b.save()
         batch.add_worktree(b.root, b.wt, "--no-track", "-b", b.branch, start=b.start)
-        b.base_sha = b.head()
+        b.base_sha = b.git("merge-base", f"origin/{b.project['base']}", "HEAD")  # where the pull request's range starts
         for part in run.parts:
             batch.add_worktree(b.root, part.wt, "--no-track", "-b", part.branch, start=b.base_sha)
         b.record.update(base=b.base_sha, branch=b.branch, worktree=str(b.wt), reports=str(b.reports),
@@ -247,6 +257,7 @@ def builder_ended(run: Run, part: Part, job: Job, step: str) -> dict:
     data, entry = job.result()
     if not part.builder_session:
         part.builder_session = str(data.get("session_id") or entry.get("session_id") or "")
+        part.builder_account = tuple(run.b.account)  # after any move a rate limit made while it ran
     if part.git("status", "--porcelain", check=False):
         part.git("add", "-A")
         part.git("commit", "-qm", f"build: edits the builder of part {part.k} left uncommitted in {step}\n\n"
@@ -344,43 +355,67 @@ def review(run: Run, part: Part | None, r: int, base: str, head: str, earlier: l
     label = f"{tag}-{r}"
     if not paths and (why := build.exemption(b.config, b.wt, base, head)):
         entry = {"round": label, "part": part.k if part else 0, "placement": "rule", "base": base, "head": head,
-                 "exempt": why, "findings": [], "verdicts": [], "why": ""}
+                 "paths": changed(b, base, head), "exempt": why, "findings": [], "verdicts": [], "why": ""}
         return keep_review(run, part, entry)
     diff = build.diff_file(b, f"{tag}-review-{r}.diff", base, head, paths)
     path = b.reports / f"{tag}-review-{r}.md"
     path.write_text(review_brief(run, part, base, head, diff, earlier, paths), newline="\n")
     flags = (part.flags if part else b.record.get("risk")) or []
-    letters = list("ab") if flags else [""]
+    letters = list("ab") if two_seats(b, flags) else [""]
     cwd = part.wt if part else b.wt
     sessions = part.reviewer_sessions if part else {}
+    accounts = part.reviewer_accounts if part else {}
 
-    def seat(letter: str) -> tuple[str, dict, str, str]:
+    def seat(letter: str) -> tuple[str, dict, str, str, bool, list]:
         why = ""
         for attempt in (1, 2):
             step = f"{tag}-review-{r}{letter}" + ("" if attempt == 1 else "-again")
             resume = sessions.get(letter, "") if attempt == 1 else ""
+            pinned = accounts.get(letter) if resume else None
             with b.step(step):
                 data, entry = b.agent("reviewer", f"Read your review brief at {path} and follow it.", step,
                                       build.REVIEW_SCHEMA, resume=resume, cwd=cwd,
-                                      kind="resume" if resume else "new")
+                                      kind="resume" if resume else "new",
+                                      account=pinned if pinned and tuple(pinned) != tuple(b.account) else None)
+            ran_on = list(pinned or b.account)
             reply, why = build.session_review_proof(b, step, data, diff, base, head)
             if not why:
                 sid = str(data.get("session_id") or entry.get("session_id") or "")
-                sessions[letter] = sid
-                return letter, reply, "", sid
-        return letter, {}, why, ""
+                sessions[letter], accounts[letter] = sid, ran_on
+                return letter, reply, "", sid, bool(resume), ran_on
+        return letter, {}, why, "", False, []
 
     seats = [Job(seat, letter) for letter in letters]
     done = [job.result() for job in seats]
+    # Exactly what this round covers: its range, the paths its diff file holds, and per seat the session, whether it
+    # was the same reviewer resumed, and its account. A resumed reviewer's reply counts only for this range.
     entry = {"round": label, "part": part.k if part else 0, "placement": "session", "base": base, "head": head,
-             "seats": len(letters), "diff_sha256": hashlib.sha256(diff.read_bytes()).hexdigest(), "findings": [],
-             "verdicts": [], "sessions": [s[3] for s in done], "why": "; ".join(s[2] for s in done if s[2])}
-    if paths:
-        entry["paths"] = list(paths)
-    for letter, reply, _, _ in done:
+             "paths": list(paths) or reviewable(b, base, head), "seats": len(letters),
+             "diff_sha256": hashlib.sha256(diff.read_bytes()).hexdigest(), "findings": [], "verdicts": [],
+             "sessions": [s[3] for s in done], "resumed": [s[4] for s in done], "accounts": [s[5] for s in done],
+             "why": "; ".join(s[2] for s in done if s[2])}
+    for letter, reply, _, _, _, _ in done:
         entry["findings"] += [{**f, "id": f"{label}{letter}-{f['id']}"} for f in reply.get("findings") or []]
         entry["verdicts"] += reply.get("verdicts") or []
     return keep_review(run, part, entry)
+
+
+def generated(b: build.Build, path: str) -> bool:
+    """Whether a path is one `[project] generated` names, which no review reads, on the serial path either."""
+    return batch.matches(path, b.project.get("generated", []))
+
+
+def reviewable(b: build.Build, base: str, head: str) -> list[str]:
+    """The paths a review's diff file holds for a range: every changed path but the generated ones (build.diff_file)."""
+    return [p for p in changed(b, base, head) if not generated(b, p)]
+
+
+def two_seats(b: build.Build, flags: list[str]) -> bool:
+    """Whether a part's round gets two reviewers: a place on the risk list of a named kind (build.needs_yes), or a
+    size flag, which `[build] fast.size` weighs (FAST_SIZE)."""
+    if build.needs_yes(flags):
+        return True
+    return any(build.SIZE_FLAG in flag for flag in flags) and build.settings(b.config)["fast"]["size"] == "part"
 
 
 def keep_review(run: Run, part: Part | None, entry: dict) -> dict:
@@ -405,8 +440,9 @@ def fix(run: Run, part: Part, r: int, items: list[dict], prompt: str = "") -> di
                                                 for s in sources))
     step = f"p{part.k}-fix-{r}"
     with b.step(step):
+        pinned = part.builder_account if part.builder_account and part.builder_account != tuple(b.account) else None
         job = Job(b.agent, "builder", prompt, step, build.FIX_SCHEMA, resume=part.builder_session, cwd=part.wt,
-                  kind="resume")
+                  kind="resume", account=pinned)
         reply = builder_ended(run, part, job, step)
     asked = {item["id"] for item in items}
     answers = {i: a for i, a in build.answers_of(reply).items() if i in asked}
@@ -453,7 +489,7 @@ def run_part(run: Run, part: Part) -> None:
             checked = part_checks(run, part)
             x = reading.result()
             if x["why"]:
-                part.status, part.why = PERSON, f"part {k}'s review {x['round']} is not proven: {x['why']}"
+                part.status, part.why = BLOCKED, f"part {k}'s review {x['round']} is not proven: {x['why']}"
                 return
             now = part.head()
             still = build.open_findings(part.reviews, part.answers)
@@ -472,8 +508,8 @@ def run_part(run: Run, part: Part) -> None:
                                             "head": new, "exempt": why, "findings": [], "verdicts": [], "why": ""})
                     return
             base, head, r = head, new, r + 1
-    except (Stop, cli.ColonyError, OSError, ValueError) as e:
-        part.status, part.why = BLOCKED, f"part {k} stopped: {e}"
+    except Exception as e:  # noqa: BLE001 - any failure leaves this part, and so the change, not ready
+        part.status, part.why = BLOCKED, f"part {k} stopped: {type(e).__name__}: {e}"
 
 
 # The whole change
@@ -552,7 +588,7 @@ def uncovered(b: build.Build, reviews: list[dict], final: str) -> list[str]:
     def paths_read(n: int) -> set[str]:
         if n not in read:
             x = proven[n]
-            read[n] = set(x["paths"]) if x.get("paths") else set(changed(b, x["base"], x["head"]))
+            read[n] = set(x["paths"]) if "paths" in x else set(reviewable(b, x["base"], x["head"]))
         return read[n]
 
     def covered(path: str, content: str | None, seen: frozenset) -> bool:
@@ -565,7 +601,8 @@ def uncovered(b: build.Build, reviews: list[dict], final: str) -> list[str]:
                 return True
         return False
 
-    return [p for p in changed(b, b.base_sha, final) if not covered(p, blob(final, p), frozenset())]
+    return [p for p in changed(b, b.base_sha, final)
+            if not generated(b, p) and not covered(p, blob(final, p), frozenset())]
 
 
 def changed(b: build.Build, base: str, head: str) -> list[str]:
@@ -588,19 +625,19 @@ def verdict(run: Run, flags: list[str]) -> tuple[str, str]:
     risk-flagged, which waits for the person's yes."""
     b = run.b
     if failed := [p for p in run.parts if p.status]:
-        status = PERSON if any(p.status == PERSON for p in failed) else BLOCKED
+        status = BLOCKED if any(p.status == BLOCKED for p in failed) else PERSON
         names = "; ".join(card.title for p in failed for card in p.cards)[:200]
         return status, f"not ready while a part is not: {failed[0].why} (cards: {names})"
     final = b.head()
     last = b.record["checks"][-1] if b.record["checks"] else {}
     if last.get("head") != final:
         return BLOCKED, f"the checks did not run on the final head {final[:12]}"
-    if last.get("result") == "skipped":  # no check at all is no proof that the change works
+    if last.get("result") == "skipped" and not build.exemption(b.config, b.wt, b.base_sha, final):
         return BLOCKED, f"no check ran on the final head {final[:12]}: {last.get('line', '')}"
-    if last.get("result") != "pass":
+    if last.get("result") not in ("pass", "skipped"):
         return BLOCKED, f"the checks {last.get('result')} on the final head: {last.get('line', '')}"
     if left := uncovered(b, b.record["reviews"], final):
-        return PERSON, f"no proven review covers {', '.join(left[:5])} as the final head {final[:12]} holds it"
+        return BLOCKED, f"no proven review covers {', '.join(left[:5])} as the final head {final[:12]} holds it"
     answers = all_answers(run)
     if blocking := [f for f in build.open_findings(b.record["reviews"], answers) if f["severity"] == "blocking"]:
         return PERSON, (f"{len(blocking)} blocking finding(s) still open after the review rounds a build runs, so "
@@ -608,8 +645,8 @@ def verdict(run: Run, flags: list[str]) -> tuple[str, str]:
     walked, said = build.walk_covers(b, final)
     if not walked:
         return BLOCKED, f"the walk does not cover the final head: {said}"
-    if flags:
-        return PERSON, f"risk-flagged at the final head ({'; '.join(flags[:3])}): it waits for the person's yes"
+    if yes := build.needs_yes(flags):  # size alone raised a part's review depth and asks nothing of the person
+        return PERSON, f"risk-flagged at the final head ({'; '.join(yes[:3])}): it waits for the person's yes"
     left = build.open_findings(b.record["reviews"], answers)
     return READY, (f"the checks pass and proven reviews cover the final head, {len(run.parts)} part(s) at once"
                    + (f"; {len(left)} minor finding(s) left open, listed" if left else ""))
@@ -637,7 +674,7 @@ def part_status(run: Run, part: Part) -> tuple[str, str]:
         return "not reviewed", "no review ran on this part"
     head = part.head()
     if left := uncovered(run.b, part.reviews, head):
-        return PERSON, f"no proven review covers {', '.join(left[:5])} at the part's head {head[:12]}"
+        return BLOCKED, f"no proven review covers {', '.join(left[:5])} at the part's head {head[:12]}"
     if blocking := [f for f in build.open_findings(part.reviews, part.answers) if f["severity"] == "blocking"]:
         return PERSON, f"{len(blocking)} blocking finding(s) open ({blocking[0]['id']})"
     return "reviewed", f"its reviews cover its head {head[:12]}"
@@ -678,15 +715,15 @@ def run(run_: Run) -> str:
             status, why = verdict(run_, flags)
             return build.finish(b, status, why, all_answers(run_), flags)
         if why := integrate(run_):
-            return build.finish(b, PERSON, why, all_answers(run_), flags)
+            return build.finish(b, BLOCKED, why, all_answers(run_), flags)
         installing.result()
         flags = build.risk_flags(b.config, b.wt, b.base_sha, b.head())
         b.record["risk"] = flags
         if paths := uncovered(b, b.record["reviews"], b.head()):
             x = integration_review(run_, paths)
             if x["why"]:
-                return build.finish(b, PERSON, f"the review of {', '.join(paths[:5])}, which two parts both changed, "
-                                                f"is not proven: {x['why']}", all_answers(run_), flags)
+                return build.finish(b, BLOCKED, f"the review of {', '.join(paths[:5])}, which two parts both "
+                                                 f"changed, is not proven: {x['why']}", all_answers(run_), flags)
         pushing = Job(build.push, b)
         build.run_checks(b, len(b.record["checks"]) + 1)
         pushing.result()
@@ -696,9 +733,10 @@ def run(run_: Run) -> str:
         record_parts(run_)
         status, why = verdict(run_, flags)
         return build.finish(b, status, why, all_answers(run_), flags)
-    except (Stop, cli.ColonyError, OSError, ValueError) as e:
-        return build.finish(b, BLOCKED, f"{type(e).__name__ if isinstance(e, (OSError, ValueError)) else 'stopped'}: "
-                                        f"{e}", all_answers(run_), flags)
+    except (Stop, cli.ColonyError) as e:
+        return build.finish(b, BLOCKED, f"stopped: {e}", all_answers(run_), flags)
+    except Exception as e:  # noqa: BLE001 - anything else still ends the record, so --status and --follow see it end
+        return build.finish(b, BLOCKED, f"{type(e).__name__}: {e}", all_answers(run_), flags)
     finally:
         with b.lock:
             b.state["running"] = {}
@@ -749,7 +787,8 @@ def run_fast(config: dict, args, started: float) -> int:
                               "serial path")
     b = build.make(config, args, started)
     b.placement = "session"  # the fast mode's reviewers are sessions code starts, proven from their own streams
-    b.record.update(mode="fast", placement="session", from_request=bool(getattr(args, "request", None)))
+    b.record.update(mode="fast", placement="session", from_request=bool(getattr(args, "request", None)),
+                    size_rule=f"[build] fast.size = {build.settings(config)['fast']['size']!r}")
     run_ = Run(b, make_parts(b))
     b.record["parts"] = [{"part": p.k, "cards": [c.title for c in p.cards], "branch": p.branch} for p in run_.parts]
     if b.dry:
@@ -764,5 +803,5 @@ def run_fast(config: dict, args, started: float) -> int:
         restore()
     pr = (b.record.get("pr") or {}).get("url", "")
     print(f"colony build {b.name}: {status}: {b.record['why']}." + (f" {pr}" if pr else "")
-          + f"\nRecord: {b.reports / 'record.json'}", flush=True)
+          + f"\nNext: {build.NEXT[status]}.\nRecord: {b.reports / 'record.json'}", flush=True)
     return build.EXIT[status]

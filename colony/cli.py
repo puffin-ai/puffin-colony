@@ -35,6 +35,11 @@ DISPLAY = "Puffin Colony"
 DIR = f".{NAME}"  # the folder a host repo keeps Colony's files in: the config, rules, playbook and reports
 CONFIG_NAME = f"{NAME}.toml"
 SESSION_ENV, PERSON_ENV = f"{NAME.upper()}_SESSION", f"{NAME.upper()}_PERSON"
+BUILD_ENV = f"{NAME.upper()}_BUILD"  # set in a `colony build` session, which a Colony identity names for the guards
+# The hooks a build session skips: they show a lead's or helper's lines, orders and handover, which a headless builder
+# or reviewer has none of. The guards still hold it.
+BUILD_QUIET = (["session-hook"], ["hooks", "unread"], ["hooks", "prompted"], ["hooks", "asking"],
+               ["hooks", "stopped"], ["hooks", "ended"], ["hooks", "tasks"])
 CLAUDE_SESSION_ENV = "CLAUDE_CODE_SESSION_ID"  # Claude Code gives each command and hook its session's id
 CLAUDE_SESSION_ID = re.compile(r"[A-Za-z0-9-]{1,100}")
 LEAD = "lead"
@@ -775,9 +780,11 @@ def launch(config: dict, args, session: str, role: str, prompt: str, title: str 
 
         if low := capacity.memory_floor(config):
             raise hosting.NoRoom(low)
-        checked = getattr(args, "room_checked", False) or getattr(args, "resume", "")  # a resume reopens a helper that had a slot
-        if not checked and (full := capacity.full_here(config)):  # whoever asks
-            raise hosting.NoRoom(f"{opened_name(session, title)} did not open: {full}")
+        with capacity.opening_lock(config):  # the count and this helper's note, one open at a time
+            full = "" if getattr(args, "resume", "") else capacity.full_here(config)  # a resume had its slot
+            if full:  # whoever asks
+                raise hosting.NoRoom(f"{opened_name(session, title)} did not open: {full}")
+            capacity.note_opened(config, session, role, account, person, lead)  # it holds its slot from now
     env = session_env(person, session, config_dir, lead, account)
     if computer := os.environ.get(f"{NAME.upper()}_COMPUTER"):  # a test host's sessions keep its name
         env[f"{NAME.upper()}_COMPUTER"] = computer
@@ -812,6 +819,8 @@ def launch(config: dict, args, session: str, role: str, prompt: str, title: str 
         elif untrusted:
             print(f"would wait: {trust_step(title, where, account, refused)}")
         return 0
+    if unanswered or shutil.which("claude") is None:
+        capacity.forget_opening(config, [session])  # it never opened, so its slot frees
     if unanswered:
         raise ColonyError(f"{opened_name(session, title)} not opened: {mcp_step(unanswered, root, account, config_dir)}")
     if shutil.which("claude") is None:
@@ -1711,7 +1720,12 @@ def playbook(config: dict, args) -> int:
         print(f"{NAME}: {DIR}/playbook.md is not installed here, so this is the package's copy", file=sys.stderr)
         text = package_file("playbook.md")
     intro, parts = playbook_parts(text)
-    out: list[str] = []
+    _, packaged = playbook_parts(package_file("playbook.md"))
+    added: list[str] = []  # a role's section an older copy lacks, such as Build, printed from the package
+    from colony import build
+
+    out: list[str] = [line] if (line := build.entry_line(config)) and any(
+        word.lower() in ("lead", "build", "orchestrator") for word in args.names) else []
     for word in args.names:
         word = " ".join(word.replace("-", " ").replace("_", " ").split()).lower()
         if word in ("lead", "builder"):
@@ -1724,12 +1738,19 @@ def playbook(config: dict, args) -> int:
         if names[0] not in parts:  # an older copy may lack a shared section, which a role then goes without
             known = ", ".join(dict.fromkeys([*PLAYBOOK_ROLES, *parts]))
             raise ColonyError(f"{path} has no {names[0]} section; name a role or a section: {known}")
+        if word in PLAYBOOK_ROLES:
+            for name in names:
+                if name not in parts and name in packaged:
+                    parts[name] = packaged[name]
+                    added.append(name)
         names = [name for name in names if name in parts]
         if word in PLAYBOOK_ROLES and intro not in out:
             out.append(intro)
         out += [parts[name] for name in names if parts[name] not in out]
     print("\n\n".join(out))
-    rest = [name for name in parts if parts[name] not in out and not any(parts[name] in part for part in out)]
+    if used := [name for name in added if packaged[name] in out]:
+        print(f"\n({', '.join(used)}: from the installed package, since {path.name} here has no such section)")
+    rest = [name for name in parts if name not in added and parts[name] not in out and not any(parts[name] in part for part in out)]
     if rest:
         print(f"\nOther sections, each with `{NAME} playbook <section>` when a step points there: {', '.join(rest)}.")
     return 0
@@ -1781,7 +1802,10 @@ def open_builder(config: dict, args) -> int:
     its status comment (wait.expect_status). A task group's lead name opens that group's lead instead, or refuses
     (boot.open_plan_lead). A builder whose last session for this lead stopped with its context under half full
     continues that conversation on its account instead of starting afresh (recover.continuable)."""
-    from colony import wait
+    from colony import build, wait
+
+    if note := build.entry_line(config):
+        print(f"{NAME}: note: {note}", file=sys.stderr)
 
     from colony import recover
 
@@ -1812,9 +1836,8 @@ def open_builder(config: dict, args) -> int:
         return capacity.queue_open(config, args, args.name, lead, named_account)
     # never past this computer's slots unless a host takes it; an open here, never a host's, waits past the load limit
     if not args.dry_run and capacity.refuse_past_room(config, args, args.name) is None:
-        waited = capacity.wait_for_room(capacity.load_limit(config), {"pid": os.getpid(), "session": args.name,
-                                                                      "lead": lead, "command": f"{NAME} open {args.name}"})
-        args.room_checked = not waited  # just counted; after a wait in the load queue, launch counts again
+        capacity.wait_for_room(capacity.load_limit(config), {"pid": os.getpid(), "session": args.name, "lead": lead,
+                                                             "command": f"{NAME} open {args.name}"})
     if lead and not args.dry_run:
         wait.expect_status(config["project"]["name"], lead, args.name)
     if last is not None:
@@ -1905,6 +1928,10 @@ def helpers(config: dict, args) -> int:
     the next default, in .colony/local.toml. `--open` opens them in waves, each on an account under its cap of busy
     helpers, while this computer has room (capacity.open_helpers). The question names the account the first would
     open on now (capacity.place), never a live lead's own unless the rule for it allows."""
+    from colony import build
+
+    if note := build.entry_line(config):
+        print(f"{NAME}: note: {note}", file=sys.stderr)
     from colony import wait
 
     lead = wait.lead_name(config, args)
@@ -2037,6 +2064,17 @@ def main_root() -> Path | None:
     return Path(common).resolve().parent if common else None
 
 
+RECENT = 10  # seconds a listing of this computer's sessions stays recent enough for a helper's count (recent_sessions)
+_listed: dict[str, tuple[float, list[dict]]] = {}  # each project's last listing in this process, with when
+
+
+def recent_sessions(config: dict) -> list[dict]:
+    """running_sessions, or this process's own listing of them from the last RECENT seconds, so the count launch makes
+    right after its caller's costs no second `claude agents` per account."""
+    held = _listed.get(config["project"]["name"])
+    return held[1] if held and time.monotonic() - held[0] < RECENT else running_sessions(config)
+
+
 def running_sessions(config: dict) -> list[dict]:
     """Every running Colony session of this project on this computer, as `claude agents --json` lists it per
     settings folder (session_folders), background and interactive, a session in a cmux workspace included. Each comes
@@ -2072,6 +2110,7 @@ def running_sessions(config: dict) -> list[dict]:
             if name:
                 found.append({**agent, **extra, "listed": agent.get("name", ""), "name": f"{project}-{name}",
                               "config_dir": folder})
+    _listed[project] = (time.monotonic(), found)
     return found
 
 
@@ -3132,6 +3171,8 @@ def main(argv=None) -> int:
         return portable.relaunch_in_utf8(sys.argv[1:] if argv is None else list(argv))
     from colony import repos  # the repo's pin decides the version, before parsing, and an old install says so
     words = sys.argv[1:] if argv is None else list(argv)
+    if os.environ.get(BUILD_ENV) and any(words[:len(quiet)] == quiet for quiet in BUILD_QUIET):
+        return 0
     if words[:1] not in (["session-hook"], ["hooks"]) and (note := repos.update_notice()):  # a hook keeps its budget
         print(note, file=sys.stderr)
     handed = repos.hand_off(words)

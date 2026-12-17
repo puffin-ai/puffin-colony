@@ -1798,6 +1798,41 @@ def test_a_helper_opened_here_holds_its_slot_before_claude_code_lists_it_whoever
     assert capacity.local_helpers(config, [], now=later) == []  # one that never started stops counting
 
 
+def test_two_helpers_opened_at_once_never_both_take_the_last_slot(host, monkeypatch):
+    """Review of #595: the count and the helper's note were two steps with no lock, so two opens at once could both
+    count 2 helpers on a cap of 3 and both open. launch now counts and notes under one lock."""
+    for name in ("main", "team", "spare"):
+        usage(host.parent / name, five=10, week=10)
+    config = load("[machine]\nmax_helpers = 3\n")
+    stub(host.parent, "claude", "exit 0")
+    monkeypatch.setattr(cli.sys.stdin, "isatty", lambda: False, raising=False)  # a background session
+    monkeypatch.setattr(presence, "everyone", lambda config: ([], [], ""))
+    monkeypatch.setattr(capacity, "machine", lambda config: capacity.Machine(8, 32, 24, 100, 0.5))
+    for n in (1, 2):
+        capacity.remember_opened(config, f"builder-{n}", "builder", "main", "ana", "")
+
+    def slow_listing(config):  # each count takes a while, so the two opens overlap
+        time.sleep(0.5)
+        return []
+    monkeypatch.setattr(cli, "recent_sessions", slow_listing)
+    results = {}
+
+    def opens(name: str) -> None:
+        args = argparse.Namespace(name=name, person="ana", account="team", dry_run=False, here=False)
+        try:
+            results[name] = cli.launch(config, args, name, "builder", "go")
+        except hosting.NoRoom as e:
+            results[name] = str(e)
+    threads = [threading.Thread(target=opens, args=(f"builder-{n}",)) for n in (3, 4)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert sorted(map(str, results.values())) == ["0", f"builder-{4 if results['builder-3'] == 0 else 3} did not "
+                                                       "open: this computer runs its most helpers, 3"]
+    assert len(capacity.local_helpers(config, [])) == 3
+
+
 def test_open_past_the_load_limit_goes_at_once_to_a_live_host_with_a_free_slot(host, monkeypatch):
     """Bench run 2026-12-02-4: `colony open` on a Mac at load 86 on 18 cores waited about 12 minutes in the load queue
     while a host reported 2 free slots, and reached the host only once the load dropped: it waited for this

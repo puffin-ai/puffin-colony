@@ -234,6 +234,7 @@ def close(config: dict, names: list[str], force: bool = False, missing_ok: bool 
                     print(f"{cli.NAME} stop: the session ledger didn't note {name}'s stop: {e}", file=sys.stderr)
                 print(f"{name} already ended on this computer, {how}: nothing to stop")
             missing = [name for name in missing if name not in gone]
+            capacity.forget_opening(config, [name.removeprefix(f"{project}-") for name in gone])  # its slot frees too
         if missing and not missing_ok:
             raise Missing(missing)
     else:
