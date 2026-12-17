@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### The default path, a pilot
+
+- `colony build <plan>` takes the lead's plan, the person's words and the cards with their checks, to one pull request with no model polling and nothing passed through GitHub comments: one headless builder with a brief file and its context cut, the checks through the ledger, a draft pull request, a fresh reviewer run by code with the request's words and the diff as a file, findings back to the same builder session, a read of the fix alone, two review rounds at most, a walk of the Journey steps the change feeds, one evidence record, and one of three statuses: ready, blocked, needs the person. The pull request is marked ready only when the checks and a proven review cover its final head. `[build] builders = "headless"` turns it on; pane builders and `colony batch` stay the default. The lead's playbook has a Build section for it.
+
 ## 0.20.0, 2026-12-16
 
 A repair release. A batch's result tells the truth, a bug is reproduced before it is fixed, Journeys show what kind of proof stands behind a step, a preview says blocked instead of ready, hooks keep a time budget, and Colony reads GitHub far less and no longer refuses its own commands against a share it computed. Seven commands nobody ran are gone.
