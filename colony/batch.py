@@ -496,7 +496,9 @@ def taste_text(b: Batch) -> str:
 
 def parse_walk_failures(text: str) -> list[Finding]:
     """Read each `flow — what happened — screenshot — likely file` line of a walk report, using the likely file as the
-    path. A `taste:` line is a failure only when it scores a miss (taste_scores)."""
+    path. A `taste:` line is a failure only when it scores a miss (taste_scores). A line in another form with a
+    spaced dash, such as one with no screenshot, is kept whole with the card UNPLACED, for gate to place by the card
+    it names or send to the lead, never dropped."""
     found = []
     for raw in text.splitlines()[1:]:
         scored = TASTE.match(raw)
@@ -504,6 +506,8 @@ def parse_walk_failures(text: str) -> list[Finding]:
             continue
         parts = [part.strip(" `*-") for part in re.split(r"\s+[—–]\s+", raw.strip())]
         if len(parts) < 3 or not any(IMAGE.search(part) for part in parts):
+            if len(parts) >= 2 and not raw.lstrip().startswith("#"):  # a failure in another form: kept, never dropped
+                found.append(Finding("", 0, raw.strip(), card=UNPLACED))
             continue
         place = re.fullmatch(r"([^\s:]+?)(?::(\d+))?", parts[-1])
         if place and not IMAGE.search(parts[-1]) and ("/" in place[1] or "." in place[1]):
@@ -3045,7 +3049,8 @@ def gate(b: Batch, r: int, last: bool = False) -> list[Finding]:
     findings = review_findings(b, r, review_text, open_count, review_report) if b.review else []
     if walk_result not in ("pass", "skipped"):
         failed = parse_walk_failures(walk_text) or unscored or [Finding("", 0, f"the walk failed; read {walk_report}")]
-        findings += [f._replace(source="walk") for f in failed]
+        findings += [f._replace(source="walk", card=card_named(f.text, b.cards) or (UNPLACED if f.card else ""))
+                     for f in failed]
     elif still:
         findings += still_open(b, still, skip)
     tell_unplaced(b, r, [f for f in findings if f.card == UNPLACED])

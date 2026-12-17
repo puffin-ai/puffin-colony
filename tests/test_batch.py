@@ -391,6 +391,16 @@ def test_a_carried_finding_goes_back_to_the_card_asked_about_it(repo, config, mo
     assert list(groups) == ["11"]
 
 
+def test_a_walk_line_in_another_form_is_kept_whole(repo, config):
+    """A walk failure written without a screenshot was dropped. It is kept whole, placed by the card it names, or
+    left for the lead."""
+    walk = "walk: fail\nlogin — the button does nothing, see #12\nsettings — the page is blank\n"
+    found = batch.parse_walk_failures(walk)
+    assert [f.text for f in found] == walk.splitlines()[1:] and {f.card for f in found} == {batch.UNPLACED}
+    cards = {"11": "card/a", "12": "card/b"}
+    assert [batch.card_named(f.text, cards) for f in found] == ["12", ""]
+
+
 def test_walk_failures_and_check_failures_become_findings():
     walk = "walk: fail\nlogin: fail, 900ms\nlogin — the button does nothing — shots/login.png — apps/web/src/login.tsx:40\n"
     assert batch.parse_walk_failures(walk) == [Finding("apps/web/src/login.tsx", 40, walk.splitlines()[2])]
