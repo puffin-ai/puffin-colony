@@ -89,6 +89,10 @@ SUBAGENT_TOOLS = ("Task", "Agent")  # the tool a session starts a sub-agent with
 SESSION_KEYS = (cli.SESSION_ENV, cli.PERSON_ENV, "COLONY_LEAD", "COLONY_ACCOUNT", cli.CLAUDE_SESSION_ENV, "CLAUDECODE",
                 "CLAUDE_PID", "CLAUDE_CODE_ENTRYPOINT")
 
+# What no build session may run: code alone pushes, opens, edits and readies the pull request. Permission rules, so a
+# sub-agent keeps its Bash; prefix rules, which a determined session can get around, so finish checks GitHub too.
+SESSION_DENY = ["Bash(gh pr:*)", "Bash(gh api:*)", "Bash(gh issue:*)", "Bash(git push:*)", "Bash(gh workflow:*)"]
+
 FINDING_SCHEMA = {"type": "object", "required": ["id", "severity", "file", "what_goes_wrong"], "properties": {
     "id": {"type": "string"}, "severity": {"type": "string", "enum": ["blocking", "minor"]},
     "file": {"type": "string"}, "line": {"type": "integer"}, "what_goes_wrong": {"type": "string"},
@@ -265,6 +269,15 @@ def changes(root: Path, base: str, head: str) -> list[cycle.FileChange]:
     return cycle.parse_diff(diff)
 
 
+DOC_SUFFIXES = (".md", ".markdown", ".rst", ".txt", ".adoc")  # what the exemption reads as text: never code under docs/
+
+
+def is_doc(path: str, config: dict) -> bool:
+    """Whether a changed path is documentation for the exemption: in a docs folder by cycle.is_docs, and text by its
+    suffix, so a docs site's code or a Sphinx conf.py under docs/ is code here."""
+    return cycle.is_docs(path, config) and path.lower().endswith(DOC_SUFFIXES)
+
+
 CODING = re.compile(r"^[ \t\f]*#.*?coding[:=]")  # a source encoding line, which changes how Python reads the file
 
 
@@ -292,7 +305,7 @@ def show(root: Path, ref: str, path: str) -> str | None:
 
 def exemption(config: dict, root: Path, base: str, head: str) -> str:
     """Why the change from `base` to `head` needs no review, or "" when it needs one. The only exemption, and the
-    model never decides it: every changed file is documentation (cycle.is_docs) or a Python file changed only in its
+    model never decides it: every changed file is documentation (is_doc) or a Python file changed only in its
     comments and blank lines (python_code), none was added, deleted or renamed outside the docs, and nothing is on
     the risk list (cycle.risks_of). A file in any other language, a docstring or a prompt is code here."""
     found = changes(root, base, head)
@@ -302,7 +315,7 @@ def exemption(config: dict, root: Path, base: str, head: str) -> str:
     for change in found:
         if cycle.risks_of(change, config):
             return ""
-        if cycle.is_docs(change.path, config) and (change.status != "R" or cycle.is_docs(change.old_path, config)):
+        if is_doc(change.path, config) and (change.status != "R" or is_doc(change.old_path, config)):
             kinds.append("docs")
             continue
         if change.status != "M" or not change.path.endswith(".py"):
@@ -341,13 +354,15 @@ def session_flags(config: dict, role: str, schema: dict | None = None, resume: s
     its role (SLIM_ENV, SLIM_DENY, TOOLS) unless `[build] slim = false`. A builder that runs its own reviewer as a
     sub-agent keeps the sub-agent tool. `--disallowedTools` takes every word after it, so it comes last."""
     flags = (["--json-schema", json.dumps(schema)] if schema else []) + (["--resume", resume] if resume else [])
-    flags += ["--forward-subagent-text"] if subagent else []  # the sub-agents' messages too, for their tokens
+    flags += ["--forward-subagent-text"] if role == "builder" else []  # the sub-agents' messages too, for their tokens
+    rules = {"permissions": {"deny": SESSION_DENY}}
     if not settings(config)["slim"]:
-        return flags
+        return flags + ["--settings", json.dumps(rules)]
     tools = TOOLS[role] + (",Task" if subagent else "")
     deny = [name for name in SLIM_DENY if not (subagent and name in SUBAGENT_TOOLS)]
     return flags + ["--tools", tools, "--strict-mcp-config", "--disable-slash-commands",
-                    "--settings", json.dumps({"env": SLIM_ENV}), "--disallowedTools", *deny]
+                    "--settings", json.dumps({"env": SLIM_ENV, **rules}),
+                    "--disallowedTools", *deny]
 
 
 def read_stream(path: Path) -> list[dict]:
@@ -578,8 +593,17 @@ class Build(batch.Batch):
         made, a retry or a run moved to another account among them, to the record's sessions. Returns the result line
         and the last run's record entry."""
         subagent = role == "builder" and (self.placement == "subagent" or self.size == "large")
-        data = batch.run_agent(self, role, prompt, cwd or self.wt, step, add_dirs=[self.reports],
-                               extra=session_flags(self.config, role, schema, resume, subagent))
+        held = self.account
+        if resume and self.record.get("builder_account"):
+            # A session's transcript lives in the settings folder it ran under: a resume runs on that account,
+            # whatever account a rate limit moved the other sessions to.
+            self.account = tuple(self.record["builder_account"])
+        try:
+            data = batch.run_agent(self, role, prompt, cwd or self.wt, step, add_dirs=[self.reports],
+                                   extra=session_flags(self.config, role, schema, resume, subagent))
+        finally:
+            if resume:
+                self.account = held
         runs = []
         if not isinstance(data.get("structured_output"), dict):  # the schema's tool call, when the result lacks it
             logs = sorted(self.reports.glob(f"{step}*.jsonl"), key=lambda p: p.stat().st_mtime)
@@ -632,7 +656,12 @@ def taken(b: Build) -> str:
     for what, there in ((b.wt, b.wt.exists()), (b.reports, b.reports.exists()),
                         (b.branch, bool(batch._git(b.root, "branch", "--list", b.branch, check=False)))):
         if there:
-            return f"{what} is there already: pass another --name, or `{cli.NAME} tidy` once it is done with"
+            steps = [f"git worktree remove --force {shlex.quote(str(path))}" for path in (b.wt, b.walk_wt)
+                     if path.exists()]
+            steps += [f"rm -r {shlex.quote(str(b.reports))}"] if b.reports.exists() else []
+            steps += [f"git branch -D {b.branch}"]
+            return (f"{what} is there already: pass another --name, or, once that build is done with, remove it: "
+                    + "; ".join(steps))
     return ""
 
 
@@ -645,7 +674,9 @@ def prepare(b: Build) -> None:
         b.state["pid"] = os.getpid()
         b.save()
         batch.add_worktree(b.root, b.wt, "--no-track", "-b", b.branch, start=b.start)
-        b.base_sha = b.head()
+        # Every range starts where the pull request's does: its merge base with the base branch, so a `--from` branch's
+        # own commits are checked, reviewed and weighed for risk with the builder's, never carried in unread.
+        b.base_sha = b.git("merge-base", f"origin/{b.project['base']}", "HEAD")
         b.record.update(base=b.base_sha, branch=b.branch, worktree=str(b.wt), reports=str(b.reports),
                         account=b.account[0])
     with b.step("install"):
@@ -710,6 +741,7 @@ def builder(b: Build) -> dict:
     with b.step("build"):
         data, entry = b.agent("builder", f"Read your brief at {brief} and follow it.", "build", REPORT_SCHEMA)
     b.record["builder_session"] = str(data.get("session_id") or entry.get("session_id") or "")
+    b.record["builder_account"] = list(b.account)  # the account its session ran on, after any move (agent)
     b.record["report"] = report = reply_of(data)
     return report
 
@@ -802,13 +834,33 @@ def open_draft(b: Build) -> None:
     title = f"{b.tag}: {b.plan.cards[0].title}" + (f" (+{len(b.plan.cards) - 1} more)" if len(b.plan.cards) > 1 else "")
     body = (f"Draft from `colony build {b.name}`: the review and its evidence record follow.\n\n"
             f"> {b.plan.request.splitlines()[0][:300]}\n\n{b.trailer}\n")
+    from colony import wait
+
     with b.step("draft"):
-        made = json.loads(b.gh("api", f"repos/{b.project['repo']}/pulls", "-X", "POST", "-f", f"title={title}",
-                               "-f", f"head={b.branch}", "-f", f"base={b.project['base']}", "-F", "draft=true",
-                               "-f", f"body={body}") or "{}")
+        try:
+            made = json.loads(b.gh("api", f"repos/{b.project['repo']}/pulls", "-X", "POST", "-f", f"title={title}",
+                                   "-f", f"head={b.branch}", "-f", f"base={b.project['base']}", "-F", "draft=true",
+                                   "-f", f"body={body}") or "{}")
+        except wait.GhError as e:
+            stray(b, e)
     b.record["pr"] = {"number": made.get("number"), "url": made.get("html_url", "")}
     b.record["draft_seconds"] = b.seconds()
     b.save_record()
+
+
+def stray(b: Build, error: Exception) -> None:
+    """After code's draft could not open: when a pull request for the branch is open already, which no session may
+    open, make it a draft again and keep it as the build's, so the evidence names it; then stop the build."""
+    found = json.loads(b.gh("pr", "list", "--repo", b.project["repo"], "--head", b.branch, "--state", "open",
+                            "--json", "number,isDraft,url") or "[]")
+    if not found:
+        raise Stop(f"the draft pull request did not open: {error}")
+    pr = found[0]
+    if not pr.get("isDraft"):
+        b.gh("pr", "ready", str(pr["number"]), "--repo", b.project["repo"], "--undo")
+        b.record["ready_undone"] = now()
+    b.record["pr"] = {"number": pr["number"], "url": pr.get("url", "")}
+    raise Stop(f"a session opened pull request #{pr['number']} itself, which only code may do; it is a draft again")
 
 
 # The review
@@ -848,9 +900,12 @@ def review_brief(b: Build, base: str = "", head: str = "", diff: str = "", earli
     verdicts = ("Give each earlier finding a verdict: `resolved` when the defect is gone or the builder's reason for "
                 "declining it holds, `open` otherwise. Report as new findings only defects the fix itself brought in.")
     if subagent:
-        change = (f"Read the change with `git -C {b.wt} diff <base>..HEAD`: the first review's base is {b.base_sha}; a "
-                  "review of a fix starts from the head the review before it read. Set `reviewed_base` and "
-                  "`reviewed_head` to the two commits you read, by `git rev-parse`, exactly.")
+        change = (f"First run `git -C {shlex.quote(str(b.wt))} rev-parse HEAD`; then read the change with `git -C "
+                  f"{shlex.quote(str(b.wt))} diff <base>..<that commit>`, both commits written out in full: the first "
+                  f"review's base is {b.base_sha}, and a review of a fix starts from the head the review before it "
+                  "read. "
+                  "Set `reviewed_base` and `reviewed_head` to those two commits, exactly. Code checks your own record "
+                  "for that diff.")
         previous = f"\nWhen the builder gives you earlier findings and its answers, you read a fix. {verdicts}"
         reply = ("Your whole reply is one JSON object and nothing else, in this shape: "
                  + json.dumps(REVIEW_SCHEMA["properties"], separators=(",", ":"))
@@ -983,8 +1038,9 @@ def json_object(text: str):
 def subagent_proofs(events: list[dict]) -> list[dict]:
     """The reviews a builder's sub-agents returned, in order, from the session's own stream: each sub-agent tool call
     of the main session, the reply that came back to it as its tool result, which only the sub-agent writes, and the
-    tool calls the sub-agent made on its way. The builder's own words about a review count for nothing."""
-    calls, replies = {}, {}
+    tool calls the sub-agent made on its way, with what each was given, and the prompt the builder gave it. The
+    builder's own words about a review count for nothing."""
+    calls, replies, prompts, inputs = {}, {}, {}, {}
     used = Counter()
     for data in events:
         parent = data.get("parent_tool_use_id")
@@ -994,22 +1050,26 @@ def subagent_proofs(events: list[dict]) -> list[dict]:
             if data.get("type") == "assistant" and part.get("type") == "tool_use":
                 if parent:
                     used[parent] += 1
+                    inputs.setdefault(parent, []).append(json.dumps(part.get("input") or {}))
                 elif part.get("name") in SUBAGENT_TOOLS:
                     calls[part.get("id")] = len(calls)
+                    prompts[part.get("id")] = json.dumps(part.get("input") or {})
             elif data.get("type") == "user" and part.get("type") == "tool_result" and not parent \
                     and part.get("tool_use_id") in calls:
                 replies[part["tool_use_id"]] = tool_text(part.get("content"))
-    return [{"call": call, "tool_calls": used[call], "reply": json_object(replies.get(call, ""))}
+    return [{"call": call, "tool_calls": used[call], "reply": json_object(replies.get(call, "")),
+             "prompt": prompts.get(call, ""), "inputs": inputs.get(call, [])}
             for call in sorted(calls, key=calls.get) if call in replies]
 
 
 def subagent_reviews(b: Build, events: list[dict], final: str) -> tuple[list[dict], str]:
     """The sub-agent reviews of a builder's stream as review entries, and why they don't prove a review of base to
-    `final`, "" when they do: each reply matches the schema and names commits of the branch, its sub-agent made tool
-    calls of its own, and the reviews chain from the base to the final head with no gap (covered)."""
+    `final`, "" when they do: the builder gave the sub-agent the review brief, its reply matches the schema and names
+    commits of the branch that lead to the final head, the sub-agent's own tool calls read the diff of exactly that
+    range, both commits named, and the reviews chain from the base to the final head with no gap (covered)."""
     entries, why = [], ""
     proofs = [proof for proof in subagent_proofs(events)  # a large plan's builder also fans out to build: not reviews
-              if isinstance(proof["reply"], dict) and ("reviewed_head" in proof["reply"] or "findings" in proof["reply"])]
+              if isinstance(proof["reply"], dict) and {"reviewed_head", "findings"} & set(proof["reply"])]
     for n, proof in enumerate(proofs, 1):
         reply = proof["reply"]
         base = reply.get("reviewed_base", "") if isinstance(reply, dict) else ""
@@ -1018,8 +1078,15 @@ def subagent_reviews(b: Build, events: list[dict], final: str) -> tuple[list[dic
         full_head = b.git("rev-parse", "--verify", "--quiet", f"{head}^{{commit}}", check=False) if head else ""
         problem = valid_review(reply, full_base or base, full_head or head) if full_base and full_head else \
             "the sub-agent's reply names no commit of this branch"
-        if not problem and not proof["tool_calls"]:
-            problem = "the sub-agent made no tool call: it read nothing"
+        if not problem and "review-subagent.md" not in proof.get("prompt", ""):
+            problem = "the builder did not give the sub-agent the review brief"
+        if not problem and batch._run(["git", "merge-base", "--is-ancestor", full_head, final], b.wt,
+                                      check=False).returncode:
+            problem = "the reviewed head is not on the branch"
+        if not problem and not any("diff" in said and full_base[:7] in said and full_head[:7] in said
+                                   for said in proof.get("inputs", [])):
+            problem = (f"the sub-agent's own tool calls show no diff of {full_base[:12]}..{full_head[:12]}, the range "
+                       "it claims it read")
         entries.append({"round": n, "placement": "subagent", "base": full_base, "head": full_head, "seats": 1,
                         "findings": [] if problem else [{**f, "id": f"{n}-{f['id']}", "raw": f["id"]}
                                                         for f in reply.get("findings") or []],
@@ -1272,6 +1339,9 @@ def verdict(b: Build, flags: list[str], answers: dict[str, dict]) -> tuple[str, 
     last = b.record["checks"][-1] if b.record["checks"] else {}
     if last.get("head") != final:
         return BLOCKED, f"the checks did not run on the final head {final[:12]}"
+    if last.get("result") == "skipped" and not exemption(b.config, b.wt, b.base_sha, final):
+        return BLOCKED, ("no check ran on the final head: the plan names none and `[checks]` plans none for this "
+                         "change, so nothing shows it works")
     if last.get("result") not in ("pass", "skipped"):
         return BLOCKED, f"the checks {last.get('result')} on the final head: {last.get('line', '')}"
     if why := covered(b, b.record["reviews"], final):
@@ -1285,10 +1355,15 @@ def verdict(b: Build, flags: list[str], answers: dict[str, dict]) -> tuple[str, 
     walked, said = walk_covers(b, final)
     if not walked:
         return BLOCKED, f"the walk does not cover the final head: {said}"
+    flags = list(dict.fromkeys(flags + risk_flags(b.config, b.wt, b.base_sha, final)))  # a fix may bring risk in
+    b.record["risk"] = flags
     if flags:
-        return PERSON, (f"risk-flagged ({'; '.join(flags[:3])}): two reviewers passed it, the walk: {said}; it waits "
+        seats = max((x.get("seats", 1) for x in b.record["reviews"]), default=0)
+        return PERSON, (f"risk-flagged ({'; '.join(flags[:3])}): {seats} reviewer(s) a round, the walk: {said}; "
+                        "it waits "
                         "for the person's yes")
-    return READY, ("the checks pass and a proven review covers the final head"
+    checked = "the checks pass" if last.get("result") == "pass" else "no check applies to a docs-only change"
+    return READY, (f"{checked} and a proven review covers the final head"
                    + (f"; {len(left)} minor finding(s) left open, listed" if left else ""))
 
 
@@ -1401,14 +1476,23 @@ def finish(b: Build, status: str, why: str, answers: dict[str, dict], flags: lis
     if pr.get("number"):
         with b.step("evidence"):
             body = b.reports / "evidence.md"
-            body.write_text(evidence(b, status, why, answers, flags), newline="\n")
             try:
+                held = pr_state(b, pr["number"])
+                final = b.head()
+                if status == READY and held.get("headRefOid") != final:
+                    status, why = BLOCKED, (f"GitHub's head of the pull request, {str(held.get('headRefOid'))[:12]}, "
+                                            f"is not the final head code checked and reviewed, {final[:12]}")
+                    b.record["ready_seconds"] = None
+                body.write_text(evidence(b, status, why, answers, flags), newline="\n")
                 b.gh("api", "-X", "PATCH", f"repos/{b.project['repo']}/pulls/{pr['number']}", "-f",
                      f"body={body.read_text()}")
                 if status == READY:
                     b.gh("pr", "ready", str(pr["number"]), "--repo", b.project["repo"])
                     b.record["ready_at"] = now()
-            except (wait.GhError, OSError) as e:
+                elif not held.get("isDraft", True):  # marked ready by anything but code: take it back
+                    b.gh("pr", "ready", str(pr["number"]), "--repo", b.project["repo"], "--undo")
+                    b.record["ready_undone"] = now()
+            except (wait.GhError, OSError, ValueError) as e:
                 status, why = BLOCKED, f"GitHub refused the evidence record or the ready mark: {e}"
                 b.record["ready_seconds"] = None
     elif status == READY:  # no pull request to mark: nothing is ready
@@ -1420,6 +1504,13 @@ def finish(b: Build, status: str, why: str, answers: dict[str, dict], flags: lis
     b.save()
     b.save_record()
     return status
+
+
+def pr_state(b: Build, number) -> dict:
+    """The pull request's head commit and draft state as GitHub holds them now."""
+    found = json.loads(b.gh("pr", "view", str(number), "--repo", b.project["repo"], "--json", "headRefOid,isDraft")
+                       or "{}")
+    return found if isinstance(found, dict) else {}
 
 
 def read_interventions(b: Build) -> list[dict]:
@@ -1456,10 +1547,11 @@ def run(b: Build) -> str:
                 b.record["placement_note"] = "risk-flagged: two code-run reviewers instead of the sub-agent"
             answers = review_loop(b, flags)
         status, why = verdict(b, flags, answers)
-        return finish(b, status, why, answers, flags)
-    except (Stop, cli.ColonyError, OSError, ValueError) as e:
-        return finish(b, BLOCKED, f"{type(e).__name__ if isinstance(e, (OSError, ValueError)) else 'stopped'}: {e}",
-                      answers, flags)
+        return finish(b, status, why, answers, b.record.get("risk") or flags)
+    except (Stop, cli.ColonyError) as e:
+        return finish(b, BLOCKED, f"stopped: {e}", answers, flags)
+    except Exception as e:  # anything else still ends the record, so --status and --follow see the build ended
+        return finish(b, BLOCKED, f"{type(e).__name__}: {e}", answers, flags)
     finally:
         with b.lock:
             b.state["running"] = {}
@@ -1495,7 +1587,8 @@ def resume_line(config: dict, folder: Path) -> str:
     sid = record.get("builder_session") or session_id(read_stream(folder / "build.jsonl"))
     if not sid:
         return "the builder's session has not started yet"
-    account = config["accounts"].get(record.get("account", ""), {}).get("config_dir", "")
+    account = (record.get("builder_account") or [None, ""])[1] or \
+        config["accounts"].get(record.get("account", ""), {}).get("config_dir", "")
     env = f"CLAUDE_CONFIG_DIR={shlex.quote(account)} " if account and not cli.is_default_dir(account) else ""
     return f"cd {shlex.quote(record.get('worktree', ''))} && {env}claude --resume {sid}"
 
