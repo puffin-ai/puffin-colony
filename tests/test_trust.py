@@ -240,3 +240,61 @@ def test_the_pool_setting_is_true_or_false(home):
     assert capacity.policy({"pool": {"answer_trust": False}}).answer_trust is False
     with pytest.raises(cli.ColonyError, match="answer_trust is true or false"):
         capacity.policy({"pool": {"answer_trust": "no"}})
+
+
+# Consent: the person's own `colony trust on`, outside the checkout; the repository can only say no
+
+
+def personal(text: str) -> Path:
+    """The person's personal profile, in the temporary $COLONY_CONFIG_HOME, holding `text`."""
+    from colony import profile
+
+    path = profile.personal_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8", newline="")
+    return path
+
+
+def test_without_the_persons_own_yes_colony_never_answers(home, repo):
+    assert "run `colony trust on` once" in trust.consent(CONFIG, "", str(repo))
+    personal('[trust]\nanswer = "off"\n')
+    assert "run `colony trust on` once" in trust.consent(CONFIG, "", str(repo))
+
+
+def test_the_persons_trust_on_lets_colony_answer(home, repo, capsys):
+    assert cli.main(["trust"]) == 0 and capsys.readouterr().out == "Trust answers: off\n"
+    assert cli.main(["trust", "on"]) == 0
+    out = capsys.readouterr().out
+    assert "hooks, allow rules, MCP servers and tool settings" in out and "`colony trust off` stops it" in out
+    assert trust.consent(CONFIG, "", str(repo)) == ""
+    assert cli.main(["trust"]) == 0 and capsys.readouterr().out == "Trust answers: on\n"
+    assert cli.main(["trust", "off"]) == 0 and "run `colony trust on`" in trust.consent(CONFIG, "", str(repo))
+
+
+def test_a_repository_can_never_turn_it_on(home, repo, capsys, monkeypatch):
+    from colony import boot, profile
+
+    (repo / ".colony").mkdir()
+    (repo / ".colony" / "team.toml").write_text('[trust]\nanswer = "on"\n', newline="")  # the team's yes
+    config = {**CONFIG, "pool": {"answer_trust": True}}  # colony.toml's yes
+    assert "run `colony trust on` once" in trust.consent(config, "", str(repo))
+    modes = repo / ".colony" / "modes"
+    modes.mkdir()
+    (modes / "night.toml").write_text('[trust]\nanswer = "on"\n', newline="")  # a mode the repository ships
+    assert any("trust.answer grants authority, which a mode never sets" in w
+               for w in profile.load(repo, layers=[boot.mode_layer("night", repo, "dev")]).warnings)
+    with pytest.raises(cli.ColonyError, match="`colony trust on|off` sets it"):  # nor a session's own file
+        profile.set_cmd(type("A", (), {"key": "trust.answer", "value": "on", "team": False, "session": True})())
+    monkeypatch.setenv("COLONY_CONFIG_HOME", str(repo / ".colony" / "home"))  # a personal profile inside the repo
+    personal('[trust]\nanswer = "on"\n')
+    assert "sits inside this repository, which could write it" in trust.consent(CONFIG, "", str(repo))
+
+
+def test_a_repository_turning_it_off_wins(home, repo):
+    personal('[trust]\nanswer = "on"\n')
+    assert trust.consent(CONFIG, "", str(repo)) == ""
+    off = {**CONFIG, "pool": {"answer_trust": False}}
+    assert trust.consent(off, "", str(repo)) == "this repository's colony.toml sets [pool] answer_trust = false"
+    (repo / ".colony").mkdir()
+    (repo / ".colony" / "team.toml").write_text('[trust]\nanswer = "off"\n', newline="")
+    assert trust.consent(CONFIG, "", str(repo)) == "this repository's team profile sets trust.answer = off"

@@ -1320,23 +1320,35 @@ def test_an_account_trusts_the_repo_by_its_own_entry_or_a_folder_above_it(home, 
     assert cli.trusted(folder, str(host))
 
 
-def test_opening_a_helper_answers_the_trust_question_for_the_repo_unless_the_pool_says_not(home, config, github,
-                                                                                            capsys, monkeypatch):
+def test_opening_a_helper_answers_the_trust_question_only_once_the_person_said_it_may(home, config, github, capsys,
+                                                                                    monkeypatch):
     monkeypatch.setenv(wait.LEAD_ENV, "ana-main-lead")
     monkeypatch.setattr(cli, "cmux_usable", lambda: False)
     host = cli.repo_root()
+    helpers(config, count=1, open=True)  # off until the person's own `colony trust on`
+    out = capsys.readouterr().out
+    assert "would wait: demo-builder-1 waits on Claude Code's trust question" in out and "would answer" not in out
+    assert "Colony did not answer it, as you have not said it may: run `colony trust on` once and Colony answers it " \
+           "for your accounts in this repository's own folders from then on" in out
+    assert cli.main(["trust", "on"]) == 0
+    said = capsys.readouterr().out
+    assert said.startswith("Trust answers: on: wrote ") and "without anyone having seen the question" in said
     helpers(config, count=1, open=True)
     out = capsys.readouterr().out
     assert "would answer: Colony answered Claude Code's trust question \"Yes, I trust this folder\" for " \
-           f"{host} on account " in out and "as it is this repository's checkout" in out
+           f"{host} on account " in out and "as it is this repository's checkout and you said it may" in out
     assert "would wait" not in out
     folders = [str(home / ".claude"), str(home / ".claude-work")]
     assert not any(cli.usage_file(folder).exists() for folder in folders)  # a dry run writes nothing
-    helpers({**config, "pool": {"answer_trust": False}}, count=1, open=True)
+    helpers({**config, "pool": {"answer_trust": False}}, count=1, open=True)  # the repo can say no
     out = capsys.readouterr().out
-    assert "would wait: demo-builder-1 waits on Claude Code's trust question" in out
-    assert "the person answers \"Yes, I trust this folder\" there once. Colony did not answer it, as [pool] " \
-           "answer_trust is false" in out and "would answer" not in out
+    assert "the person answers \"Yes, I trust this folder\" there once. Colony did not answer it, as this " \
+           "repository's colony.toml sets [pool] answer_trust = false" in out and "would answer" not in out
+    (host / ".colony" / "team.toml").write_text('[trust]\nanswer = "off"\n', newline="")
+    helpers(config, count=1, open=True)
+    out = capsys.readouterr().out
+    assert "Colony did not answer it, as this repository's team profile sets trust.answer = off" in out
+    (host / ".colony" / "team.toml").unlink()
     for folder in folders:
         trust(folder, str(host))
     helpers(config, count=1, open=True)
@@ -1353,6 +1365,7 @@ def test_a_helper_opened_in_the_background_starts_trusted_and_the_line_says_why(
     (home / "bin" / "claude").write_text("#!/bin/sh\nexit 0\n")
     (home / "bin" / "claude").chmod(0o755)
     host = cli.repo_root()
+    assert cli.main(["trust", "on"]) == 0  # the person's own yes, in their personal profile
     state = cli.usage_file(str(home / ".claude-work"))
     state.parent.mkdir()
     shape = {"numStartups": 3, "projects": {"/elsewhere": {"hasTrustDialogAccepted": True}}}
@@ -1360,7 +1373,7 @@ def test_a_helper_opened_in_the_background_starts_trusted_and_the_line_says_why(
     join(config, dry_run=False, here=False, account="admin")
     out = capsys.readouterr().out
     assert f"Colony answered Claude Code's trust question \"Yes, I trust this folder\" for {host} on account " \
-           "admin, as it is this repository's checkout" in out and "Tell the lead" not in out
+           "admin, as it is this repository's checkout and you said it may" in out and "Tell the lead" not in out
     projects = json.loads(state.read_text())["projects"]
     key = project_key(str(host))  # C:/Users/... on Windows, as Claude Code writes it
     assert list(projects) == ["/elsewhere", key] and projects[key]["hasTrustDialogAccepted"] is True

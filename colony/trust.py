@@ -7,10 +7,12 @@ question: `projects["<path>"].hasTrustDialogAccepted` set to true in the account
 the path is the repository's root, its main checkout's root for a worktree
 (https://code.claude.com/docs/en/permissions#project-allow-rules-and-workspace-trust).
 
-Colony writes that one key, and only for a folder that is the person's own project: the top of a checkout that shares
-its git common dir with the checkout Colony runs in, or a clone whose origin is `[project] repo`, never a home
-folder or a folder above it (own_folder). `[pool] answer_trust = false` turns it off. Every other case keeps the
-line that asks the person to answer once (cli.trust_step).
+Colony writes that one key only with the person's own yes, `colony trust on`, kept in their personal profile on this
+computer, outside every checkout, where no repository writes (consent). A repository can turn it off, with
+`[pool] answer_trust = false` in its colony.toml or `trust.answer = "off"` in its team profile, but never on. And only
+for a folder that is the person's own project: the top of a checkout that shares its git common dir with the checkout
+Colony runs in, or a clone whose origin is `[project] repo`, never a home folder or a folder above it (own_folder).
+Every other case keeps the line that asks the person to answer once (cli.trust_step).
 
 The write is as careful as Claude Code's own: it takes the lock Claude Code takes, `<state file>.lock`, a folder made
 with mkdir as the proper-lockfile package makes it and taken over once it is older than STALE_SECONDS; it changes the
@@ -77,10 +79,37 @@ def own_folder(config: dict, root: str) -> tuple[str, str] | None:
     return str(main), why
 
 
+def consent(config: dict, person: str, root: str) -> str:
+    """Why Colony may not answer the trust question for the person in the repository at `root`, or "" when it may.
+
+    Only the person's own `colony trust on`, trust.answer in their personal profile on this computer, says yes: a
+    file a repository can't write. A profile kept inside this repository's folders doesn't count. The repository can
+    say no, with `[pool] answer_trust = false` in its colony.toml or colony.local.toml, or trust.answer off in its
+    team profile, and its yes counts for nothing."""
+    from colony import capacity, folders, profile
+
+    if not capacity.policy(config).answer_trust:
+        return "this repository's colony.toml sets [pool] answer_trust = false"
+    base = str(config.get("project", {}).get("base", "") or "")
+    team, _ = profile.team_layer(Path(root), base)
+    if team and team.settings.get("trust.answer") == "off":
+        return "this repository's team profile sets trust.answer = off"
+    path = profile.personal_path(person or None).resolve()
+    main = folders.main_checkout(Path(root))
+    mains = {Path(root).resolve(), *([main.resolve()] if main else [])}
+    if any(path == folder or folder in path.parents for folder in mains):
+        return f"your personal profile, {path}, sits inside this repository, which could write it"
+    layer, _ = profile.personal_layer(person or None)
+    if not layer or layer.settings.get("trust.answer") != "on":
+        return (f"you have not said it may: run `{cli.NAME} trust on` once and Colony answers it for your accounts "
+                "in this repository's own folders from then on")
+    return ""
+
+
 def answered_line(folder: str, account: str, why: str) -> str:
     """The one line that says Colony answered the trust question, for which folder and account, and why."""
     return (f"Colony answered Claude Code's trust question \"Yes, I trust this folder\" for {folder} on account "
-            f"{account}, as {why}; [pool] answer_trust = false leaves it to the person")
+            f"{account}, as {why} and you said it may (`{cli.NAME} trust off` leaves it to you)")
 
 
 def answer(config_dir: str, folder: str, windows: bool = portable.WINDOWS) -> bool:

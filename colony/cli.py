@@ -780,10 +780,9 @@ def launch(config: dict, args, session: str, role: str, prompt: str, title: str 
     untrusted = mode != "terminal" and not trusted(config_dir, root)  # in this terminal the person sees the question
     from colony import capacity, trust
 
-    allowed = capacity.policy(config).answer_trust  # Colony answers the question for the person's own repository
-    answerable = trust.own_folder(config, root) if untrusted and allowed else None
-    refused = "the folder is not this repository's own checkout, worktree or clone" if allowed else \
-        "[pool] answer_trust is false"
+    refused = trust.consent(config, person, root) if untrusted else ""  # only the person's own yes, never the repo's
+    answerable = trust.own_folder(config, root) if untrusted and not refused else None
+    refused = refused or "the folder is not this repository's own checkout, worktree or clone"
     if args.dry_run:
         print("command:", shlex.join(argv))
         print("env:", " ".join(env))
@@ -3117,7 +3116,7 @@ def main(argv=None) -> int:
             return setup(args)
         if args.command in ("tools", "setup", "skill-install", "fix-links"):  # each runs before colony.toml exists
             return args.run(args)
-        if args.command in ("profile", "prefer", "checks", "small", "repos", "gh-calls"):  # these work in any folder (profile.py, repos.py, wait.gh_calls_cmd)
+        if args.command in ("profile", "prefer", "checks", "small", "trust", "repos", "gh-calls"):  # these work in any folder (profile.py, repos.py, wait.gh_calls_cmd)
             return args.run(args)
         config = load_config()
         repos.remember()

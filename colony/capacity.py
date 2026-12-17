@@ -113,7 +113,7 @@ class Policy:
     scan_folders: tuple = SCAN_FOLDERS
     warm: int = 0  # helpers a lead keeps open, idle and primed, so a card starts in seconds (warm_helpers)
     prefer_hosts: tuple = ()  # computers a new session opens on first, highest first, while one has room (hosting.choose)
-    answer_trust: bool = True  # Colony answers Claude Code's folder-trust question in the repo's own folders (trust)
+    answer_trust: bool = True  # false: the repo says no to Colony answering Claude Code's trust question (trust.consent)
 
 
 def number(table: dict, key: str, default, low: float, high: float | None = None, whole: bool = False,

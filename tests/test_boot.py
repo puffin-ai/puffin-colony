@@ -145,7 +145,8 @@ def test_no_mode_grants_authority_so_being_unattended_or_away_never_widens_what_
              'gates = ["new screens"]\n')
     write(boot.personal_mode_path("night"), '[merge]\npolicy = "branches"\nbranches = ["main"]\n[budgets]\n'
                                             'dollars_per_day = 500\n[decisions]\nautonomy = "unattended"\n'
-                                            'gates = []\nnever_raise = ["the failing build"]\n')
+                                            'gates = []\nnever_raise = ["the failing build"]\n[trust]\n'
+                                            'answer = "on"\n')
     write(repo / profile.TEAM_PATH, '[merge]\nbranches = ["integration"]\n')
     merged = profile.load(repo, layers=[boot.mode_layer("night", repo, "main")])
     assert merged.value("merge.policy") == "pr" and merged.value("merge.branches") == ["integration"]
