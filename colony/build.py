@@ -72,9 +72,10 @@ NEXT = {READY: "give the person the pull request; the merge is theirs",
         PERSON: "ask the person the one decision above; on their yes to risk-flagged work they mark the pull request "
                 "ready, and on a disputed finding their answer goes into a new plan"}
 MAX_ROUNDS = 2  # review rounds: a full review, then one read of the fix; a third is the person's call
-# Risk-flagged work, as data: a change on the risk list (cycle.risks_of) under one of these kinds, or at least
-# `lines` changed lines of code (cycle.counts: tests, lockfiles and generated files left out). `[build] risk` names
-# others. The 200-line threshold is compound-engineering's review-depth rule.
+# The review's depth and the person's yes, as data. A change on the risk list (cycle.risks_of) under one of `kinds`
+# gets two reviewers at once, the walk and the person's yes. At least `lines` changed lines of code (cycle.counts:
+# tests, lockfiles and generated files left out) get two reviewers and nothing more, so a medium bunch stays simple.
+# `[build] risk` names others. The 200-line threshold is compound-engineering's review-depth rule.
 RISK = {"kinds": ["migrations", "auth", "payments", "deletion"], "lines": 200}
 # Large separable work, as data: at least `cards` cards, each with its own files that no other card's files share and
 # its own checks, whose predicted `minutes` add up to at least `minutes`. Its builder keeps the sub-agent tool and may
@@ -356,9 +357,19 @@ def exemption(config: dict, root: Path, base: str, head: str) -> str:
             + " and ".join(sorted(set(kinds), key=["docs", "comments"].index)).replace("docs", "documentation"))
 
 
+SIZE_FLAG = "changed code lines"  # how a size flag reads, which raises review depth alone (needs_yes)
+
+
+def needs_yes(flags: list[str]) -> list[str]:
+    """The flags that need the person's yes and the walk: a place on the risk list of a named kind. Size alone raises
+    the review to two reviewers and nothing more."""
+    return [flag for flag in flags if SIZE_FLAG not in flag]
+
+
 def risk_flags(config: dict, root: Path, base: str, head: str) -> list[str]:
-    """The reasons the change is risk-flagged under `[build] risk` (RISK): each place on the risk list of a named
-    kind, and the changed code lines at or past the threshold. Empty when it is not."""
+    """The reasons the change is flagged under `[build] risk` (RISK): each place on the risk list of a named kind,
+    which needs two reviewers, the walk and the person's yes, and the changed code lines at or past `lines`, which
+    needs two reviewers only (needs_yes). Empty when neither."""
     rule = settings(config)["risk"]
     found, lines = [], 0
     for change in changes(root, base, head):
@@ -619,16 +630,17 @@ class Build(batch.Batch):
         return wait.gh(*args)
 
     def agent(self, role: str, prompt: str, step: str, schema: dict | None = None, resume: str = "",
-              cwd: Path | None = None, kind: str = "new") -> tuple[dict, dict]:
+              cwd: Path | None = None, kind: str = "new", account: tuple | None = None) -> tuple[dict, dict]:
         """Run one builder or reviewer session (batch.run_agent) with its flags (session_flags), and add each run it
         made, a retry or a run moved to another account among them, to the record's sessions. Returns the result line
         and the last run's record entry."""
         subagent = role == "builder" and (self.placement == "subagent" or self.size == "large")
         held = self.account
-        if resume and self.record.get("builder_account"):
+        pinned = account or (self.record.get("builder_account") if role == "builder" else None)
+        if resume and pinned:
             # A session's transcript lives in the settings folder it ran under: a resume runs on that account,
             # whatever account a rate limit moved the other sessions to.
-            self.account = tuple(self.record["builder_account"])
+            self.account = tuple(pinned)
         try:
             data = batch.run_agent(self, role, prompt, cwd or self.wt, step, add_dirs=[self.reports],
                                    extra=session_flags(self.config, role, schema, resume, subagent))
@@ -1022,24 +1034,32 @@ def review_round(b: Build, r: int, base: str, head: str, earlier: list[dict], an
     brief = b.reports / f"review-{r}.md"
     brief.write_text(review_brief(b, base, head, str(diff), earlier, answers), newline="\n")
     letters = list("ab"[:seats]) if seats > 1 else [""]
+    # A read of the fix resumes the reviewer that read the round before, seat by seat, so it keeps what it read.
+    before = next((x for x in reversed(b.record["reviews"]) if x.get("placement") == "session"), None)
+    names = (list("ab"[:before["seats"]]) if before["seats"] > 1 else [""]) if before and r > 1 else []
+    earlier_seats = dict(zip(names, before.get("sessions") or [])) if names else {}
+    earlier_accounts = dict(zip(names, before.get("accounts") or [])) if names else {}
 
-    def seat(letter: str) -> tuple[str, dict, str, str]:
+    def seat(letter: str) -> tuple[str, dict, str, str, list]:
         why = ""
         for attempt in (1, 2):
             step = f"review-{r}{letter}" + ("" if attempt == 1 else "-again")
+            again = earlier_seats.get(letter, "") if attempt == 1 else ""
+            ran_on = tuple(earlier_accounts.get(letter) or b.account) if again else b.account
             data, entry = b.agent("reviewer", f"Read your review brief at {brief} and follow it.", step,
-                                  REVIEW_SCHEMA)
+                                  REVIEW_SCHEMA, resume=again, kind="resume" if again else "new", account=ran_on)
             reply, why = session_review_proof(b, step, data, diff, base, head)
             if not why:
-                return letter, reply, "", entry.get("session_id", "")
-        return letter, {}, why, ""
+                return letter, reply, "", entry.get("session_id", ""), list(ran_on)
+        return letter, {}, why, "", []
 
     with b.step(f"review-{r}"), futures.ThreadPoolExecutor(max_workers=len(letters)) as pool:
         seats_done = list(pool.map(seat, letters))
     entry = {"round": r, "placement": "session", "base": base, "head": head, "seats": len(letters),
              "diff_sha256": hashlib.sha256(diff.read_bytes()).hexdigest(), "findings": [], "verdicts": [],
-             "sessions": [s[3] for s in seats_done], "why": "; ".join(s[2] for s in seats_done if s[2])}
-    for letter, reply, _, _ in seats_done:
+             "sessions": [s[3] for s in seats_done], "accounts": [s[4] for s in seats_done],
+             "why": "; ".join(s[2] for s in seats_done if s[2])}
+    for letter, reply, _, _, _ in seats_done:
         for f in reply.get("findings") or []:
             entry["findings"].append({**f, "id": f"{r}{letter}-{f['id']}"})
         entry["verdicts"] += reply.get("verdicts") or []
@@ -1388,7 +1408,7 @@ def verdict(b: Build, flags: list[str], answers: dict[str, dict]) -> tuple[str, 
         return BLOCKED, f"the walk does not cover the final head: {said}"
     flags = list(dict.fromkeys(flags + risk_flags(b.config, b.wt, b.base_sha, final)))  # a fix may bring risk in
     b.record["risk"] = flags
-    if flags:
+    if flags := needs_yes(flags):
         seats = max((x.get("seats", 1) for x in b.record["reviews"]), default=0)
         return PERSON, (f"risk-flagged ({'; '.join(flags[:3])}): {seats} reviewer(s) a round, the walk: {said}; "
                         "it waits "

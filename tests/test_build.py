@@ -93,7 +93,7 @@ elif prompt.startswith("Read your review brief at"):
     rnd = int(re.search(r"review-(\d+)\.md", path.name)[1])
     base, head = re.search(r"Set `reviewed_base` to (\w+) and `reviewed_head` to (\w+), exactly", brief).groups()
     diff = re.search(r"in (\S+\.diff)", brief)[1]
-    sid = f"sess-review-{uuid.uuid4().hex[:8]}"
+    sid = resume or f"sess-review-{uuid.uuid4().hex[:8]}"
     if "no-read" not in review_mode:
         turn([{"type": "tool_use", "id": "r1", "name": "Read", "input": {"file_path": diff}}])
     earlier = re.findall(r"^- (\S+) \((?:blocking|minor)\)", brief, re.M)
@@ -420,7 +420,7 @@ def test_a_blocking_finding_goes_back_to_the_same_session_and_its_fix_alone_is_r
     assert first["base"] == record["base"] and second["base"] == first["head"] != second["head"]
     assert second["verdicts"] == [{"id": "1-f1", "state": "resolved", "why": "read the fix"}]
     assert [c["run"] for c in record["checks"]] == [1, 2] and record["pushes"] == 2
-    assert [s["kind"] for s in record["sessions"]] == ["new", "new", "resume", "new"]
+    assert [s["kind"] for s in record["sessions"]] == ["new", "new", "resume", "resume"]  # both reviewer and builder
     assert no_issue_comments(stubs)
 
 
@@ -747,8 +747,8 @@ def test_a_resumed_sessions_cost_is_its_whole_sessions_so_a_build_and_its_resume
     builder = [s for s in record["sessions"] if s["role"] == "builder"]
     assert [s["dollars"] for s in builder] == [0.25, 0.5]  # the resume reports the session's whole cost so far
     totals = record["totals"]
-    assert totals["sessions"] == 3 and totals["dollars"] == 1.0  # 0.50 + 0.25 + 0.25, never 0.25 + 0.50 + ...
-    assert totals["tokens"]["output"] == 2000 + 1000 + 1000 and not totals["partial"]
+    assert totals["sessions"] == 2 and totals["dollars"] == 1.0  # builder 0.50 + reviewer 0.50, both resumed once
+    assert totals["tokens"]["output"] == 2000 + 2000 and not totals["partial"]
     sessions = [{"session_id": "s", "dollars": 0.4, "session_tokens": {"input": 1, "output": 10, "cache_read": 0,
                                                                        "cache_write": 0}, "tokens": {}, "subagents": {}},
                 {"session_id": "s", "dollars": 0.6, "session_tokens": {"input": 2, "output": 15, "cache_read": 0,
@@ -1025,3 +1025,18 @@ def test_the_guards_hold_a_build_session_and_its_fan_out_passes_the_subagent_cap
     fanned = subprocess.run([sys.executable, str(root / "agent_guard.py")], input=agent, capture_output=True,
                             text=True, env={**env, "COLONY_FAN_OUT": "1"})
     assert fanned.returncode == 0
+
+
+def test_size_alone_gets_two_reviewers_resumed_on_the_fix_and_no_wait_for_the_person(
+        tmp_path, repo, config, stubs, monkeypatch):
+    monkeypatch.setenv("STUB_TEXT", "".join(f"x{n} = {n}\n" for n in range(210)))
+    monkeypatch.setenv("STUB_REVIEW", "blocking")
+    code, record = run(config, tmp_path, repo)
+    assert record["status"] == build.READY, record["why"]
+    assert any("changed code lines" in flag for flag in record["risk"]) and build.needs_yes(record["risk"]) == []
+    first, second = record["reviews"]
+    assert first["seats"] == second["seats"] == 2
+    assert second["sessions"] == first["sessions"]  # each seat's reviewer resumed to read the fix
+    reviewers = [c for c in claude_calls(stubs) if c["role"] == "reviewer"]
+    assert sorted(c["resume"] for c in reviewers[2:]) == sorted(first["sessions"])
+    assert [c["resume"] for c in reviewers[:2]] == ["", ""]
