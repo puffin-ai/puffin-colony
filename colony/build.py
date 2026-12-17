@@ -217,6 +217,8 @@ HEADING = re.compile(r"^(#{1,6})[ \t]+(\S.*?)[ \t]*#*[ \t]*$")
 NUMBERED = re.compile(r"^(\d+)[.)][ \t]+(\S.*)$")
 CHECK_LINE = re.compile(r"^[ \t]*(?:[-*][ \t]+)?(?:checks?|verify|verified by|tests?|run)[ \t]*:(.*)$", re.I)
 TICKED = re.compile(r"`([^`\n]+)`")
+PASSES = re.compile(r"`[^`\n]+`[^`\n]*\bpass(?:es)?\b", re.I)  # "`<command>` passes", a done-when line
+NUMBERED_TITLE = re.compile(r"^\d+[.)]\s")
 PATHLIKE = re.compile(r"^[\w.-]+(?:/[\w.-]+)*/?$")
 
 
@@ -243,14 +245,19 @@ def request_sections(text: str) -> list[tuple[str, str]]:
         first = next((line.strip() for line in lines if line.strip()), "the request")
         return [(first.lstrip("#").strip()[:80], text.strip())]
     ends = [n for n, _, _ in marks[1:]] + [len(lines)]
-    return [(title.strip()[:80], "\n".join(lines[n:end]).strip()) for (n, _, title), end in zip(marks, ends)]
+    found = [(title.strip()[:80], "\n".join(lines[n:end]).strip()) for (n, _, title), end in zip(marks, ends)]
+    numbered = [s for s in found if NUMBERED_TITLE.match(s[0])]
+    if len(numbered) >= 2 and len(numbered) > len(found) / 2:
+        return numbered  # numbered sections are the cards; an unnumbered one is a note every role reads whole
+    return found
 
 
 def request_plan(path: Path, root: Path, ref: str) -> Plan:
     """A plan made by code from the person's words alone, with no model turn: the request word for word, one card per
     section (request_sections), each card's files the backticked paths it names that exist at `ref` or whose folder
-    does, and its checks the backticked commands on its `Check:`, `Verify:`, `Test:` or `Run:` lines. A request file
-    is the person's own local words, like a lead's plan: never a line read from an issue."""
+    does, and its checks the backticked commands on its `Check:`, `Verify:`, `Test:` or `Run:` lines or on a line that
+    says the command passes. When most sections are numbered, an unnumbered one, such as closing notes, is no card: it
+    stays in the request every role reads whole. A request file is the person's own local words, like a lead's plan: never a line read from an issue."""
     try:
         text = Path(path).read_text()
     except OSError as e:
@@ -271,6 +278,8 @@ def request_plan(path: Path, root: Path, ref: str) -> Plan:
     for title, section in request_sections(text):
         checks = [cmd.strip() for line in section.splitlines() if (m := CHECK_LINE.match(line))
                   for cmd in TICKED.findall(m[1]) if not is_path(cmd)]
+        checks += [cmd.strip() for line in section.splitlines() if PASSES.search(line)
+                   for cmd in TICKED.findall(line) if " " in cmd.strip() and not is_path(cmd)]
         owned = [w.strip() for w in TICKED.findall(section) if is_path(w) and w.strip() not in checks]
         cards.append(Card(title, section, checks=list(dict.fromkeys(checks)), files=list(dict.fromkeys(owned))))
     return Plan(text.strip(), [], cards, Path(path))

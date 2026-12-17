@@ -440,10 +440,11 @@ def run_part(run: Run, part: Part) -> None:
                 part.status, part.why = BLOCKED, (f"part {k}'s builder committed nothing ("
                                                   f"{part.report.get('status', 'no status')}: {said[:200]})")
                 return
-        part.flags = build.risk_flags(b.config, b.wt, b.base_sha, head)
         run.landed(part, head)
         base, r = b.base_sha, 1
         while True:
+            # Risk read again at each round's head: a fix that brings risky work in gets two reviewers for its read.
+            part.flags = build.risk_flags(b.config, b.wt, b.base_sha, head)
             earlier = [f for x in part.reviews for f in x.get("findings", [])]
             reading = Job(review, run, part, r, base, head, earlier)
             if job is not None:  # the builder ends its report while its reviewer reads
@@ -594,7 +595,9 @@ def verdict(run: Run, flags: list[str]) -> tuple[str, str]:
     last = b.record["checks"][-1] if b.record["checks"] else {}
     if last.get("head") != final:
         return BLOCKED, f"the checks did not run on the final head {final[:12]}"
-    if last.get("result") not in ("pass", "skipped"):
+    if last.get("result") == "skipped":  # no check at all is no proof that the change works
+        return BLOCKED, f"no check ran on the final head {final[:12]}: {last.get('line', '')}"
+    if last.get("result") != "pass":
         return BLOCKED, f"the checks {last.get('result')} on the final head: {last.get('line', '')}"
     if left := uncovered(b, b.record["reviews"], final):
         return PERSON, f"no proven review covers {', '.join(left[:5])} as the final head {final[:12]} holds it"
@@ -606,7 +609,7 @@ def verdict(run: Run, flags: list[str]) -> tuple[str, str]:
     if not walked:
         return BLOCKED, f"the walk does not cover the final head: {said}"
     if flags:
-        return PERSON, f"risk-flagged ({'; '.join(flags[:3])}): two reviewers passed it; it waits for the person's yes"
+        return PERSON, f"risk-flagged at the final head ({'; '.join(flags[:3])}): it waits for the person's yes"
     left = build.open_findings(b.record["reviews"], answers)
     return READY, (f"the checks pass and proven reviews cover the final head, {len(run.parts)} part(s) at once"
                    + (f"; {len(left)} minor finding(s) left open, listed" if left else ""))
@@ -739,6 +742,11 @@ def plan_text(run_: Run) -> str:
 def run_fast(config: dict, args, started: float) -> int:
     """`colony build --fast`: make the build and its parts, then run it (run) or print its dry run, and print its
     final line, as the serial path does."""
+    if getattr(args, "from_branch", None):
+        # Every range here starts at the build's base, so a from-branch's own commits would reach the pull request
+        # into the project's base unreviewed (REVIEW-preview.md, B1).
+        raise cli.ColonyError(f"`{cli.NAME} build --fast` builds from origin's base only: drop --from, or run the "
+                              "serial path")
     b = build.make(config, args, started)
     b.placement = "session"  # the fast mode's reviewers are sessions code starts, proven from their own streams
     b.record.update(mode="fast", placement="session", from_request=bool(getattr(args, "request", None)))

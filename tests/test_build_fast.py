@@ -102,7 +102,9 @@ elif resume:
     else:
         found = re.search(r"found the problems in (\S+)\. Read it", prompt)[1]
         items = re.findall(r"^## (\S+) \([^)]*\) ([^:\n]+)", Path(found).read_text(), re.M)
-        write_commit(cwd, sorted({f for _, f in items if f != "no file"}) or ["feature.txt"], "fixed\n", "fix: it")
+        extra = [f for f in os.environ.get("STUB_FIX_EXTRA", "").split(",") if f]  # a fix that adds more files
+        write_commit(cwd, sorted({f for _, f in items if f != "no file"} | set(extra)) or ["feature.txt"], "fixed\n",
+                     "fix: it")
         reply = {"answers": [{"id": i, "action": "fixed", "reason": "changed it"} for i, _ in items]}
 else:
     role, sid = "walker", "sess-walk"
@@ -238,6 +240,17 @@ def test_code_splits_the_persons_words_into_cards_word_for_word(tmp_path, repo):
     (card,) = build.request_plan(tmp_path / "one.md", repo, "HEAD").cards
     assert card.task == "just make it faster"
     assert build.read_plan(write(tmp_path, build.plan_toml(plan), "back.toml")).cards[1].files == ["m2.py"]
+
+
+def test_numbered_sections_are_the_cards_and_a_passing_command_is_a_check(tmp_path, repo):
+    words = ("Six tasks.\n\n## 1. read events\nDone when:\n1. `python3 -m pkg.check_a` passes.\n\n"
+             "## 2. free time\nDone when:\n1. `python3 -m pkg.check_b` passes without a change to it.\n\n"
+             "## When all six are done\nOpen one draft with `gh pr create --draft`.\n")
+    (tmp_path / "six.md").write_text(words)
+    plan = build.request_plan(tmp_path / "six.md", repo, "HEAD")
+    assert [c.title for c in plan.cards] == ["1. read events", "2. free time"]  # the closing note is no card
+    assert [c.checks for c in plan.cards] == [["python3 -m pkg.check_a"], ["python3 -m pkg.check_b"]]
+    assert "When all six are done" in plan.request  # it still reaches every role
 
 
 # The fast path, end to end
@@ -415,3 +428,32 @@ def test_the_serial_default_is_unchanged_when_fast_is_off(tmp_path, repo, stubs)
     code, record = run(make_config(tmp_path), tmp_path, repo, fast=False, name="serial")
     assert record["status"] == build.READY and "mode" not in record and "parts" not in record
     assert [c["role"] for c in calls(stubs)] == ["builder", "reviewer"]
+
+
+# Defects the preview's review found, as they bear on the fast mode
+
+
+def test_fast_refuses_a_from_branch_whose_commits_no_review_would_read(tmp_path, repo, stubs):
+    with pytest.raises(cli.ColonyError, match="drop --from"):
+        build.run_build(make_config(tmp_path), args_for(repo, write(tmp_path), from_branch="origin/main"))
+    assert calls(stubs) == [] and gh_calls(stubs) == []
+
+
+def test_a_fast_build_with_no_check_at_all_is_not_ready(tmp_path, repo, stubs, monkeypatch):
+    config = make_config(tmp_path)
+    config["project"]["checks"] = ""
+    plan = write(tmp_path, re.sub(r'checks = \["[^"]*"\]\n', "", THREE), "nochecks.toml")
+    code, record = run(config, tmp_path, repo, plan=plan, name="nochecks")
+    assert (code, record["status"]) == (1, build.BLOCKED) and "no check ran" in record["why"]
+    assert record["ready_seconds"] is None and ["pr", "ready", "7"] not in [c[:3] for c in gh_calls(stubs)]
+
+
+def test_risk_a_fix_brings_in_is_read_again_and_waits_for_the_person(tmp_path, repo, stubs, monkeypatch):
+    monkeypatch.setenv("STUB_REVIEW", "m1.py=blocking")
+    monkeypatch.setenv("STUB_FIX_EXTRA", "db/migrations/0002_add.sql")
+    code, record = run(make_config(tmp_path), tmp_path, repo)
+    assert (code, record["status"]) == (3, build.PERSON) and "risk-flagged" in record["why"]
+    assert any(f.startswith("migrations:") for f in record["risk"])
+    first, second = [x for x in record["reviews"] if x["part"] == 1]
+    assert (first["seats"], second["seats"]) == (1, 2)  # the fix's read had two reviewers
+    assert record["ready_seconds"] is None
