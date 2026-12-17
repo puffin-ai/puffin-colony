@@ -97,6 +97,10 @@ Product source is the code a step should cover, and the code a run can record: f
 
 A changed product source file that no step covers never passes in silence. `colony fast-check` prints `note: no Journey step covers: <files>` first, `colony journeys run --changed <ref>` prints `journeys run: no Journey step covers: <files>`, and each `colony batch` round that runs journey checks prints the same, each naming the first ten files. It is a note, never a fail: the fix is a step whose checks run that code, or a `files` glob that names it.
 
+### How well selection by changed files does
+
+`--changed` and the batch's checks pick checks by the files a change touches, which can miss a failure. Each `colony journeys run --all` measures it against the last full run on a clean checkout: it works out which checks `--changed <that commit>` would have run, with the map as it stood before this run, and records, beside its own results, each failing check that selection would have missed and each check it would have run that passed. `colony journeys check` sums the newest 20 such runs: `journeys check: across 4 full run(s), selecting checks by changed files missed 1 of 3 failing check(s) (last: web/a.test.ts::signs up) and would have run 12 check(s) needlessly`. The measure is kept in `journeys/selection.json` and changes no result.
+
 ### Route drift
 
 With `[journeys] routes` set, the check runs that command from the repo's top and reads one route per line. It fails on:

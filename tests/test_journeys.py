@@ -423,7 +423,7 @@ def tracked(repo, monkeypatch):
                        "GIT_COMMITTER_NAME": "Test", "GIT_COMMITTER_EMAIL": "test@example.test"}.items():
         monkeypatch.setenv(key, value)
     git(repo, "init", "-q", "-b", "main")
-    commit(repo, {".gitignore": "ran.txt\n*.fail\n.gitconfig\n"}, "the map")
+    commit(repo, {".gitignore": "ran.txt\n*.fail\n.gitconfig\ncolony-home/\n"}, "the map")
     return repo
 
 
@@ -773,7 +773,7 @@ def traced(tracked):
     commit(tracked, {"journeys/traced.md": TRACED_PAGE, "tests/test_week.py": TRACED_TEST, "app/__init__.py": "",
                      "app/week.py": "", "app/draft.py": "from app import gen_api\ndef read():\n    return 'draft'\n",
                      "app/gen_api.py": "", "app/unused.py": "",
-                     ".gitignore": "ran.txt\n*.fail\n.gitconfig\nscratch.py\n"},
+                     ".gitignore": "ran.txt\n*.fail\n.gitconfig\ncolony-home/\nscratch.py\n"},
            "a traced step")
     (tracked / "app" / "scratch.py").write_text("")
     return tracked
@@ -968,3 +968,25 @@ def test_a_refused_push_keeps_the_evidence_on_this_computer_and_old_runs_stay_re
     assert [run["commit"] for run in kept] == ["c0", git(a, "rev-parse", "HEAD")]
     assert git(origin, "for-each-ref", "refs/colony/journeys/") == ""
     assert git(a, "for-each-ref", "--format=%(refname)", "refs/colony/journeys/") == "refs/colony/journeys/ana-laptop"
+
+
+# Measuring the selection
+
+def test_a_full_run_records_what_a_changed_files_selection_would_have_missed_and_run_needlessly(tracked, capsys):
+    parse = cli.build_parser().parse_args
+    every = parse(["journeys", "run", "--all"])
+    assert journeys.run(RUN_CONFIG, every) == 0  # the first full run has nothing to compare with
+    assert journeys.selection_line(RUN_CONFIG) == ""
+    commit(tracked, {"web/draft.ts": "a change no step covers\n"}, "the draft")
+    (tracked / f"{TEST}.fail").write_text("")  # and the step breaks anyway
+    assert journeys.run(RUN_CONFIG, every) == 1
+    assert journeys.selection_line(RUN_CONFIG) == (
+        f"journeys check: across 1 full run(s), selecting checks by changed files missed 1 of 1 failing check(s) "
+        f"(last: {TEST}::shows the title) and would have run 0 check(s) needlessly")
+    (tracked / f"{TEST}.fail").unlink()
+    commit(tracked, {"web/sources-step.tsx": "the step's screen\n"}, "the screen")
+    assert journeys.run(RUN_CONFIG, every) == 0  # selected, and it passes: run needlessly
+    capsys.readouterr()
+    assert journeys.check(RUN_CONFIG, Namespace()) == 0
+    assert ("journeys check: across 2 full run(s), selecting checks by changed files missed 1 of 1 failing check(s) "
+            "and would have run 1 check(s) needlessly") in capsys.readouterr().out.splitlines()

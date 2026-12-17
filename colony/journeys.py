@@ -1510,11 +1510,11 @@ def map_or_refuse(config: dict, repo: Path) -> list[Journey]:
 
 def run(config: dict, args) -> int:
     """`colony journeys run`: run and record the checks of the steps --steps names, the steps changed since
-    --changed's ref, naming the changed product source no step covers (uncovered_line), or --all built steps, and
-    fail when a check fails."""
+    --changed's ref, naming the changed product source no step covers (uncovered_line), or --all built steps, there
+    measuring what a changed-files selection would have run (measure_selection), and fail when a check fails."""
     repo = cli.repo_root()
     sync_shared(config, repo)
-    journeys = map_or_refuse(config, repo)
+    journeys, picked = map_or_refuse(config, repo), None
     if args.steps:
         ids = [i for i in re.split(r"[,\s]+", args.steps) if i]
         if wrong := unknown_steps(journeys, ids):
@@ -1526,7 +1526,10 @@ def run(config: dict, args) -> int:
             print(f"journeys run: {line}")
     else:
         steps = [step for journey in journeys for step in journey.steps if step.status == "built"]
+        picked = selection_since(config, repo, journeys)
     results = run_checks(config, repo, steps)
+    if args.all:
+        measure_selection(config, repo, picked, results)
     failed = [by for by, entry in results.items() if entry["result"] != "pass"]
     scope = f"{len(results)} check(s) of {len(steps)} step(s)"
     if failed:
@@ -1534,6 +1537,65 @@ def run(config: dict, args) -> int:
         return 1
     print(f"journeys run: {scope} passed" if results else f"journeys run: no check to run across {len(steps)} step(s)")
     return 0
+
+
+SELECTIONS_KEPT = 20  # the newest full runs whose measure of the selection `journeys check` sums
+
+
+def selection_since(config: dict, repo: Path, journeys: list[Journey]) -> dict | None:
+    """What `journeys run --changed` would have run since the last clean full run (measure_selection keeps its
+    commit): the ref, how many files changed, and the test checks of the built steps those changes select; None
+    before the first full run, or when its commit is gone."""
+    from colony import wait
+
+    last = wait.read_json(runs_folder(config) / "selection.json", {}).get("last_full") or {}
+    try:
+        paths = changed_paths(repo, last["commit"]) if last.get("commit") else None
+    except cli.ColonyError:
+        paths = None
+    if paths is None:
+        return None
+    steps = [step for step in changed_steps(journeys, paths) if step.status == "built"]
+    return {"since": last["commit"], "changed": len(paths),
+            "checks": sorted({check.by for step in steps for check in step.checks if check.test_path})}
+
+
+def measure_selection(config: dict, repo: Path, picked: dict | None, results: dict[str, dict]) -> None:
+    """After `journeys run --all`: record, against what selection_since would have run, each failing check the
+    selection missed and each check it would have run that passed, then keep this run's commit as the last full run
+    when the checkout was clean. Recording only: it changes no result."""
+    from colony import checks, wait
+
+    folder = runs_folder(config)
+    with checks._locked(folder):
+        found = wait.read_json(folder / "selection.json", {})
+        found = found if isinstance(found, dict) else {}
+        if picked is not None:
+            failed = sorted(by for by, entry in results.items() if entry["result"] != "pass")
+            found["measures"] = [*found.get("measures", []), {
+                "at": time.time(), "since": picked["since"], "commit": checks.code_id(repo)[0],
+                "changed": picked["changed"], "ran": len(results), "selected": len(picked["checks"]),
+                "failed": failed, "missed": [by for by in failed if by not in picked["checks"]],
+                "needless": sorted(by for by in picked["checks"] if results.get(by, {}).get("result") == "pass")}
+            ][-SELECTIONS_KEPT:]
+        if not dirty_code(repo):
+            found["last_full"] = {"commit": checks.code_id(repo)[0], "at": time.time()}
+        wait.write_json(folder / "selection.json", found)
+
+
+def selection_line(config: dict) -> str:
+    """`journeys check`'s measure of selection by changed files, summed over the kept full runs (measure_selection):
+    the failures it missed, naming the newest run's, and the checks it ran needlessly; "" before two full runs."""
+    from colony import wait
+
+    measures = wait.read_json(runs_folder(config) / "selection.json", {}).get("measures") or []
+    if not measures:
+        return ""
+    failed, missed = sum(len(m["failed"]) for m in measures), sum(len(m["missed"]) for m in measures)
+    needless = sum(len(m["needless"]) for m in measures)
+    named = f" (last: {', '.join(measures[-1]['missed'])})" if measures[-1]["missed"] else ""
+    return (f"journeys check: across {len(measures)} full run(s), selecting checks by changed files missed {missed} "
+            f"of {failed} failing check(s){named} and would have run {needless} check(s) needlessly")
 
 
 def show(config: dict, args) -> int:
@@ -1556,7 +1618,8 @@ def show(config: dict, args) -> int:
 
 def check(config: dict, args) -> int:
     """`colony journeys check`: print each problem as `path:line: step: what`, and fail when there is one. It also
-    prints the share of the product source the steps cover (coverage_line), which never fails it."""
+    prints the share of the product source the steps cover (coverage_line) and how selection by changed files did
+    against the full runs (selection_line), neither of which fails it."""
     settings = read_settings(config)
     repo = cli.repo_root()
     if not (repo / settings.dir).is_dir():
@@ -1575,6 +1638,8 @@ def check(config: dict, args) -> int:
         print("journeys check: route drift skipped: [journeys] routes is not set")
     if covered := coverage_line(config, repo, attach_recorded(config, journeys)):
         print(covered)
+    if "name" in config.get("project", {}) and (measured := selection_line(config)):
+        print(measured)
     for problem in problems:
         print(problem)
     count = sum(len(journey.steps) for journey in journeys)
