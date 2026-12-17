@@ -24,9 +24,8 @@ too. So false can stand for the person's no, and Colony leaves it to them.
 The write is as careful as Claude Code's own: it takes the lock Claude Code takes, `<state file>.lock`, a folder made
 with mkdir as the proper-lockfile package makes it and taken over once it is older than STALE_SECONDS, stamped with
 an owner token and removed only while it still holds that token, so a lock another process took over meanwhile
-stays (take, release); it changes the
-one key in the one project entry, or adds the entry in the shape Claude Code adds it (NEW_ENTRY); it writes a
-temporary file in the same folder and renames it into place, after checking that the file is still the one it read,
+stays (take, release); it changes the one key in the one project entry, or adds an entry that holds that key alone
+(NEW_ENTRY); it writes a temporary file in the same folder and renames it into place, after checking that the file is still the one it read,
 starting over when it is not; and it writes nothing when the file is missing, a link, does not parse, or would not
 come back byte for byte from what was parsed (answer).
 """
@@ -44,11 +43,11 @@ from urllib.parse import urlsplit
 
 from colony import cli, portable
 
-# The project entry Claude Code adds when the person trusts a folder it has no entry for: its defaults for a project,
-# with the answer set (`{...defaults, hasTrustDialogAccepted: true}` in Claude Code 2.1.309).
-NEW_ENTRY = {"allowedTools": [], "mcpContextUris": [], "mcpServers": {}, "enabledMcpjsonServers": [],
-             "disabledMcpjsonServers": [], "hasTrustDialogAccepted": True,
-             "hasClaudeMdExternalIncludesApproved": False, "hasClaudeMdExternalIncludesWarningShown": False}
+# The project entry Colony adds for a folder the state file has no entry for: the answer alone. Claude Code 2.1.309
+# reads trust as `projects[key]?.hasTrustDialogAccepted`, reads every other field of an entry with `?.` or `?? []`,
+# spreads an entry it changes over its own defaults only when there is none (`projects[key] ?? defaults`), and seeds
+# a self-hosted runner's state file with `{hasTrustDialogAccepted: true}` alone. Its own seven defaults are its to add.
+NEW_ENTRY = {"hasTrustDialogAccepted": True}
 KEY = "hasTrustDialogAccepted"
 STALE_SECONDS = 10  # a lock folder older than this is a dead holder's: proper-lockfile's own stale time
 LOCK_SECONDS = 5  # how long to wait for a live holder's lock before giving up
@@ -243,7 +242,7 @@ def project_key(folder: str, windows: bool = portable.WINDOWS) -> str:
     """The key Claude Code files a folder's project entry under, and reads its trust from: the folder itself, with
     forward slashes on Windows (C:/Users/ana/demo), as Claude Code 2.1.309 writes it. It reads the entry under exactly
     this key, so an older entry under C:\\Users\\ana\\demo or in another letter case does not count, and Colony
-    adds the entry Claude Code would add instead of changing one Claude Code does not read."""
+    adds an entry under this key instead of changing one Claude Code does not read."""
     return folder.replace("\\", "/") if windows else folder
 
 

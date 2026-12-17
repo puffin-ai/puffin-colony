@@ -51,9 +51,15 @@ def state_text(projects: dict) -> str:
         "hasCompletedOnboarding": True}, indent=2, ensure_ascii=False)
 
 
+# Claude Code 2.1.309's defaults for a project entry, which it writes into every entry it adds
+DEFAULTS = {"allowedTools": [], "mcpContextUris": [], "mcpServers": {}, "enabledMcpjsonServers": [],
+            "disabledMcpjsonServers": [], "hasTrustDialogAccepted": False,
+            "hasClaudeMdExternalIncludesApproved": False, "hasClaudeMdExternalIncludesWarningShown": False}
+
+
 def entry(trusted: bool, **more) -> dict:
     """A project entry as Claude Code keeps one after a session ran there."""
-    return {**trust.NEW_ENTRY, "hasTrustDialogAccepted": trusted, "lastCost": 0.4182, "lastSessionId": "s-1", **more}
+    return {**DEFAULTS, "hasTrustDialogAccepted": trusted, "lastCost": 0.4182, "lastSessionId": "s-1", **more}
 
 
 def unflagged(**more) -> dict:
@@ -97,14 +103,14 @@ def test_a_worktree_outside_the_checkout_counts_as_the_project_too(home, repo):
     assert cli.trusted(work, str(tree))  # Claude Code trusts a worktree by its main checkout
 
 
-def test_a_missing_entry_is_added_last_in_claude_codes_own_shape(home, repo):
+def test_a_missing_entry_is_added_last_holding_the_answer_alone(home, repo):
     before = state_text({"/elsewhere/other": entry(True)})
     work = account(home, before)
     assert trust.answer(work, str(repo))
     after = (Path(work) / ".claude.json").read_text(encoding="utf-8")
     projects = json.loads(after)["projects"]
     key = trust.project_key(str(repo))
-    assert list(projects) == ["/elsewhere/other", key] and projects[key] == trust.NEW_ENTRY
+    assert list(projects) == ["/elsewhere/other", key] and projects[key] == {"hasTrustDialogAccepted": True}
     data = json.loads(after)
     del data["projects"][key]
     assert trust.dumps(data) == before  # the rest, byte for byte
@@ -311,9 +317,9 @@ def test_windows_keys_take_forward_slashes_and_an_old_entry_claude_code_no_reads
     work = account(home, state_text(old))
     assert trust.answer(work, folder, windows=True)
     projects = json.loads((Path(work) / ".claude.json").read_text(encoding="utf-8"))["projects"]
-    # Claude Code reads only the exact forward-slash key, so it adds that entry as Claude Code would, and the
-    # entries it does not read are left as they were
-    assert list(projects) == [*old, "C:/Users/ana/demo"] and projects["C:/Users/ana/demo"] == trust.NEW_ENTRY
+    # Claude Code reads only the exact forward-slash key, so Colony adds that entry, and the entries it does not
+    # read are left as they were
+    assert list(projects) == [*old, "C:/Users/ana/demo"] and projects["C:/Users/ana/demo"] == {"hasTrustDialogAccepted": True}
     assert all(projects[name] == entry(False) for name in old)
     assert cli.trusted(work, "C:/Users/ana/demo", windows=True)
     work = account(home, state_text({"C:/Users/ana/demo": unflagged()}))
