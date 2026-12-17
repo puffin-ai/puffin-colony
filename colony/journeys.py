@@ -1619,7 +1619,8 @@ def show(config: dict, args) -> int:
 def check(config: dict, args) -> int:
     """`colony journeys check`: print each problem as `path:line: step: what`, and fail when there is one. It also
     prints the share of the product source the steps cover (coverage_line) and how selection by changed files did
-    against the full runs (selection_line), neither of which fails it."""
+    against the full runs (selection_line), neither of which fails it. A sign-in host check skipped because the
+    sign-in page did not answer fails nothing either, but the last line says it was skipped, never clean."""
     settings = read_settings(config)
     repo = cli.repo_root()
     if not (repo / settings.dir).is_dir():
@@ -1627,8 +1628,10 @@ def check(config: dict, args) -> int:
         return 0
     journeys, problems = read_map(repo, settings)
     problems += check_map(journeys, repo, settings)
+    skipped = []
     if (probed := probe_sign_in(settings, journeys)).startswith("skipped"):
         print(f"journeys check: sign-in host check {probed}")
+        skipped.append("the sign-in host check")
     elif probed:
         problems.append(Problem(".colony/colony.toml", 0, "[journeys]", probed))
     if settings.routes:
@@ -1645,8 +1648,12 @@ def check(config: dict, args) -> int:
     count = sum(len(journey.steps) for journey in journeys)
     scope = f"{len(journeys)} journey(s) and {count} step(s) under {settings.dir}/"
     if problems:
-        print(f"journeys check: {len(problems)} problem(s) across {scope}")
+        print(f"journeys check: {len(problems)} problem(s) across {scope}"
+              + (f"; {' and '.join(skipped)} skipped" if skipped else ""))
         return 1
+    if skipped:
+        print(f"journeys check: no problem found across {scope}, but not clean: {' and '.join(skipped)} skipped")
+        return 0
     print(f"journeys check: {scope} clean")
     return 0
 

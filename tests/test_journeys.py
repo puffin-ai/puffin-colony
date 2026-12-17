@@ -274,6 +274,8 @@ def test_a_sign_in_link_on_another_host_than_the_app_is_refused_and_an_unanswere
     code, out = run(capsys, sign_in="http://127.0.0.1:1/as/{persona}?to={route}")
     assert code == 0 and "sign-in host check skipped: http://127.0.0.1:1/as/maya-at-sources?to=/student did not " \
                          "answer" in out
+    # A skipped check never reads as a clean pass (the 0.20.0 trial: the local server was down, and it said clean).
+    assert out.splitlines()[-1].endswith("but not clean: the sign-in host check skipped") and " clean\n" not in out
 
 
 def test_a_route_no_step_covers_and_no_unmapped_entry_names_fails(repo, capsys):

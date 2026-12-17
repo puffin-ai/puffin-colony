@@ -30,6 +30,7 @@ A repair release. A batch's result tells the truth, a bug is reproduced before i
 - Counted runs are pushed to `refs/colony/journeys/<computer>` on origin, so another computer, a fresh clone and plain git can read them. Each computer writes only its own ref; a refused push leaves the evidence on that computer, with a note.
 - `colony journeys run --all` measures the failures a changed-files selection would have missed and the checks it would have run needlessly.
 - `fast-check` notes a step missing from the card's `Steps:` line instead of failing.
+- `colony journeys check` no longer says clean when its sign-in host check was skipped because the sign-in page did not answer: its last line says "not clean" and names the skipped check. It still ends with 0.
 
 ### Previews
 
