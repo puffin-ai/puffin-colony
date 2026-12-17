@@ -67,13 +67,13 @@ IDEAS = "## Ideas"
 
 
 def limits(config: dict) -> dict[str, int]:
-    """The [limits] table over LIMITS, each a whole number."""
+    """The [limits] table over LIMITS, each a whole number, at least 1, but tidy_writes, which may be 0: no writes."""
     table = config.get("limits", {}) or {}
     found = {}
     for key, default in LIMITS.items():
-        value = table.get(key, default)
-        if isinstance(value, bool) or not isinstance(value, int) or value < 1:
-            raise cli.ColonyError(f"[limits] {key} must be a whole number of at least 1, not {value!r}")
+        value, least = table.get(key, default), 0 if key == "tidy_writes" else 1
+        if isinstance(value, bool) or not isinstance(value, int) or value < least:
+            raise cli.ColonyError(f"[limits] {key} must be a whole number of at least {least}, not {value!r}")
         found[key] = value
     return found
 
@@ -1485,7 +1485,11 @@ def plan(config: dict, root: Path, now: datetime) -> tuple[Tally, list[Step]]:
         closing |= closed
         steps += stale + budgeted(archive_steps(config, found, items, now), "board items to archive", before, room)
     closing &= {step.card for step in steps}
-    steps += rotation_steps(config, issues, before)
+    rotations = rotation_steps(config, issues, before)
+    if rotations and not limits(config)["tidy_writes"]:  # 0 means no GitHub write, a rotation's too
+        before.later["issues to rotate"] = len(rotations)
+        rotations = []
+    steps += rotations
     steps += worktree_steps(config, root, issues, closing, before, pulls)
     steps += foreign_worktree_steps(config, root, issues, closing, before)
     steps += fix_steps(config, root, before)
