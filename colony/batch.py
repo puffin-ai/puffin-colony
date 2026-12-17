@@ -4043,6 +4043,8 @@ def result_summary(b: Batch, result: str) -> list[str]:
         lines = [f"batch: finished after round {n}, with a pull request into {b.project['base']}"]
     else:
         lines = [f"batch: {result}"]
+    if b.state.get("capped"):  # said once at the start, in the batch's log, which a background batch's lead never sees
+        lines.append(f"rounds: {b.state['capped']}")
     ran = [x for x in rounds if x["checks"] != "skipped"]
     if not ran:
         lines.append(f"checks: not run{f' in any of the {n} rounds' if n > 1 else ''}"
@@ -4579,11 +4581,14 @@ def run_rounds(b: Batch) -> int:
     However it ends, no step stays marked running in state.json."""
     asked = int(b.config["gate"].get("max_rounds", MAX_ROUNDS))
     rounds = min(asked, MAX_ROUNDS)
-    if asked > MAX_ROUNDS:
-        print(f"colony batch {b.name}: [gate] max_rounds = {asked} is above Colony's cap of {MAX_ROUNDS}; running "
-              f"{MAX_ROUNDS}", flush=True)
+    capped = f"[gate] max_rounds = {asked} is above Colony's cap of {MAX_ROUNDS}; running {MAX_ROUNDS}" \
+        if asked > MAX_ROUNDS else ""
+    if capped:  # a batch run in the background prints to its log, so the reports say it too (result_summary)
+        print(f"colony batch {b.name}: {capped}", flush=True)
     try:
         resume(b) if b.resume else assemble(b)
+        if capped:
+            b.state["capped"] = capped
         note_remote_database(b)
         first = len(b.state["rounds"]) + 1
         rounds = first + rounds - 1  # the last round's number
@@ -4591,6 +4596,9 @@ def run_rounds(b: Batch) -> int:
             return finish(b, len(b.state["rounds"]), len(b.state["rounds"]), overridden)
         for r in range(first, rounds + 1):
             findings = gate(b, r, last=r == rounds)
+            if capped and r == first:  # the round's record says it where a person reads the reports
+                b.state["rounds"][-1]["capped"] = capped
+                b.save()
             if not findings:
                 return finish(b, r, rounds, findings)
             if (still := b.state["rounds"][-1].get("walk_open")) and (

@@ -2835,6 +2835,11 @@ def test_after_the_last_round_each_open_finding_becomes_a_card_and_the_pr_lists_
     facts = report.read_text().split("\n\n")[1]
     assert "- open: 3 findings, now cards #101, #77, #103\n" in facts and "- production: not verified by this batch" in facts
     assert "- walk: skipped in round 3 by rule walk-paths: " in facts and facts in body
+    # A background batch's lead never reads its log: the cap is in the fact block and the first round's record too.
+    assert "- rounds: [gate] max_rounds = 5 is above Colony's cap of 3; running 3\n" in facts
+    state = json.loads((report.parent / "state.json").read_text())
+    assert state["rounds"][0]["capped"] == "[gate] max_rounds = 5 is above Colony's cap of 3; running 3"
+    assert "capped" not in state["rounds"][1]
     assert report.read_text().splitlines()[0] == "result: 3 findings open"  # never `done` with findings carried
     assert improve.batch_step(config, 11) == "waiting for the person's merge"
     carried = body.split("## Left open, now cards\n", 1)[1].split("\n\n", 1)[0]
