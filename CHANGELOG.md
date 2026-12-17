@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Credit for borrowed work
+
+- New skills `sharpen` and `reframe`, adopted from Lauren Tan's pstack, and `stretch`, adopted from Dan McAteer's be-delusional, each person-invoked and printed by `colony playbook <name>`.
+- A `THIRD-PARTY-NOTICES` file, shipped in the package, credits the MIT work Colony's skills borrow, among them `grill-me` from Matt Pocock's `grilling` and the spec prompt's question marker from GitHub's spec-kit; each borrowed skill names its source.
+
 ## 0.20.0, 2026-12-16
 
 A repair release. A batch's result tells the truth, a bug is reproduced before it is fixed, Journeys show what kind of proof stands behind a step, a preview says blocked instead of ready, hooks keep a time budget, and Colony reads GitHub far less and no longer refuses its own commands against a share it computed. Seven commands nobody ran are gone.

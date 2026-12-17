@@ -60,7 +60,7 @@ WATCHDOG_ENV = "CLAUDE_CODE_RETRY_WATCHDOG"
 WATCHDOG_EVERY = 24 * 3600  # the prompt hook says a session runs without the watchdog at most once a day
 # The starter skills shipped in skills/ beside the role skills, which setup offers.
 STARTER_SKILLS = ("diagnosing-bugs", "tdd", "code-review", "resolving-merge-conflicts", "retro", "implement-spec",
-                  "prototype", "grill-me", "writing-for-agents", "git-guardrails")
+                  "prototype", "grill-me", "writing-for-agents", "git-guardrails", "sharpen", "reframe", "stretch")
 
 PY = (".py", ".pyi")
 JS = (".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts", ".vue", ".svelte", ".astro")

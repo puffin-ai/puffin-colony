@@ -5,6 +5,8 @@ description: Test-first development, one red-to-green slice at a time, with test
 
 # Test-driven development
 
+Its name and structure follow Matt Pocock's skill of the same name in https://github.com/mattpocock/skills, MIT licence, copyright (c) 2026 Matt Pocock. The full notice is in THIRD-PARTY-NOTICES, shipped with Puffin Colony.
+
 The loop is red, then green: a failing test, then just enough code to pass it. This page is what makes the tests worth keeping. Read it before the first test of a change, and come back to it on each slice.
 
 ## What a good test is
