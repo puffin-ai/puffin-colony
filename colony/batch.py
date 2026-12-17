@@ -272,14 +272,23 @@ def card_named(line: str, cards: dict[str, str]) -> str:
         rf"(?<![\w/.-]){re.escape(branch.removeprefix('origin/'))}(?![\w/.-])", line)), "")
 
 
+def finding_words(text: str) -> str:
+    """A finding's words without the state a reviewer wrote after them and what follows it (STATE_TAIL, STATE_END),
+    so `x — fix it` and `x — fix it — fixed (…)` read as the same finding."""
+    tails = list(STATE_TAIL.finditer(text))
+    cut = tails[-1].start() if tails else (found.start() if (found := STATE_END.search(text)) else len(text))
+    return " ".join(text[:cut].split()).rstrip(" .")
+
+
 def read_review(text: str, cards: dict[str, str]) -> list[tuple[Finding, str | None]]:
     """Each line of a review report's counted part after its first, with its state (finding_state), as a Finding:
     `path:line — …` by its file; one that names no file but starts with a batch card or is marked with a state, such
     as `#4651 (builder-3/4651) — no reproduction recorded …`, with the card it names (card_named), else UNPLACED; and
     every other line, prose such as `No new findings.`, with the card it names or UNPLACED and the state PROSE, so
     the caller decides whether the reviewer's count needs it. A finding with no state is open. The checklist's count
-    lines, headings and blank lines are left out, and a file and line or a card's text read twice counts once, with
-    its first words and its last marked state."""
+    lines, headings and blank lines are left out. Lines at one file and line are one finding, with its first words and
+    its last marked state, when their words are the same (finding_words) or neither is marked fixed; a line marked fixed with other
+    words is another finding, so a carried finding marked fixed never hides a new one at the same place."""
     found: dict[tuple, tuple[Finding, str | None]] = {}
     for raw in (text.split("\n## Checks", 1)[0]).splitlines()[1:]:
         if not raw.strip() or re.match(r"\s*#{1,6}\s", raw) or ITEM_COUNT.match(raw):
@@ -295,9 +304,12 @@ def read_review(text: str, cards: dict[str, str]) -> list[tuple[Finding, str | N
             key = (finding.card, finding.text)
             if state is None and not (card and LEADS_WITH_CARD.match(line)):
                 state = PROSE  # no file, no state, and no card it starts with: a sentence, until the count needs it
-        if key in found:  # read twice, such as carried and then summed up: its first words, its last marked state
-            finding, state = found[key][0], state if state not in (None, PROSE) else found[key][1]
-        found[key] = (finding, state)
+        same = next((at for at, (was, was_state) in found.items() if at[0] == key and (
+            finding_words(was.text) == finding_words(finding.text) or (state != "fixed" and was_state != "fixed"))),
+            None)
+        if same is not None:  # read twice, such as carried and then summed up: its first words, its last marked state
+            finding, state = found[same][0], state if state not in (None, PROSE) else found[same][1]
+        found[same or (key, len(found))] = (finding, state)
     return list(found.values())
 
 
@@ -4055,6 +4067,8 @@ def result_summary(b: Batch, result: str) -> list[str]:
         lines = [f"batch: finished after round {n}, with a pull request into {b.project['base']}"]
     else:
         lines = [f"batch: {result}"]
+    if b.state.get("capped"):  # said once at the start, in the batch's log, which a background batch's lead never sees
+        lines.append(f"rounds: {b.state['capped']}")
     ran = [x for x in rounds if x["checks"] != "skipped"]
     if not ran:
         lines.append(f"checks: not run{f' in any of the {n} rounds' if n > 1 else ''}"
@@ -4607,11 +4621,14 @@ def run_rounds(b: Batch) -> int:
     However it ends, no step stays marked running in state.json."""
     asked = int(b.config["gate"].get("max_rounds", MAX_ROUNDS))
     rounds = min(asked, MAX_ROUNDS)
-    if asked > MAX_ROUNDS:
-        print(f"colony batch {b.name}: [gate] max_rounds = {asked} is above Colony's cap of {MAX_ROUNDS}; running "
-              f"{MAX_ROUNDS}", flush=True)
+    capped = f"[gate] max_rounds = {asked} is above Colony's cap of {MAX_ROUNDS}; running {MAX_ROUNDS}" \
+        if asked > MAX_ROUNDS else ""
+    if capped:  # a batch run in the background prints to its log, so the reports say it too (result_summary)
+        print(f"colony batch {b.name}: {capped}", flush=True)
     try:
         resume(b) if b.resume else assemble(b)
+        if capped:
+            b.state["capped"] = capped
         note_remote_database(b)
         first = len(b.state["rounds"]) + 1
         rounds = first + rounds - 1  # the last round's number
@@ -4619,6 +4636,9 @@ def run_rounds(b: Batch) -> int:
             return finish(b, len(b.state["rounds"]), len(b.state["rounds"]), overridden)
         for r in range(first, rounds + 1):
             findings = gate(b, r, last=r == rounds)
+            if capped and r == first:  # the round's record says it where a person reads the reports
+                b.state["rounds"][-1]["capped"] = capped
+                b.save()
             if not findings:
                 return finish(b, r, rounds, findings)
             if (still := b.state["rounds"][-1].get("walk_open")) and (
