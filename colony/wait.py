@@ -645,12 +645,59 @@ class RateLimited(GhError):
         self.seconds = seconds
 
 
+class OutOfTime(GhError):
+    """A GitHub call inside a hook's time budget (budget) that would run past its end: it was not made, or it was
+    stopped at the end."""
+
+
+# A hook's time budget: while one runs, the monotonic time every GitHub call in the process, on any thread, ends by.
+# Inside it a call never waits out a rate limit, a known one or one GitHub gives it, and never waits for the shared
+# copy's lock while a wait here fetches: it gives up, and the hook says it couldn't read GitHub.
+HOOK = SimpleNamespace(until=None)
+LEAST_CALL = 0.5  # seconds a call inside a budget needs left to be worth starting
+
+
+@contextmanager
+def budget(seconds: float):
+    """Run the block under a hook's time budget of `seconds` (HOOK): every gh call in it, here and in any thread it
+    starts, gives up when the budget ends. A budget inside another keeps the earlier end."""
+    before = HOOK.until
+    end = time.monotonic() + seconds
+    HOOK.until = end if before is None else min(before, end)
+    try:
+        yield
+    finally:
+        HOOK.until = before
+
+
+def time_left() -> float | None:
+    """The seconds left of the hook's time budget, or None outside one."""
+    return None if HOOK.until is None else max(0.0, HOOK.until - time.monotonic())
+
+
+def call_timeout(timeout: float, what: str = "GitHub") -> float:
+    """The timeout of one call: `timeout`, or inside a hook's budget the time it has left, at most `timeout`. Raises
+    OutOfTime when too little is left to start the call."""
+    left = time_left()
+    if left is None:
+        return timeout
+    if left < LEAST_CALL:
+        raise OutOfTime(f"{what} was not read: the hook's time ran out")
+    return min(timeout, left)
+
+
 def gh_get(path: str, etag: str | None) -> tuple[int, str | None, list]:
     """GET a REST path through `gh api -i` with the last ETag: the status, the newest ETag, and a 200's JSON."""
     headers = ["-H", f"If-None-Match: {etag}"] if etag else []
     if GH_SHARED:
-        _, stamp = gh_gate(GITHUB["max_wait"])  # a rate limit another session here met (gh)
-    run = subprocess.run(["gh", "api", "-i", *headers, path], capture_output=True, text=True, timeout=60)
+        _, stamp = gh_gate(GITHUB["max_wait"] if HOOK.until is None else 0.0)  # a limit another session here met (gh)
+    try:
+        run = subprocess.run(["gh", "api", "-i", *headers, path], capture_output=True, text=True,
+                             timeout=call_timeout(60))
+    except subprocess.TimeoutExpired:
+        if HOOK.until is None:
+            raise
+        raise OutOfTime("GitHub didn't answer within the hook's time") from None
     head, _, body = run.stdout.replace("\r\n", "\n").partition("\n\n")
     first = head.split(maxsplit=2)
     status = int(first[1]) if len(first) > 1 and first[1].isdigit() else 0
@@ -1018,7 +1065,8 @@ def gh(*args: str, input_text: str | None = None, binary: bool = False, timeout:
     GhError when it fails. Every gh call Colony makes goes through here. With GH_SHARED, a read comes from another
     session's copy under [github] read_ttl old, each call first waits out a rate limit another session here met, and
     a call GitHub refuses for a rate limit waits it out and runs again, within [github] max_wait, else raises
-    RateLimited: `rate-limited, retry after N s`."""
+    RateLimited: `rate-limited, retry after N s`. Inside a hook's time budget (budget) it waits out no rate limit and
+    stops at the budget's end, raising OutOfTime."""
     reads = read_key(args) if GH_SHARED else None
     key = reads if input_text is None and not binary else None  # a read kept for the others; bytes aren't kept
     if key and (out := cached_read(key)) is not None:
@@ -1026,17 +1074,20 @@ def gh(*args: str, input_text: str | None = None, binary: bool = False, timeout:
     waited, attempt = 0.0, 0
     while True:
         stamp = GH_CLOCK.now()
-        if GH_SHARED:
-            spent, stamp = gh_gate(GITHUB["max_wait"] - waited)
+        if GH_SHARED:  # inside a hook's budget, a known rate limit fails the call at once
+            spent, stamp = gh_gate(GITHUB["max_wait"] - waited if HOOK.until is None else 0.0)
             waited += spent
         started, written = GH_CLOCK.now(), last_write() if key else 0.0
         argv, stdin = on_stdin(args, input_text)
         try:
-            run = subprocess.run(["gh", *argv], capture_output=True, text=not binary, timeout=timeout,
+            run = subprocess.run(["gh", *argv], capture_output=True, text=not binary,
+                                 timeout=call_timeout(timeout, f"gh {' '.join(args[:2])}"),
                                  input=stdin.encode() if binary and stdin is not None else stdin)
         except (OSError, subprocess.SubprocessError) as e:
             if GH_SHARED:
                 log_call(args, "failed", stamp)
+            if HOOK.until is not None and isinstance(e, subprocess.TimeoutExpired):
+                raise OutOfTime(f"gh {' '.join(args[:2])}: GitHub didn't answer within the hook's time") from None
             raise GhError(f"gh {' '.join(args[:2])}: {e}") from None
         said = "" if not run.returncode else run.stderr.decode(errors="replace") if binary else run.stderr
         limited = bool(run.returncode) and GH_SHARED and bool(GH_RATE.search(said))
@@ -1046,9 +1097,9 @@ def gh(*args: str, input_text: str | None = None, binary: bool = False, timeout:
             break
         if not limited:
             raise GhError(f"gh {' '.join(args[:2])} failed: {said.strip()[:200]}")
-        pause = backoff(attempt)
+        pause = backoff(attempt) if HOOK.until is None else BACKOFF  # a hook asks GitHub nothing more
         gh_limited(pause)  # every session here waits it out, rather than spend calls GitHub refuses
-        if waited + pause > GITHUB["max_wait"]:
+        if waited + pause > GITHUB["max_wait"] or HOOK.until is not None:
             raise RateLimited(f"gh {' '.join(args[:2])}: rate-limited, retry after {math.ceil(pause)} s", pause)
         attempt += 1
     if key:
@@ -1446,7 +1497,12 @@ def shared_comments(repo: str, since: str) -> tuple[list, bool]:
     came."""
     path = copy_path(repo)
     path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path.with_suffix(".lock"), "w") as held, portable.lock(held):
+    with open(path.with_suffix(".lock"), "w") as held, portable.lock(held, HOOK.until is None) as got:
+        if not got:  # a hook, while a wait here fetches: the copy as it stands, when it says all, else nothing
+            changed = copy_since(repo, since)
+            if changed is None:
+                raise OutOfTime("a wait on this computer is reading GitHub now")
+            return changed, False
         copy = read_json(path, {})
         copy = copy if isinstance(copy, dict) and isinstance(copy.get("comments"), list) else {}
         behind = bool(copy) and since < str(copy.get("from", ""))

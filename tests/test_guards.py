@@ -2093,6 +2093,61 @@ def test_the_prompt_hook_says_once_a_day_when_the_session_runs_without_the_retry
     assert guards.watchdog_note(CONFIG, "builder-2", now=time.time() + 3 * guards.WATCHDOG_EVERY) == ""
 
 
+# The hooks' time budget: no hook waits on GitHub, a rate limit or a lock past it
+
+
+HANGING_GH = "#!/bin/sh\nexec sleep 30\n"
+LIMITED_GH = ("#!/bin/sh\ncase \"$*\" in\n  \"api -i\"*) printf 'HTTP/2.0 403 Forbidden\\r\\nRetry-After: 30\\r\\n\\r\\n{}'; "
+              "exit 0 ;;\nesac\necho 'gh: API rate limit exceeded for user' >&2\nexit 1\n")
+
+
+@pytest.fixture
+def slow_github(tmp_path, monkeypatch):
+    """A gh on PATH that a test makes hang or report a rate limit, through this computer's shared reads and gate, as
+    a session's hooks meet it; each hook's budget a second."""
+    folder = tmp_path / "stub-bin"
+    folder.mkdir()
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("PATH", stub_path(folder))
+    monkeypatch.setenv(cli.PERSON_ENV, "ana")
+    monkeypatch.delenv(wait.LEAD_ENV, raising=False)
+    monkeypatch.setattr(wait, "GH_SHARED", True)
+    monkeypatch.setattr(wait, "SHARED_POLL", True)
+    monkeypatch.setattr(guards, "BUDGETS", {name: 1.0 for name in guards.BUDGETS})
+
+    def answer(script: str) -> None:
+        (folder / "gh").write_text(script)
+        (folder / "gh").chmod(0o755)
+    return answer
+
+
+def timed(run) -> tuple[float, object]:
+    started = time.monotonic()
+    result = run()
+    return time.monotonic() - started, result
+
+
+@pytest.mark.parametrize("script", [HANGING_GH, LIMITED_GH], ids=["hanging", "rate-limited"])
+@pytest.mark.parametrize("me", ["lead", "builder-2"])
+def test_the_prompt_hook_keeps_its_budget_and_says_github_wasnt_read(slow_github, script, me, monkeypatch, capsys):
+    slow_github(script)
+    wait.write_json(wait.state_path("demo", wait.state_name(me)), {"unread": [
+        {"card": "7", "author": "ana-gh", "body": f"for {me}: kept from before (from ana-lead)", "url": ""}]})
+    took, code = timed(lambda: hook(monkeypatch, guards.unread, {"prompt": "go on"}, me))
+    out = capsys.readouterr().out
+    assert code == 0 and took < guards.BUDGETS["unread"] + 1.5
+    assert f"for {me}: kept from before (from ana-lead)" in out  # what it has shows all the same
+    assert out.rstrip().endswith(f"GitHub wasn't read for {me}, so lines may be missing: `colony wait` reads it.")
+
+
+def test_the_prompt_hook_waits_out_no_rate_limit_this_computer_met(slow_github, monkeypatch, capsys):
+    slow_github(HANGING_GH)
+    with wait.gh_lock() as path:
+        wait.write_json(path, {"until": time.time() + 30, "written": 0})  # another session's limit: 30 s to go
+    took, code = timed(lambda: hook(monkeypatch, guards.unread, {}, "builder-2"))
+    assert code == 0 and took < 1.0 and "rate-limited" in capsys.readouterr().err
+
+
 def test_an_old_read_says_its_age_and_a_fresh_one_says_nothing(posted, monkeypatch):
     path = wait.state_path("demo", "builder-2")
     wait.write_json(path, {"hook_read_at": time.time() - 30})
@@ -2102,6 +2157,67 @@ def test_an_old_read_says_its_age_and_a_fresh_one_says_nothing(posted, monkeypat
                                                      "missing: `colony wait` reads it.")
     wait.write_json(path, {"polled_at": time.time() - 5})  # a running wait's poll
     assert guards.stale_note(CONFIG, "builder-2") == ""
+
+
+@pytest.mark.parametrize("script", [HANGING_GH, LIMITED_GH], ids=["hanging", "rate-limited"])
+@pytest.mark.parametrize("run, event", [(guards.asking, {}), (guards.stopped, {"error": "rate_limit"})])
+def test_a_line_github_doesnt_take_in_time_waits_in_the_outbox(slow_github, script, run, event, monkeypatch):
+    slow_github(script)
+    wait.remember_issue(wait.state_path("demo", f"{cli.LEAD}-coordination"), "acme/demo", 7)
+    took, code = timed(lambda: hook(monkeypatch, run, event, "builder-2"))
+    assert code == 1 and took < 1.0 + 1.5  # 1: not posted, as before, and kept
+    assert len(guards.read_outbox(CONFIG)) == 1
+
+
+@pytest.mark.parametrize("run", [guards.ended, guards.tasks])
+def test_the_ledger_hooks_never_ask_github(slow_github, run, monkeypatch):
+    slow_github(HANGING_GH)
+    took, code = timed(lambda: hook(monkeypatch, run, {"session_id": "s-1"}, "builder-2"))
+    assert code == 0 and took < 1.0
+
+
+def hook_process(repo: Path, home: Path, *argv: str, event: dict, session: str = "builder-2", **env):
+    """Run one hook as Claude Code does: a new colony process in `repo`, its event on stdin, with the stubs in
+    home/bin first on PATH."""
+    return subprocess.run([sys.executable, "-m", "colony", *argv], input=json.dumps(event), capture_output=True,
+                          text=True, cwd=repo, timeout=60,
+                          env={"HOME": str(home), "PATH": stub_path(home / "bin"), cli.SESSION_ENV: session,
+                               cli.PERSON_ENV: "ana", "CLAUDE_CODE_RETRY_WATCHDOG": "1", "COLONY_NO_USAGE_REFRESH": "1",
+                               "COLONY_CONFIG_HOME": str(home / "config"), **env})
+
+
+@pytest.fixture
+def hook_repo(tmp_path) -> tuple[Path, Path]:
+    """A set-up repo, acme/demo, and a home whose bin/ holds a gh that hangs."""
+    home, repo = tmp_path / "home", tmp_path / "repo"
+    (home / "bin").mkdir(parents=True)
+    (home / "bin" / "gh").write_text(HANGING_GH)
+    (home / "bin" / "gh").chmod(0o755)
+    (repo / ".colony").mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    example = (PACKAGE / "colony.toml.example").read_text()
+    (repo / ".colony" / "colony.toml").write_text(example.replace('name = "myapp"', 'name = "demo"', 1)
+                                                  .replace('repo = "owner/myapp"', 'repo = "acme/demo"', 1))
+    return repo, home
+
+
+@pytest.mark.skipif(portable.WINDOWS, reason="the stub gh is a POSIX script")
+def test_the_prompt_hook_process_ends_inside_its_budget_with_github_hanging(hook_repo):
+    took, run = timed(lambda: hook_process(*hook_repo, "hooks", "unread", event={"hook_event_name": "UserPromptSubmit"}))
+    assert run.returncode == 0 and took < guards.BUDGETS["unread"] + 3  # the process's own start counts too
+    assert "GitHub wasn't read for builder-2" in run.stdout and "within the hook's time" in run.stderr
+
+
+@pytest.mark.skipif(portable.WINDOWS, reason="flock holds the lock across processes on POSIX alone")
+def test_a_hook_stuck_on_something_else_ends_itself_past_its_budget(hook_repo):
+    repo, home = hook_repo
+    (home / "bin" / "gh").write_text("#!/bin/sh\necho 'gh: connection refused' >&2\nexit 1\n")
+    lock = home / ".colony" / "demo" / "outbox.lock"
+    lock.parent.mkdir(parents=True)
+    with open(lock, "a") as handle, portable.lock(handle):  # another process holds the outbox for ever
+        took, run = timed(lambda: hook_process(repo, home, "hooks", "stopped", event={"error": "server_error"}))
+    assert run.returncode == 0 and "stopped at its 5 s time budget" in run.stderr
+    assert guards.BUDGETS["stopped"] + guards.HARD_GRACE <= took < guards.BUDGETS["stopped"] + guards.HARD_GRACE + 3
 
 
 FILES = {
