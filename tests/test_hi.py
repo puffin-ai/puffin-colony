@@ -1382,6 +1382,12 @@ def test_a_helper_opened_in_the_background_starts_trusted_and_the_line_says_why(
     out = capsys.readouterr().out
     assert "Tell the lead: " in out and "Colony did not answer it, as the account's Claude Code state file could " \
            "not be changed safely" in out and state.read_text() == "{broken"
+    said_no = json.dumps({"projects": {key: {"hasTrustDialogAccepted": False}}}, indent=2)
+    state.write_text(said_no, newline="")  # false may be the person's no: it stays
+    join(config, dry_run=False, here=False, account="admin")
+    out = capsys.readouterr().out
+    assert "Tell the lead: " in out and f"already says hasTrustDialogAccepted false for {host}, which can be the " \
+           "person's no, so Colony does not change it" in out and state.read_text() == said_no
 
 
 # A pasted image goes on the card's branch

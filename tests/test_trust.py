@@ -56,6 +56,11 @@ def entry(trusted: bool, **more) -> dict:
     return {**trust.NEW_ENTRY, "hasTrustDialogAccepted": trusted, "lastCost": 0.4182, "lastSessionId": "s-1", **more}
 
 
+def unflagged(**more) -> dict:
+    """A project entry with no hasTrustDialogAccepted at all, as an older Claude Code may have left one."""
+    return {name: value for name, value in entry(False, **more).items() if name != "hasTrustDialogAccepted"}
+
+
 def account(home: Path, text: str) -> str:
     """A fake account folder holding `text` as its .claude.json; returns the folder."""
     folder = home / ".claude-work"
@@ -70,18 +75,13 @@ def test_a_worktree_of_the_project_answers_for_the_main_checkout_and_changes_not
     folder, why = trust.own_folder(CONFIG, str(tree))
     assert folder == str(repo) and why == f"it is a worktree of this repository's checkout {repo}"
     key = trust.project_key(folder)  # the key Claude Code writes: C:/Users/... on Windows
-    before = state_text({"/elsewhere/other": entry(True), key: entry(False, mcpServers={"x": {"command": "y"}}),
-                         "/elsewhere/last": entry(False)})
+    unasked = unflagged(mcpServers={"x": {"command": "y"}})  # an entry that holds no answer at all
+    before = state_text({"/elsewhere/other": entry(True), key: unasked, "/elsewhere/last": entry(False)})
     work = account(home, before)
     assert trust.answer(work, folder)
     after = (Path(work) / ".claude.json").read_text(encoding="utf-8")
-    changed = [(old, new) for old, new in zip(before.splitlines(), after.splitlines()) if old != new]
-    assert len(before.splitlines()) == len(after.splitlines())
-    assert changed == [('      "hasTrustDialogAccepted": false,', '      "hasTrustDialogAccepted": true,')]
-    assert json.loads(after)["projects"][key]["hasTrustDialogAccepted"] is True
-    lines = after.splitlines()
-    at = next(n for n, (old, new) in enumerate(zip(before.splitlines(), lines)) if old != new)
-    assert lines.index(f"    {json.dumps(key)}: {{") < at < lines.index('    "/elsewhere/last": {')  # in that entry
+    assert after == state_text({"/elsewhere/other": entry(True), key: {**unasked, "hasTrustDialogAccepted": True},
+                                "/elsewhere/last": entry(False)})  # one key added in that entry, nothing else
     assert not after.endswith("\n")
     assert sorted(os.listdir(work)) == [".claude.json"]  # no temporary file and no lock left behind
     assert cli.trusted(work, str(tree)) and cli.trusted(work, str(repo))
@@ -184,6 +184,26 @@ def test_claude_codes_live_lock_is_waited_for_and_a_dead_ones_taken_over(home, r
     assert trust.answer(work, str(repo)) and not lock.exists()
 
 
+def test_an_existing_false_stays_false(home, repo):
+    """Claude Code writes false as every new entry's first value, and keeps writing such an entry after the person
+    chose "No, continue without these permissions", so a false can be the person's no: Colony never changes it."""
+    tree = repo / ".worktrees" / "card"
+    git("worktree", "add", "-q", "-b", "card", str(tree), cwd=repo)
+    before = state_text({trust.project_key(str(repo)): entry(False)})
+    work = account(home, before)
+    path = Path(work) / ".claude.json"
+    stamp = path.stat().st_mtime_ns
+    assert trust.declined(work, [str(tree), str(repo)]) == str(repo)
+    assert "already says hasTrustDialogAccepted false for " in trust.declined_line(str(repo))
+    assert not trust.answer(work, str(repo))
+    assert path.read_text(encoding="utf-8") == before and path.stat().st_mtime_ns == stamp
+    assert sorted(os.listdir(work)) == [".claude.json"]
+    assert not cli.trusted(work, str(tree))
+    work = account(home, state_text({trust.project_key(str(tree)): entry(False)}))  # a false on the worktree itself
+    assert trust.declined(work, [str(tree), str(repo)]) == str(tree)
+    assert trust.declined(account(home, state_text({"/elsewhere": entry(False)})), [str(tree), str(repo)]) == ""
+
+
 def test_a_folder_outside_the_project_is_refused(home, repo):
     assert trust.own_folder(CONFIG, str(repo)) == (str(repo), "it is this repository's checkout")
     assert trust.own_folder(CONFIG, str(repo / "sub")) is None  # not a checkout's top
@@ -227,7 +247,7 @@ def test_windows_keys_take_forward_slashes_and_an_old_entry_claude_code_no_reads
     assert list(projects) == [*old, "C:/Users/ana/demo"] and projects["C:/Users/ana/demo"] == trust.NEW_ENTRY
     assert all(projects[name] == entry(False) for name in old)
     assert cli.trusted(work, "C:/Users/ana/demo", windows=True)
-    work = account(home, state_text({"C:/Users/ana/demo": entry(False)}))
+    work = account(home, state_text({"C:/Users/ana/demo": unflagged()}))
     assert trust.answer(work, folder, windows=True)
     projects = json.loads((Path(work) / ".claude.json").read_text(encoding="utf-8"))["projects"]
     assert list(projects) == ["C:/Users/ana/demo"] and projects["C:/Users/ana/demo"]["hasTrustDialogAccepted"]

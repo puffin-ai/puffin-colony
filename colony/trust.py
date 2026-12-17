@@ -14,6 +14,12 @@ for a folder that is the person's own project: the top of a checkout that shares
 Colony runs in, or a clone whose origin is `[project] repo`, never a home folder or a folder above it (own_folder).
 Every other case keeps the line that asks the person to answer once (cli.trust_step).
 
+An entry that already says `"hasTrustDialogAccepted": false` stays false (declined). Claude Code 2.1.309 never writes
+false when the person answers: "No, exit" ends it and writes nothing. But false is the initial value of every project
+entry it adds (`projects[key] ?? defaults`, defaults holding false) when it saves anything about a folder, such as a
+session's cost, and a session the person let go on with "No, continue without these permissions" saves such an entry
+too. So false can stand for the person's no, and Colony leaves it to them.
+
 The write is as careful as Claude Code's own: it takes the lock Claude Code takes, `<state file>.lock`, a folder made
 with mkdir as the proper-lockfile package makes it and taken over once it is older than STALE_SECONDS; it changes the
 one key in the one project entry, or adds the entry in the shape Claude Code adds it (NEW_ENTRY); it writes a
@@ -112,10 +118,27 @@ def answered_line(folder: str, account: str, why: str) -> str:
             f"{account}, as {why} and you said it may (`{cli.NAME} trust off` leaves it to you)")
 
 
+def declined(config_dir: str, folders: list[str], windows: bool = portable.WINDOWS) -> str:
+    """The first of `folders` whose project entry in the account's state file says hasTrustDialogAccepted false,
+    which may be the person's no, or "" when none does."""
+    projects = cli._state(config_dir).get("projects")
+    for folder in folders:
+        entry = projects.get(project_key(folder, windows)) if isinstance(projects, dict) else None
+        if isinstance(entry, dict) and entry.get(KEY) is False:
+            return folder
+    return ""
+
+
+def declined_line(folder: str) -> str:
+    """Why Colony leaves the question to the person when the account's entry for `folder` already says false."""
+    return (f"the account's Claude Code state file already says hasTrustDialogAccepted false for {folder}, which "
+            "can be the person's no, so Colony does not change it")
+
+
 def answer(config_dir: str, folder: str, windows: bool = portable.WINDOWS) -> bool:
     """Set hasTrustDialogAccepted for `folder` in the account's state file, under Claude Code's own lock, and return
     whether the file now says so. False, with the file untouched, when it is missing, a link, does not parse, would
-    not be written back byte for byte, keeps changing, or its lock stays held."""
+    not be written back byte for byte, keeps changing, its lock stays held, or the entry already says false."""
     path = cli.usage_file(config_dir)
     key = project_key(folder, windows)
     lock = Path(f"{path}.lock")
@@ -189,6 +212,8 @@ def write_once(path: Path, key: str) -> bool | None:
         return False
     if isinstance(entry, dict) and entry.get(KEY) is True:
         return True
+    if isinstance(entry, dict) and entry.get(KEY) is False:  # maybe the person's no (declined)
+        return False
     if entry is None:
         projects[key] = dict(NEW_ENTRY)
     else:
