@@ -106,15 +106,15 @@ def test_a_worktree_outside_the_checkout_counts_as_the_project_too(home, repo):
 def test_the_closest_folder_with_an_answer_decides_trust(home, repo):
     """Trial 2: an account trusted / but marked its home folder not trusted, and Claude Code asked in a clone under
     it, while Colony took the clone as trusted, so six helpers waited 20 minutes on the question."""
-    tree = home / "trees" / "card"
+    tree, root = home / "trees" / "card", home.anchor  # /, or the drive's root on Windows
     git("worktree", "add", "-q", "-b", "card", str(tree), cwd=repo)
-    work = account(home, state_text({"/": entry(True), str(home): entry(False)}))
+    work = account(home, state_text({root: entry(True), str(home): entry(False)}))
     assert not cli.trusted(work, str(repo)) and not cli.trusted(work, str(tree))
-    work = account(home, state_text({"/": entry(True), str(home): entry(False), str(repo / "src"): entry(True)}))
+    work = account(home, state_text({root: entry(True), str(home): entry(False), str(repo / "src"): entry(True)}))
     assert not cli.trusted(work, str(repo))  # a folder below says nothing about the one above it
-    work = account(home, state_text({"/": entry(True), str(home): entry(False), str(repo): entry(True)}))
+    work = account(home, state_text({root: entry(True), str(home): entry(False), str(repo): entry(True)}))
     assert cli.trusted(work, str(repo)) and cli.trusted(work, str(tree))  # closer than the home folder's no
-    work = account(home, state_text({"/": entry(True), str(home): unflagged()}))
+    work = account(home, state_text({root: entry(True), str(home): unflagged()}))
     assert cli.trusted(work, str(repo))  # an entry with no answer leaves it to the folder above
 
 
