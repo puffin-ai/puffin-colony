@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### One owner per task
+
+- A batch round sends each card's findings back to the builder that owns it, by its branch `<builder>/<n>`, while that builder is live: a `start:` line from the lead with the findings attached. The builder fixes them with its whole context, pushes and posts done again, and the round, which waits up to `[gate] owner_fix_minutes` (45), merges its branch. A builder that is gone, no done line in time, or a public repo gives the card a fixer, as before. `[gate] fixes = "fixers"` keeps a fresh fixer session per card every round.
+- The lead's hand-off of one task is four steps: the card, `colony card next --start`, `colony batch` on its done line, and the pull request link. A one-card batch needs no `colony tier --head`, no `In review` or `Done` board field and no `next-<batch>` worktree; the lead asks the person "open or paste" once and then goes on with their last answer; `colony retro` runs after a batch that took more than one round or had a walk fail. The builder drops the board stamp after each commit, reads anywhere in the repo the change needs, lean cards included, and fixes its findings as step 8.
+- The playbook states the target: a task through Colony costs at most about twice a plain session in time and tokens, and comes back better checked.
+- `colony small self` covers a TINY change, as `colony tier` reads it, instead of about 30 lines. Hack mode keeps about 30 lines, since it has no tiers.
+- `colony check reproduce` works with no card on your own branch, keeping the runs under that branch; a batch of that cardless branch lists the verdict in its pull request.
+
 ## 0.20.0, 2026-12-16
 
 A repair release. A batch's result tells the truth, a bug is reproduced before it is fixed, Journeys show what kind of proof stands behind a step, a preview says blocked instead of ready, hooks keep a time budget, and Colony reads GitHub far less and no longer refuses its own commands against a share it computed. Seven commands nobody ran are gone.
