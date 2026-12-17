@@ -997,8 +997,8 @@ def show_unread(config: dict, args) -> int:
 
     # The standing orders' correction reminder reads the prompt (profile.py), and the session ledger checks whether it
     # opens like a prompt Colony types itself (recover.typed_by_person). In a lead or an orchestrator session the
-    # person's typed message is kept on this computer for 48 hours, unless `intake.keep_words` is off, so an `Asked:`
-    # line can be checked against it (asked.py); it goes nowhere else. Redelivery and the rest of the ledger read only
+    # person's typed message is kept on this computer for 48 hours when they turned `intake.keep_words` on, so an
+    # `Asked:` line can be checked against it (asked.py); it goes nowhere else. Redelivery and the rest of the ledger read only
     # the event's name, source and ids.
     event = hook_event()
     me = os.environ.get(cli.SESSION_ENV, "").lower()

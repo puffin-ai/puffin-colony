@@ -105,22 +105,22 @@ Every plan and every card carries your own words as its `Asked:` line, so the ba
 | "grill me", "interview me" | The lead runs the `grill-me` skill before any card |
 | "go deeper", "sharpen this", "be ambitious", "what would an expert do" | The lead runs the `sharpen` skill on your request |
 | "reframe this", "what is this called" | The lead runs the `reframe` skill on your request |
-| "push this further", "push this harder", "be delusional", "10x this" | The lead runs the `stretch` skill: a measured baseline first, then `colony plan stretch` shows the target with Colony's floors, recorded only on your yes |
+| "push this further", "push this harder", "be delusional", "10x this" | The lead runs the `stretch` skill: a measured baseline first, then `colony plan stretch` shows the target with Colony's floors as a proposal, recorded only on your yes to it |
 | "stop pushing" | No stretch is run or offered for the rest of the session |
 | "always push my features further" | The lead offers once to keep it as a standing order |
 
 Each match is noted by its kind alone, such as `stretch`, in the session's ledger file, `~/.colony/<project>/sessions/<session>.json`, so you can count how often each part runs.
 
-- **A stretch has floors.** `colony plan stretch` refuses without a measured baseline, fills the floors from what Colony already enforces (the fast and full checks, Journey evidence, `colony check reproduce` on bug cards, your budget, your merge, spend, release and scope settings), and records the target only with your yes in your own words, checked against what you typed. Being away is never a yes.
+- **A stretch has floors.** `colony plan stretch` refuses without a measured baseline, fills the floors from what Colony already enforces (the fast and full checks, Journey evidence, `colony check reproduce` on bug cards, your budget, your merge, spend, release and scope settings), and keeps it as a proposal, a pending `scope` decision in the decisions ledger (`colony decisions` lists it), tied to the plan, you, the baseline, the target, the floors and the proof. It records the target only with your yes to that proposal, given after the lead showed it to you: a no closes it, a yes typed before it never counts, and a change to any of its terms, your budget or authority settings among them, voids it, so the lead must ask again. Quoting your words is never approval: an old message never widens the work. An ambitious request in one message, such as "make it seconds, not minutes", is the request itself and needs no stretch. With Colony keeping what you type, it checks your yes was typed after the proposal; without, the yes is recorded as unverified. Being away is never a yes.
 
 ### What Colony keeps of what you type
 
-This is a decision you can change. To check `Asked:` lines, the prompt hook keeps what you type to a lead or an orchestrator:
+This is off unless you turn it on, on this computer: `colony profile set intake.keep_words on`, which prints what follows, as `colony profile setup` does. Then, to check `Asked:` lines, the prompt hook keeps what you type to a lead or an orchestrator:
 
 - **What:** your last 20 messages per lead session, each cut to 4,000 characters, never a message Colony typed for you and never one that looks like it holds a secret.
 - **Where:** only on this computer, in Colony's state folder for the project, `~/.colony/<project>/asked/<session>.json`. Never in the repository, a GitHub comment, a shared log or the call log. Only the words the lead quotes on a plan or a card leave this computer, as the request always did.
-- **How long:** 48 hours. An older message is deleted the next time a hook or a command reads or writes the folder: every message you type, every session start, and every `Asked:` check. On a computer where Colony doesn't run, the file stays until it next runs.
-- **Off:** set `intake.keep_words = "off"` in your profile (`colony profile set intake.keep_words off`), or the team's. The hook then keeps nothing and deletes what it kept, an `Asked:` line is taken on trust, and the plan's confirmation line says so.
+- **How long:** 48 hours. An older message is deleted whenever a hook or a command reads or writes the folder (every message you type, every session start, and every `Asked:` check), and on a timer: the lead's wait checks every 10 minutes, with its stale-card check, whether or not you type again. While no lead's wait runs on this computer, the file stays until Colony next runs.
+- **Off, the default:** `colony profile set intake.keep_words off`, or the team's profile. The hook keeps nothing and deletes what it kept, an `Asked:` line shows as `Asked (unverified):`, and the plan's confirmation line says so.
 
 ## Orders reach helpers
 

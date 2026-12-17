@@ -37,6 +37,7 @@ def repo(tmp_path, monkeypatch) -> Path:
     monkeypatch.setenv(wait.LEAD_ENV, "ana-main-lead")
     monkeypatch.setattr(boot, "post_plan", lambda config, held: None)
     monkeypatch.setattr(boot, "publish_quietly", lambda config: None)
+    personal('[intake]\nkeep_words = "on"\n')  # the person turned keeping on; off is the default (tested below)
     return root
 
 
@@ -93,7 +94,7 @@ def test_the_hook_never_matches_a_phrase_inside_other_words(message):
 def test_a_phrase_tells_the_lead_what_to_run_and_is_noted_by_its_kind_alone(repo):
     lines = boot.prompt_lines(CONFIG, "Make Local faster. Push this further.")
     assert len(lines) == 1 and "run `colony playbook stretch`" in lines[0] and "`colony plan stretch`" in lines[0]
-    assert "only with the person's yes in their own words" in lines[0]
+    assert "only with the person's yes in their own words, given after you show them that proposal" in lines[0]
     [line] = boot.prompt_lines(CONFIG, "just do it")
     assert "ask no question on this request" in line and "`colony plan clarify --skipped`" in line
     ledger = wait.read_json(Path(os.environ["HOME"]) / ".colony" / "demo" / "sessions" / "ana-main-lead.json", {})
@@ -147,7 +148,7 @@ def test_a_kept_message_is_deleted_after_48_hours(repo):
     assert not path.exists()
 
 
-def test_with_keep_words_off_nothing_is_kept_what_was_kept_goes_and_asked_is_taken_on_trust(repo, capsys):
+def test_with_keep_words_off_nothing_is_kept_what_was_kept_goes_and_asked_is_unverified(repo, capsys):
     typed("Make Local faster")
     assert kept_texts() == ["Make Local faster"]
     personal('[intake]\nkeep_words = "off"\n')
@@ -155,10 +156,55 @@ def test_with_keep_words_off_nothing_is_kept_what_was_kept_goes_and_asked_is_tak
     assert not list(asked.folder(CONFIG).glob("*.json"))
     assert asked.check(CONFIG, "Make Local faster").status == asked.TRUST
     code, out = run(capsys, "plan", "new", "Make Local faster")
-    assert 'Asked: "Make Local faster": taken on trust: Colony keeps no copy of what the person types' in out
+    assert 'Asked (unverified): "Make Local faster": unverified: Colony keeps no copy of what the person types' in out
     run(capsys, "plan", "group", "web", "--folders", "web/", "--done", "the screen loads")
     code, out = run(capsys, "plan", "start", "--dry-run")
-    assert "(taken as written: Colony keeps no copy of what you type)" in out
+    assert "(unverified: Colony keeps no copy of what you type)" in out
+    body, notes = asked.card_line(CONFIG, 'Asked (unverified): "fix it"\nFolders: web/')
+    assert body.startswith('Asked (unverified): "fix it"') and notes == []  # read back as marked, never as the person's
+
+
+def test_keeping_is_off_by_default_and_one_command_turns_it_on_saying_what_it_keeps(repo, capsys):
+    personal("")  # no setting: the default
+    typed("Make Local faster")
+    assert not asked.keeping(CONFIG) and kept_texts() == []
+    code, out = run(capsys, "plan", "new", "Make Local faster")
+    assert 'Asked (unverified): "Make Local faster"' in out and "profile set intake.keep_words on" in out
+    profile.set_cmd(argparse.Namespace(key="intake.keep_words", value="on", team=False, session=False, person=None))
+    out = capsys.readouterr().out
+    assert "intake.keep_words = on" in out
+    for part in ("last 20 messages", "4,000 characters", "on this computer only", "48 hours", "never in the "
+                 "repository or on GitHub", "Off, the default, keeps nothing"):
+        assert part in out, part
+    assert asked.keeping(CONFIG)
+    typed("Make Local faster")
+    assert kept_texts() == ["Make Local faster"]
+
+
+def test_setup_says_what_keeping_what_you_type_means(repo, capsys):
+    personal("")
+    profile.setup_cmd(argparse.Namespace(set=None, defaults=True, again=True, person=None, team=False,
+                                         session=False))
+    out = capsys.readouterr().out
+    assert "Your typed messages: With intake.keep_words on, Colony keeps the last 20 messages" in out
+    assert "Turn it on with `colony profile set intake.keep_words on`" in out and not asked.keeping(CONFIG)
+
+
+def test_the_leads_wait_expires_kept_messages_on_its_timer_without_a_new_message(repo, monkeypatch):
+    from colony import cycle, improve
+
+    typed("the old one", at=1_000_000.0)
+    path = asked.folder(CONFIG) / "ana-main-lead.json"
+    assert path.exists()
+    monkeypatch.setattr(cycle, "stale_lines", lambda config, now: [])
+    monkeypatch.setattr(improve, "lead_check", lambda config, lines: [])
+    check, every = wait.stale_check(CONFIG)
+    assert check() == [] and every == cycle.STALE_CHECK_MINUTES * 60
+    assert not path.exists()  # long past 48 hours, and the person typed nothing since
+    typed("a new one")
+    personal('[intake]\nkeep_words = "off"\n')
+    check()
+    assert not list(asked.folder(CONFIG).glob("*.json"))  # turned off: the timer deletes the rest too
 
 
 # The Asked line on plans and cards
@@ -250,20 +296,28 @@ def test_plan_stretch_needs_a_baseline_shows_colonys_floors_and_records_nothing_
     for part in ("- Baseline: make bench: 41 s to the first preview", "the fast check passes (`make fast`)",
                  "the full check passes (`make check`)", "`colony check reproduce` still says `reproduced and fixed`",
                  "no paid spend without the person's yes", "merge, spend, release and scope settings unchanged",
-                 "no screen loses a feature", "Stretched: missed, best <value> of <target>", "Not recorded."):
+                 "no screen loses a feature", "Stretched: missed, best <value> of <target>",
+                 "Not recorded: kept as proposal D1, which waits on the person"):
         assert part in out, part
     assert "stretched" not in boot.read_plan(CONFIG, "ana-main-lead")
 
 
-def test_a_stretch_is_recorded_only_with_the_persons_yes_as_they_typed_it(repo, capsys):
+def test_a_stretch_is_recorded_only_with_the_persons_yes_to_its_proposal_typed_after_it(repo, capsys):
+    from colony import decisions
+
     run(capsys, "plan", "new", "Make Local faster")
     stretch = ["plan", "stretch", "--baseline", "make bench: 41 s", "--target", "10x less time to the preview"]
-    with pytest.raises(cli.ColonyError, match="only with the person's yes in their own words"):
+    run(capsys, *stretch)  # the proposal, D1, shown to the person
+    with pytest.raises(cli.ColonyError, match="only with the person's yes in their own words, typed after D1"):
         run(capsys, *stretch, "--approved", "yes push it")
     typed("yes push it")
     code, out = run(capsys, *stretch, "--approved", "yes push it")
     assert 'Recorded: Stretched: 10x less time to the preview; baseline make bench: 41 s; floors: ' in out
-    assert '(approved: "yes push it")' in out
+    assert '(approved in D1: "yes push it")' in out
+    [item] = decisions.read_ledger(CONFIG)["items"]
+    assert (item["kind"], item["status"], item["yes"]) == ("scope", decisions.ANSWERED, True)
+    assert item["answer"]["how"] == "typed after the proposal" and item["stretch"]["target"] == "10x less time to the preview"
+    assert decisions.approved(CONFIG, "D1")
     run(capsys, "plan", "group", "web", "--folders", "web/", "--done", "the bench shows 4.1 s")
     code, out = run(capsys, "plan", "start")
     assert "10x less time to the preview, with the checks and your budget as floors" in out
@@ -272,8 +326,72 @@ def test_a_stretch_is_recorded_only_with_the_persons_yes_as_they_typed_it(repo, 
 
 def test_being_away_is_never_a_yes_to_a_stretch(repo, capsys):
     run(capsys, "plan", "new", "Make Local faster")
+    run(capsys, "plan", "stretch", "--baseline", "make bench: 41 s", "--target", "10x")
     typed("yes push it")
     wait.write_json(profile.away_path(CONFIG), {"person": "ana", "since": 9e9, "until": None})
     with pytest.raises(cli.ColonyError, match="being away is never a yes"):
         run(capsys, "plan", "stretch", "--baseline", "make bench: 41 s", "--target", "10x", "--approved",
             "yes push it")
+
+
+def test_an_old_yes_a_no_an_unclear_answer_or_other_terms_never_approve_a_stretch(repo, capsys):
+    from colony import decisions
+
+    stretch = ["plan", "stretch", "--baseline", "make bench: 41 s", "--target", "10x less time to the preview"]
+    run(capsys, "plan", "new", "Make Local faster")
+    with pytest.raises(cli.ColonyError, match="no proposal with these terms waits on the person"):
+        run(capsys, *stretch, "--approved", "yes")  # nothing was shown yet
+    typed("yes please")  # before the proposal
+    run(capsys, *stretch)
+    with pytest.raises(cli.ColonyError, match="typed after D1"):
+        run(capsys, *stretch, "--approved", "yes please")
+    typed("hmm, maybe later")
+    with pytest.raises(cli.ColonyError, match="reads as neither yes nor no"):
+        run(capsys, *stretch, "--approved", "hmm, maybe later")
+    typed("yes please")
+    with pytest.raises(cli.ColonyError, match=r"no proposal with these terms .*\(D1 has other terms\)"):
+        run(capsys, "plan", "stretch", "--baseline", "make bench: 41 s", "--target", "100x", "--approved",
+            "yes please")
+    typed("No, do not change the target")
+    with pytest.raises(cli.ColonyError, match="is a no: D1 is closed with it"):
+        run(capsys, *stretch, "--approved", "No, do not change the target")
+    assert decisions.read_ledger(CONFIG)["items"][0]["yes"] is False
+    with pytest.raises(cli.ColonyError, match="no proposal with these terms"):
+        run(capsys, *stretch, "--approved", "yes please")  # the closed proposal takes no later yes
+    assert "stretched" not in boot.read_plan(CONFIG, "ana-main-lead")
+
+
+def test_a_new_proposal_replaces_the_pending_one_and_a_changed_budget_voids_an_approved_stretch(repo, capsys):
+    from colony import decisions
+
+    run(capsys, "plan", "new", "Make Local faster")
+    run(capsys, "plan", "stretch", "--baseline", "make bench: 41 s", "--target", "10x")
+    stretch = ["plan", "stretch", "--baseline", "make bench: 41 s", "--target", "100x"]
+    code, out = run(capsys, *stretch)
+    assert "proposal D2" in out and decisions.read_ledger(CONFIG)["items"][0]["status"] == decisions.WITHDRAWN
+    typed("yes, go for it")
+    run(capsys, *stretch, "--approved", "yes, go for it")
+    assert boot.stretch_void(CONFIG, boot.read_plan(CONFIG, "ana-main-lead")) == ""
+    personal('[intake]\nkeep_words = "on"\n[budgets]\ndollars_per_day = 50\n')  # a limit changed after the yes
+    run(capsys, "plan", "group", "web", "--folders", "web/", "--done", "the bench shows 0.4 s")
+    code, out = run(capsys, "plan", "start")
+    assert 'The stretch "100x" is void: its floors changed since the person said yes' in out
+    assert "Stretched:" not in out and "stretched" not in boot.read_plan(CONFIG, "ana-main-lead")
+
+
+def test_with_keeping_off_an_approval_to_its_proposal_is_recorded_as_unverified(repo, capsys):
+    personal('[intake]\nkeep_words = "off"\n')
+    stretch = ["plan", "stretch", "--baseline", "make bench: 41 s", "--target", "10x"]
+    run(capsys, "plan", "new", "Make Local faster")
+    run(capsys, *stretch)
+    code, out = run(capsys, *stretch, "--approved", "yes")
+    assert '(approved, unverified in D1: "yes")' in out and "Their yes is unverified" in out
+
+
+def test_an_ambitious_request_in_one_message_is_the_request_and_needs_no_stretch(repo, capsys):
+    typed("make the local preview 10x faster, seconds not minutes")
+    code, out = run(capsys, "plan", "new", "make the local preview 10x faster, seconds not minutes")
+    assert 'Asked: "make the local preview 10x faster, seconds not minutes": found in what the person typed' in out
+    run(capsys, "plan", "group", "web", "--folders", "web/", "--done", "the preview loads in seconds")
+    code, out = run(capsys, "plan", "start")
+    assert 'Got it: "make the local preview 10x faster, seconds not minutes"' in out

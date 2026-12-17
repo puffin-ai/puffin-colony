@@ -244,8 +244,8 @@ PHRASES = (
      f"The person asked for the expert words: run `{cli.NAME} playbook reframe` and follow it on their request."),
     ("stretch", r"push (?:this|it) (?:further|harder)|be delusional|(?:10|100)x (?:this|it)",
      f"The person asked to push this further: run `{cli.NAME} playbook stretch` and follow it. Measure a baseline "
-     f"first; `{cli.NAME} plan stretch` then shows the target with Colony's floors, and records it only with the "
-     "person's yes in their own words."),
+     f"first; `{cli.NAME} plan stretch` then shows the target with Colony's floors as a proposal, and records it "
+     "only with the person's yes in their own words, given after you show them that proposal."),
     ("stop", r"stop pushing",
      "The person asked you to stop pushing: run and offer no stretch for the rest of this session."),
     ("always", r"always push my features further",
@@ -934,8 +934,11 @@ def plan_show(config: dict, args, lead: str) -> int:
         return 0
     groups = [g for g in held["groups"] if not args.group or g["name"] == args.group]
     print(f"Plan of {held['lead']} for \"{held['request']}\" ({held['shape']}):")
-    for line in record_lines(held):
+    void = stretch_void(config, held)
+    for line in record_lines({k: v for k, v in held.items() if not (void and k == "stretched")}):
         print(f"  {line}")
+    if void:
+        print(f"  Stretch void, carried by no card: {void}")
     for line in plan_lines({"groups": groups}):
         print(f"- {line}")
     if not held["groups"]:
@@ -957,9 +960,12 @@ def clarified_line(item: dict) -> str:
 
 
 def stretched_line(item: dict) -> str:
-    """A plan's `Stretched:` line: the target, its baseline, its floors and the person's yes."""
+    """A plan's `Stretched:` line: the target, its baseline, its floors and the person's yes, with its decision."""
+    from colony import asked
+
+    how = "approved, unverified" if item.get("status") == asked.TRUST else "approved"
     return (f"Stretched: {item['target']}; baseline {item['baseline']}; floors: {'; '.join(item['floors'])}; proof: "
-            f"{item['proof']} (approved: \"{item['approved']}\")")
+            f"{item['proof']} ({how} in {item.get('decision', '?')}: \"{item['approved']}\")")
 
 
 def record_lines(held: dict) -> list[str]:
@@ -988,7 +994,7 @@ def confirmation(held: dict) -> str:
 
     mine = held.get("asked") or {}
     words, status = mine.get("words") or held["request"], mine.get("status")
-    note = {asked.TRUST: " (taken as written: Colony keeps no copy of what you type)",
+    note = {asked.TRUST: " (unverified: Colony keeps no copy of what you type)",
             asked.LEADS: " (in my words, not yours)"}.get(status, "")
     parts = [item["answer"] for item in held.get("clarified") or [] if isinstance(item, dict) and item.get("answer")]
     if held.get("stretched"):
@@ -1052,8 +1058,58 @@ def plan_clarify(config: dict, args, lead: str) -> int:
     return 0
 
 
+def stretch_terms(config: dict, held: dict, item: dict) -> dict:
+    """What a stretch approval is an approval of: the person, the lead, the plan (its request and when it was made),
+    the baseline, the target, the floors (Colony's, which carry the budget and the authority settings, and the lead's)
+    and the proof. A change to any of them voids it (stretch_void)."""
+    return {"person": held.get("person") or "", "lead": held.get("lead") or "", "plan": held.get("created"),
+            "request": held["request"], "baseline": item["baseline"], "target": item["target"],
+            "floors": list(item["floors"]), "proof": item["proof"]}
+
+
+def stretch_key(terms: dict) -> str:
+    """A short fingerprint of a stretch's terms, kept on its decision and on the plan."""
+    return hashlib.sha256(json.dumps(terms, sort_keys=True, default=str).encode()).hexdigest()[:12]
+
+
+def stretch_void(config: dict, held: dict) -> str:
+    """Why the plan's approved stretch no longer holds, or "": its decision is not the person's yes, or its terms,
+    the floors read again now among them, differ from the ones the person approved."""
+    from colony import decisions
+
+    item = held.get("stretched")
+    if not item:
+        return ""
+    if not item.get("decision") or not decisions.approved(config, item["decision"]):
+        return "it has no answered yes in the decisions ledger"
+    extra = item.get("extra_floors") or []
+    now = stretch_terms(config, held, {**item, "floors": [*floors(config), *extra]})
+    if stretch_key(now) != item.get("key"):
+        changed = [k for k, v in now.items() if v != (item.get("terms") or {}).get(k)]
+        return f"its {', '.join(changed) or 'terms'} changed since the person said yes"
+    return ""
+
+
+def check_stretch(config: dict, held: dict, lead: str, write: bool = True) -> None:
+    """Drop the plan's stretch when it is void (stretch_void), saying why, so no card carries a target the person
+    did not approve as it now stands; `write` False drops it for this run alone, as a dry run does."""
+    why = stretch_void(config, held)
+    if why:
+        print(f"The stretch \"{held['stretched']['target']}\" is void: {why}. Show the person the proposal again "
+              f"with `{cli.NAME} plan stretch`, and record it only on their new yes.")
+        held.pop("stretched")
+        if write:
+            write_plan(config, lead, held)
+
+
 def plan_stretch(config: dict, args, lead: str) -> int:
-    from colony import asked, cards
+    """`colony plan stretch --baseline … --target … [--floor …] [--proof …] [--approved "<their words>"]`. Without
+    --approved it shows the stretch and keeps it as a pending `scope` decision in the decisions ledger (decisions.py),
+    tied to this plan, person, baseline, target, floors and proof, for the lead to show the person. With --approved
+    it records the person's answer to that same pending proposal: only a yes, read as one (decisions.reads_yes), typed
+    after the proposal was shown when Colony keeps what they type, and never while they are away, becomes the
+    plan's `Stretched:` line; a no closes the proposal; any other change to its terms needs a new proposal."""
+    from colony import asked, cards, decisions
 
     held = read_plan(config, lead)
     if held is None:
@@ -1066,9 +1122,22 @@ def plan_stretch(config: dict, args, lead: str) -> int:
     if not target:
         raise cli.ColonyError("give the target, one number on one axis or one quantifier, such as --target \"10x "
                               "less time to the first preview\" or --target \"every past bug in git log has a test\"")
-    item = {"baseline": baseline, "target": target,
-            "floors": [*floors(config), *(" ".join(f.split()) for f in args.floor or [] if f.strip())],
+    extra = [" ".join(f.split()) for f in args.floor or [] if f.strip()]
+    item = {"baseline": baseline, "target": target, "floors": [*floors(config), *extra],
             "proof": " ".join((args.proof or "").split()) or f"the baseline's measurement, run again: {baseline}"}
+    terms = stretch_terms(config, held, item)
+    key = stretch_key(terms)
+    pending = [d for d in decisions.read_ledger(config)["items"] if d.get("stretch") and d.get("lead") == lead
+               and d.get("status") == decisions.PENDING]
+    if not args.approved:
+        for old in pending:  # one proposal waits at a time: a new one replaces any other
+            if old.get("key") != key:
+                decisions.answer(config, old["id"], post=False)
+        same = next((d for d in pending if d.get("key") == key), None)
+        proposal = same or decisions.record(
+            config, kind="scope", question=f"raise the target of \"{held['request']}\" to: {target}",
+            default="keep the target as asked", status=decisions.PENDING, lead=lead, person=held.get("person") or "",
+            why=f"baseline {baseline}; proof {item['proof']}", verdict=decisions.HOLD, stretch=terms, key=key)
     print(f"Stretch for \"{held['request']}\":")
     print(f"- Baseline: {item['baseline']}\n- Target: {item['target']}\n- Proof: {item['proof']}")
     print("- Floors, each of which holds or the stretch stops:")
@@ -1076,20 +1145,38 @@ def plan_stretch(config: dict, args, lead: str) -> int:
     print("- If the target is missed: report the best measured value and the bottleneck with its evidence, as "
           "`Stretched: missed, best <value> of <target>, bottleneck <what>`, never as done.")
     if not args.approved:
-        print(f"Not recorded. Show the person this in one line, and on their yes run the same command with "
-              f"--approved \"<their words, exactly>\". Being away is never a yes.")
+        print(f"Not recorded: kept as proposal {proposal['id']}, which waits on the person. Show them this now, in one "
+              f"line, and ask. On their new yes run the same command with --approved \"<their reply, exactly>\". A yes "
+              "from before this proposal, a no, or a change to the baseline, target, floors, proof, plan or person "
+              "is never a yes to it. Being away is never a yes.")
         return 0
-    yes = asked.check(config, args.approved)
+    proposal = next((d for d in pending if d.get("key") == key), None)
+    if proposal is None:
+        shown = f" ({', '.join(d['id'] for d in pending)} has other terms)" if pending else ""
+        raise cli.ColonyError(f"no proposal with these terms waits on the person{shown}: run the same command without "
+                              "--approved, show them the proposal it prints, and pass their new reply with --approved")
+    words = " ".join(args.approved.split())
+    said = decisions.reads_yes(words)
+    if said is False:
+        decisions.answer(config, proposal["id"], words=words, how="said in chat", post=False)
+        raise cli.ColonyError(f"\"{words}\" is a no: {proposal['id']} is closed with it and nothing is stretched")
+    if said is None:
+        raise cli.ColonyError(f"\"{words}\" reads as neither yes nor no, so nothing is recorded: ask the person once "
+                              f"more, yes or no, to {proposal['id']}")
+    yes = asked.check(config, words, after=float(proposal.get("at") or 0))
     if yes.status == asked.LEADS:
-        raise cli.ColonyError(f"a stretch is recorded only with the person's yes in their own words, and "
-                              f"\"{yes.words}\" is not in what they typed in the last {asked.KEEP_SECONDS // 3600} "
-                              "hours: ask them, and pass their reply exactly with --approved")
+        raise cli.ColonyError(f"a stretch is recorded only with the person's yes in their own words, typed after "
+                              f"{proposal['id']} was shown, and \"{yes.words}\" is not in what they typed since: ask "
+                              "them, and pass their reply exactly with --approved")
     away = profile.stated_away(config, held.get("person") or "")
     if away is not None and (yes.status == asked.TRUST or (yes.at or 0) < (away.get("since") or 0)):
         raise cli.ColonyError(f"the person said they are away, and being away is never a yes to a stretch: keep it "
                               f"as an offer with `{cli.NAME} ask`, and record it with --approved on their own yes "
                               "when they are back")
-    held["stretched"] = {**item, "approved": yes.words, "status": yes.status, "at": time.time()}
+    how = "typed after the proposal" if yes.status == asked.TYPED else f"unverified: {asked.SETTING} is off"
+    decisions.answer(config, proposal["id"], words=words, how=how, post=False)
+    held["stretched"] = {**item, "approved": words, "status": yes.status, "at": time.time(),
+                         "decision": proposal["id"], "key": key, "terms": terms, "extra_floors": extra}
     write_plan(config, lead, held)
     print(f"Recorded: {stretched_line(held['stretched'])}.")
     if held.get("started"):
@@ -1163,6 +1250,7 @@ def plan_start(config: dict, args, lead: str) -> int:
 
             decisions.record(config, kind="plan", question=f"start the plan for \"{held['request']}\"",
                              default="start", status="answered", answer=args.approved, lead=lead)
+    check_stretch(config, held, lead, write=not args.dry_run)
     waiting = [g for g in held["groups"] if not g.get("started") and not g.get("done_at")]
     if waiting and not held.get("started"):
         print(f"Tell the person, as the first sentence of your reply: {confirmation(held)}")

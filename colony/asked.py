@@ -1,17 +1,24 @@
-"""The person's own words: what the prompt hook keeps of what they type, and the `Asked:` line checked against it
-(docs/boot.md#the-persons-words).
+"""The person's own words: what the prompt hook keeps of what they type, when they turned that on, and the `Asked:`
+line checked against it (docs/boot.md#the-persons-words).
 
+- **Off unless the person turns it on.** `intake.keep_words` is `off` by default. `colony profile set
+  intake.keep_words on` turns it on, in the person's own profile on this computer, and says what is kept, where and
+  for how long (statement); `colony profile setup` says the same once.
 - **What is kept, and where.** In a lead or an orchestrator session, the prompt hook keeps each message the person
   typed, never one Colony typed for them (recover.typed_by_person, OPENERS), the last KEEP of them, cut to
   KEPT_CHARS, in ~/.colony/<project>/asked/<session>.json on this computer alone. They never go into the repository, a GitHub
   comment, a shared log or the call log. A message that looks like it holds a secret is not kept.
-- **For how long.** A message older than KEEP_SECONDS (48 hours) is deleted the next time any hook or command reads
-  or writes the folder: every prompt and session start, and every `Asked:` check.
-- **The off switch.** `intake.keep_words = "off"` in a profile: the hook keeps nothing and deletes what it kept, and
-  an `Asked:` line is taken on trust, which the plan and its confirmation line say.
-- **The check.** `colony plan new`, `colony plan clarify`, `colony plan stretch` and `colony card new` look for the
-  lead's quote in the kept messages, after folding case, quotes and spaces. Found, it is the person's: `Asked:`. Not
-  found, it is kept as `Asked (lead's words):`, so a paraphrase shows as one and is never refused.
+- **For how long.** A message older than KEEP_SECONDS (48 hours) is deleted whenever any hook or command reads or
+  writes the folder (every prompt and session start, and every `Asked:` check), and on a timer: the lead's wait runs
+  expire with its stale-card check, every few minutes, whether or not the person types again.
+- **Off.** The hook keeps nothing and deletes what it kept, and a statement a lead attributes to the person is shown
+  as unverified, `Asked (unverified):`, which the plan and its confirmation line say.
+- **The check.** `colony plan new`, `colony plan clarify` and `colony card new` look for the lead's quote in the kept
+  messages, after folding case, quotes and spaces. Found, it is the person's: `Asked:`. Not found, it is kept as
+  `Asked (lead's words):`, so a paraphrase shows as one and is never refused.
+- **A quote is not an approval.** Finding words in what the person typed says only that they typed them. An approval
+  to change the work, such as `colony plan stretch`, is a decision in the decisions ledger, tied to one proposal and
+  answered after it was shown (boot.plan_stretch); an old quote never widens the work.
 
 Only the words the lead quotes on a plan or a card leave this computer, as the request always did. Python 3.11+
 standard library only.
@@ -33,8 +40,9 @@ SETTING = "intake.keep_words"
 MIN_WORDS = 3  # a quote shorter than this counts only as a whole message, so "yes" never matches inside another
 PHRASES_KEPT = 50  # the phrase matches the session ledger keeps
 TYPED, LEADS, TRUST = "typed", "lead", "trust"  # an Asked line's standing: found, not found, or not checked
-# A card body's `Asked:` line, or the lead's own words marked so; a bug card's `Report:` line counts as one.
-ASKED = re.compile(r"^\W*asked(?P<lead>\s*\(lead'?s words\))?\W*:[ \t]*(?P<words>.*)$", re.I | re.M)
+# A card body's `Asked:` line, or one marked as the lead's own words or unverified; a bug card's `Report:` line counts
+# as one.
+ASKED = re.compile(r"^\W*asked(?P<lead>\s*\((?:lead'?s words|unverified)\))?\W*:[ \t]*(?P<words>.*)$", re.I | re.M)
 REPORT = re.compile(r"^\W*report\W*:[ \t]*(.*)$", re.I | re.M)
 # The first prompts Colony itself types into a lead it opens (cli.LEAD_PROMPT, boot.lead_brief), never kept as the
 # person's: a group lead's brief quotes the request and the plan's record lines.
@@ -48,10 +56,29 @@ def folder(config: dict) -> Path:
 
 
 def keeping(config: dict) -> bool:
-    """Whether the person's typed messages are kept: `intake.keep_words` is not `off` in the merged profile."""
+    """Whether the person's typed messages are kept: `intake.keep_words` is `on` in the merged profile. It is off
+    unless the person turned it on."""
     from colony import profile
 
-    return profile.load(config=config).value(SETTING, "on") != "off"
+    return profile.load(config=config).value(SETTING, "off") == "on"
+
+
+def statement(where: str = "~/.colony/<project>/asked") -> str:
+    """What turning `intake.keep_words` on keeps, where and for how long, in the words setup and the setting say."""
+    return (f"With {SETTING} on, Colony keeps the last {KEEP} messages you type to a lead or an orchestrator, each cut "
+            f"to {KEPT_CHARS:,} characters, on this computer only, in {where}, and deletes each after "
+            f"{KEEP_SECONDS // 3600} hours, or all of them when you turn it off; never one that looks like it holds "
+            "a secret, and never in the repository or on GitHub. It is used only to check that a plan's or a card's "
+            "`Asked:` line is your own words. Off, the default, keeps nothing, and such a line shows as unverified.")
+
+
+def expire(config: dict) -> None:
+    """The timer's part, which the lead's wait runs with its stale-card check (wait.stale_check): drop every kept
+    message past KEEP_SECONDS, or every one when keeping is off, whether or not the person types again."""
+    if keeping(config):
+        kept(config)
+    else:
+        forget(config)
 
 
 def fold(text: str) -> str:
@@ -67,7 +94,8 @@ def fresh(entries, now: float) -> list[dict]:
 
 
 def forget(config: dict) -> None:
-    """Delete every kept message of the project on this computer, as `intake.keep_words = "off"` asks."""
+    """Delete every kept message of the project on this computer, as `intake.keep_words = "off"`, the default,
+    asks."""
     for path in sorted(folder(config).glob("*.json")) if folder(config).is_dir() else []:
         path.unlink(missing_ok=True)
 
@@ -92,7 +120,7 @@ def kept(config: dict, now: float | None = None) -> list[dict]:
 def keep(config: dict, event: dict, now: float | None = None) -> None:
     """The prompt hook's part: keep the message the person typed in a lead or an orchestrator session, with the
     request-intake phrases it holds (boot.phrases), and drop what has expired. It keeps nothing, and deletes what it
-    kept, when `intake.keep_words` is off."""
+    kept, unless `intake.keep_words` is on."""
     from colony import boot, profile, recover
 
     name = recover.session_name()
@@ -144,7 +172,7 @@ class Asked:
 
     def line(self, label: str = "Asked") -> str:
         """The record line, such as `Asked: "Make Local faster"` or `Asked (lead's words): "…"`."""
-        mark = " (lead's words)" if self.status == LEADS else ""
+        mark = {LEADS: " (lead's words)", TRUST: " (unverified)"}.get(self.status, "")
         return f"{label}{mark}: \"{self.words}\""
 
     def said(self) -> str:
@@ -152,20 +180,22 @@ class Asked:
         if self.status == TYPED:
             return f"found in what the person typed at {time.strftime('%H:%M', time.localtime(self.at))}"
         if self.status == TRUST:
-            return (f"taken on trust: Colony keeps no copy of what the person types ({SETTING} is off), so it can't "
-                    "check them")
+            return (f"unverified: Colony keeps no copy of what the person types ({SETTING} is off), so it can't "
+                    f"check them; `{cli.NAME} profile set {SETTING} on` lets it, after you tell the person what that "
+                    "keeps")
         return (f"not found in what the person typed in the last {KEEP_SECONDS // 3600} hours, so it is kept as "
                 "your words, `Asked (lead's words):`; quote their message exactly when you can")
 
 
-def check(config: dict, words: str, now: float | None = None) -> Asked:
-    """The standing of words a lead quotes as the person's: found in a kept message, as a whole message or a part
-    of at least MIN_WORDS words; not found; or not checked when keeping is off."""
+def check(config: dict, words: str, now: float | None = None, after: float = 0.0) -> Asked:
+    """The standing of words a lead quotes as the person's: found in a kept message typed after `after`, as a whole
+    message or a part of at least MIN_WORDS words; not found; or not checked when keeping is off. Found says only
+    that the person typed them, never that they approved anything."""
     words = " ".join(str(words or "").split()).strip().strip("\"").strip()
     if not keeping(config):
         return Asked(words, TRUST)
     quote = fold(words)
-    for entry in reversed(kept(config, now)):
+    for entry in reversed([e for e in kept(config, now) if e["at"] > after]):
         text = fold(entry["text"])
         if quote and (quote == text or (len(quote.split()) >= MIN_WORDS and quote in text)):
             return Asked(words, TYPED, entry["at"], tuple(entry.get("phrases") or ()))
