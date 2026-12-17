@@ -89,7 +89,7 @@ Colony writes `[person] name`, whose profile it is, and `[person] setup`, the da
 | `checks.quiet_hours` | text | personal and session only | The hours you count as away for screen checks, such as `23:00-08:00`, on the batch computer's clock; unset, none |
 | `changes.small` | `self` or `helper` | personal and session only | Who writes a small change: `self` lets the lead or orchestrator you talk with write a change of about 30 lines or less itself, run the fast check and land it; `helper` hands every change to a helper. `colony small` sets it |
 | `decisions.gates` | list | both apply | Kinds of work drafted first and built only after your yes on the draft, such as new screens or schema changes |
-| `improve.enabled` | `on` or `off` | you are asked once | Whether Colony improves itself: `on`, the default, logs each finished task's steps against its prediction and Colony's own bugs, and files issues in Colony's repo for the top causes ([cycle.md](cycle.md#self-improve)); `off` logs and files nothing |
+| `improve.enabled` | `on` or `off` | you are asked once | Whether Colony improves itself: `on`, the default, logs each finished task's steps against its prediction and Colony's own bugs, and proposes its top causes to you, filing issues in Colony's repo only after your yes ([cycle.md](cycle.md#self-improve)); `off` logs and files nothing |
 
 The `pool.*` and `machine.*` keys have the names and units of the same keys in `colony.toml`'s `[pool]` and `[machine]` tables, so one name means one thing in both places.
 

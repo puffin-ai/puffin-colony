@@ -21,7 +21,9 @@
   revert of a card's merged pull request, once (revert_steps), each at its own time;
   closes a card with no update in `[limits] stale_days`, or moves it to future-work when its work never started; rotates the long issues; archives Done items after `[limits] archive_days`; reads the repo's
   `delete_branch_on_merge` for its report and never changes a repo setting; and removes each finished worktree that is clean (`finished`), keeping and naming a dirty
-  one, and keeping an ended batch's until its retro has run (`retro_owed`), with the space it freed; and deletes each branch whose work is on origin's integration branch or base, on
+  one, and keeping an ended batch's until its retro has run (`retro_owed`), with the space it freed, and each clean,
+  merged worktree of another clone that sits in this repo's worktrees folder, as a Colony fix card's builder leaves
+  one (foreign_worktree_steps); and deletes each branch whose work is on origin's integration branch or base, on
   origin and here (branch_steps), and each local fix branch of a batch whose worktree is gone, with its own worktree
   (fix_steps), unless `[tidy] delete_branches` is false; and removes the state files of helpers with no file changed
   in `[limits] stale_days`, and preview reports and launch files older than that (state_steps), never a live
@@ -1069,6 +1071,96 @@ def worktree_steps(config: dict, root: Path, issues: list[dict], closing: set, b
     return steps
 
 
+def common_dir(path: Path) -> Path | None:
+    """The git folder a checkout or worktree shares with its clone, resolved, or None when git can't read it."""
+    run = subprocess.run(["git", "-C", str(path), "rev-parse", "--path-format=absolute", "--git-common-dir"],
+                         capture_output=True, text=True)
+    return Path(run.stdout.strip()).resolve() if not run.returncode and run.stdout.strip() else None
+
+
+def default_targets(clone: Path) -> list[str]:
+    """Where another clone's work lands: its origin's default branch (origin/HEAD), else origin/main or origin/master,
+    those it has."""
+    run = subprocess.run(["git", "-C", str(clone), "symbolic-ref", "--short", "refs/remotes/origin/HEAD"],
+                         capture_output=True, text=True)
+    remote = refs(clone, "refs/remotes/origin/")
+    named = [run.stdout.strip()] if not run.returncode and run.stdout.strip() else []
+    return list(dict.fromkeys(t for t in [*named, "origin/main", "origin/master"] if t.removeprefix("origin/") in remote))
+
+
+def upstream_gone(path: str, branch: str) -> bool:
+    """Whether a worktree's branch tracked a branch on origin that is gone, as a merged pull request's is once
+    GitHub deletes it and the clone fetches with --prune."""
+    run = subprocess.run(["git", "-C", path, "for-each-ref", "--format=%(upstream:track)", f"refs/heads/{branch}"],
+                         capture_output=True, text=True)
+    return not run.returncode and run.stdout.strip() == "[gone]"
+
+
+def moved(path: str, branch: str) -> bool:
+    """Whether a worktree's branch, or its HEAD when detached, ever moved since it was made, by its reflog: a fresh
+    worktree a builder has just made holds no work of its own, however far its base has moved on since."""
+    run = subprocess.run(["git", "-C", path, "reflog", "show", "--format=%H", f"refs/heads/{branch}" if branch else
+                          "HEAD", "--"], capture_output=True, text=True)
+    return not run.returncode and len(run.stdout.split()) > 1
+
+
+def foreign_finished(config: dict, clone: Path, tree: dict, open_numbers: set, closing: set) -> str:
+    """Why another clone's worktree is done, or "": its branch's upstream is gone, or its head is in that clone's
+    default branch (default_targets) by commit or by patch after it moved (moved), never a fresh worktree. A card
+    branch, `<helper>/<n>`, names a card of this repo, as a Colony fix card's builder made it: while that card is open
+    its worktree stays, whatever its branch says."""
+    card = CARD_BRANCH.fullmatch(tree["branch"])
+    if card and int(card[1]) in open_numbers and int(card[1]) not in closing:
+        return ""
+    if tree["branch"] and upstream_gone(tree["path"], tree["branch"]):
+        return f"its branch {tree['branch']} is gone from origin"
+    head = subprocess.run(["git", "-C", tree["path"], "rev-parse", "HEAD"], capture_output=True, text=True)
+    targets = default_targets(clone)
+    if head.returncode or not targets or not moved(tree["path"], tree["branch"]):
+        return ""
+    where = landed(clone, head.stdout.strip(), targets)
+    return f"its work is {where} in {clone}" if where else ""
+
+
+def foreign_worktree_steps(config: dict, root: Path, issues: list[dict], closing: set, before: Tally) -> list[Step]:
+    """Remove each worktree of another clone that sits in this repo's worktrees folder, as a builder of a card whose
+    work lives in another repo (a Colony fix's `Repo:` line) makes it from `colony take`'s command, when it is clean,
+    unlocked and done (foreign_finished); keep and name one with uncommitted work, and list one whose branch is not
+    merged with the worktrees tidy leaves. Each is removed by its own clone, since this clone's git never lists it."""
+    from colony import folders
+
+    folder = folders.worktrees_folder(config)
+    folder = folder if folder.is_absolute() else root / folder
+    own, steps, open_numbers = common_dir(root), [], {issue["number"] for issue in issues}
+    clones: dict[Path, set[str]] = {}
+    for path in sorted(folder.iterdir()) if folder.is_dir() else []:
+        if (path / ".git").is_file() and (common := common_dir(path)) and common != own:
+            clones.setdefault(common.parent if common.name == ".git" else common, set()).add(str(path.resolve()))
+    for clone, paths in clones.items():
+        try:
+            trees = [tree for tree in worktrees(clone) if str(Path(tree["path"]).resolve()) in paths]
+        except cli.ColonyError:
+            continue
+        for tree in trees:
+            path = tree["path"]
+            kept = "locked" if tree["locked"] else dirt(path)
+            if kept:
+                before.kept.append(f"{path} ({kept}, a worktree of {clone})")
+                before.others.append(path)
+                continue
+            why = foreign_finished(config, clone, tree, open_numbers, closing)
+            if not why:
+                before.others.append(path)
+                continue
+            before.removing.append(path)
+            size = folder_size(path)
+            steps.append(Step(f"remove the worktree {path} of {clone}: {why}, and the worktree is clean ({human(size)})",
+                              lambda clone=clone, path=path: git_remove(clone, path),
+                              lambda t, size=size: (setattr(t, "removed", t.removed + 1),
+                                                    setattr(t, "freed", t.freed + size))))
+    return steps
+
+
 def git_remove(root: Path, path: str, force: bool = False) -> None:
     """Remove one clean worktree; git itself refuses a dirty one. `force` is only for a Colony worktree whose sole
     untracked files are its own, which dirt_beyond_reports has checked."""
@@ -1338,6 +1430,7 @@ def plan(config: dict, root: Path, now: datetime) -> tuple[Tally, list[Step]]:
         steps += stale + archive_steps(config, found, items, now)
     steps += rotation_steps(config, issues, before)
     steps += worktree_steps(config, root, issues, closing, before, pulls)
+    steps += foreign_worktree_steps(config, root, issues, closing, before)
     steps += fix_steps(config, root, before)
     steps += branch_steps(config, root, issues, closing, before, pulls)
     steps += state_steps(config, now)

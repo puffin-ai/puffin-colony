@@ -359,7 +359,9 @@ def test_a_pass_with_no_session_alive_logs_a_done_card_no_batch_picked_up_as_a_b
     monkeypatch.setattr(cli, "running_sessions", lambda config: [])
     monkeypatch.setattr(presence, "everyone", lambda config: ([], [], ""))
     monkeypatch.setattr(improve, "_review", {"at": None, "cards": None})
-    monkeypatch.setattr(progress, "cards_or_note", lambda config: ([progress.Card(7, "t", "In review")], None))
+    from colony import board
+    monkeypatch.setattr(board, "find_board", lambda config: {"id": "P1"})
+    monkeypatch.setattr(board, "items", lambda found: [{"number": 7, "state": "OPEN", "fields": {"status": "In review"}}])
     improve.append({"kind": "open", "card": 7, "tier": "S", "expected": {"edit": 2.0}, "session": "ana-main-lead",
                     "helper": "builder-2", "at": time.time() - 4 * 3600})
     improve.append({"kind": "task", "card": 7, "tier": "S", "expected": {"edit": 2.0}, "minutes": 2.0,

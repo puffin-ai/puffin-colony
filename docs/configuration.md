@@ -583,7 +583,7 @@ Optional. The self-improving agent's settings, used while the person's profile h
 - `similar`, 10 by default: how many of the nearest past tasks a prediction counts.
 - `bug_factor`, 1.5 by default: a task that takes longer than this many times its expected time is a Colony bug, while it runs too. It must be above 1.
 - `every_minutes`, 60 by default: how often the lead's wait runs a round while bugs come in. A batch runs one when it ends, too.
-- `top`, 3 by default: how many of the most frequent causes a round files an issue for.
+- `top`, 3 by default: how many of the most frequent causes a round proposes to the person, who says yes before any issue is filed.
 - `restarts`, 3 by default: a helper started afresh more times than this in a day is a Colony bug, `helper restarts`.
 - `repo`, `puffin-ai/puffin-colony` by default: the repo, as owner/name, that the issues go to.
 

@@ -22,35 +22,43 @@ repo for the top causes, so a slow or refused path gets fixed instead of repeate
   request merged, and each merged revert of its pull request, which `colony tidy` adds when it finds one
   (tidy.finished_steps, tidy.revert_steps). Each comes later than the task, as a `quality` record for the same card,
   and quality_of joins them to the task they follow; a reopen is recorded at its own time, and a revert at the time
-  the pull request it reverts merged. `colony improve`, the status page and the dashboard's Improve panel show it
+  the pull request it reverts merged. `colony improve` and the dashboard's Improve panel show it
   beside the task's time (quality_words), all from one report (report).
 - **The steps.** open, startup reading, edit, tests, lock waits, review, merge, release and upgrade. `colony lock`
   times its wait as `lock waits`, and a command under a lock named for tests as `tests`; a background check run, such
   as a fast check, its wait and its run the same way (check_ran); `colony improve step` logs any other. What no step
   accounts for counts as `edit`.
 - **Bugs.** Each of these counts as a Colony bug, logged with the slowest step of its task: a task past
-  `[improve] bug_factor` (1.5) times its prediction, a refused `colony` command, a check run again with `--again` on code
-  it passed on, a stuck wait, which the lead's `stale:` line names, a task whose measured tokens pass bug_factor times
+  `[improve] bug_factor` (1.5) times its prediction, a refused `colony` command that counts (see Refusals), a check
+  run again with `--again` on code it passed on, a stuck wait, which the lead's `stale:` line names, a task whose measured tokens pass bug_factor times
   its predicted ones, `costly task: <step>` (task_done), a card with more than one fix round or a failed walk in a
   batch, `quality: fix rounds` and `quality: walk failed`, once per card per batch (judge_quality), and a lead whose
   idle wakes cost more tokens in the last `every_minutes` than its work, `idle wakes: lead` (idle_check), read from
   its own transcripts with the one token count `colony stats` uses, and a helper started afresh more than
-  `[improve] restarts` (3) times in a day, `helper restarts`, once a day (helper_restarts). A refusal's bug names its command and reason
-  kind, such as `refused: colony post: too-long` (reason_kind), and keeps the refusal's message on one line, cut
-  to 200 characters, with the text the agent tried to send, in any shape, and any secret taken out.
+  `[improve] restarts` (3) times in a day, `helper restarts`, once a day (helper_restarts).
+- **Refusals.** Every refused `colony` command is kept as a `refusal` record, named for its command and reason kind,
+  such as `colony post` and `too-long` (reason_kind), with the refusal's message on one line, cut to 200 characters,
+  with the text the agent tried to send, in any shape, and any secret taken out. Most refusals are a rule doing its
+  job, so one counts as a Colony bug, `refused: colony post: too-long`, only when a session meets the same refusal 3
+  times in an hour (its message failed to teach), or at once when its kind says Colony itself got in the way:
+  `other`, a refusal no pattern names, and `rate-limited`. GitHub being down is never Colony's bug (suspected).
 - **Rounds.** After each batch, and in the lead's wait once `[improve] every_minutes` (60) passed while bugs came in,
   the improver groups the bugs since the last round by cause key (cause_key: a slow task stuck on a refused command
-  counts as that refusal), and for each of the `[improve] top` (3) causes files one issue in `[improve] repo`
-  (Colony's own), or adds to the oldest open one for the same key, found by listing the open issues (issue_for), so a
-  cause never gets a second open issue; `colony improve dedupe` closes any such duplicate. The issue holds causes,
-  counts, sizes and minutes only: never a card title, a path, a command's output or the project's name. The
-  orchestrator gets one line, such as "3 Colony bugs this hour: top cause slow task: lock waits (2), fix #251 for a
-  lead's helper; overhead lock waits 4 min a task", the step whose expected time is furthest above its ideal over the
-  last tasks; with no orchestrator alive, the lead that ran the round gets it. The top cause also becomes a size S
-  card, `Colony fix: <cause>`, for the live lead whose folders hold `.colony/bin/` (else the round's lead), made
-  through `tidy.new_card`, `card new`'s own path, so the open-card limit and duplicate check hold; an open card with
-  that title gets a comment instead. `colony improve` shows each cause's trend against the round before and the
-  release before. A lead's helper builds each fix, opened through `colony helpers`, never the orchestrator.
+  counts as that refusal) and proposes its `[improve] top` (3) causes to the person (propose): a `gate` decision in
+  this computer's decision ledger, which `colony decisions` and the lead's briefing list, and which each round adds
+  to while it waits. The orchestrator gets one line, such as "3 Colony bugs this hour: top cause slow task: lock
+  waits (2); D7 asks the person to file them in puffin-ai/puffin-colony: ...; overhead lock waits 4 min a task", the
+  step whose expected time is furthest above its ideal over the last tasks; with no orchestrator alive, the lead that
+  ran the round gets it. Nothing goes to GitHub or the backlog before the person's yes, which the lead records with
+  `colony answer D7 yes`. Then the next round or wait files it (file_approved): one issue per cause in `[improve]
+  repo` (Colony's own), or a comment on the oldest open one for the same key, found by listing the open issues
+  (issue_for), so a cause never gets a second open issue; `colony improve dedupe` closes any such duplicate. The issue
+  holds causes, counts, sizes and minutes only: never a card title, a path, a command's output or the project's name.
+  Only a yes that says card also makes a size S card for the top cause in the project's backlog, `Colony fix:
+  <cause>`, for the live lead whose folders hold `.colony/bin/` (else the round's lead), through `tidy.new_card`,
+  `card new`'s own path, so the open-card limit and duplicate check hold; an open card with that title gets a comment
+  instead. A no files nothing, and the history keeps every bug. `colony improve` shows each cause's trend against the
+  round before and the release before.
 """
 from __future__ import annotations
 
@@ -697,17 +705,55 @@ def without_attempt(line: str, attempted: list[str]) -> str:
     return transport.SECRET.sub("<secret>", "".join(out))
 
 
-def refused(config: dict, command: str | None, message: str = "", attempted: list[str] | None = None) -> None:
-    """A `colony` command refused: a bug named for the command and its reason kind (reason_kind), with the refusal's
-    message on one line, cut to LINE_MAX characters. The line never holds the text the agent tried to send,
-    `attempted`, its command line's arguments (without_attempt), nor a secret. The whole message is cleaned before
-    the cut, since a quote of a text with a newline in it spans lines, and a cut first left part of it."""
-    if config:
-        name = f"{cli.NAME} {command or '(no command)'}"
-        kind = reason_kind(message)
-        line = without_attempt(message, list(attempted or []))[:LINE_MAX]
-        bug(config, f"refused: {name}: {kind}", f"`{cli.NAME} {command or ''}` refused: {kind}", command=name,
-            reason=kind, line=line)
+# Which refusals count as Colony bugs. A refusal is the rule doing its job, a guard or a check that stopped a
+# mistake, unless its kind says Colony itself got in the way: those count at once. A rule's refusal counts only when
+# one session meets it REPEATS times in REPEAT_MINUTES for the same command and reason, since its message then
+# failed to teach and the session works around it. GitHub's own failure is never Colony's. Every refusal is kept in
+# the history as a `refusal` record either way.
+IN_THE_WAY = frozenset({"other", "rate-limited"})  # Colony failed in a way it never named, or spent GitHub's budget
+NOT_COLONYS = frozenset({"github-down"})  # GitHub's own failure
+REPEATS = 3
+REPEAT_MINUTES = 60
+
+
+def suspected(records: list[dict], refusal: dict) -> bool:
+    """Whether a refusal just logged counts as a Colony bug: at once for a kind in IN_THE_WAY, never for one in
+    NOT_COLONYS, and for any other, a rule's, once its session met it REPEATS times in REPEAT_MINUTES for the same
+    command and reason, once a window."""
+    kind = refusal["reason"]
+    if kind in NOT_COLONYS or kind in IN_THE_WAY:
+        return kind in IN_THE_WAY
+    since = float(refusal["at"]) - REPEAT_MINUTES * 60
+
+    def same(r: dict) -> bool:
+        return all(r.get(key) == refusal[key] for key in ("session", "command", "reason")) and \
+            float(r.get("at", 0)) >= since
+    return sum(1 for r in records if r["kind"] == "refusal" and same(r)) >= REPEATS and \
+        not any(r["kind"] == "bug" and same(r) for r in records)
+
+
+@quietly
+def refused(config: dict, command: str | None, message: str = "", attempted: list[str] | None = None) -> dict | None:
+    """A `colony` command refused: a `refusal` record named for the command and its reason kind (reason_kind), with
+    the refusal's message on one line, cut to LINE_MAX characters, and a Colony bug as well when it counts as one
+    (suspected). The line never holds the text the agent tried to send, `attempted`, its command line's arguments
+    (without_attempt), nor a secret. The whole message is cleaned before the cut, since a quote of a text with a
+    newline in it spans lines, and a cut first left part of it. The bug, or None."""
+    name = f"{cli.NAME} {command or '(no command)'}"
+    kind = reason_kind(message)
+    line = without_attempt(message, list(attempted or []))[:LINE_MAX]
+    who = session().lower()
+    opened = open_task(read(), session())
+    record = append({"kind": "refusal", "command": name, "reason": kind, "line": line, "session": who,
+                     "card": (opened or {}).get("card")})
+    records = read()
+    if not suspected(records, record):
+        return None
+    times = sum(1 for r in records if r["kind"] == "refusal" and r.get("session") == who and r.get("command") == name
+                and r.get("reason") == kind and float(r.get("at", 0)) >= float(record["at"]) - REPEAT_MINUTES * 60)
+    said = f"`{cli.NAME} {command or ''}` refused: {kind}" + (f", {times} times in {REPEAT_MINUTES} min"
+                                                              if kind not in IN_THE_WAY else "")
+    return bug(config, f"refused: {name}: {kind}", said, command=name, reason=kind, line=line, session=who)
 
 
 # Tasks running late: a card past bug_factor times its prediction is a bug while it runs, not only once it is done
@@ -750,17 +796,26 @@ _review: dict = {"at": None, "cards": None}
 
 
 def in_review(config: dict, now: float) -> set | None:
-    """The numbers of the board's In review cards: done-posted and not yet merged, since a merge moves a card to Done.
-    None when the board is off or can't be read, so no card counts as waiting on a guess. Read at most every
-    REVIEW_MINUTES."""
-    from colony import progress
+    """The numbers of the board's open In review cards: done-posted and not yet merged, since a merge moves a card to
+    Done. None when the board is off or can't be read, so no card counts as waiting on a guess. Read at most every
+    REVIEW_MINUTES, from the board's items alone, through gh's shared read copy (wait.gh): never each card's issue,
+    which the progress survey reads and this needs none of."""
+    from colony import board
 
     at = _review["at"]
     if at is not None and 0 <= now - at < REVIEW_MINUTES * 60:
         return _review["cards"]
-    cards, note = progress.cards_or_note(config)
-    _review.update(at=now, cards=None if note else {card.number for card in cards if card.status == "In review"})
-    return _review["cards"]
+    cards = None
+    if config.get("features", {}).get("board", True):
+        try:
+            found = board.find_board(config)
+            cards = None if found is None else {
+                item["number"] for item in board.items(found) if item.get("state") in (None, "", "OPEN")
+                and board.field_value(item, "Status") == "In review"}
+        except (cli.ColonyError, OSError, ValueError, KeyError):
+            cards = None
+    _review.update(at=now, cards=cards)
+    return cards
 
 
 def batch_step(config: dict, card) -> str:
@@ -819,8 +874,8 @@ def stuck_step(config: dict, records: list[dict], opened: dict, now: float, aliv
         return "waiting for a batch" if re.search(r"\bbatch\b", str(intent.get("why") or ""), re.I) else \
             f"{intent['intent']} on purpose"
     since = float(opened.get("at", 0))
-    refusals = [r for r in records if r["kind"] == "bug" and r.get("reason") and r.get("card") == opened.get("card")
-                and float(r.get("at", 0)) >= since]
+    refusals = [r for r in records if r["kind"] == "refusal" and r.get("card") == opened.get("card")
+                and float(r.get("at", 0)) >= since and r.get("reason") not in NOT_COLONYS]
     if refusals:
         return f"refused command: {refusals[-1].get('command') or cli.NAME}: {refusals[-1]['reason']}"
     steps = steps_of(records, opened)
@@ -837,14 +892,15 @@ def running_check(config: dict, now: float | None = None, alive: list | None = N
     step it is stuck in (stuck_step), so a card that never finishes is still a bug; task_done counts it no second time.
     A card done-posted and not merged past it since its done line is one too (waiting_check). Each bug's line goes to
     the live orchestrator, else back to the caller. The live sessions are read only when a task is late. It never
-    raises, and does nothing with improve off."""
+    raises, and does nothing with improve off. With no task opened or done in the last RUNNING_HOURS in this clone's
+    history it reads nothing more, so the watchdog's timer makes no GitHub call for it."""
     from colony import cycle
 
     now = time.time() if now is None else now
     try:
-        if not enabled(config):
-            return []
         records = read()
+        if not open_tasks(records, now) and not done_tasks(records, now) or not enabled(config):
+            return []
         factor = float(settings(config)["bug_factor"])
         late = [(opened, expected_total(opened)) for opened in open_tasks(records, now)
                 if not late_while_running(records, opened)]
@@ -895,8 +951,8 @@ def waiting_check(config: dict, records: list[dict], now: float, factor: float) 
     stands (batch_step), so a card no batch ever picks up is a bug too. A card with nothing to merge here
     (nothing_to_merge) waits on no batch, and is skipped. Its lines. The board is read only when such a card is due.
 
-    The playbook has a lead batch every 3 to 5 done cards, so a done card no batch holds yet waits for its lead's
-    other cards, not stuck: while the lead that opened it has a card still running (open_tasks) it is no bug, and
+    A lead may hold a done card for the batch its other cards join, so a done card no batch holds yet waits for its
+    lead's other cards, not stuck: while the lead that opened it has a card still running (open_tasks) it is no bug, and
     after that its wait counts from that lead's newest done line, the moment its batch could start (#411).
 
     A card whose batch still runs is no bug yet: a batch takes its rounds, reviews and walks, which a card's own
@@ -1178,17 +1234,18 @@ def file_card(config: dict, cause: str, stats: dict, issue: int, label: str,
         return f"no card: {watch.short_text(str(e), 90)}"  # such as the lead's open-card limit
 
 
-def round_line(bugs: list[dict], top: list[tuple[str, int]], issues: dict[str, int], label: str,
-               overhead: dict[str, float] | None = None, card: str = "") -> str:
-    """The one line for the orchestrator, naming the top cause's card, ending on the step with the most overhead,
-    expected above ideal."""
+def round_line(bugs: list[dict], top: list[tuple[str, int]], proposal: str, repo: str, label: str,
+               overhead: dict[str, float] | None = None) -> str:
+    """The one line for the orchestrator: the round's top causes, the decision that proposes filing them (propose),
+    and the step with the most overhead, expected above ideal."""
     from colony import cycle
 
     first, count = top[0]
-    more = "; ".join(f"{cause} ({n}), #{issues[cause]}" for cause, n in top[1:] if cause in issues)
+    more = "; ".join(f"{cause} ({n})" for cause, n in top[1:])
     worst = next(iter(overhead or {}), "")
-    return (f"{len(bugs)} Colony bug{'s' if len(bugs) != 1 else ''} {label}: top cause {first} ({count}), fix "
-            f"#{issues[first]} for a lead's helper" + (f", {card}" if card else "") + (f"; then {more}" if more else "")
+    return (f"{len(bugs)} Colony bug{'s' if len(bugs) != 1 else ''} {label}: top cause {first} ({count})"
+            + (f"; then {more}" if more else "") + f"; {proposal} asks the person to file them in {repo}: "
+            f"`{cli.NAME} answer {proposal} yes` files them, a yes that says card adds a Colony fix card"
             + (f"; overhead {worst} {cycle.duration_text(overhead[worst])} a task" if worst else ""))
 
 
@@ -1214,36 +1271,128 @@ def orchestrator(config: dict) -> str:
     return names[0] if names else ""
 
 
-def run_round(config: dict, label: str, now: float | None = None, dry_run: bool = False) -> list[str]:
-    """Group the bugs since the last round by cause, file one issue per top cause, record the round, and send its one
-    line: to the live orchestrator, else back as this session's own line. [] with no bug since the last round."""
-    from colony import folders
+PROPOSAL = "improve"  # the decision ledger's field that marks a round's proposal, with its causes and their bugs
+CARD_WORD = re.compile(r"\bcards?\b", re.I)  # a yes that asks for the Colony fix card too
+KEPT = ("cause", "slowest", "reason", "card", "what", "repeat", "tokens")  # a bug's fields a proposal keeps
 
+
+def proposal_question(repo: str, causes: dict[str, list]) -> str:
+    """A proposal's question: the causes it would file, the most bugs first, each with its count."""
+    ranked = sorted(causes.items(), key=lambda pair: -len(pair[1]))
+    return (f"Self-improve: file {len(ranked)} cause{'s' if len(ranked) != 1 else ''} of Colony's own bugs as issues "
+            f"in {repo}: " + ", ".join(f"{cause} ({len(found)})" for cause, found in ranked) + "?")
+
+
+def propose(config: dict, label: str, bugs: list[dict], top: list[tuple[str, int]]) -> dict:
+    """Put a round's top causes to the person as a `gate` decision in the decision ledger (decisions.py), which
+    `colony decisions` and the lead's briefing list, and which is never posted anywhere: one pending proposal at a
+    time, which each round adds its causes and bugs to. Nothing is filed before the person's yes (file_approved).
+    Returns the decision."""
+    from colony import decisions
+
+    repo = settings(config)["repo"]
+    new = {cause: [{k: b[k] for k in KEPT if b.get(k) is not None} for b in bugs if bug_key(b) == cause]
+           for cause, _ in top}
+
+    def edit(held: dict) -> dict:
+        item = next((i for i in held["items"] if i.get(PROPOSAL) and i.get("status") == decisions.PENDING), None)
+        if item is None:
+            item = {"id": f"D{held['next']}", "kind": "gate", "default": "no: keep them in this computer's history",
+                    "why": f"Colony's self-improve groups its own bugs by cause. A yes files an issue for each cause "
+                           f"in {repo}, Colony's own repo, or adds to the open one; a yes that says card also makes a "
+                           "`Colony fix` card for the top cause in this repo's backlog. No files nothing.",
+                    "options": [f"yes: file the issues in {repo}", "yes, with a card: and a Colony fix card here",
+                                "no"],
+                    "status": decisions.PENDING, "verdict": decisions.HOLD, "lead": session() or cli.LEAD,
+                    "person": "", "at": time.time(), "issue": None, PROPOSAL: {"label": label, "causes": {}}}
+            held["next"] += 1
+            held["items"].append(item)
+        causes = item[PROPOSAL]["causes"]
+        for cause, found in new.items():
+            causes.setdefault(cause, []).extend(found)
+        item["question"] = proposal_question(repo, causes)
+        return dict(item)
+    return decisions.change_ledger(config, edit)
+
+
+def approved_waiting(config: dict) -> bool:
+    """Whether a proposal the person said yes to waits to be filed (file_approved), read from the ledger alone."""
+    from colony import decisions
+
+    return any(i.get(PROPOSAL) and i.get("status") == decisions.ANSWERED and i.get("yes") is True
+               and not i.get("filed") for i in decisions.read_ledger(config)["items"])
+
+
+def file_approved(config: dict) -> list[str]:
+    """File each proposal the person said yes to (propose) that is not filed yet: an issue per cause in [improve]
+    repo (file_issue), and, when the yes says card, the Colony fix card for its top cause (file_card). Each proposal
+    is claimed under the ledger's lock first, so two rounds never file it twice. A line per proposal filed."""
+    from colony import decisions
+
+    if not approved_waiting(config):
+        return []
+
+    def claim(held: dict) -> list[dict]:
+        ready = [i for i in held["items"] if i.get(PROPOSAL) and i.get("status") == decisions.ANSWERED
+                 and i.get("yes") is True and not i.get("filed")]
+        for item in ready:
+            item["filed"] = {"at": time.time()}
+        return [dict(item) for item in ready]
+    ready = decisions.change_ledger(config, claim)
+    repo, tasks = settings(config)["repo"], {t.get("card"): t for t in tasks_of(read())}
+    listed = improve_issues(repo) if ready else []
+    lines = []
+    for item in ready:
+        causes, label = item[PROPOSAL]["causes"], item[PROPOSAL]["label"]
+        issues = {cause: file_issue(config, cause, found, label, tasks, listed) for cause, found in causes.items()}
+        card = ""
+        if CARD_WORD.search(str((item.get("answer") or {}).get("words") or "")):
+            first = max(causes, key=lambda cause: len(causes[cause]))
+            card = file_card(config, first, cause_stats(causes[first], tasks)[first], issues[first], label,
+                             [b["repeat"] for b in causes[first] if b.get("repeat")])
+
+        def done(held: dict, item=item, issues=issues) -> None:
+            decisions.find(held, item["id"])["filed"]["issues"] = issues
+        decisions.change_ledger(config, done)
+        lines.append(f"{item['id']}, the person's yes: filed " + ", ".join(f"{cause} as #{n}" for cause, n in
+                                                                          issues.items()) + f" in {repo}"
+                     + (f"; {card}" if card else ""))
+    return lines
+
+
+def run_round(config: dict, label: str, now: float | None = None, dry_run: bool = False) -> list[str]:
+    """File what the person said yes to (file_approved), then group the bugs since the last round by cause, record
+    the round, and propose its top causes to the person (propose), with one line: to the live orchestrator, else back
+    as this session's own (deliver). Nothing reaches GitHub or the backlog without the person's yes. [] with nothing
+    to say."""
     now = time.time() if now is None else now
     records = read()
     bugs = since_round(records)
-    if not bugs:
-        return []
     s = settings(config)
     top = Counter(bug_key(b) for b in bugs).most_common(int(s["top"]))
     if dry_run:
-        return [f"This would file {len(top)} issue{'s' if len(top) != 1 else ''} in {s['repo']}, for "
-                + ", ".join(f"{cause} ({n})" for cause, n in top) + f", and a card for {top[0][0]}. Nothing ran."]
-    from colony import __version__
-    tasks = {t.get("card"): t for t in tasks_of(records)}  # each card's newest finished task
-    stats = cause_stats(bugs, tasks)
-    append({"kind": "round", "label": label, "bugs": len(bugs), "causes": stats, "version": __version__,
-            "at": now})  # first, so a second lead finds it done
-    listed = improve_issues(s["repo"])  # once a round, not once a cause
-    issues = {cause: file_issue(config, cause, [b for b in bugs if bug_key(b) == cause], label,
-                                tasks, listed) for cause, _ in top}
-    card = file_card(config, top[0][0], stats[top[0][0]], issues[top[0][0]], label,
-                     [b["repeat"] for b in bugs if bug_key(b) == top[0][0] and b.get("repeat")])
-    line = round_line(bugs, top, issues, label, overhead(config, records), card)
-    if to := orchestrator(config):
-        folders.tell(config, to, line, session() or cli.LEAD)
+        return [f"This would propose filing {len(top)} cause{'s' if len(top) != 1 else ''} in {s['repo']} to the "
+                "person, for " + ", ".join(f"{cause} ({n})" for cause, n in top) + ". Nothing ran."] if bugs else []
+    lines = file_approved(config)
+    if bugs:
+        from colony import __version__
+        tasks = {t.get("card"): t for t in tasks_of(records)}  # each card's newest finished task
+        append({"kind": "round", "label": label, "bugs": len(bugs), "causes": cause_stats(bugs, tasks),
+                "version": __version__, "at": now})  # first, so a second lead finds it done
+        item = propose(config, label, bugs, top)
+        lines.append(round_line(bugs, top, item["id"], s["repo"], label, overhead(config, records)))
+    return deliver(config, lines)
+
+
+def deliver(config: dict, lines: list[str]) -> list[str]:
+    """Send a round's lines to the live orchestrator and return [], else return them, as this session's own."""
+    from colony import folders
+
+    if lines and (to := orchestrator(config)):
+        for line in lines:
+            folders.tell(config, to, line, session() or cli.LEAD)
         return []
-    return [line]
+    return lines
 
 
 # A lead's idle wakes: turns its `colony wait` woke that did no work
@@ -1383,7 +1532,9 @@ def helper_restarts(config: dict, helper: str, starts: list[float], now: float |
 
 def hourly(config: dict, now: float | None = None) -> list[str]:
     """The lead's wait's part, with its stale check: the idle wake check (idle_check), then a round once [improve]
-    every_minutes passed since the last one and bugs came in. It never raises."""
+    every_minutes passed since the last one and bugs came in, else the filing of what the person said yes to since
+    (file_approved). It reads the ledger and the history on this computer alone until there is something to file. It
+    never raises."""
     now = time.time() if now is None else now
     try:
         if not enabled(config):
@@ -1391,12 +1542,10 @@ def hourly(config: dict, now: float | None = None) -> list[str]:
         idle_check(config, now)
         records = read()
         bugs = since_round(records)
-        if not bugs:
-            return []
         last = max((float(r.get("at", 0)) for r in records if r["kind"] == "round"),
-                   default=min(float(b.get("at", 0)) for b in bugs))  # the first hour starts at the first bug
-        if now - last < float(settings(config)["every_minutes"]) * 60:
-            return []
+                   default=min((float(b.get("at", 0)) for b in bugs), default=now))  # the first hour: the first bug's
+        if not bugs or now - last < float(settings(config)["every_minutes"]) * 60:
+            return deliver(config, file_approved(config))  # a yes is filed at the lead's next wait
         return run_round(config, "this hour", now)
     except (cli.ColonyError, OSError, ValueError, KeyError, TypeError) as e:
         print(f"{cli.NAME}: the self-improve round did not run: {e}", file=sys.stderr)
@@ -1484,7 +1633,7 @@ def stats_words(stats: dict | None) -> str:
 class Trend:
     """Each cause of the last round and the one before, against the round before and against the last release, the
     mean a round of the rounds an earlier Colony version ran, so each release is measured against the one before: the
-    table `colony improve`, the status page (trend_lines) and the dashboard's Improve panel show."""
+    table `colony improve` (trend_lines) and the dashboard's Improve panel show."""
 
     version: str | None
     previous: str | None  # the release before, when its rounds are in the history
@@ -1526,7 +1675,7 @@ def trend(records: list[dict]) -> Trend | None:
 
 
 def trend_lines(records: list[dict]) -> list[str]:
-    """The trend by cause (trend) as the status page's Markdown table; [] before the first round that recorded its
+    """The trend by cause (trend) as `colony improve`'s Markdown table; [] before the first round that recorded its
     causes."""
     return trend_lines_of(trend(records))
 
@@ -1539,7 +1688,7 @@ def trend_lines_of(found: Trend | None) -> list[str]:
             "| " + " | ".join("---" for _ in found.head) + " |"] + ["| " + " | ".join(row) + " |" for row in found.rows]
 
 
-# What `colony improve`, the status page and the dashboard's Improve panel show: one report, from the history
+# What `colony improve` and the dashboard's Improve panel show: one report, from the history
 
 
 ROUNDS_SHOWN = 5  # the newest rounds a report keeps, with the bugs since the last one
@@ -1626,7 +1775,7 @@ def rounds_of(records: list[dict], top: int, now: float) -> list[RoundRow]:
 
 
 def report(config: dict, now: float, shown: int = 10) -> Report | None:
-    """The one report `colony improve`, the status page (page_lines) and the dashboard's Improve panel all show, from
+    """The one report `colony improve` (page_lines) and the dashboard's Improve panel both show, from
     the history. None with improve off or nothing logged."""
     if not enabled(config):
         return None
@@ -1663,7 +1812,7 @@ def round_words(row: RoundRow) -> str:
 
 
 def page_lines(config: dict, now: float, shown: int = 10) -> list[str]:
-    """The status page's section and `colony improve`'s text, from report: the last finished tasks with their quality,
+    """`colony improve`'s text, from report: the last finished tasks with their quality,
     steps and any Colony bug their overrun logged, the overhead, each round's top causes, and the trend by cause
     (trend_lines). [] with improve off or nothing logged."""
     found = report(config, now, shown)
@@ -1702,15 +1851,6 @@ def page_lines(config: dict, now: float, shown: int = 10) -> list[str]:
         if row.open:
             lines += ["", f"Colony bugs since the last round: {round_words(row)}."]
     return lines + trend_lines_of(found.trend)
-
-
-def status_lines(config: dict, now: float) -> list[str]:
-    """The status page's part: page_lines, or [] and a note on stderr when the history can't be read."""
-    try:
-        return page_lines(config, now)
-    except (cli.ColonyError, OSError, ValueError, KeyError, TypeError) as e:
-        print(f"{cli.NAME}: the status page shows no self-improve section: {e}", file=sys.stderr)
-        return []
 
 
 # colony improve
@@ -1759,7 +1899,7 @@ def fixed_cmd(config: dict, args) -> int:
 
 
 def round_cmd(config: dict, args) -> int:
-    """`colony improve round [--dry-run]`: run a round now."""
+    """`colony improve round [--dry-run]`: run a round now (run_round)."""
     if not enabled(config):
         print("Self-improve is off: no round ran.")
         return 0
@@ -1778,7 +1918,7 @@ def dedupe_cmd(config: dict, args) -> int:
 def register(sub) -> None:
     """cli.py's route to this module: `colony improve` and its actions."""
     p = sub.add_parser("improve", help="the self-improving agent: the last tasks' steps and Colony's bugs; log a step "
-                                       "or a bug; or run a round that files issues for the top causes")
+                                       "or a bug; or run a round that proposes the top causes to the person")
     p.set_defaults(run=show)
     actions = p.add_subparsers(dest="action", metavar="action")
     a = actions.add_parser("step", help="log minutes of one step of a task: " + ", ".join(STEPS))
@@ -1802,10 +1942,10 @@ def register(sub) -> None:
     a.add_argument("--check", default="", help="the failing check the fix made pass")
     a.add_argument("--message", default="", help="the check's failure message")
     a.set_defaults(run=fixed_cmd)
-    a = actions.add_parser("round", help="group the bugs since the last round by cause, file an issue per top cause, "
-                                         "and send the orchestrator one line")
+    a = actions.add_parser("round", help="file what the person said yes to, then group the bugs since the last round "
+                                         "by cause and propose the top causes to the person")
     a.add_argument("--label", default="now", help="how the line names the round, such as \"this hour\"")
-    a.add_argument("--dry-run", action="store_true", help="say what it would file, and file nothing")
+    a.add_argument("--dry-run", action="store_true", help="say what it would propose, and change nothing")
     a.set_defaults(run=round_cmd)
     a = actions.add_parser("dedupe", help="close each open improve issue whose cause an older open one holds, as its "
                                           "duplicate, with a link")

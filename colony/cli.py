@@ -3067,7 +3067,7 @@ def main(argv=None) -> int:
             return args.run(config, args) or 0
     except ColonyError as e:
         print(f"{NAME}: {e}", file=sys.stderr)
-        if config:  # a refused command is a Colony bug for the self-improving agent
+        if config:  # kept for the self-improving agent, a Colony bug only when it counts (improve.suspected)
             from colony import improve
             improve.refused(config, args.command, str(e), sys.argv[1:] if argv is None else list(argv))
         return 2
