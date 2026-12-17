@@ -725,6 +725,43 @@ def test_stats_needs_a_card_or_calibrate(gh):  # noqa: F811
         args.run(CONFIG, args)
 
 
+NEW_RESULT = """result: 2 findings open
+
+- batch: finished after round 2, with a pull request into dev
+- walk: skipped in round 2 by rule walk-paths: this change touches none of [gate] walk_paths (web/)
+- production: not verified by this batch
+
+- Round 1: open 3, walk fail, checks pass
+- Round 2: open 2, walk skipped, checks pass; walk skipped by rule walk-paths: this change touches none of [gate] x
+"""
+OLD_RESULT = "result: done\n\n- Round 1: open 2, walk pass, checks pass\n- Round 2: open 1, walk skipped, checks pass\n"
+STOPPED_RESULT = ("result: stopped: walk failing in round 1 of 1 (x)\n\n- batch: stopped after round 1: walk failing\n\n"
+                  "- Round 1: open 0, walk fail, checks pass; walk fail (the person passed it)\n")
+
+
+def test_stats_batches_counts_open_finishes_and_walks_by_rule_from_result_md_alone(repo, capsys, monkeypatch):
+    root, _ = repo
+    for name, text in (("new", NEW_RESULT), ("old", OLD_RESULT), ("stopped", STOPPED_RESULT), ("empty", None)):
+        (root / ".colony" / "reports" / name).mkdir(parents=True)
+        if text:
+            (root / ".colony" / "reports" / name / "result.md").write_text(text)
+    monkeypatch.chdir(root)
+    args = parse("stats", "--batches")
+    assert args.run(CONFIG, args) == 0
+    assert capsys.readouterr().out.splitlines()[1:] == [
+        "Batches: 3; finished 2, stopped 1",
+        "Finished with findings open: 2, 1 of them saying `result: done` (before Colony 0.20)",
+        "Rounds: 5; walks passed 1, failed 2 (1 then passed by the person), skipped 2 (walk-paths 1, unrecorded 1)"]
+
+
+def test_the_retro_prompt_carries_the_batchs_counts_and_reads_a_folder_without_result_md(tmp_path):
+    (tmp_path / "result.md").write_text(NEW_RESULT)
+    prompt = cycle.retro_prompt(CONFIG, "b1", tmp_path, tmp_path / "w", "demo/retro-b1", tmp_path / "retro.md", "x")
+    assert "failed 1, skipped 1 (walk-paths 1)" in prompt and "Finished with findings open: 1" in prompt
+    assert "Batches: 0" in cycle.retro_prompt(CONFIG, "b1", tmp_path / "none", tmp_path / "w", "demo/retro-b1",
+                                              tmp_path / "retro.md", "x")
+
+
 def test_calibration_line_puts_the_median_beside_the_prediction(gh):  # noqa: F811
     gh.answer("issue list", calibrated_cards())
     assert cycle.calibration_line(CONFIG, "s", cycle.prediction_of("predicted: S, 25 min")) == \
