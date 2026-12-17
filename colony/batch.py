@@ -110,7 +110,17 @@ WALKED = "walked.md"  # where `colony walked` leaves the person's answer for the
 GUIDE = re.compile(r"^\s*guide:\s*(ready|sign-in)\b[ \t]*(\S*)", re.I)  # a guide report's first line (parse_guide)
 GUIDE_STOP = re.compile(r"^\s*stop:\s*(.+?)\s*$", re.I | re.M)  # the command that stops the guide's stack
 FINDING = re.compile(r"^\s*(?:[-*]|\d+[.)])?\s*`?(?P<path>[^\s`:]+):(?P<line>\d+)(?:[-–:]\d+)*`?\s*(?:—|–|--?)\s*(?P<text>\S.*)$")
-FIXED = re.compile(r"^\W*fixed\b|\bfixed\W*$", re.I)
+# A review finding's state. The prompt asks for a leading `open:` or `fixed:` token (STATE_LEAD); reviewers before it
+# wrote the state after the finding, after a spaced dash, as `— fixed: …`, `— fixed.`, `— open` or `— still open`
+# (STATE_TAIL), or alone after the last sentence, `… the six models. fixed` or `… closed for this batch: fixed`
+# (STATE_END). A line whose state none of them reads is open (finding_state).
+STATE_LEAD = re.compile(r"^\s*(?:[-*]|\d+[.)])?\s*\**\s*(open|fixed)\**\s*:\s*", re.I)
+STATE_TAIL = re.compile(r"\s(?:—|–|--?)\s+\**(still open|not fixed|fixed|open)\b\**(?=\s*(?:[.:;,(]|$))", re.I)
+STATE_END = re.compile(r"[.):]\s+(fixed|open)\W*$", re.I)
+CARD_REF = re.compile(r"(?<![\w/])#(\d+)\b")  # a card a finding names, such as `#4651 (builder-3/4651) — …`
+UNPLACED = "?"  # a Finding's card when the batch could not place it on any card: it goes to the lead (tell_unplaced)
+PROSE = "prose"  # read_review's state for a line that is no finding by its form
+LEADS_WITH_CARD = re.compile(r"^\s*(?:[-*]|\d+[.)])?\s*[*`]*(?:#\d+|[a-z0-9][a-z0-9.-]*/\d+)\b", re.I)
 IMAGE = re.compile(r"\.(png|jpe?g|webp|gif)\b", re.I)
 PYTEST_FAILED = re.compile(r"\b(?:FAILED|ERROR)\s+(\S+?\.py)::(\S+)")  # a failed test, or one that errored
 PYTEST_ERROR = re.compile(r"\s*ERROR\s+[^\s:]+\.py(::|\s+-\s|\s*$)")  # a test that errored, such as in collection
@@ -153,13 +163,15 @@ WALK_MODEL = "sonnet"  # [walk] model: a check walk's model, smaller than a tast
 
 
 class Finding(NamedTuple):
-    """One problem for a fixer: the file it is in (empty when unknown), its line (0 when unknown), what is wrong, and
-    who found it (review, walk or checks; empty from the parsers, which gate fills in)."""
+    """One problem for a fixer: the file it is in (empty when unknown), its line (0 when unknown), what is wrong, who
+    found it (review, walk or checks; empty from the parsers, which gate fills in), and the card it is about when the
+    finding names one rather than a file ("" routes it by its file, UNPLACED sends it to the lead)."""
 
     path: str
     line: int
     text: str
     source: str = ""
+    card: str = ""
 
 
 class Stop(Exception):
@@ -237,19 +249,62 @@ def parse_walk(text: str) -> str | None:
     return match[1].lower() if match else None
 
 
+def finding_state(line: str) -> str | None:
+    """A review line's state, "open" or "fixed", from its leading token (STATE_LEAD), else the last state after a
+    spaced dash (STATE_TAIL), else a state alone at its end (STATE_END); None when it names none. `still open` and
+    `not fixed` are open."""
+    found = STATE_LEAD.match(line)
+    if found is None:
+        tails = list(STATE_TAIL.finditer(line))
+        found = tails[-1] if tails else STATE_END.search(line)
+    if found is None:
+        return None
+    return "fixed" if found[1].lower() == "fixed" else "open"
+
+
+def card_named(line: str, cards: dict[str, str]) -> str:
+    """The batch card a line names, by its number (`#4651`) or its branch (`builder-3/4651`), first one first; ""
+    when it names none of the batch's cards."""
+    for number in CARD_REF.findall(line):
+        if number in cards:
+            return number
+    return next((card for card, branch in cards.items() if branch and re.search(
+        rf"(?<![\w/.-]){re.escape(branch.removeprefix('origin/'))}(?![\w/.-])", line)), "")
+
+
+def read_review(text: str, cards: dict[str, str]) -> list[tuple[Finding, str | None]]:
+    """Each line of a review report's counted part after its first, with its state (finding_state), as a Finding:
+    `path:line — …` by its file; one that names no file but starts with a batch card or is marked with a state, such
+    as `#4651 (builder-3/4651) — no reproduction recorded …`, with the card it names (card_named), else UNPLACED; and
+    every other line, prose such as `No new findings.`, with the card it names or UNPLACED and the state PROSE, so
+    the caller decides whether the reviewer's count needs it. A finding with no state is open. The checklist's count
+    lines, headings and blank lines are left out, and a file and line or a card's text read twice counts once, with
+    its first words and its last marked state."""
+    found: dict[tuple, tuple[Finding, str | None]] = {}
+    for raw in (text.split("\n## Checks", 1)[0]).splitlines()[1:]:
+        if not raw.strip() or re.match(r"\s*#{1,6}\s", raw) or ITEM_COUNT.match(raw):
+            continue
+        state, line = finding_state(raw), STATE_LEAD.sub("", raw, count=1)
+        match = FINDING.match(line)
+        if match and ("/" in match["path"] or "." in match["path"]):
+            key = (match["path"].strip("*"), match["line"])
+            finding = Finding(key[0], int(match["line"]), match["text"].strip())
+        else:
+            card = card_named(line, cards)
+            finding = Finding("", 0, line.strip(), card=card or UNPLACED)
+            key = (finding.card, finding.text)
+            if state is None and not (card and LEADS_WITH_CARD.match(line)):
+                state = PROSE  # no file, no state, and no card it starts with: a sentence, until the count needs it
+        if key in found:  # read twice, such as carried and then summed up: its first words, its last marked state
+            finding, state = found[key][0], state if state not in (None, PROSE) else found[key][1]
+        found[key] = (finding, state)
+    return list(found.values())
+
+
 def parse_findings(text: str) -> list[Finding]:
-    """Read each `path:line — what is wrong — …` line of a review report, leaving out earlier findings marked fixed."""
-    found, seen = [], set()
-    for raw in text.splitlines():
-        match = FINDING.match(raw)
-        if not match:
-            continue
-        path, body = match["path"].strip("*"), match["text"].strip()
-        if ("/" not in path and "." not in path) or FIXED.search(body) or (path, match["line"]) in seen:
-            continue
-        seen.add((path, match["line"]))
-        found.append(Finding(path, int(match["line"]), body))
-    return found
+    """Read each `path:line — what is wrong — …` line of a review report, leaving out earlier findings marked fixed
+    (read_review)."""
+    return [f for f, state in read_review(text, {}) if f.path and state != "fixed"]
 
 
 def taste_scores(text: str) -> list[str]:
@@ -441,7 +496,9 @@ def taste_text(b: Batch) -> str:
 
 def parse_walk_failures(text: str) -> list[Finding]:
     """Read each `flow — what happened — screenshot — likely file` line of a walk report, using the likely file as the
-    path. A `taste:` line is a failure only when it scores a miss (taste_scores)."""
+    path. A `taste:` line is a failure only when it scores a miss (taste_scores). A line in another form with a
+    spaced dash, such as one with no screenshot, is kept whole with the card UNPLACED, for gate to place by the card
+    it names or send to the lead, never dropped."""
     found = []
     for raw in text.splitlines()[1:]:
         scored = TASTE.match(raw)
@@ -449,6 +506,8 @@ def parse_walk_failures(text: str) -> list[Finding]:
             continue
         parts = [part.strip(" `*-") for part in re.split(r"\s+[—–]\s+", raw.strip())]
         if len(parts) < 3 or not any(IMAGE.search(part) for part in parts):
+            if len(parts) >= 2 and not raw.lstrip().startswith("#"):  # a failure in another form: kept, never dropped
+                found.append(Finding("", 0, raw.strip(), card=UNPLACED))
             continue
         place = re.fullmatch(r"([^\s:]+?)(?::(\d+))?", parts[-1])
         if place and not IMAGE.search(parts[-1]) and ("/" in place[1] or "." in place[1]):
@@ -2987,20 +3046,64 @@ def gate(b: Batch, r: int, last: bool = False) -> list[Finding]:
                    "batch again")
     if not passed and prev and prev["checks"] == "fail" and prev["checks_signature"] == signature:
         raise Stop(f"the checks failed the same way in rounds {r - 1} and {r}")
-    findings = []
-    if open_count:
-        missing = Finding("", 0, f"the review counts {open_count} open problems; read {review_report}")
-        findings += [f._replace(source="review") for f in parse_findings(review_text) or [missing]]
+    findings = review_findings(b, r, review_text, open_count, review_report) if b.review else []
     if walk_result not in ("pass", "skipped"):
         failed = parse_walk_failures(walk_text) or unscored or [Finding("", 0, f"the walk failed; read {walk_report}")]
-        findings += [f._replace(source="walk") for f in failed]
+        findings += [f._replace(source="walk", card=card_named(f.text, b.cards) or (UNPLACED if f.card else ""))
+                     for f in failed]
     elif still:
         findings += still_open(b, still, skip)
+    tell_unplaced(b, r, [f for f in findings if f.card == UNPLACED])
     if passed:
         findings += [f._replace(source="checks") for f in journey_checks(b, r)]
     if passed and (not findings or last):
         findings += [f._replace(source="checks") for f in paid_checks(b, r)]
     return findings + [f._replace(source="checks") for f in check_findings]
+
+
+def review_findings(b: Batch, r: int, text: str, open_count: int, report: Path) -> list[Finding]:
+    """The review's open findings for round r (read_review), never fewer than the reviewer counts. A finding marked
+    fixed is left out; one with no state is open. When the reviewer counts none, only a line marked open counts, so
+    a note under `open: 0` drives no round. When the findings the batch read fall short of the reviewer's `open: N`,
+    every line it could not read as a finding is kept, by the card it names or for the lead (UNPLACED), and one more
+    names the gap when none is left; the mismatch is printed and kept in the round's record as `review_count`."""
+    read = read_review(text, b.cards)
+    counted = [f for f, state in read if state == "open" or (state is None and open_count)]
+    if len(counted) != open_count:
+        print(f"colony batch {b.name}: round {r}'s review counts {open_count} open, and the batch read {len(counted)} "
+              f"findings in it; it acts on {max(len(counted), open_count)}", flush=True)
+        with b.lock:
+            b.state["rounds"][-1]["review_count"] = {"reviewer": open_count, "read": len(counted)}
+            b.save()
+    if len(counted) < open_count:
+        counted += [f for f, state in read if state == PROSE]
+    if len(counted) < open_count:
+        counted.append(Finding("", 0, f"the review counts {open_count} open problems and the batch read "
+                                      f"{len(counted)}; read {report}", card=UNPLACED))
+    return [f._replace(source="review") for f in counted]
+
+
+def tell_unplaced(b: Batch, r: int, items: list[Finding]) -> None:
+    """Send the lead the round's findings the batch could not place on any card, each in full, in one line with them
+    attached, and keep them in the round's record as `unplaced`: no fixer gets them, and they stay open."""
+    if not items:
+        return
+    from colony import transport, wait
+
+    with b.lock:
+        b.state["rounds"][-1]["unplaced"] = [f.text for f in items]
+        b.save()
+    print(f"colony batch {b.name}: round {r} could not place {len(items)} findings on a card; they go to the lead",
+          flush=True)
+    if not b.lead or b.dry:
+        return
+    sentence = (f"batch {b.name} round {r}: the batch could not place {len(items)} findings on a card, so no builder or "
+                "fixer has them: they are attached")
+    try:
+        transport.send(b.config, b.lead, wait.checked(wait.compose(b.lead, sentence, f"batch-{b.name}"), sentence)
+                       + "\n\n" + transport.attachment(f"unplaced-r{r}.md", "".join(f"- {f.text}\n" for f in items)))
+    except (cli.ColonyError, OSError) as e:
+        print(f"colony batch {b.name}: the unplaced findings did not reach the lead: {e}", flush=True)
 
 
 def still_open(b: Batch, x: dict, skip: str) -> list[Finding]:
@@ -3308,6 +3411,9 @@ OWNER_FIX_MINUTES = 45  # [gate] owner_fix_minutes: how long a round waits for a
 # wait.INTERVAL (15 s), and a look every 60 s left a done line unseen for up to a minute, 18 s on average in a trial.
 OWNER_POLL = 15
 OWNER_LOOK = 60  # seconds between looks at whether the builder still runs, which reads every session's status
+# A builder's done line for a request whose findings it finds already fixed, or not its card's: `done <id>, nothing to
+# fix: already fixed at <commit>` or `done <id>, nothing to fix: not this card's` (ask_owner, the builder's playbook).
+NOTHING_TO_FIX = re.compile(r"\bnothing to fix\b", re.I)
 
 
 def fixes_by_owner(config: dict) -> bool:
@@ -3394,7 +3500,9 @@ def ask_owner(b: Batch, r: int, card: str, items: list[Finding], owner: str, rid
     where = "" if card_lines.is_cardless(card) else f"{card} "
     notes += (f"\n\nWhen they are fixed and pushed, post `{cli.NAME} post {where}{b.lead} \"done {rid}, <your branch> "
               "pushed, <the fast check's last line>\"`. A done line without this id, or with no new commit on your "
-              "branch, does not end the round's wait.")
+              f"branch, does not end the round's wait. When nothing is left to fix, post `{cli.NAME} post {where}"
+              f"{b.lead} \"done {rid}, nothing to fix: already fixed at <commit>\"`, or `nothing to fix: not this "
+              "card's`, and the round judges them again at once.")
     try:
         body = (wait.checked(wait.compose(owner, sentence, b.lead), sentence) + "\n\n"
                 + transport.attachment(f"findings-r{r}-{card}.md", notes + "\n"))
@@ -3516,8 +3624,9 @@ def owner_fix(b: Batch, r: int, card: str, items: list[Finding], head: str, owne
     `[gate] owner_fix_minutes`. The request has an id (request_id) kept in state.json with its batch, round, card,
     builder and the commit of the card's branch it was raised on; the wait ends only on a done line from that builder
     naming that id, followed by a new commit on that card's branch. A matching done line with no new commit is
-    counted as a retry (an `owner-retry` minutes line) and the wait goes on, unless every finding asked for evidence
-    the records now show (settled_by_evidence), which ends the wait with nothing new to merge. Returns what fix_card returns: the
+    counted as a retry (an `owner-retry` minutes line) and the wait goes on, unless it says `nothing to fix`
+    (NOTHING_TO_FIX), or every finding asked for evidence the records now show (settled_by_evidence): either ends the
+    wait with nothing new to merge, and the next round judges the findings again. Returns what fix_card returns: the
     builder's pushed branch to merge, a detached worktree of it, which hold_to_stop_cases reads, and "" for its check,
     which the builder ran and the next round runs again. A builder that is gone, a line that can't be posted, or no
     answer in time leaves the card to a fixer (hand_to_fixer, then fix_card), and says why."""
@@ -3547,10 +3656,18 @@ def owner_fix(b: Batch, r: int, card: str, items: list[Finding], head: str, owne
                 if b.stopping:
                     raise Stop("the batch was stopped")
                 time.sleep(OWNER_POLL)
-                if owner_done(b, card, since):
+                if said := owner_done(b, card, since):
                     ref, times = new_commits(b, card, tip)
                     if times:
                         first = times[0]
+                        break
+                    if NOTHING_TO_FIX.search(said):  # the builder found nothing open: the round judges it again now
+                        settled = settled_by_evidence(b, card, items)
+                        request["said"] = "nothing to fix"
+                        print(f"colony batch {b.name}: {owner} answered {rid} with nothing to fix and no new commit, so "
+                              "the round ends its wait: " + ("the records show the reproduction asked for" if settled
+                                                             else "the next round's review judges its findings again"),
+                              flush=True)
                         break
                     if settled_by_evidence(b, card, items):  # it recorded the reproduction asked for: no commit due
                         print(f"colony batch {b.name}: {owner} answered {rid} with the reproduction its findings asked "
@@ -3592,13 +3709,30 @@ def keep_edits(b: Batch, path: Path, card: str, r: int) -> bool:
     return True
 
 
+def earlier_card(b: Batch, f: Finding) -> str:
+    """The card an earlier round of this batch sent the same finding to (finding_key, the rounds' `tries`), the
+    latest first, so a finding carried open goes back to the builder or fixer asked about it, never to another
+    card's; "" when no earlier round had it."""
+    key = finding_key(f)
+    for x in reversed(b.state.get("rounds", [])[:-1]):
+        for card, tried in (x.get("tries") or {}).items():
+            if key in (tried.get("keys") or []) and card in b.cards:
+                return card
+    return ""
+
+
 def route(b: Batch, findings: list[Finding]) -> dict[str, list[Finding]]:
-    """Each finding by the card whose branch last changed its file (owner_of), its path resolved. The round's record
+    """Each finding by the card it names, else the card an earlier round sent it to (earlier_card), else the card
+    whose branch last changed its file (owner_of), its path resolved; one the batch could not place (UNPLACED) went
+    to the lead and goes to no card. The round's record
     keeps how many each card got from each source, review, walk or checks, for its quality (card_quality)."""
     groups: dict[str, list[Finding]] = {}
     for f in findings:
+        if f.card == UNPLACED:  # the lead has it (tell_unplaced)
+            continue
         f = f._replace(path=_resolve(b, f.path))
-        groups.setdefault(owner_of(f.path, b.cards, b.wt, b.start), []).append(f)
+        card = f.card if f.card in b.cards else earlier_card(b, f) or owner_of(f.path, b.cards, b.wt, b.start)
+        groups.setdefault(card, []).append(f)
     with b.lock:
         b.state["rounds"][-1]["by_card"] = {card: {source: sum((f.source or "review") == source for f in items)
                                                    for source in {f.source or "review" for f in items}}
@@ -3702,6 +3836,8 @@ def fix_round(b: Batch, r: int, findings: list[Finding]) -> None:
     decides instead of a fresh fixer repeating the fix to the last round (puffin-colony#557)."""
     head = b.git("rev-parse", "HEAD")
     groups = route(b, findings)
+    if not groups:  # every finding went to the lead (tell_unplaced): no card has one to fix
+        return
     most = int(b.config["gate"].get("fix_rounds", FIX_ROUNDS))
     for card, items in groups.items():
         for f in items:
