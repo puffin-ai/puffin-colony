@@ -2570,8 +2570,9 @@ def take(config: dict, args) -> int:
     itself as Helper. A lead with no folders holds the rest of the repo, so its card must avoid other live leads'. A
     card with a `Files:` line is checked by those files, so a broad `Folders:` line that names a parent of another
     lead's path doesn't refuse it; without one, a refusal names the narrower `Folders:` line that would pass
-    (folders.narrower). A card whose `Waits for:` cards haven't landed is refused (cards.refuse_waiting). In a mode
-    with the board off, such as solo, it takes the card without touching a board."""
+    (folders.narrower). A card whose `Waits for:` cards haven't landed is refused (cards.refuse_waiting), and so is
+    one another live helper claimed first (cards.claim_holder). In a mode with the board off, such as solo, it takes
+    the card without touching a board."""
     from colony import board, presence, wait
 
     me = os.environ.get(SESSION_ENV, "").lower()
@@ -2583,7 +2584,8 @@ def take(config: dict, args) -> int:
     if not me or not lead:
         raise ColonyError(f"take is for a helper, with {SESSION_ENV} and {wait.LEAD_ENV} set: start one with "
                           f"`{NAME} join <lead>`, or run `{NAME} take {args.card}` in the helper's own session")
-    card = json.loads(wait.gh("issue", "view", str(args.card), "--repo", config["project"]["repo"], "--json", "body"))
+    card = json.loads(wait.gh("issue", "view", str(args.card), "--repo", config["project"]["repo"], "--json",
+                              "body,comments"))
     from colony import cards, folders as registry
 
     if not card_folders(card.get("body") or ""):
@@ -2600,6 +2602,11 @@ def take(config: dict, args) -> int:
         raise ColonyError(why)
     cards.refuse_waiting(config, args.card, card.get("body") or "")  # a card whose `Waits for:` cards haven't landed waits
     cards.refuse_unsized(config, args.card, card.get("body") or "")
+    helpers = {status.name.lower() for status in alive if status.kind == "helper"}
+    held = cards.claim_holder(config, args.card, lead, me, helpers, card.get("comments") or [])
+    if held and held != me:
+        raise ColonyError(f"#{args.card} is {held}'s: its claim, a start line or a `took:` line, came first, so don't "
+                          f"build it; wait for your next card")
     from colony import journeys  # the map can change between the card's writing and its take
 
     journeys.refuse_unknown(config, card.get("body") or "", f"#{args.card}")

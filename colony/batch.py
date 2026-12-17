@@ -1093,14 +1093,19 @@ class Batch:
         name = getattr(args, "name", None) or ""
         if not re.fullmatch(r"[\w.-]+", name):
             raise SystemExit(f"colony batch needs --name made of letters, digits, dots and dashes, got {name!r}")
-        cards = {}
+        cards, twice = {}, {}
         for item in getattr(args, "card", None) or []:
             number, sep, branch = item.partition("=")
             if not sep and "/" in item and card_lines.is_cardless(item.strip()):
                 number, branch = item.strip(), item.strip()  # cardless work, keyed by its branch
             elif not sep or not number.strip("# ") or not branch.strip():
                 raise SystemExit(f"--card wants N=BRANCH, or a cardless BRANCH, got {item!r}")
-            cards[number.strip("# ")] = branch.strip()
+            number, branch = number.strip("# "), branch.strip()
+            if cards.get(number, branch) != branch:
+                twice.setdefault(number, [cards[number]]).append(branch)
+            cards[number] = branch
+        for number, branches in twice.items():
+            cards[number] = claimed_branch(config, args, number, branches)
         demo = not cards and cli.mode(config) == "hack" and bool(getattr(args, "review", False))
         if not cards and not demo:
             raise SystemExit("colony batch needs at least one --card N=BRANCH (in hack mode, --review alone reviews "
@@ -3260,6 +3265,27 @@ def fixes_by_owner(config: dict) -> bool:
     """`[gate] fixes`: "owner", the default, sends a round's findings back to the builder that owns the card, which
     fixes them with its whole context; "fixers" opens a fresh fixer session per card, as Colony did before."""
     return str(config["gate"].get("fixes", "owner")) == "owner"
+
+
+def claimed_branch(config: dict, args, number: str, branches: list[str]) -> str:
+    """The one branch a batch counts for card `number` when it was given two builders' branches for it: the one of
+    the builder that holds the card by its claims (cards.claimants), the earliest one with a branch here, with a line
+    that names the branch left out. With no claim to choose by, the batch refuses, naming both."""
+    from colony import wait
+
+    lead = ""
+    with contextlib.suppress(cli.ColonyError):
+        lead = wait.lead_name(config, args).lower()
+    claims = card_lines.claimants(config, int(number), lead) if number.isdigit() else []
+    owners = {owner_name(branch).lower(): branch for branch in branches}
+    holder = next((name for name in claims if name in owners), "")
+    if not holder:
+        raise SystemExit(f"colony batch: #{number} was given {len(branches)} builders' branches, "
+                         f"{', '.join(branches)}, and no claim on the card says whose it is: give it one --card")
+    others = [branch for branch in branches if branch != owners[holder]]
+    print(f"colony batch: #{number} counts {owners[holder]}, the branch of {holder}, which holds the card; it leaves "
+          f"out {', '.join(others)}", file=sys.stderr)
+    return owners[holder]
 
 
 def owner_name(branch: str) -> str:

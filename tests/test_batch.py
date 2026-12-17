@@ -296,6 +296,24 @@ def test_agents_run_on_the_picked_account_without_an_api_key(repo, config, monke
     assert env["CLAUDE_CONFIG_DIR"] == config["accounts"]["one"]["config_dir"]
 
 
+def test_a_batch_given_two_builders_branches_for_one_card_counts_the_claim_holders_and_names_the_other(
+        repo, config, monkeypatch, capsys):
+    """Trial c-bunch-1: three builders each built #4639. A batch given two builders' branches for one card counts one:
+    the branch of the builder that holds the card by its claims, and names the one it leaves out; with no claim to
+    choose by, it refuses rather than pick."""
+    from colony import cards
+
+    monkeypatch.setattr(cards, "claimants", lambda config, number, lead, comments=None: ["builder-3", "builder-2"])
+    b = batch.Batch.from_args(config, batch_args(repo, "12=builder-2/12", "11=card/a", "12=builder-3/12"))
+    assert b.cards == {"12": "builder-3/12", "11": "card/a"}
+    assert "#12 counts builder-3/12, the branch of builder-3, which holds the card; it leaves out builder-2/12" in \
+        capsys.readouterr().err
+    monkeypatch.setattr(cards, "claimants", lambda config, number, lead, comments=None: [])
+    with pytest.raises(SystemExit, match=r"#12 was given 2 builders' branches, builder-2/12, builder-3/12, and no "
+                                         r"claim on the card says whose it is: give it one --card"):
+        batch.Batch.from_args(config, batch_args(repo, "12=builder-2/12", "12=builder-3/12"))
+
+
 def test_the_session_person_comes_from_colony_person(repo, config, monkeypatch):
     monkeypatch.setenv("COLONY_PERSON", "nobody")
     with pytest.raises(Exception, match="nobody"):
