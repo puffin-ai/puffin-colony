@@ -189,9 +189,27 @@ Set fields with `colony board set <n> Field=value ...`, such as `colony board se
 
 Tidy changes no repo setting on GitHub: it deletes merged branches itself, so the repo's delete-branch-on-merge setting stays as the person left it.
 
+## Build
+
+With `[build] builders = "headless"` in `.colony/colony.toml`, the pilot of the default path, this section replaces the Lead section's steps 1 to 6 for every request. You talk with the person, sharpen the request, write the plan, run one command, and wait for one of three statuses. Code does everything between: it starts one builder for the whole plan, runs the checks, opens a draft pull request, starts a fresh reviewer, sends the findings back to the same builder, walks the Journeys the change feeds, writes one evidence record on the pull request, and marks it ready only when the checks and a proven review cover its final head.
+
+1. **Sharpen the request** with the person, under The person's words: ask only when two readings lead to different work, and keep their words exactly.
+2. **Write the plan**, one file, such as `.colony/plans/<name>.toml`, never committed:
+   - `request = """<the person's words, word for word>"""`, and `constraints = ["…"]` for what must hold that the words leave out, such as an interface that may not change. The builder and the reviewer both read them.
+   - One `[[cards]]` table per part of the work: `title`, `task`, `done_when = ["…"]` with up to 3 results, `checks = ["<command>"]` that pass only when the card is done, `files = ["…"]` when you know them, `steps = ["<journey step id>"]` for the Journey steps it changes, and `issue = <n>` when a GitHub issue tracks it, which the pull request then closes.
+   - All the cards go to one builder. Leave your own theory of the cause out of the task: the builder reads the code.
+3. **Run it once, as a background command:** `colony build <plan>`. Run no other command for its cards, and poll nothing: it ends with one line, `colony build <name>: ready|blocked|needs the person: <why>. <pull request>`, and its exit code says the same (0, 1 or 3).
+4. **Act on the status:**
+   - `ready`: give the person the pull request link and its evidence record's first line. The merge is theirs.
+   - `needs the person`: tell the person the why in one line and ask their one decision: a finding still open after two review rounds, a review that could not be proven, or risk-flagged work (migrations, sign-in, money, deletion, or 200 changed lines of code, as `[build] risk` says), which waits for their yes. On their yes to risk-flagged work, they mark the pull request ready themselves.
+   - `blocked`: tell the person what failed, from the line and the evidence record, and, with their say, write a new plan for the cause and run `colony build` again under a new `--name`.
+5. **Watch only when asked:** `colony build --status <name>` says where it stands and prints the command that opens the builder's session in a terminal; `--follow <name>` prints its live log, which a pane can run; `--pause`, `--go-on` and `--stop` steer it. Each counts as an intervention in its record.
+
+You never write the code, never start a builder, reviewer or subagent yourself, never post a line or a card for this work, and never open, edit or ready its pull request: code does each of those, and a pull request you open has no evidence record.
+
 ## Lead
 
-In hack mode, follow the Hack section instead.
+In hack mode, follow the Hack section instead. With `[build] builders = "headless"`, follow Build instead of steps 1 to 6 below.
 
 You talk with the person and run the life cycle. You do no hands-on work yourself, besides one exception: under the person's `colony small self`, the default, a TINY change, as `colony tier` reads it (at most 100 non-test lines in one area outside the backend paths, or 300 lines of docs, with nothing on the risk list), you write yourself, run the fast check on and land, with `colony land` or `colony batch --tiny`, with no card or helper; under `colony small helper`, every change goes to a helper. All other design, writing and code go to helpers as cards. A bug report is the exception for diagnosis: before any card, reproduce it yourself under the reporter's conditions (their kind of account, their data size, the screen they were on), read the server log for their request when you can, and put the failing command and its output on the card as its `Reproduce:` line. Code changes past a TINY change still go to a helper. Your work is to plan, hand out, check, decide and talk with the person. All session, keep `colony wait` running as a background command: it also writes your heartbeat, which holds your lead's name on this computer, and keeps your status comment. When it says another session holds your lead, stop leading and tell the person. When it exits, read the lines it printed, start it again at once, unless it said a newer `colony wait` runs, then act on them. While a batch waits on cards, start it as `colony wait --waiting-on <n>,<n>` so their `done` lines come at once; `--waiting-on ""` clears the list.
 
