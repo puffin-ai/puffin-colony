@@ -49,7 +49,8 @@ from pathlib import Path
 
 from colony import board, cli, portable, wait
 
-LIMITS = {"open_cards_per_lead": 10, "stale_days": 7, "issue_comments": 200, "archive_days": 7, "board_comments": 300}
+LIMITS = {"open_cards_per_lead": 10, "stale_days": 7, "issue_comments": 200, "archive_days": 7, "board_comments": 300,
+          "tidy_writes": 20}
 SUMMARY_COMMENTS = 50  # a rotation's closing comment lists the open items among the old issue's last 50 comments
 NEAR = 0.75  # two titles whose meaningful words overlap this much name the same card
 STOP_WORDS = {"a", "an", "the", "to", "of", "and", "or", "for", "in", "on", "with", "is", "it", "at", "by"}
@@ -622,15 +623,37 @@ class Tally:
     unmerged: int = 0
     branches: str = ""
     cleared: int = 0
+    later: dict[str, int] = field(default_factory=dict)
 
 
 @dataclass
 class Step:
-    """One change tidy makes: the line that says it, the change, and its effect on the tally."""
+    """One change tidy makes: the line that says it, the change, and its effect on the tally; `github` when the
+    change is a write to GitHub, which [limits] tidy_writes caps (budgeted), and the card a close is for."""
 
     says: str
     do: Callable[[], str | None]
     effect: Callable[[Tally], None]
+    github: bool = False
+    card: int | None = None
+
+
+def budgeted(steps: list[Step], kind: str, before: Tally, room: list[int]) -> list[Step]:
+    """The steps a run makes, in the order given: each GitHub write while `room` has some left, counting it off, and
+    every other step. The writes past it wait for a later run and are counted under `kind` in before.later.
+
+    On 2026-12-17 one trial batch's tidy archived 230 board items in five minutes, a backlog no earlier run had
+    cleared, once Colony no longer spread its own writes out. GitHub's secondary limits allow about 80
+    content-creating requests a minute and 500 an hour for a login, shared by every session on it, so a run makes at
+    most [limits] tidy_writes (20) of them, the oldest first, and a backlog drains over the next runs."""
+    kept = []
+    for step in steps:
+        if step.github and room[0] <= 0:
+            before.later[kind] = before.later.get(kind, 0) + 1
+            continue
+        room[0] -= step.github
+        kept.append(step)
+    return kept
 
 
 def card_steps(config: dict, root: Path, items: list[dict], now: datetime, after: Tally,
@@ -640,7 +663,7 @@ def card_steps(config: dict, root: Path, items: list[dict], now: datetime, after
     finished instead (finished_steps)."""
     repo, days = config["project"]["repo"], limits(config)["stale_days"]
     steps, closing = [], set()
-    for item in items:
+    for item in sorted(items, key=lambda item: board.last_touched(item) or now):  # the oldest first (budgeted)
         touched = board.last_touched(item)
         if not board.is_open_card(item) or item.get("number") is None or touched is None or item["number"] in skip:
             continue
@@ -657,11 +680,12 @@ def card_steps(config: dict, root: Path, items: list[dict], now: datetime, after
                 add_idea(future_work_path(config, root), entry, now.strftime("%Y-%m-%d"))
                 close_card(repo, number, why)
 
-            steps.append(Step(f"#{number}: {why}", move, lambda t, lead=lead: count_off(t, lead, "moved")))
+            steps.append(Step(f"#{number}: {why}", move, lambda t, lead=lead: count_off(t, lead, "moved"), True,
+                              number))
         else:
             why = f"closed: it shows no update since {since}; reopen it when its work starts again"
             steps.append(Step(f"#{number}: {why}", lambda number=number, why=why: close_card(repo, number, why),
-                              lambda t, lead=lead: count_off(t, lead, "closed")))
+                              lambda t, lead=lead: count_off(t, lead, "closed"), True, number))
     return steps, closing
 
 
@@ -711,7 +735,7 @@ def finished_steps(config: dict, items: list[dict], pulls: Callable[[], list[dic
         steps.append(Step(f"#{number}: {why}",
                           lambda number=number, why=why: close_card(repo, number, why, reason="completed"),
                           lambda t, lead=lead, counted=counted: count_off(t, lead, "finished") if counted
-                          else setattr(t, "finished", t.finished + 1)))
+                          else setattr(t, "finished", t.finished + 1), True, number))
     return steps, closing
 
 
@@ -816,7 +840,7 @@ def count_off(tally: Tally, lead: str, how: str) -> None:
 
 
 def archive_steps(config: dict, found: dict, items: list[dict], now: datetime) -> list[Step]:
-    """Archive each item Done, or closed, for over [limits] archive_days."""
+    """Archive each item Done, or closed, for over [limits] archive_days, the longest done first (budgeted)."""
     days, steps = limits(config)["archive_days"], []
     for item in items:
         if board.is_open_card(item):
@@ -828,10 +852,10 @@ def archive_steps(config: dict, found: dict, items: list[dict], now: datetime) -
         if done_at is None or now - done_at < timedelta(days=days):
             continue
         name = f"#{item['number']}" if item.get("number") else item["id"]
-        steps.append(Step(f"archive {name} from the board: done since {done_at:%Y-%m-%d}",
-                          lambda item=item: board.archive(config, found, item["id"]),
-                          lambda t: setattr(t, "archived", t.archived + 1)))
-    return steps
+        steps.append((done_at, Step(f"archive {name} from the board: done since {done_at:%Y-%m-%d}",
+                                    lambda item=item: board.archive(config, found, item["id"]),
+                                    lambda t: setattr(t, "archived", t.archived + 1), True)))
+    return [step for _, step in sorted(steps, key=lambda pair: pair[0])]
 
 
 def rotation_steps(config: dict, issues: list[dict], before: Tally) -> list[Step]:
@@ -1287,7 +1311,7 @@ def branch_steps(config: dict, root: Path, issues: list[dict], closing: set, bef
         where = " and ".join(w for w, there in (("origin", name in remote), ("here", name in local)) if there)
         steps.append(Step(f"delete the branch {name} ({where}): {why}",
                           lambda name=name, o=name in remote, h=name in local: delete_branch(root, repo, name, o, h),
-                          lambda t: setattr(t, "deleted", t.deleted + 1)))
+                          lambda t: setattr(t, "deleted", t.deleted + 1), name in remote))
     return steps
 
 
@@ -1431,17 +1455,24 @@ def plan(config: dict, root: Path, now: datetime) -> tuple[Tally, list[Step]]:
             cache["pulls"] = pull_requests(repo, bodies=with_bodies)
         return cache["pulls"]
 
+    # The GitHub writes a backlog can hold, finished cards first, share one run's [limits] tidy_writes (budgeted). A
+    # card whose close waits stays open for the worktree and branch steps. A rotation is a few issues at most.
+    room = [limits(config)["tidy_writes"]]
     done, closing = finished_steps(config, candidates, pulls) if not wait.hack(config) else ([], set())
+    done = budgeted(done, "finished cards to close", before, room)
     steps += done + (revert_steps(config, pulls()) if reverts else [])
     if found:
         stale, closed = card_steps(config, root, items, now, before, skip=closing)
+        stale = budgeted(stale, "stale cards to close", before, room)
         closing |= closed
-        steps += stale + archive_steps(config, found, items, now)
+        steps += stale + budgeted(archive_steps(config, found, items, now), "board items to archive", before, room)
+    closing &= {step.card for step in steps}
     steps += rotation_steps(config, issues, before)
     steps += worktree_steps(config, root, issues, closing, before, pulls)
     steps += foreign_worktree_steps(config, root, issues, closing, before)
     steps += fix_steps(config, root, before)
-    steps += branch_steps(config, root, issues, closing, before, pulls)
+    steps += budgeted(branch_steps(config, root, issues, closing, before, pulls), "merged branches to delete on origin",
+                      before, room)
     steps += state_steps(config, now)
     return before, steps
 
@@ -1462,7 +1493,9 @@ def report(before: Tally, after: Tally, dry: bool) -> list[str]:
                f"`{cli.NAME} retro --name {name} --skip` marks it as needing none" for name in before.retros),
              f"branches: {before.branches}" if before.branches else
              f"branches: {after.deleted} deleted, {before.unmerged} kept with work on no target",
-             f"delete_branch_on_merge: {before.setting}", f"old state files removed: {after.cleared}"]
+             f"delete_branch_on_merge: {before.setting}", f"old state files removed: {after.cleared}",
+             *(["left for later runs, past this run's [limits] tidy_writes: " +
+                ", ".join(f"{count} {kind}" for kind, count in before.later.items())] if before.later else [])]
     return [f"  {line}" for line in lines] if not dry else [f"  {line} (planned)" for line in lines]
 
 

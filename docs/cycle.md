@@ -199,7 +199,7 @@ A helper's `done` line carries the list of the files its branch changed, read fr
 
 ## Tidy
 
-`colony tidy` runs at the end of every `colony batch`, and on demand. `colony tidy --dry-run` prints the plan and changes nothing.
+`colony tidy` runs at the end of every `colony batch`, and on demand. `colony tidy --dry-run` prints the plan and changes nothing. One run makes at most `[limits] tidy_writes` (20) GitHub changes, finished cards' closes first and the oldest items first, and names what waits for a later run.
 
 | It | When |
 | --- | --- |

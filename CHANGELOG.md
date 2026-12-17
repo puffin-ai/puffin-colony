@@ -58,7 +58,7 @@ A repair release. A batch's result tells the truth, a bug is reproduced before i
 
 - Statuses, the coordination issue's comments and start acknowledgements are read from the computer's shared copy of the comment feed while it is complete. `[github] read_ttl` defaults to 60 seconds, and a status edit no longer drops every cached read.
 - Colony refuses none of its own calls below GitHub's limits: the per-computer and per-session shares, the write split and `[github] calls_per_minute` are gone. A real rate limit is still waited out by every session. A config that still sets the old key loads with a note.
-- The call log names the Colony function behind each call.
+- The call log names the Colony function behind each call, past thin wrappers such as `board._gh`, which named all 351 board calls of one trial batch.
 - Every hook keeps a time budget of a few seconds, 8 for session start. It never waits on GitHub, a rate limit or a lock past it, and says in one line when what it shows is over a minute old.
 - The watchdog no longer keeps the pinned `Colony: status` issue; `colony watch --page` and `[watch] page` are gone.
 
@@ -72,6 +72,7 @@ A repair release. A batch's result tells the truth, a bug is reproduced before i
 - The guard no longer follows script files a line runs. That check made 1,262 of 2,811 measured blocks.
 - A refused command is always logged, and counts as a Colony bug only when one session meets it 3 times in an hour. A self-improve round proposes its causes as one decision and files issues only after the person's yes.
 - `colony tidy` removes clean, merged worktrees that another clone left in this repository's worktrees folder, and the state files of helpers gone longer than `[limits] stale_days`. `colony take` puts a card of another repository (a `Repo:` line) in that repository's own clone, or says to. Colony no longer remembers repositories in temp folders.
+- One `colony tidy`, the one each batch ends with too, makes at most `[limits] tidy_writes` (20) GitHub changes: finished cards' closes first, then stale cards', archives and branch deletes on origin, the oldest first, and says how many wait for a later run. One trial batch archived 230 board items in five minutes.
 - The hook commands never wait on the daily update notice.
 
 ### Windows and Linux
