@@ -42,6 +42,11 @@ account with room (run_agent). Ctrl-C or SIGTERM, or Ctrl-Break on Windows, stop
 batch has running, each in its own process group, and ends the batch at once (stop_on_signal). However a batch ends,
 no step stays marked running in its state.json. `colony batch --resume` goes on with a stopped batch in its own worktree: it keeps the rounds it
 recorded, merges what the cards' branches gained since, and runs the next round on that change (resume).
+A round's findings go back to the builder that owns each card, by its branch, `<builder>/<n>`, when that builder
+is live: a `start:` line from the batch's lead with the findings attached, and the round waits up to `[gate]
+owner_fix_minutes` for its new done line, then merges the card's branch (owner_fix). The builder fixes them with its
+whole context instead of a cold fixer session. A builder that is gone, a line that can't be posted, no done line in
+time, a public repo, or `[gate] fixes = "fixers"` gives the card a fixer, as before.
 Checks that fail with every card merged, in round 1 or a resumed batch's first round, stop the batch and send each
 failing line back to its card's builder, never to a fixer (send_back). Colony runs each fixer's own check on its
 commits, and a fix that fails it goes back to its fixer once, then is held (check_fix).
@@ -1374,6 +1379,13 @@ def check_settings(config: dict) -> None:
     if isinstance(after, bool) or not isinstance(after, (int, float)) or after < 0:
         raise SystemExit("[gate] walk_after_minutes is the minutes the person has to walk a changed screen before the "
                          "walker does, such as 30, or 0 to walk at once")
+    if str(config["gate"].get("fixes", "owner")) not in ("owner", "fixers"):
+        raise SystemExit('[gate] fixes is "owner", each card\'s findings back to its own builder, or "fixers", a fresh '
+                         'fixer session per card')
+    minutes = config["gate"].get("owner_fix_minutes", OWNER_FIX_MINUTES)
+    if isinstance(minutes, bool) or not isinstance(minutes, (int, float)) or minutes <= 0:
+        raise SystemExit("[gate] owner_fix_minutes is how long a round waits for a builder to fix its card's findings, "
+                         "such as 45")
     try:
         checks.validate(config)
         walk_browser(config)
@@ -3199,6 +3211,132 @@ def fix_card(b: Batch, r: int, card: str, items: list[Finding], head: str) -> tu
     return branch, path, failing
 
 
+OWNER_FIX_MINUTES = 45  # [gate] owner_fix_minutes: how long a round waits for a card's builder to fix its findings
+OWNER_POLL = 60  # seconds between looks for the builder's new done line (owner_fix)
+
+
+def fixes_by_owner(config: dict) -> bool:
+    """`[gate] fixes`: "owner", the default, sends a round's findings back to the builder that owns the card, which
+    fixes them with its whole context; "fixers" opens a fresh fixer session per card, as Colony did before 0.21."""
+    return str(config["gate"].get("fixes", "owner")) == "owner"
+
+
+def owner_name(branch: str) -> str:
+    """The session a card's branch belongs to, the `<builder>` of `<builder>/<n>` or `<builder>/<slug>`; "" for a
+    branch with no such prefix."""
+    name, sep, rest = branch.removeprefix("origin/").partition("/")
+    return name if sep and rest else ""
+
+
+def owner_alive(b: Batch, name: str) -> bool:
+    """Whether a builder is live on any computer, by the team's status comments (presence.everyone), or on this
+    computer by its wait's last poll when GitHub can't be read."""
+    from colony import capacity, presence
+
+    try:
+        alive, _, note = presence.everyone(b.config)
+    except (cli.ColonyError, OSError, ValueError, KeyError):
+        alive, note = [], "unread"
+    return any(s.name == name for s in alive) or (bool(note) and capacity.wait_running(b.tag, name))
+
+
+def owners(b: Batch, groups: dict[str, list[Finding]]) -> dict[str, str]:
+    """The cards of a round whose findings go back to their own builder (owner_fix), each with that builder: every
+    card whose branch names a live builder, under `[gate] fixes = "owner"`, while the batch knows its lead, who signs
+    the line. On a public repo the findings would be public on the card, so the fixers take them there."""
+    from colony import private
+
+    if not fixes_by_owner(b.config) or not b.lead:
+        return {}
+    found = {card: name for card in groups if (name := owner_name(b.cards[card])) and owner_alive(b, name)}
+    if found and private.is_public(b.config):
+        print(f"colony batch {b.name}: the repo is public, so the findings go to fixers, never onto the cards",
+              flush=True)
+        return {}
+    return found
+
+
+def ask_owner(b: Batch, r: int, card: str, items: list[Finding], owner: str) -> str:
+    """Post round r's findings for a card to the builder that owns it, as a `start:` line from the batch's lead with
+    the findings attached, and return when it went out, as GitHub stamps comments; "" when it could not be posted."""
+    from colony import transport, wait
+
+    sentence = (f"start: batch {b.name} round {r} left {len(items)} findings on your branch: fix them with your whole "
+                f"context, run {cli.NAME} fast-check, push, and post done again; they are attached")
+    notes = "\n".join(f"- {f.source or 'review'}: " + (f"`{f.path}:{f.line}` " if f.path else "") + f.text
+                      for f in items)
+    body = (wait.checked(wait.compose(owner, sentence, b.lead), sentence) + "\n\n"
+            + transport.attachment(f"findings-r{r}-{card}.md", notes + "\n"))
+    asked = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    try:
+        transport.send(b.config, owner, body, None if card_lines.is_cardless(card) else int(card))
+    except (cli.ColonyError, OSError, ValueError) as e:
+        print(f"colony batch {b.name}: the findings for {card_lines.label(card)} could not reach {owner}, so a fixer "
+              f"takes them: {e}", flush=True)
+        return ""
+    return asked
+
+
+def owner_done(b: Batch, card: str, since: str) -> str:
+    """The first done line on a card, or on the coordination issue for cardless work, posted after `since`, or ""."""
+    from colony import wait
+
+    try:
+        found = card_lines.cardless_card(b.config, card) if card_lines.is_cardless(card) else json.loads(
+            wait.gh("issue", "view", card, "--repo", b.project["repo"], "--json", "comments") or "{}")
+    except (cli.ColonyError, ValueError, OSError):
+        return ""
+    for comment in sorted(found.get("comments") or [], key=lambda c: c.get("createdAt") or ""):
+        if (comment.get("createdAt") or "") <= since:
+            continue
+        for raw in (comment.get("body") or "").splitlines():
+            said = wait.LINE.match(wait.MARKUP.sub("", raw))
+            if said and wait.DONE.match(said[2]):
+                return said[2].strip()
+    return ""
+
+
+def owner_fix(b: Batch, r: int, card: str, items: list[Finding], head: str, owner: str) -> tuple[str, Path, str]:
+    """Send a card's findings back to the builder that owns it (ask_owner), which fixes them with its whole context
+    instead of a cold fixer session, and wait for its new done line, up to `[gate] owner_fix_minutes`. Returns what
+    fix_card returns: the builder's pushed branch to merge, a detached worktree of it, which hold_to_stop_cases
+    reads, and "" for its check, which the builder ran and the next round runs again. A builder that is gone, a line
+    that can't be posted, or no done line in time leaves the card to a fixer (fix_card), and says why."""
+    asked, minutes = ask_owner(b, r, card, items, owner), float(b.config["gate"].get("owner_fix_minutes",
+                                                                                     OWNER_FIX_MINUTES))
+    why = "" if asked else "the line could not be posted"
+    if asked:
+        print(f"colony batch {b.name}: round {r}'s {len(items)} findings for {card_lines.label(card)} went back to "
+              f"{owner}, its builder; the round waits up to {minutes:g} min for its done line", flush=True)
+        step, started, clock = f"owner-r{r}-{card}", time.time(), time.strftime("%H:%M")
+        b.running(step, True)
+        try:
+            while not why:
+                if b.stopping:
+                    raise Stop("the batch was stopped")
+                time.sleep(OWNER_POLL)
+                if owner_done(b, card, asked):
+                    break
+                if not owner_alive(b, owner):
+                    why = f"{owner} is gone"
+                elif time.time() - started > minutes * 60:
+                    why = f"{owner} posted no done line in {minutes:g} min"
+        finally:
+            b.running(step, False)
+            b.minute(step, (time.time() - started) / 60, clock=clock)
+    if why:
+        print(f"colony batch {b.name}: {why}, so a fixer takes {card_lines.label(card)}'s findings", flush=True)
+        return fix_card(b, r, card, items, head)
+    _git(b.root, "fetch", "origin", check=False)
+    ref = card_ref(b, card, b.cards[card])
+    _, path = b.fix_names(card, r)
+    add_worktree(b.root, path, "--detach", start=ref)
+    if _git(path, "rev-list", "--count", f"{head}..HEAD") == "0":
+        _git(b.root, "worktree", "remove", "--force", str(path), check=False)
+        raise Stop(f"{owner} posted done for {card_lines.label(card)}'s round {r} findings with no new commit on {ref}")
+    return ref, path, ""
+
+
 def keep_edits(b: Batch, path: Path, card: str, r: int) -> bool:
     """Commit the edits a stopped fixer left uncommitted in its worktree, on its fix branch, so they merge with its
     commits and the next round reviews them, never dropped with the worktree. Says whether there were any."""
@@ -3302,7 +3440,9 @@ def round_notes(b: Batch) -> list[Finding]:
 
 
 def fix_round(b: Batch, r: int, findings: list[Finding]) -> None:
-    """Route the findings to their cards, run one fixer per card in parallel, and merge every fix branch into the batch.
+    """Route the findings to their cards, send each card's back to its own live builder (owner_fix) or, under
+    `[gate] fixes = "fixers"` or with that builder gone, run one fixer per card, all in parallel, and merge every fix
+    into the batch.
     A fixer stopped as silent (fix_card) has the edits it left uncommitted committed on its branch (keep_edits), and
     its commits merge, such as one that committed and then waited on a background check, and the next round reviews
     them. One with no commit and no edit merges nothing: the round goes on with its findings still open. A fix that
@@ -3332,8 +3472,10 @@ def fix_round(b: Batch, r: int, findings: list[Finding]) -> None:
                                           for card, items in groups.items()}
         b.save()
     fixed, stops, merged = [], [], []
+    owned = owners(b, groups)
     with futures.ThreadPoolExecutor(max_workers=len(groups)) as pool:
-        jobs = {card: pool.submit(fix_card, b, r, card, items, head) for card, items in groups.items()}
+        jobs = {card: pool.submit(owner_fix, b, r, card, items, head, owned[card]) if card in owned
+                else pool.submit(fix_card, b, r, card, items, head) for card, items in groups.items()}
         for card, job in jobs.items():
             try:
                 fixed.append((card, *portable.waited(job)))
@@ -3844,6 +3986,10 @@ def plan(b: Batch) -> str:
     if b.checks_only:
         lines.append("  no reviewer, walk or fixers: --fast stops when the checks fail")
     else:
+        if fixes_by_owner(b.config):
+            lines.append("  each card's findings go back to its own live builder as a start line with them attached, "
+                         "and the round waits up to [gate] owner_fix_minutes for its done line; a card whose builder "
+                         "is gone, or that sends no done line in time, gets a fixer")
         lines.append("  fixers, in parallel: $ " + shlex.join(claude_cmd(b.config, "fixer", "<fixer prompt>", [b.reports])))
     lines += [f"  rounds: at most {rounds}; done at {', '.join(done)}"
               + ("" if b.checks_only else f"; after round {rounds}, each finding still open becomes a card and the PR "
