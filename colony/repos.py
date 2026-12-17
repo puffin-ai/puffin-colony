@@ -3,6 +3,8 @@
 - Each command that loads a repo's `.colony/colony.toml` records the repo's top folder and the time in `repos.json`,
   in the personal config folder (profile.config_home), at most once a minute (remember). It records the clone's main
   checkout, not a worktree, when the main checkout has the config too. A file it can't write never stops the command.
+  A repo under the system temp folder or /tmp, as test runs and trials make, is never remembered, and reading the
+  list drops repos whose folder is gone (read).
 - Outside a git checkout, a command that needs a repo picks one (choose): `$COLONY_REPO` when set, else the default the
   person set, else the only remembered repo that still has its config. With several and no default it stops and lists
   them; with none it stops and says to run `colony` once inside the repo.
@@ -23,8 +25,8 @@
   (source_line).
 - Your own install says, at most once a day, on stderr in one line, when it is older than the newest release tag on
   GitHub or the pin of the repo it runs for, with the command that updates it for how it was installed
-  (update_notice). It never installs anything, and it says nothing offline, inside a helper session, or when it
-  can't tell how it was installed.
+  (update_notice). It never installs anything, and it says nothing offline, inside a helper session, before a hook
+  command (cli.main), or when it can't tell how it was installed.
 - `colony repos` lists the remembered repos, marking the default and any that are gone. `colony repos default <path>`
   sets the default, and `colony repos forget <path>` drops one.
 
@@ -38,6 +40,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -57,6 +60,7 @@ PIN = re.compile(r"^pin=(\S+)$", re.MULTILINE)  # the launcher's pin line, as gu
 NOTICE_FILE = "update-check.json"  # in the personal config folder: when the update notice last asked GitHub
 NOTICE_EVERY = 24 * 3600  # seconds: the update notice asks GitHub at most once a day
 NOTICE = True  # the tests turn the update notice off, so no test asks GitHub
+TEMP_FOLDERS = (tempfile.gettempdir(), "/tmp")  # repos under these are throwaway: never remembered
 
 
 def path() -> Path:
@@ -66,13 +70,27 @@ def path() -> Path:
 
 
 def read() -> dict:
-    """The remembered repos and the default, empty when the file is missing or unreadable."""
+    """The remembered repos and the default, empty when the file is missing or unreadable. A repo whose folder is gone
+    is dropped, so a deleted clone or trial folder never lingers in the list."""
     data = wait.read_json(path(), {})
     if not isinstance(data, dict):
         data = {}
     if not isinstance(data.get("repos"), dict):
         data["repos"] = {}
+    data["repos"] = {repo: entry for repo, entry in data["repos"].items() if Path(repo).is_dir()}
     return data
+
+
+def throwaway(folder: Path) -> bool:
+    """Whether a folder is under the system temp folder or /tmp, where test runs and trials make repos that are gone
+    within the day, so remembering them would only fill the list."""
+    for temp in TEMP_FOLDERS:
+        try:
+            if folder.resolve().is_relative_to(Path(temp).resolve()):
+                return True
+        except OSError:
+            continue
+    return False
 
 
 def has_config(folder: Path) -> bool:
@@ -92,7 +110,10 @@ def remember(root: Path | None = None, now: datetime | None = None) -> None:
     """Record a repo, this one by default, and the time it was used. Best effort: a failure never stops the
     command."""
     try:
-        key = str(top(root or cli.repo_root()))
+        folder = top(root or cli.repo_root())
+        if throwaway(folder):
+            return
+        key = str(folder)
         now = now or datetime.now(timezone.utc)
         data = read()
         entry = data["repos"].get(key)
@@ -339,6 +360,33 @@ def hand_off(argv: list[str]) -> int | None:
             print(why, file=sys.stderr)
         return None
     return subprocess.run([*command, *argv]).returncode  # the launcher's install matches the pin, so it never loops
+
+
+def clone_of(repo: str, root: Path) -> Path | None:
+    """This computer's clone of another repo, `repo` as owner/name, by its main checkout: the checkout
+    `[colony] source` names for `root` (source_setting), else a remembered repo (read) whose origin is that repo on
+    GitHub; None when Colony knows of none."""
+    from colony import folders, freeze
+
+    named = source_setting(root)
+    folders_ = [Path(named).expanduser()] if named else []
+    for folder in folders_ + [Path(found) for found in read()["repos"]]:
+        if folder.is_dir() and freeze.github_repo(folder).lower() == repo.lower():
+            return folders.main_checkout(folder) or folder
+    return None
+
+
+def worktrees_of(clone: Path) -> Path:
+    """Another clone's worktrees folder: `[project] worktrees` in its own .colony/colony.toml, from the clone's
+    folder when it is relative, else the default, .worktrees inside the clone."""
+    from colony import configs, folders
+
+    try:
+        named = (configs.read(clone / cli.DIR / cli.CONFIG_NAME).get("project") or {}).get("worktrees")
+    except (cli.ColonyError, OSError, UnicodeDecodeError, AttributeError):
+        named = None
+    folder = Path(named if isinstance(named, str) and named else folders.WORKTREES).expanduser()
+    return folder if folder.is_absolute() else Path(os.path.normpath(clone / folder))
 
 
 def repo_for() -> Path | None:

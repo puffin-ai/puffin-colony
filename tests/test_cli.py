@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 from conftest import stub_path
-from colony import cli, portable, statuspage, watch
+from colony import cli, portable
 
 PACKAGE = Path(str(resources.files("colony")))
 CONFIG = """
@@ -41,7 +41,9 @@ provider_dollars = 0
 """
 ENV_NAMES = ("COLONY_SESSION COLONY_PERSON COLONY_ACCOUNT CLAUDE_CONFIG_DIR CLAUDE_CODE_RETRY_WATCHDOG "
              "CLAUDE_CODE_RETRY_WATCHDOG_MAX_WAIT_MS CLAUDE_CODE_AUTO_COMPACT_WINDOW")
-LEAD_PROMPT = "'Run `colony` and do what it prints, then read .colony/playbook.md, Lead section, and start.'"
+LEAD_PROMPT = ("'Run `colony` and do what it prints, then run `colony playbook lead`, your part of "
+               ".colony/playbook.md, and start. Reproduce a bug report yourself, under the conditions the reporter "
+               "had, before you make its card.'")
 
 
 SETTINGS_FLAG = re.compile(r" --settings '[^']*'")
@@ -54,8 +56,9 @@ def no_settings(out: str) -> str:
 
 def builder_prompt(name):
     """A builder's first prompt as the dry run quotes it, with the line that renames the session to its name."""
-    return shlex.quote(f"Read .colony/playbook.md, Builder section. You are {name}. Start the wait. "
-                       "Before you change anything on a card, study its files and the pages that decide them. "
+    return shlex.quote(f"Run `colony playbook builder`, your part of .colony/playbook.md. You are {name}. Start the wait. "
+                       "Before you change anything on a card, study its files and the pages that decide them. A bug card "
+                       "starts with the diagnosing-bugs skill: reproduce the bug before you edit. "
                        f"Rename this session in the app's sidebar to {name}, with the app's own rename tool when you "
                        "have one; when you have none, skip this quietly.")
 
@@ -129,7 +132,7 @@ def run_colony(home, *args, cwd):
                           env={"HOME": str(home), "PATH": stub_path(home / 'bin')}, stdin=subprocess.DEVNULL)
 
 
-def test_colony_checks_prints_here_by_default_keeps_a_new_mode_and_the_status_page_shows_it(config, capsys):
+def test_colony_checks_prints_here_by_default_and_keeps_a_new_mode(config, capsys):
     """Card 4031: who looks, here, later or away, is set apart from how hard the walker looks, once or loop, and
     `colony checks away loop` sets both as one setting; a bare `away` loops. `away-mode` sets what here becomes while
     the person is away, away loop by default."""
@@ -138,12 +141,9 @@ def test_colony_checks_prints_here_by_default_keeps_a_new_mode_and_the_status_pa
         return capsys.readouterr().out
 
     assert checks() == "Screen checks: here once; away loop while you are away\nScreens waiting for you: none\n"
-    assert "Screen checks: here once; away loop while you are away\n" in statuspage.render(
-        config, {}, watch.settings(config), time.time())
     assert checks("away", "once").startswith("Screen checks: away once: wrote ")
     assert checks("away").startswith("Screen checks: away loop: wrote ")  # a bare who drops the walk to its default
     assert checks("later").startswith("Screen checks: later: wrote ")
-    assert "Screen checks: later\n" in statuspage.render(config, {}, watch.settings(config), time.time())
     assert checks("here", "loop").startswith("Screen checks: here loop; away loop while you are away: wrote ")
     # PR 401's review: a walk alone means away with that walk, as `colony checks once|loop` did in 0.14
     assert checks("once").startswith("Screen checks: away once: wrote ")
@@ -156,13 +156,10 @@ def test_colony_checks_prints_here_by_default_keeps_a_new_mode_and_the_status_pa
         assert "takes <here|later|away> [once|loop]" in "".join(capsys.readouterr())
 
 
-def test_colony_small_prints_self_by_default_keeps_helper_and_the_status_page_shows_it(config, capsys):
+def test_colony_small_prints_self_by_default_and_keeps_helper(config, capsys):
     assert cli.main(["small"]) == 0 and capsys.readouterr().out == "Small changes: self\n"
-    assert "Screen checks: here once; away loop while you are away\nSmall changes: self\n" in statuspage.render(
-        config, {}, watch.settings(config), time.time())
     assert cli.main(["small", "helper"]) == 0 and capsys.readouterr().out.startswith("Small changes: helper: wrote ")
     assert cli.main(["small"]) == 0 and capsys.readouterr().out == "Small changes: helper\n"
-    assert "Small changes: helper\n" in statuspage.render(config, {}, watch.settings(config), time.time())
     assert cli.main(["checks"]) == 0 and capsys.readouterr().out.startswith("Screen checks: here once;")
     with pytest.raises(SystemExit):
         cli.main(["small", "nobody"])
@@ -203,31 +200,31 @@ def accounts(home, *people):
     return {"accounts": {n: {"config_dir": str(home / n), "person": p} for n, p in zip(names, people)}}
 
 
-def test_pick_account_takes_lowest_saved_usage_and_counts_any(home):
+def test_pick_takes_lowest_saved_usage_and_counts_any(home):
     config = accounts(home, "ana", "ana", "bo", "any")
     write_usage(home / "a", 70, timedelta(hours=2))
     write_usage(home / "b", 20, timedelta(hours=2))
     write_usage(home / "c", 0, timedelta(hours=2))  # another person's account never counts
     write_usage(home / "d", 10, timedelta(hours=2))
-    assert cli.pick_account(config, "ana") == ("d", str(home / "d"))
+    assert cli.pick(config, "ana")[:2] == ("d", str(home / "d"))
 
 
-def test_pick_account_counts_a_reset_window_as_empty(home):
+def test_pick_counts_a_reset_window_as_empty(home):
     config = accounts(home, "ana", "ana")
     write_usage(home / "a", 90, timedelta(hours=-1))
     write_usage(home / "b", 20, timedelta(hours=2))
-    assert cli.pick_account(config, "ana")[0] == "a"
+    assert cli.pick(config, "ana")[0] == "a"
 
 
-def test_pick_account_falls_back_to_first_without_saved_usage(home):
+def test_pick_falls_back_to_first_without_saved_usage(home):
     config = accounts(home, "bo", "ana", "ana")
-    assert cli.pick_account(config, "ana") == ("b", str(home / "b"))
+    assert cli.pick(config, "ana")[:2] == ("b", str(home / "b"))
 
 
-def test_pick_account_prefers_the_folders_this_computer_has(home):
+def test_pick_prefers_the_folders_this_computer_has(home):
     config = accounts(home, "ana", "ana")
     (home / "b").mkdir()
-    assert cli.pick_account(config, "ana")[0] == "b"
+    assert cli.pick(config, "ana")[0] == "b"
 
 
 def usage_stub(home: Path) -> Path:
@@ -291,9 +288,9 @@ def test_refresh_usage_is_off_when_its_env_is_set(home):
     assert not log.exists()
 
 
-def test_pick_account_refuses_an_unknown_person(home):
+def test_pick_refuses_an_unknown_person(home):
     with pytest.raises(cli.ColonyError, match="'zed'"):
-        cli.pick_account(accounts(home, "ana"), "zed")
+        cli.pick(accounts(home, "ana"), "zed")
 
 
 def test_person_comes_from_the_flag_then_the_session_env_then_the_git_user(home, monkeypatch):
@@ -647,7 +644,7 @@ def test_cli_dry_run_on_the_default_folder_leaves_config_dir_unset(home, host, c
 def test_the_version_comes_from_the_package(capsys):
     with pytest.raises(SystemExit):
         cli.main(["--version"])
-    assert capsys.readouterr().out.strip() == "Puffin Colony 0.19.5"
+    assert capsys.readouterr().out.strip() == "Puffin Colony 0.20.0"
 
 
 def test_lead_keeps_the_api_key_only_when_the_config_says_so(home, host, config, capsys):
@@ -664,14 +661,14 @@ def test_lead_keeps_the_api_key_only_when_the_config_says_so(home, host, config,
 
 # Colony 0.2's wiring: every command, the researcher and spec sessions, their roles, and the account choice
 
-COMMANDS = ("join", "open", "helpers", "view", "claim", "orchestrator", "o", "image", "take", "research", "spec", "tester", "wait", "gh-calls", "say", "private", "post", "batch", "walked", "status", "fast-check", "check", "ci", "merge", "land", "share", "need", "stop", "handoff", "live", "gate", "sync", "try", "tier",
+COMMANDS = ("join", "open", "helpers", "view", "claim", "orchestrator", "o", "image", "take", "research", "spec", "wait", "gh-calls", "say", "private", "post", "batch", "walked", "status", "fast-check", "check", "ci", "merge", "land", "share", "need", "stop", "handoff", "live", "gate", "sync", "try", "tier",
             "needs", "handover", "stats", "retro", "board", "check-docs", "suppressions", "hooks", "upgrade", "safety", "who", "whoami",
-            "tidy", "idea", "card", "release", "freeze", "branches", "health", "step", "plain", "profile", "checks", "small", "prefer", "capacity", "services", "lock", "wake", "open-later", "waves", "accounts",
+            "tidy", "idea", "card", "release", "freeze", "profile", "checks", "small", "away", "back", "prefer", "capacity", "services", "lock", "wake", "open-later", "waves", "accounts",
             "crash-report", "resume",
             "boot", "summary", "mode", "plan", "orders", "session-hook", "ask", "decisions", "answer", "never-raise",
             "spend", "approve", "merges", "intent", "report", "watch", "progress", "watchdog", "dashboard",
-            "leads", "lend", "borrow", "worktree", "host", "host-session", "config", "journeys", "setup", "fix-links", "skill-install", "tools", "ack", "redeliver", "waits", "nudge",
-            "fixtures", "findings", "repos", "improve", "preview-run")
+            "leads", "lend", "borrow", "worktree", "host", "host-session", "config", "journeys", "setup", "fix-links", "skill-install", "tools", "playbook", "ack", "redeliver", "waits", "nudge",
+            "fixtures", "repos", "improve", "preview", "preview-run")
 
 
 def test_the_command_line_holds_every_tracks_commands(capsys):
@@ -712,7 +709,7 @@ def test_research_opens_a_researcher_whose_brief_holds_the_question(config, caps
 
 
 def test_a_leads_researcher_starts_with_its_leads_standing_orders(config, capsys, monkeypatch):
-    """The profile and boot join: a researcher, spec agent or tester a lead opens is its helper, and its first prompt
+    """The profile and boot join: a researcher or spec agent a lead opens is its helper, and its first prompt
     carries the lead's standing orders for helpers, read through profile.py (boot.helper_brief)."""
     from colony import profile
 
@@ -726,16 +723,6 @@ def test_a_leads_researcher_starts_with_its_leads_standing_orders(config, capsys
     assert "\n\nStanding orders for ana's helper" in prompt and "the full suite once per batch" in prompt
 
 
-def test_tester_opens_a_tester_whose_brief_holds_the_release(config, capsys):
-    url = "https://github.com/acme/demo/pull/20"
-    assert cli.main(["tester", url, "--dry-run", "--person", "ana"]) == 0
-    out = capsys.readouterr().out
-    assert "command: claude --remote-control demo-tester --model m --effort medium " in out
-    assert "You are the tester for demo." in out and f"The release: {url}" in out
-    assert 'lead "blocked: <the step, and whose it is>"' in out and "one findings list" in out
-    assert "colony fixtures" in out and "colony findings next <release number>" in out
-    assert "{release}" not in out and "{project}" not in out
-    assert "dry run: tester on account first" in out
 
 
 def test_spec_names_the_vault_colony_toml_sets(host, capsys):
@@ -769,9 +756,9 @@ def test_a_brief_with_an_unknown_placeholder_or_an_empty_request_is_refused(conf
     assert error in capsys.readouterr().err
 
 
-def test_a_config_without_the_researcher_spec_or_tester_role_takes_the_builders_settings(config):
-    assert "researcher" not in CONFIG and "spec =" not in CONFIG and "tester" not in CONFIG  # an 0.1 colony.toml loads
-    for role in (cli.RESEARCHER, cli.SPEC, cli.TESTER):
+def test_a_config_without_the_researcher_or_spec_role_takes_the_builders_settings(config):
+    assert "researcher" not in CONFIG and "spec =" not in CONFIG  # an 0.1 colony.toml loads
+    for role in (cli.RESEARCHER, cli.SPEC):
         assert config["roles"][role] == config["roles"]["builder"] == {"model": "m", "effort": "medium"}
     config["roles"]["builder"]["effort"] = "low"
     assert config["roles"][cli.SPEC]["effort"] == "medium"  # a copy, not the builder's own table
@@ -790,29 +777,18 @@ def test_the_example_config_holds_the_new_tables(home):
 
     config = cli.load_config(PACKAGE / "colony.toml.example")
     assert config["roles"]["researcher"]["model"] and config["roles"]["spec"]["effort"]
-    assert config["roles"]["tester"]["model"] and config["roles"]["tester"]["effort"]
     assert "transport" not in config["messages"]  # every line goes by GitHub
     assert "board" in config and "prefer_account" not in config["project"]
     knowledge = config["knowledge"]
     assert knowledge["vault"] == "knowledge"
-    assert {name: knowledge[name] for name in vault.CHECKS} == vault.CHECKS  # each check, with its default mode
     assert vault.read_settings(config).vault == "knowledge"
-
-
-def test_every_shipped_rule_fits_the_example_configs_rule_budgets(home):
-    from colony import vault
-
-    settings = vault.read_settings(cli.load_config(PACKAGE / "colony.toml.example"))
-    for path in [*(PACKAGE / "presets").glob("*/rules/*.md"), *(PACKAGE / "knowledge" / "rules").glob("*.md")]:
-        budget = settings.rule_budgets.get(path.stem, settings.rule_chars)
-        assert len(path.read_text()) <= budget, f"{path.relative_to(PACKAGE)} runs past its budget of {budget}"
 
 
 def test_prefer_account_and_drain_are_gone_and_an_old_config_still_loads(host):
     (host / "colony.toml").write_text(CONFIG.replace('checks = "make check"', 'checks = "make check"\n'
                                                                              'prefer_account = "admin"\ndrain = true'))
     config = cli.load_config(host / "colony.toml")  # the live config still has the line, so it must keep loading
-    assert cli.pick_account(config, "ana")[0] == "first"  # and the line no longer steers the pick
+    assert cli.pick(config, "ana")[0] == "first"  # and the line no longer steers the pick
 
 
 def test_a_people_table_must_name_real_accounts(host):
@@ -875,3 +851,60 @@ def test_a_small_cards_first_prompt_carries_only_the_card_its_paths_and_their_ru
     assert "load when you open their files: .claude/rules/accessibility.md\n" in lean  # never database.md
     assert cli.builder_prompt("builder-2", config, card=42) == cli.builder_prompt("builder-2", config)  # size M
 
+
+
+def test_a_bug_card_never_starts_lean_however_small(monkeypatch):
+    """The onboarding saga: a builder on a small bug card read only the card's files, so the cause, elsewhere in
+    the repo, was never found. A bug card, by its title, a `Kind: bug` line or a `Reproduce:` line, gets the usual
+    prompt, which sends it to the diagnosing-bugs skill."""
+    from colony import cards, wait
+
+    small = "Folders: apps/web/\npredicted: S, 10 min"
+    found = {41: {"title": "builder-2: fix: the week never drafts", "body": small},
+             42: {"title": "bug: the week never drafts", "body": small},
+             43: {"title": "builder-2: the week never drafts", "body": f"Kind: bug\n{small}"},
+             44: {"title": "builder-2: the week", "body": f"Reproduce: pytest tests/test_week.py\n{small}"},
+             45: {"title": "builder-2: the fix list", "body": small}}
+    monkeypatch.setattr(wait, "gh", lambda *args: json.dumps(found[int(args[2])]))
+    config = {"project": {"repo": "acme/demo", "name": "demo"}}
+    usual = cli.builder_prompt("builder-2", config)
+    assert "diagnosing-bugs skill" in usual
+    for card in (41, 42, 43, 44):
+        assert cli.builder_prompt("builder-2", config, card=card) == usual, card
+    assert cards.starts_lean(small, title="builder-2: the fix list")
+    assert not cards.is_bug("Colony fix: stuck wait", "")  # a self-improve card's title is not a bug title
+    assert cards.is_bug("builder-2: fix(web): the label", "") and cards.is_bug("Bug: x", "")
+
+
+def test_colony_playbook_prints_only_a_roles_part_of_the_installed_playbook(tmp_path, monkeypatch, capsys):
+    """98% of builders opened the whole 12,000-word playbook because it is one file. `colony playbook <role>` prints
+    the intro, the role's section and the shared ones it needs, from the repo's own filled-in copy."""
+    (tmp_path / ".colony").mkdir()
+    (tmp_path / ".colony" / "playbook.md").write_text(
+        "# The colony playbook\n\nIntro on dev.\n\n## Lines\n\nLines.\n\n## Stop list\n\nStop.\n\n## Tiers\n\nTiers.\n\n"
+        "## Builder\n\nBuild on dev.\n\n### Deep\n\nDeep.\n\n## Hack\n\nHack.\n\n### The board\n\nHack board.\n")
+    monkeypatch.setattr(cli, "repo_root", lambda: tmp_path)
+    run = cli.build_parser().parse_args(["playbook", "builder"])
+    assert run.run({"project": {}}, run) == 0
+    out = capsys.readouterr().out
+    assert out.startswith("# The colony playbook\n\nIntro on dev.\n\n## Builder\n\nBuild on dev.\n\n### Deep\n\nDeep.\n\n"
+                          "## Lines\n\nLines.\n\n## Stop list\n\nStop.\n")
+    assert "Tiers." not in out and "Hack." not in out
+    assert out.rstrip().endswith("`colony playbook <section>` when a step points there: tiers, hack, the board.")
+    run = cli.build_parser().parse_args(["playbook", "tiers", "deep"])
+    assert run.run({"project": {}}, run) == 0
+    assert capsys.readouterr().out.startswith("## Tiers\n\nTiers.\n\n### Deep\n\nDeep.\n")
+    run = cli.build_parser().parse_args(["playbook", "builder"])  # in hack mode, a builder's part is the Hack section
+    assert run.run({"project": {"mode": "hack"}}, run) == 0
+    assert "## Hack\n\nHack.\n\n### The board\n\nHack board." in capsys.readouterr().out
+    with pytest.raises(cli.ColonyError, match="has no spec section; name a role or a section: lead, builder, "
+                                              "orchestrator, hack, lines, stop list, tiers, deep, the board$"):
+        run = cli.build_parser().parse_args(["playbook", "spec"])
+        run.run({"project": {}}, run)
+
+
+def test_the_packaged_playbook_holds_every_section_a_role_reads():
+    _, parts = cli.playbook_parts(cli.package_file("playbook.md"))
+    for role, names in cli.PLAYBOOK_ROLES.items():
+        for name in names:
+            assert name.lower() in parts, (role, name)

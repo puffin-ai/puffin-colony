@@ -12,13 +12,15 @@ on route drift: a route the command prints that no step's `route` covers and no 
 step's `route` the command no longer prints.
 
 A card names the steps it changes on a `Steps:` line, or writes `Steps: none`. `colony card new` and `colony take`
-refuse an id the map lacks (refuse_unknown), and `colony fast-check` fails a branch that changes a step its card's line
-does not name (unnamed_lines). A step counts as changed when a changed file matches its `files`, or when it `uses` a
-changed step (changed_steps). All of it needs `[journeys] dir` set and a map in it; every other project sees no change.
+refuse an id the map lacks (refuse_unknown), and `colony fast-check` notes each step a branch changes that its card's
+line does not name (unnamed_lines). A step counts as changed when a changed file matches its `files` or one of its
+checks' test files, or is a file its checks' runs executed (run_checks records them, attach_recorded reads them), or
+when it `uses` a changed step (changed_steps). All of it needs `[journeys] dir` set and a map
+in it; every other project sees no change.
 
 `colony journeys run` runs the `by` tests of chosen steps through `[journeys.runners]` and keeps each check's last
-RUNS_KEPT results beside the checks ledger (run_checks), and `colony journeys show` prints each step's colour from them
-(colour, row). `colony fast-check` runs the checks of the steps its card names (card_runs), and `colony batch` those of
+RUNS_KEPT results beside the checks ledger (run_checks), and `colony journeys show` prints each step's state from them
+(verdict, row). `colony fast-check` runs the checks of the steps its card names (card_runs), and `colony batch` those of
 every step its cards name. A batch's walker walks the paths through its changed steps, each from the persona standing
 at the step before (walk_text), and each step keeps its last walk and the person's last look (record_walks). Python
 3.11+ standard library only.
@@ -29,8 +31,10 @@ import difflib
 import fnmatch
 import hashlib
 import http.client
+import json
 import re
 import subprocess
+import tempfile
 import time
 import tomllib
 import urllib.parse
@@ -103,6 +107,22 @@ class Step:
     files: list[str] = field(default_factory=list)
     shot: bool = False
     checks: list[Check] = field(default_factory=list)
+    recorded: frozenset[str] = frozenset()  # the repo files its checks' latest counted runs executed
+
+    @property
+    def inputs(self) -> list[str]:
+        """The step's declared globs: its `files` and the test file of each of its checks, since a change to a test
+        expires its evidence just as a change to the screen does. The files its checks ran are `recorded`."""
+        return self.files + [check.test_path for check in self.checks if check.test_path]
+
+    @property
+    def declared_only(self) -> bool:
+        """Whether no run of its checks recorded what it executed, so its map is only what the page declares."""
+        return not self.recorded
+
+    def covers(self, path: str) -> bool:
+        """Whether a repo path is one of the step's inputs: a declared glob matches it, or a run executed it."""
+        return path in self.recorded or any(matches(path, glob) for glob in self.inputs)
 
 
 @dataclass
@@ -482,8 +502,8 @@ def list_routes(repo: Path, command: str) -> list[str]:
     """The routes `[journeys] routes` prints, one per line, in order, each once."""
     shell_cmd, use_shell, env = portable.shell(command, None)
     try:
-        run = subprocess.run(shell_cmd, shell=use_shell, cwd=repo, env=env, capture_output=True, text=True,
-                             timeout=ROUTES_TIMEOUT)
+        run = portable.run_within(shell_cmd, ROUTES_TIMEOUT, shell=use_shell, cwd=repo, env=env, capture_output=True,
+                                  text=True)
     except subprocess.TimeoutExpired:
         raise cli.ColonyError(f"[journeys] routes ran past {ROUTES_TIMEOUT} s: `{command}`") from None
     if run.returncode:
@@ -515,14 +535,15 @@ STEPS_LINE = re.compile(r"^\W*steps\W*:\s*(.+)$", re.I)  # a card's `Steps: a.b,
 
 
 def load(config: dict, repo: Path | None = None) -> list[Journey] | None:
-    """The map, when `[journeys] dir` is set and names a folder; else None, and Colony checks no step."""
+    """The map, when `[journeys] dir` is set and names a folder, each step with the files its checks' runs recorded
+    (attach_recorded); else None, and Colony checks no step."""
     if "dir" not in config.get("journeys", {}):
         return None
     settings = read_settings(config)
     repo = repo or cli.repo_root()
     if not (repo / settings.dir).is_dir():
         return None
-    return read_map(repo, settings)[0]
+    return attach_recorded(config, read_map(repo, settings)[0])
 
 
 def steps_named(body: str) -> list[str] | None:
@@ -574,7 +595,7 @@ def offer_line(config: dict, body: str) -> str:
         return ""
     planned = cards.planned_paths(body)
     ids = [step.id for journey in journeys for step in journey.steps
-           if any(touches(glob, path) for glob in step.files for path in planned)]
+           if any(touches(glob, path) for glob in step.inputs for path in planned)]
     if not ids:
         return ""
     return (f"note: the card has no Steps: line, and its paths draw these steps: {', '.join(ids)}. Add "
@@ -582,11 +603,11 @@ def offer_line(config: dict, body: str) -> str:
 
 
 def changes(journeys: list[Journey], paths: list[str]) -> dict[str, str]:
-    """Each step the changed `paths` change, by id, with why: a path its `files` match, or a step it `uses` that
-    changed, through any number of `uses`."""
+    """Each step the changed `paths` change, by id, with why: a path it covers (its `files`, its checks' test files or
+    a file its checks' runs executed), or a step it `uses` that changed, through any number of `uses`."""
     why = {}
     for step in (step for journey in journeys for step in journey.steps):
-        if path := next((p for p in paths if any(matches(p, glob) for glob in step.files)), ""):
+        if path := next((p for p in paths if step.covers(p)), ""):
             why[step.id] = f"changes {path}"
     return spread(journeys, why)
 
@@ -606,10 +627,63 @@ def spread(journeys: list[Journey], why: dict[str, str]) -> dict[str, str]:
 
 
 def changed_steps(journeys: list[Journey], paths: list[str]) -> list[Step]:
-    """The steps a change to `paths` changes, in the map's order: a path its `files` match, or a changed step it
+    """The steps a change to `paths` changes, in the map's order: a path its inputs match, or a changed step it
     `uses`. Cards 3, 5 and 6 of Journeys build on it."""
     why = changes(journeys, paths)
     return [step for journey in journeys for step in journey.steps if step.id in why]
+
+
+# What counts as product source when Colony measures what the map covers (is_source): code a run can record.
+SOURCE_SUFFIXES = (".py", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts")
+TEST_NAMES = ("test_*.py", "*_test.py", "conftest.py", "*.test.*", "*.spec.*")  # a test file's own name
+TEST_FOLDERS = {"tests", "test", "__tests__", "e2e"}
+
+
+def is_source(config: dict, path: str) -> bool:
+    """Whether a repo path is product source a Journey step should cover: code of a kind a run records
+    (SOURCE_SUFFIXES), in one of the `[checks] areas` folders when the project names any, and none of a docs folder
+    (`[cycle] docs`), a `[project] generated` glob, the map's own folder, or a test, by its name, its folder or a
+    `[journeys.runners]` glob."""
+    from colony import batch, cycle
+
+    table = config.get("journeys", {})
+    folders = [folder for paths in batch.check_areas(config).values() for folder in paths]
+    name, parents = path.rsplit("/", 1)[-1], path.split("/")[:-1]
+    return (path.endswith(SOURCE_SUFFIXES) and (not folders or cycle.in_folders(path, folders))
+            and not cycle.is_docs(path, config)
+            and not cycle.in_folders(path, [str(table.get("dir", DEFAULT_DIR))])
+            and not any(matches(path, glob) for glob in config.get("project", {}).get("generated", []))
+            and not any(fnmatch.fnmatch(name, pattern) for pattern in TEST_NAMES)
+            and not TEST_FOLDERS & set(parents)
+            and not any(matches(path, glob) for glob in table.get("runners", {})))
+
+
+def uncovered(config: dict, journeys: list[Journey], paths: list[str]) -> list[str]:
+    """The product source among `paths` (is_source) that no step but a retired one covers (Step.covers): a change
+    there could break a step and leave it verified, so Colony names it instead of passing it in silence."""
+    steps = [step for journey in journeys for step in journey.steps if step.status != "retired"]
+    return [path for path in paths if is_source(config, path) and not any(step.covers(path) for step in steps)]
+
+
+def uncovered_line(config: dict, journeys: list[Journey], paths: list[str]) -> str:
+    """`no Journey step covers: <paths>` for the changed product source no step covers (uncovered), the first ten
+    named; "" when every one is covered."""
+    if not (found := uncovered(config, journeys, paths)):
+        return ""
+    more = f" and {len(found) - 10} more" if len(found) > 10 else ""
+    return f"no Journey step covers: {', '.join(found[:10])}{more}"
+
+
+def coverage_line(config: dict, root: Path, journeys: list[Journey]) -> str:
+    """`journeys check`'s share of the product source (is_source) that some step covers; "" when git tracks none."""
+    source = [path for path in git_files(root) if is_source(config, path)]
+    if not source:
+        return ""
+    steps = [step for journey in journeys for step in journey.steps if step.status != "retired"]
+    covered = sum(any(step.covers(path) for step in steps) for path in source)
+    thin = sum(step.declared_only for step in steps if step.status == "built")
+    return (f"journeys check: the steps cover {covered} of {len(source)} product source files "
+            f"({100 * covered / len(source):.1f}%); {thin} built step(s) have declared inputs only")
 
 
 def branch_card(root: Path) -> int | None:
@@ -621,32 +695,51 @@ def branch_card(root: Path) -> int | None:
 
 
 def unnamed_lines(config: dict, root: Path) -> list[str]:
-    """For `colony fast-check`: a line for each step the branch changes that its card's `Steps:` line does not name,
-    with the line to add. Nothing when the project has no map, the branch names no card, or it changes no step."""
+    """For `colony fast-check`'s note: the branch's changed product source no step covers (uncovered_line), then a
+    line for each step the branch changes that its card's `Steps:` line does not name, with the line to add. A changed
+    journey test file draws no step here, since one test may check several steps. Nothing when the project has no map
+    or origin has no base to compare with; no step lines when the branch names no card or changes no step."""
     from colony import batch
 
-    if (journeys := load(config, root)) is None or (card := branch_card(root)) is None:
+    if (journeys := load(config, root)) is None:
         return []
-    why = changes(journeys, batch.branch_changes(root, config["project"]["base"]))
+    try:
+        paths = batch.branch_changes(root, config["project"]["base"])
+    except cli.ColonyError:
+        return []
+    lines = [line] if (line := uncovered_line(config, journeys, paths)) else []
+    if (card := branch_card(root)) is None:
+        return lines
+    tests = {check.test_path for journey in journeys for step in journey.steps for check in step.checks}
+    why = changes(journeys, [path for path in paths if path not in tests])
     if not why:
-        return []
+        return lines
     try:
         body = card_text(config, card)
     except cli.ColonyError as e:  # a card that does not read leaves the line unchecked, and never fails the check
         print(f"note: the branch changes steps {', '.join(why)}, and #{card} did not read, so its Steps: line goes "
               f"unchecked: {e}")
-        return []
+        return lines
     named = steps_named(body) or []
     missing = [i for i in why if i not in named]
-    lines = [f"step {i} {why[i]}, and #{card}'s Steps: line does not name it" for i in missing]
+    lines += [f"step {i} {why[i]}, and #{card}'s Steps: line does not name it" for i in missing]
     if missing:
         lines.append(f"add it to the card: `Steps: {', '.join([*named, *missing])}`")
     return lines
 
 
 RUNS_KEPT = 10  # the newest runs each check keeps
-COLOURS = ("green", "red", "unstable", "grey", "planned")
+# A step's state, as the map, `journeys show` and a release read it (verdict). Each but planned says what its checks'
+# runs prove; only a run on a committed, clean tree counts.
+STATES = ("verified", "failing", "blocked", "intermittent", "stale", "unobserved", "planned")
+SHOWN = {"unobserved": "never observed"}  # a state's words where a person reads them, when they are not its name
+UNPROVEN = ("failing", "blocked", "stale", "unobserved")  # the states that stop a release on a gate step
 PLACEHOLDER = re.compile(r"\{(path|name)\}")
+# The level of proof a result is, in words (proof_kind): a test that runs code in its own process, a browser driven
+# through a stack the run starts on this computer, an agent's walk, or the person's look.
+PROOFS = {"unit": "unit or render test", "browser": "browser run on a local stack", "walk": "agent's walk",
+          "look": "person's look"}
+BROWSER_RUNNERS = ("playwright", "cypress", "selenium", "webdriver")  # words in a runner that drives a browser
 
 
 def runs_folder(config: dict) -> Path:
@@ -656,12 +749,27 @@ def runs_folder(config: dict) -> Path:
     return checks.colony_home(config) / "journeys"
 
 
-def read_runs(config: dict) -> dict[str, list[dict]]:
-    """Each check's kept runs, oldest first, keyed by its `by`."""
+def read_local_runs(config: dict) -> dict[str, list[dict]]:
+    """Each check's runs this computer kept, oldest first, keyed by its `by`."""
     from colony import wait
 
     found = wait.read_json(runs_folder(config) / "runs.json", {})
     return found if isinstance(found, dict) else {}
+
+
+def read_runs(config: dict) -> dict[str, list[dict]]:
+    """Each check's runs, oldest first, keyed by its `by`: this computer's, and the counted runs of every other
+    computer as the last sync read them from their refs (sync_shared)."""
+    from colony import wait
+
+    found = {by: list(runs) for by, runs in read_local_runs(config).items() if isinstance(runs, list)}
+    shared = wait.read_json(runs_folder(config) / "shared.json", {})
+    for theirs in (shared.values() if isinstance(shared, dict) else ()):
+        for by, runs in (theirs.items() if isinstance(theirs, dict) else ()):
+            if isinstance(runs, list):
+                merged = [*found.get(by, []), *(run for run in runs if isinstance(run, dict))]
+                found[by] = sorted(merged, key=lambda run: run.get("at") or 0)
+    return found
 
 
 def record_runs(config: dict, results: dict[str, dict]) -> None:
@@ -670,11 +778,272 @@ def record_runs(config: dict, results: dict[str, dict]) -> None:
 
     folder = runs_folder(config)
     with checks._locked(folder):
-        found = read_runs(config)
+        found = read_local_runs(config)
         for by, entry in results.items():
             kept = found.get(by) if isinstance(found.get(by), list) else []
             found[by] = [*kept, entry][-RUNS_KEPT:]
         wait.write_json(folder / "runs.json", found)
+
+
+SHARED_REFS = "refs/colony/journeys/"  # one ref per computer, each holding that computer's counted runs
+PUSH_TIMEOUT = 60  # seconds a push or fetch of the shared evidence may take
+
+
+def own_ref() -> str:
+    """This computer's evidence ref, `refs/colony/journeys/<computer>` (presence.computer), in letters git takes."""
+    from colony import presence
+
+    return SHARED_REFS + (re.sub(r"[^A-Za-z0-9_-]+", "-", presence.computer()).strip("-") or "computer")
+
+
+def has_origin(root: Path) -> bool:
+    """Whether the checkout has an `origin` remote to share evidence through."""
+    return not subprocess.run(["git", "remote", "get-url", "origin"], cwd=root, capture_output=True).returncode
+
+
+def publish(config: dict, root: Path) -> None:
+    """Write this computer's counted runs, those on a committed, clean tree, to its own ref (own_ref) as one commit
+    of `runs.json` and the file lists its runs name under `files/`, and push that ref to origin. Each computer writes
+    only its own ref, so two never conflict, and a person without Colony reads them with git. A push origin refuses,
+    or a checkout without origin, leaves the evidence on this computer alone, with a note for the refusal."""
+    from colony import freeze
+
+    def blob(text: str) -> str:
+        return freeze._git(root, "hash-object", "-w", "--stdin", text=text).stdout.strip()
+
+    counted = {by: [{k: v for k, v in run.items() if k != "log"} for run in runs if not run.get("dirty")]
+               for by, runs in read_local_runs(config).items() if isinstance(runs, list)}
+    counted = {by: runs for by, runs in counted.items() if runs}
+    if not counted:
+        return
+    keys = sorted({run[key] for runs in counted.values() for run in runs for key in ("files", "inputs")
+                   if run.get(key)})
+    rows = [f"100644 blob {blob(chr(10).join(files_of(config, key)) + chr(10))}\t{key}.txt" for key in keys]
+    rows.append(f"100644 blob {blob(json.dumps(counted, indent=1, sort_keys=True))}\truns.json")
+    if keys:
+        folder = freeze._git(root, "mktree", text="\n".join(rows[:-1]) + "\n").stdout.strip()
+        rows[:-1] = [f"040000 tree {folder}\tfiles"]
+    tree = freeze._git(root, "mktree", text="\n".join(rows) + "\n").stdout.strip()
+    made = freeze._git(root, "commit-tree", tree, "-m", f"colony journeys evidence from {own_ref()[len(SHARED_REFS):]}")
+    if made.returncode or not tree:
+        print(f"journeys run: the shared copy of the evidence was not made: {made.stderr.strip()[:200]}", flush=True)
+        return
+    sha = made.stdout.strip()
+    freeze._git(root, "update-ref", own_ref(), sha)
+    if not has_origin(root):
+        return
+    try:
+        push = portable.run_within(["git", "push", "--porcelain", "--force", "origin", f"{sha}:{own_ref()}"],
+                                   PUSH_TIMEOUT, cwd=root, capture_output=True, text=True)
+    except subprocess.TimeoutExpired:
+        push = subprocess.CompletedProcess([], 1, "", f"git push ran past {PUSH_TIMEOUT} s")
+    if push.returncode:
+        print(f"journeys run: origin refused the shared copy of the evidence, so only this computer reads these runs: "
+              f"{freeze.refusal(push)}. Origin must let your login push {SHARED_REFS}*", flush=True)
+
+
+def sync_shared(config: dict, root: Path) -> None:
+    """Fetch every computer's evidence ref from origin, when the checkout has one, and keep the other computers'
+    counted runs in `shared.json` and their file lists in `files/`, for read_runs. A fetch that fails keeps the copies
+    already here, with a note; this computer's own ref is never read back, since its runs.json holds more."""
+    from colony import checks, wait
+
+    if has_origin(root):
+        try:
+            fetched = portable.run_within(["git", "fetch", "-q", "--no-tags", "origin",
+                                           f"+{SHARED_REFS}*:{SHARED_REFS}*"], PUSH_TIMEOUT, cwd=root,
+                                          capture_output=True, text=True)
+            why = fetched.stderr.strip()[-200:] if fetched.returncode else ""
+        except subprocess.TimeoutExpired:
+            why = f"git fetch ran past {PUSH_TIMEOUT} s"
+        if why:
+            print(f"journeys: the other computers' evidence was not fetched, so the last copy stands: {why}",
+                  flush=True)
+    refs = subprocess.run(["git", "for-each-ref", "--format=%(refname)", SHARED_REFS], cwd=root, capture_output=True,
+                          text=True).stdout.split()
+    shared, folder = {}, runs_folder(config)
+    for ref in (ref for ref in refs if ref != own_ref()):
+        def show(path: str) -> str:
+            return subprocess.run(["git", "show", f"{ref}:{path}"], cwd=root, capture_output=True, text=True).stdout
+        try:
+            runs = json.loads(show("runs.json") or "{}")
+        except ValueError:
+            continue
+        shared[ref[len(SHARED_REFS):]] = runs if isinstance(runs, dict) else {}
+        listed = subprocess.run(["git", "ls-tree", "--name-only", f"{ref}:files"], cwd=root, capture_output=True,
+                                text=True).stdout.split()
+        for name in (name for name in listed if not (folder / "files" / name).exists()):
+            (folder / "files").mkdir(parents=True, exist_ok=True)
+            (folder / "files" / name).write_text(show(f"files/{name}"), encoding="utf-8", newline="\n")
+    with checks._locked(folder):
+        wait.write_json(folder / "shared.json", shared)
+
+
+TRACE_OUT_ENV = "COLONY_TRACE_OUT"  # where the Python tracer writes each process's files
+# The Python tracer Colony puts on PYTHONPATH for a check's run alone, as sitecustomize.py: it notes the file of each
+# code object that starts running, once each (sys.monitoring turns the event off for that code after it), and writes
+# its list at exit and, at most once a second, as new files start, so a server the run kills still leaves most of its
+# list. It starts no thread, since a thread would warn a test that forks. Before Python 3.12 it notes calls through
+# sys.setprofile instead. Then it runs the sitecustomize it hides, if the environment has one.
+TRACER = '''import atexit, os, sys, time
+
+def _colony_trace():
+    out, seen, last = os.environ.get("COLONY_TRACE_OUT"), set(), [0.0, 0]
+    if not out:
+        return
+
+    def write():
+        if len(seen) != last[1]:
+            names = sorted(seen)
+            os.makedirs(out, exist_ok=True)
+            with open(os.path.join(out, f"{os.getpid()}.txt"), "w", encoding="utf-8") as handle:
+                handle.write("\\n".join(names))
+            last[1] = len(names)
+        last[0] = time.monotonic()
+
+    def note(name):
+        seen.add(name)
+        if time.monotonic() - last[0] > 1:
+            write()
+    monitoring = getattr(sys, "monitoring", None)
+    tool = next((t for t in (3, 4) if monitoring and monitoring.get_tool(t) is None), None)
+    if tool is not None:
+        def started(code, offset):
+            note(code.co_filename)
+            return monitoring.DISABLE
+        monitoring.use_tool_id(tool, "colony")
+        monitoring.register_callback(tool, monitoring.events.PY_START, started)
+        monitoring.set_events(tool, monitoring.events.PY_START)
+    else:
+        import threading
+
+        def profile(frame, event, arg):
+            if event == "call" and frame.f_code.co_filename not in seen:
+                note(frame.f_code.co_filename)
+        sys.setprofile(profile)
+        threading.setprofile(profile)
+    last[0] = time.monotonic()
+    atexit.register(write)
+
+try:
+    _colony_trace()
+    import importlib.machinery, importlib.util
+    _here = os.path.dirname(os.path.abspath(__file__))
+    _spec = importlib.machinery.PathFinder.find_spec(
+        "sitecustomize", [p for p in sys.path if os.path.abspath(p or ".") != _here])
+    if _spec and _spec.loader:
+        _spec.loader.exec_module(importlib.util.module_from_spec(_spec))
+except Exception:
+    pass
+'''
+
+
+def traced_env(folder: Path) -> dict[str, str]:
+    """The environment a check's command runs in so it records what it executes, into `folder`: NODE_V8_COVERAGE makes
+    each Node process write the scripts it ran, and the Python tracer (TRACER) each Python process's files."""
+    import os
+
+    (folder / "py").mkdir(parents=True)
+    (folder / "py" / "sitecustomize.py").write_text(TRACER, encoding="utf-8", newline="\n")
+    path = os.pathsep.join(p for p in (str(folder / "py"), os.environ.get("PYTHONPATH", "")) if p)
+    return {**os.environ, "NODE_V8_COVERAGE": str(folder / "node"), "PYTHONPATH": path,
+            TRACE_OUT_ENV: str(folder / "py-out")}
+
+
+def executed_files(config: dict, root: Path, folder: Path) -> list[str]:
+    """The repo files a traced run (traced_env) executed, from Node's coverage and the Python tracer's lists: only
+    files git tracks in `root` count, so dependencies, build output and other ignored folders drop out, and so do the
+    `[project] generated` globs."""
+    import urllib.request
+
+    seen: set[str] = set()
+    for page in sorted((folder / "node").glob("*.json")):
+        try:
+            scripts = json.loads(page.read_text(encoding="utf-8")).get("result", [])
+        except (OSError, ValueError, AttributeError):
+            continue
+        seen.update(urllib.request.url2pathname(urllib.parse.urlsplit(script["url"]).path) for script in scripts
+                    if isinstance(script, dict) and str(script.get("url", "")).startswith("file:"))
+    for page in sorted((folder / "py-out").glob("*.txt")):
+        seen.update(page.read_text(encoding="utf-8", errors="replace").splitlines())
+    top, tracked = root.resolve(), set(git_files(root))
+    generated = config.get("project", {}).get("generated", [])
+    found = set()
+    for name in seen:
+        try:
+            path = Path(name).resolve().relative_to(top).as_posix()
+        except (ValueError, OSError):
+            continue
+        if path in tracked and not any(matches(path, glob) for glob in generated):
+            found.add(path)
+    return sorted(found)
+
+
+def git_files(root: Path) -> list[str]:
+    """The files git tracks in `root`, from the repo's top."""
+    listed = subprocess.run(["git", "ls-files", "-z"], cwd=root, capture_output=True, text=True)
+    return [path for path in listed.stdout.split("\0") if path]
+
+
+def keep_files(config: dict, files: list[str]) -> str:
+    """Keep a run's executed files once under their digest in the runs folder's files/, and return the digest a run
+    names them by; "" when the run recorded none."""
+    if not files:
+        return ""
+    text = "\n".join(files)
+    key = hashlib.sha256(text.encode()).hexdigest()[:16]
+    page = runs_folder(config) / "files" / f"{key}.txt"
+    if not page.exists():
+        page.parent.mkdir(parents=True, exist_ok=True)
+        page.write_text(text + "\n", encoding="utf-8", newline="\n")
+    return key
+
+
+def files_of(config: dict, key: str) -> list[str]:
+    """The executed files a run's digest names (keep_files); none for "" or a list this computer lacks."""
+    if not key:
+        return []
+    try:
+        return (runs_folder(config) / "files" / f"{key}.txt").read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return []
+
+
+def attach_recorded(config: dict, journeys: list[Journey], runs: dict[str, list[dict]] | None = None
+                    ) -> list[Journey]:
+    """Give each step the files its checks executed: for each test check, those of its newest counted run that
+    recorded any. A step none of whose runs recorded files keeps only its declared inputs (Step.declared_only). A
+    config without a project keeps no runs, so its steps record none."""
+    if "name" not in config.get("project", {}):
+        return journeys
+    runs = read_runs(config) if runs is None else runs
+    for step in (step for journey in journeys for step in journey.steps):
+        keys = [next((run["files"] for run in reversed(runs.get(check.by, [])) if not run.get("dirty")
+                      and run.get("files")), "") for check in step.checks if check.test_path]
+        step.recorded = frozenset(path for key in dict.fromkeys(keys) for path in files_of(config, key))
+    return journeys
+
+
+def proof_kind(path: str, runner: str = "") -> str:
+    """The kind of proof a test check's run is (PROOFS): `browser` for a test in an `e2e` folder or one whose runner
+    names a browser driver (BROWSER_RUNNERS), else `unit`, which covers a render test handed its data."""
+    if "e2e" in path.split("/")[:-1] or any(word in runner.lower() for word in BROWSER_RUNNERS):
+        return "browser"
+    return "unit"
+
+
+def run_kind(check: Check, runs: dict[str, list[dict]]) -> str:
+    """The kind of proof of a test check's newest counted run, as it recorded it, or by its path for a run from
+    before runs recorded one; "" when it has no counted run."""
+    run = next((run for run in reversed(runs.get(check.by, [])) if not run.get("dirty")), None)
+    return "" if run is None else run.get("kind") or proof_kind(check.test_path)
+
+
+def proof_words(step: Step, runs: dict[str, list[dict]]) -> str:
+    """The levels of proof behind a step's state, from its test checks' newest counted runs (run_kind), such as
+    `unit or render test and browser run on a local stack`; "" when none has run."""
+    kinds = {run_kind(check, runs) for check in step.checks if check.test_path} - {""}
+    return " and ".join(PROOFS[kind] for kind in ("unit", "browser") if kind in kinds)
 
 
 def fill(command: str, path: str, name: str) -> str:
@@ -701,57 +1070,104 @@ def commands(settings: Settings, steps: list[Step], skip: frozenset = frozenset(
 
 def run_checks(config: dict, root: Path, steps: list[Step]) -> dict[str, dict]:
     """Run the `by` tests of `steps` through `[journeys.runners]` in `root`, keep each run's output in a log, record
-    each result with the code's commit, tree and time (record_runs), and return the results by `by`. A check whose
-    file does not hold its test name (holds_name) is recorded failed without running, since its runner could pass it."""
+    each result with the code's commit, tree, time, whether the code held uncommitted changes (dirty_code), its kind
+    of proof (proof_kind) and the repo files the command executed (traced_env, executed_files, kept by keep_files),
+    and return the results by `by`. A check whose test file is missing, or that no runner runs, is recorded blocked
+    without running, naming what is missing, since a runner may ignore its `{path}` and pass; one whose file does not
+    hold its test name (holds_name) is recorded failed without running, since its runner could pass it."""
     from colony import checks, portable
 
-    settings, (commit, tree, dirty) = read_settings(config), checks.code_id(root)
+    settings, (commit, tree, _) = read_settings(config), checks.code_id(root)
+    kinds = {check.by: proof_kind(check.test_path, runner_for(settings, check.test_path))
+             for step in steps for check in step.checks if check.test_path}
+    dirty = dirty_code(root)
+    if dirty and steps:
+        print("journeys run: the checkout holds uncommitted changes, so these runs count as no step's evidence",
+              flush=True)
     logs = runs_folder(config) / "logs"
     logs.mkdir(parents=True, exist_ok=True)
     results = {}
     for check in (c for step in steps for c in step.checks if c.test_path and c.by not in results):
-        if (root / check.test_path).is_file() and not holds_name(root, check):
+        missing = (f"the test file {check.test_path} is missing" if not (root / check.test_path).is_file() else
+                   f"no [journeys.runners] glob matches {check.test_path}" if not runner_for(settings, check.test_path)
+                   else "")
+        if missing:
+            print(f"journeys run: blocked {check.by} (not run: {missing})", flush=True)
+            results[check.by] = {"result": "blocked", "commit": commit, "tree": tree, "dirty": dirty,
+                                 "at": time.time(), "log": "", "why": missing, "kind": kinds[check.by]}
+        elif not holds_name(root, check):
             print(f"journeys run: fail {check.by} (not run: {check.test_path} holds no test of that name)", flush=True)
             results[check.by] = {"result": "fail", "commit": commit, "tree": tree, "dirty": dirty, "at": time.time(),
-                                 "log": "", "why": "its file holds no test of that name"}
+                                 "log": "", "why": "its file holds no test of that name", "kind": kinds[check.by]}
     for command, named in commands(settings, steps, frozenset(results)).items():
         log = logs / f"{hashlib.sha256(command.encode()).hexdigest()[:16]}.log"
-        args, shell, env = portable.shell(command, None)
-        with log.open("wb") as out:
-            code = subprocess.run(args, shell=shell, cwd=root, env=env, stdout=out, stderr=subprocess.STDOUT).returncode
+        with tempfile.TemporaryDirectory(prefix="colony-trace-") as trace:
+            args, shell, env = portable.shell(command, traced_env(Path(trace)))
+            with log.open("wb") as out:
+                code = subprocess.run(args, shell=shell, cwd=root, env=env, stdout=out,
+                                      stderr=subprocess.STDOUT).returncode
+            executed = executed_files(config, root, Path(trace))
         result = "pass" if code == 0 else "fail"
         for by in named:
             print(f"journeys run: {result} {by}" + ("" if code == 0 else f" (its output: {log})"), flush=True)
             results[by] = {"result": result, "commit": commit, "tree": tree, "dirty": dirty, "at": time.time(),
-                           "log": str(log)}
+                           "log": str(log), "files": keep_files(config, executed), "kind": kinds[by],
+                           **inputs_of(config, root, [s for s in steps if any(c.by == by for c in s.checks)], by,
+                                       executed)}
     record_runs(config, results)
+    publish(config, root)
     return results
 
 
+def inputs_of(config: dict, root: Path, steps: list[Step], by: str, executed: list[str]) -> dict[str, str]:
+    """A run's inputs as the index held them when it ran: `inputs`, the list of files (keep_files) its steps'
+    `files` globs match, its test file and the files it executed, and `inputs_tree`, a digest of each one's path and
+    blob. Anyone can tell nothing relevant changed since the run's commit with `git diff --quiet <commit> HEAD --`
+    and that list."""
+    specs = [*(f":(glob){glob}" for step in steps for glob in step.files), f":(literal){by.split('::', 1)[0].strip()}",
+             *(f":(literal){path}" for path in executed)]
+    staged = subprocess.run(["git", "ls-files", "-s", "--", *specs], cwd=root, capture_output=True,
+                            text=True).stdout
+    paths = sorted({line.split("\t", 1)[1] for line in staged.splitlines() if "\t" in line})
+    return {"inputs": keep_files(config, paths), "inputs_tree": hashlib.sha256(staged.encode()).hexdigest()[:16]}
+
+
+def dirty_code(root: Path) -> bool:
+    """Whether the checkout holds uncommitted changes outside a batch's reports folder, which a batch writes into the
+    worktree it checks: a run on such code proves nothing about any commit, so it is no step's evidence (verdict)."""
+    from colony import batch
+
+    return bool(batch._git(root, "status", "--porcelain", "--", ".", f":(exclude){batch.REPORTS}", check=False))
+
+
 def used_files(journeys: list[Journey], step: Step) -> list[str]:
-    """The `files` globs of a step and of each step it uses, through any number of `uses`."""
+    """The inputs of a step and of each step it uses, through any number of `uses`, as git pathspecs: their `files`
+    globs and their checks' test files, and each file their runs executed, word for word, since a Next.js folder such
+    as `[id]` reads as a pattern."""
     by_id = {s.id: s for journey in journeys for s in journey.steps}
-    globs, seen, queue = [], set(), [step.id]
+    specs, seen, queue = [], set(), [step.id]
     while queue:
         if (current := by_id.get(queue.pop(0))) is None or current.id in seen:
             continue
         seen.add(current.id)
-        globs += [glob for glob in current.files if glob not in globs]
+        mine = [*(f":(glob){glob}" for glob in current.inputs),
+                *(f":(literal){path}" for path in sorted(current.recorded))]
+        specs += [spec for spec in mine if spec not in specs]
         queue += current.uses
-    return globs
+    return specs
 
 
 def last_change(root: Path, journeys: list[Journey], step: Step) -> str:
-    """The newest commit that changed a file of the step or of a step it uses; "" when none did."""
-    globs = used_files(journeys, step)
-    if not globs:
+    """The newest commit that changed an input of the step or of a step it uses; "" when none did."""
+    specs = used_files(journeys, step)
+    if not specs:
         return ""
-    return subprocess.run(["git", "log", "-1", "--format=%H", "--", *(f":(glob){glob}" for glob in globs)], cwd=root,
-                          capture_output=True, text=True).stdout.strip()
+    return subprocess.run(["git", "log", "-1", "--format=%H", "--", *specs], cwd=root, capture_output=True,
+                          text=True).stdout.strip()
 
 
 def since(root: Path, commit: str):
-    """Whether a run's commit is `commit` or comes after it, for colour; every run counts when `commit` is ""."""
+    """Whether a run's commit is `commit` or comes after it, for verdict; every run counts when `commit` is ""."""
     def counts(run_commit: str) -> bool:
         if not commit:
             return True
@@ -769,53 +1185,66 @@ def unstable(runs: list[dict]) -> bool:
 
 
 def verdict(step: Step, runs: dict[str, list[dict]], counts) -> tuple[str, str]:
-    """A step's colour from its checks' runs, as docs/journeys.md's table says, with why it is not green, naming the
-    check; "" when it is green or planned. `counts(commit)` says whether a run's commit is the one the step last
-    changed in or later (since): a step whose test check has no such run is grey."""
+    """A step's state (STATES) from its checks' runs, as docs/journeys.md's table says, with why it is not verified,
+    naming the check; "" when it is verified or planned. Only a run on a committed, clean tree counts (run_checks
+    records `dirty`): a test check with no such run leaves its step never observed (`unobserved`), and one whose
+    counted runs all came before the step last changed, as `counts(commit)` says (since), leaves it stale. A check
+    whose newest counted run could not run is blocked, before any other result is read."""
     if step.status == "planned":
         return "planned", ""
     tests = [check.by for check in step.checks if check.test_path]
     if not tests:
-        return "grey", "it has no test check"
+        return "unobserved", "it has no test check"
     if untested := next((check for check in step.checks if not check.by), None):
-        return "grey", f"its check \"{untested.says}\" names no test yet"
-    if stale := next((by for by in tests if not [run for run in runs.get(by, []) if counts(run.get("commit", ""))]),
-                     None):
-        return "grey", f"{stale} has not run since the step last changed"
-    if shaky := next((by for by in tests if unstable(runs.get(by, []))), None):
-        return "unstable", f"{shaky} passed and failed on the same code"
-    if failed := next((by for by in tests if runs[by][-1].get("result") != "pass"), None):
-        return "red", f"{failed} failed"
-    return "green", ""
+        return "unobserved", f"its check \"{untested.says}\" names no test yet"
+    clean = {by: [run for run in runs.get(by, []) if not run.get("dirty")] for by in tests}
+    if never := next((by for by in tests if not clean[by]), None):
+        return "unobserved", (f"{never} ran only on uncommitted changes" if runs.get(never) else
+                              f"{never} has never run")
+    fresh = {by: [run for run in clean[by] if counts(run.get("commit", ""))] for by in tests}
+    if stale := next((by for by in tests if not fresh[by]), None):
+        return "stale", f"{stale} has not run since the step last changed"
+    if blocked := next((by for by in tests if fresh[by][-1].get("result") == "blocked"), None):
+        return "blocked", f"{blocked} could not run: {fresh[blocked][-1].get('why') or 'no reason recorded'}"
+    if shaky := next((by for by in tests if unstable(clean[by])), None):
+        return "intermittent", f"{shaky} passed and failed on the same code"
+    if failed := next((by for by in tests if fresh[by][-1].get("result") != "pass"), None):
+        return "failing", f"{failed} failed"
+    return "verified", ""
 
 
 def colour(step: Step, runs: dict[str, list[dict]], counts) -> str:
-    """A step's colour (verdict)."""
+    """A step's state (verdict), the colour the map draws it in."""
     return verdict(step, runs, counts)[0]
 
 
 def row(step: Step, runs: dict[str, list[dict]], counts, walks: dict[str, dict] | None = None) -> dict:
-    """One step as the show and the dashboard draw it: its id, name, colour, the newest run of its checks' short
-    commit and time, its count of checks, and its last walk and look (record_walks), each None when it has none."""
+    """One step as the show and the dashboard draw it: its id, name, state (as `colour`), the newest run of its
+    checks' short commit and time, its count of checks, the level of proof behind its state (proof_words), whether
+    its inputs are declared only (Step.declared_only), and its last walk and look (record_walks), each None when it
+    has none."""
     last = max((run for check in step.checks for run in runs.get(check.by, [])[-1:]), key=lambda run: run.get("at", 0),
                default={})
     mine = (walks or {}).get(step.id) or {}
     return {"id": step.id, "name": step.name, "colour": colour(step, runs, counts),
             "commit": last.get("commit", "")[:9], "at": last.get("at"), "checks": len(step.checks),
+            "proof": proof_words(step, runs), "declared": step.declared_only,
             **{kind: mine.get(kind) for kind in WALK_KINDS}}
 
 
 def rows(config: dict, root: Path, journeys: list[Journey]) -> list[tuple[Journey, list[dict]]]:
     """Each journey with the row of each of its steps but the retired ones, in the order a walk meets them."""
     runs, walks = read_runs(config), read_walks(config)
+    attach_recorded(config, journeys, runs)
     return [(journey, [row(step, runs, since(root, last_change(root, journeys, step)), walks)
                        for step in journey.order() if step.status != "retired"]) for journey in journeys]
 
 
 def gate_rows(config: dict, root: Path, journeys: list[Journey]) -> list[dict]:
     """Each built step as a release's gate reads it, in the order a walk meets them: its row, its journey's `gate`,
-    and why it is not green (verdict)."""
+    and why it is not verified (verdict)."""
     runs, found = read_runs(config), []
+    attach_recorded(config, journeys, runs)
     for journey in journeys:
         for step in (step for step in journey.order() if step.status == "built"):
             counts = since(root, last_change(root, journeys, step))
@@ -840,11 +1269,15 @@ def failing_run(step: Step, runs: dict[str, list[dict]]) -> dict:
 
 
 def row_line(found: dict) -> str:
-    """One step's row as a line of text, its last walk and look after its checks when it has them."""
+    """One step's row as a line of text: its level of proof and whether its inputs are declared only after its
+    checks, then its last walk and look when it has them."""
     when = _day(found["at"]) if found["at"] else "never run"
     commit = f"{found['commit']} " if found["commit"] else ""
     seen = "".join(f", last {kind} {seen_text(found[kind])}" for kind in WALK_KINDS if found.get(kind))
-    return f"  {found['colour']:<9} {found['id']}  {commit}{when}, {found['checks']} check(s){seen}"
+    state = SHOWN.get(found["colour"], found["colour"])
+    proof = f", proof: {found['proof']}" if found.get("proof") else ""
+    thin = ", declared inputs only" if found.get("declared") and found["colour"] != "planned" else ""
+    return f"  {state:<14} {found['id']}  {commit}{when}, {found['checks']} check(s){proof}{thin}{seen}"
 
 
 def steps_by_id(journeys: list[Journey], ids: list[str]) -> list[Step]:
@@ -852,14 +1285,20 @@ def steps_by_id(journeys: list[Journey], ids: list[str]) -> list[Step]:
     return [step for journey in journeys for step in journey.steps if step.id in ids and step.status == "built"]
 
 
-def changed_since(journeys: list[Journey], repo: Path, ref: str) -> list[Step]:
-    """The built steps changed since `ref`, by its commits and the uncommitted files, and each step that uses one."""
+def changed_paths(repo: Path, ref: str) -> list[str]:
+    """The files changed since `ref`: its commits since the fork, the uncommitted files and the new ones."""
     from colony import batch
 
     fork = batch._git(repo, "merge-base", ref, "HEAD")
     paths = batch._git(repo, "diff", "--name-only", fork).splitlines()
     paths += batch._git(repo, "ls-files", "--others", "--exclude-standard").splitlines()
-    return [step for step in changed_steps(journeys, [p for p in paths if p]) if step.status == "built"]
+    return list(dict.fromkeys(p for p in paths if p))
+
+
+def changed_since(journeys: list[Journey], repo: Path, ref: str) -> list[Step]:
+    """The built steps changed since `ref`, by its commits and the uncommitted files (changed_paths), and each step
+    that uses one."""
+    return [step for step in changed_steps(journeys, changed_paths(repo, ref)) if step.status == "built"]
 
 
 def card_text(config: dict, card: int) -> str:
@@ -1043,19 +1482,17 @@ def kept_shots(config: dict, step_id: str) -> list[Path]:
             for paths in _shots_by_commit(config, step_id)]
 
 
-def newest_shot(config: dict, step_id: str) -> Path | None:
-    """The screenshot a step's dashboard control opens: its newest commit's, desktop and light first."""
-    return next(iter(kept_shots(config, step_id)), None)
-
-
 def check_rows(step: Step, runs: dict[str, list[dict]], walks: dict[str, dict]) -> list[dict]:
     """Each of a step's checks as its panel shows it: what it says, how it is proven (a test, a walk, a look, or
-    nothing yet), and its newest result, pass or fail, with when; a walk or a look reads the step's last one."""
+    nothing yet), its level of proof in words (PROOFS, run_kind), and its newest result, pass or fail, with when; a
+    walk or a look reads the step's last one."""
     found = []
     for check in step.checks:
         how = "test" if check.test_path else (check.by or "none")
         last = (runs.get(check.by) or [{}])[-1] if how == "test" else ((walks.get(step.id) or {}).get(how) or {})
-        found.append({"says": check.says, "how": how, "result": last.get("result") or "", "at": last.get("at")})
+        kind = (run_kind(check, runs) or proof_kind(check.test_path)) if how == "test" else how
+        found.append({"says": check.says, "how": how, "proof": PROOFS.get(kind, ""), "result": last.get("result") or "",
+                      "at": last.get("at")})
     return found
 
 
@@ -1064,14 +1501,16 @@ def map_or_refuse(config: dict, repo: Path) -> list[Journey]:
     settings = read_settings(config)
     if not (repo / settings.dir).is_dir():
         raise cli.ColonyError(f"no map: {settings.dir}/ is no folder ([journeys] dir)")
-    return read_map(repo, settings)[0]
+    return attach_recorded(config, read_map(repo, settings)[0])
 
 
 def run(config: dict, args) -> int:
     """`colony journeys run`: run and record the checks of the steps --steps names, the steps changed since
-    --changed's ref, or --all built steps, and fail when a check fails."""
+    --changed's ref, naming the changed product source no step covers (uncovered_line), or --all built steps, there
+    measuring what a changed-files selection would have run (measure_selection), and fail when a check fails."""
     repo = cli.repo_root()
-    journeys = map_or_refuse(config, repo)
+    sync_shared(config, repo)
+    journeys, picked = map_or_refuse(config, repo), None
     if args.steps:
         ids = [i for i in re.split(r"[,\s]+", args.steps) if i]
         if wrong := unknown_steps(journeys, ids):
@@ -1079,9 +1518,14 @@ def run(config: dict, args) -> int:
         steps = steps_by_id(journeys, ids)
     elif args.changed:
         steps = changed_since(journeys, repo, args.changed)
+        if line := uncovered_line(config, journeys, changed_paths(repo, args.changed)):
+            print(f"journeys run: {line}")
     else:
         steps = [step for journey in journeys for step in journey.steps if step.status == "built"]
+        picked = selection_since(config, repo, journeys)
     results = run_checks(config, repo, steps)
+    if args.all:
+        measure_selection(config, repo, picked, results)
     failed = [by for by, entry in results.items() if entry["result"] != "pass"]
     scope = f"{len(results)} check(s) of {len(steps)} step(s)"
     if failed:
@@ -1091,23 +1535,87 @@ def run(config: dict, args) -> int:
     return 0
 
 
+SELECTIONS_KEPT = 20  # the newest full runs whose measure of the selection `journeys check` sums
+
+
+def selection_since(config: dict, repo: Path, journeys: list[Journey]) -> dict | None:
+    """What `journeys run --changed` would have run since the last clean full run (measure_selection keeps its
+    commit): the ref, how many files changed, and the test checks of the built steps those changes select; None
+    before the first full run, or when its commit is gone."""
+    from colony import wait
+
+    last = wait.read_json(runs_folder(config) / "selection.json", {}).get("last_full") or {}
+    try:
+        paths = changed_paths(repo, last["commit"]) if last.get("commit") else None
+    except cli.ColonyError:
+        paths = None
+    if paths is None:
+        return None
+    steps = [step for step in changed_steps(journeys, paths) if step.status == "built"]
+    return {"since": last["commit"], "changed": len(paths),
+            "checks": sorted({check.by for step in steps for check in step.checks if check.test_path})}
+
+
+def measure_selection(config: dict, repo: Path, picked: dict | None, results: dict[str, dict]) -> None:
+    """After `journeys run --all`: record, against what selection_since would have run, each failing check the
+    selection missed and each check it would have run that passed, then keep this run's commit as the last full run
+    when the checkout was clean. Recording only: it changes no result."""
+    from colony import checks, wait
+
+    folder = runs_folder(config)
+    with checks._locked(folder):
+        found = wait.read_json(folder / "selection.json", {})
+        found = found if isinstance(found, dict) else {}
+        if picked is not None:
+            failed = sorted(by for by, entry in results.items() if entry["result"] != "pass")
+            found["measures"] = [*found.get("measures", []), {
+                "at": time.time(), "since": picked["since"], "commit": checks.code_id(repo)[0],
+                "changed": picked["changed"], "ran": len(results), "selected": len(picked["checks"]),
+                "failed": failed, "missed": [by for by in failed if by not in picked["checks"]],
+                "needless": sorted(by for by in picked["checks"] if results.get(by, {}).get("result") == "pass")}
+            ][-SELECTIONS_KEPT:]
+        if not dirty_code(repo):
+            found["last_full"] = {"commit": checks.code_id(repo)[0], "at": time.time()}
+        wait.write_json(folder / "selection.json", found)
+
+
+def selection_line(config: dict) -> str:
+    """`journeys check`'s measure of selection by changed files, summed over the kept full runs (measure_selection):
+    the failures it missed, naming the newest run's, and the checks it ran needlessly; "" before two full runs."""
+    from colony import wait
+
+    measures = wait.read_json(runs_folder(config) / "selection.json", {}).get("measures") or []
+    if not measures:
+        return ""
+    failed, missed = sum(len(m["failed"]) for m in measures), sum(len(m["missed"]) for m in measures)
+    needless = sum(len(m["needless"]) for m in measures)
+    named = f" (last: {', '.join(measures[-1]['missed'])})" if measures[-1]["missed"] else ""
+    return (f"journeys check: across {len(measures)} full run(s), selecting checks by changed files missed {missed} "
+            f"of {failed} failing check(s){named} and would have run {needless} check(s) needlessly")
+
+
 def show(config: dict, args) -> int:
-    """`colony journeys show`: each journey's steps with their colour, last run and count of checks."""
+    """`colony journeys show`: each journey's steps with their state, last run and count of checks, after reading
+    the other computers' evidence (sync_shared)."""
     repo = cli.repo_root()
+    sync_shared(config, repo)
     journeys = map_or_refuse(config, repo)
-    counted = {name: 0 for name in COLOURS}
+    counted = {name: 0 for name in STATES}
     for journey, found in rows(config, repo, journeys):
         where = f"branch from {journey.leaves_at} to {journey.returns_to}" if journey.is_branch else "trunk"
         print(f"{journey.name} ({where})")
         for step in found:
             counted[step["colour"]] += 1
             print(row_line(step))
-    print(f"journeys show: {sum(counted.values())} step(s): " + ", ".join(f"{n} {name}" for name, n in counted.items()))
+    print(f"journeys show: {sum(counted.values())} step(s): "
+          + ", ".join(f"{n} {SHOWN.get(name, name)}" for name, n in counted.items()))
     return 0
 
 
 def check(config: dict, args) -> int:
-    """`colony journeys check`: print each problem as `path:line: step: what`, and fail when there is one."""
+    """`colony journeys check`: print each problem as `path:line: step: what`, and fail when there is one. It also
+    prints the share of the product source the steps cover (coverage_line) and how selection by changed files did
+    against the full runs (selection_line), neither of which fails it."""
     settings = read_settings(config)
     repo = cli.repo_root()
     if not (repo / settings.dir).is_dir():
@@ -1124,6 +1632,10 @@ def check(config: dict, args) -> int:
         problems += found + check_routes(journeys, unmapped, list_routes(repo, settings.routes), settings)
     else:
         print("journeys check: route drift skipped: [journeys] routes is not set")
+    if covered := coverage_line(config, repo, attach_recorded(config, journeys)):
+        print(covered)
+    if "name" in config.get("project", {}) and (measured := selection_line(config)):
+        print(measured)
     for problem in problems:
         print(problem)
     count = sum(len(journey.steps) for journey in journeys)
@@ -1138,7 +1650,8 @@ def check(config: dict, args) -> int:
 def register(sub) -> None:
     """cli.py's route to this module: `colony journeys check`, `run` and `show`."""
     p = sub.add_parser("journeys", help="the project's journey map: `journeys check` reads it and checks its ids, "
-                                        "branches and checks, `run` runs its steps' checks, and `show` colours them")
+                                        "branches and checks, `run` runs its steps' checks, and `show` prints their "
+                                        "states")
     inner = p.add_subparsers(dest="journeys_command", metavar="command", required=True)
     q = inner.add_parser("check", help="fail, naming the file and step, on a duplicate or missing id, a reused "
                                        "retired id, a check's `by` that is no file or that no runner runs, and, "
@@ -1150,5 +1663,5 @@ def register(sub) -> None:
     which.add_argument("--changed", metavar="REF", help="the steps changed since REF, the steps that use them too")
     which.add_argument("--all", action="store_true", help="every built step")
     q.set_defaults(run=run)
-    q = inner.add_parser("show", help="each journey's steps with their colour, last run and count of checks")
+    q = inner.add_parser("show", help="each journey's steps with their state, last run and count of checks")
     q.set_defaults(run=show)

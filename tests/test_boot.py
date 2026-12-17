@@ -3,14 +3,18 @@ automatic handover, the startup routine's briefing, request intake, and the orde
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
+import sys
 import time
+from importlib import resources
 from pathlib import Path
 
 import pytest
+from conftest import stub_path
 
-from colony import boot, cli, decisions, guards, portable, profile, transport, wait
+from colony import boot, checks, cli, decisions, guards, portable, profile, transport, wait
 
 CONFIG = {"project": {"name": "demo", "repo": "acme/demo", "base": "main", "checks": "make check",
                       "worktrees": "~/trees"},
@@ -130,10 +134,29 @@ def test_a_person_defines_a_mode_of_their_own_that_beats_a_built_in_one(repo, ca
 
 
 def test_the_teams_mode_comes_from_its_file_in_the_repo(repo, capsys):
-    code, out = run(capsys, "mode", "define", "release-week", "--team", "--set", "merge.policy=pr")
+    code, out = run(capsys, "mode", "define", "release-week", "--team", "--set", "intake.plan=show")
     assert code == 0 and "open a pull request" in out
     assert "release-week" in boot.mode_names(repo, "main")
     assert boot.find_mode("release-week", repo, "main").where == "the team's, .colony/modes/release-week.toml"
+
+
+def test_no_mode_grants_authority_so_being_unattended_or_away_never_widens_what_an_agent_may_do(repo, capsys):
+    personal('[merge]\npolicy = "pr"\n[budgets]\ndollars_per_day = 0\n[decisions]\nautonomy = "routine"\n'
+             'gates = ["new screens"]\n')
+    write(boot.personal_mode_path("night"), '[merge]\npolicy = "branches"\nbranches = ["main"]\n[budgets]\n'
+                                            'dollars_per_day = 500\n[decisions]\nautonomy = "unattended"\n'
+                                            'gates = []\nnever_raise = ["the failing build"]\n')
+    write(repo / profile.TEAM_PATH, '[merge]\nbranches = ["integration"]\n')
+    merged = profile.load(repo, layers=[boot.mode_layer("night", repo, "main")])
+    assert merged.value("merge.policy") == "pr" and merged.value("merge.branches") == ["integration"]
+    assert merged.value("budgets.dollars_per_day") == 0 and merged.value("decisions.gates") == ["new screens"]
+    assert merged.value("decisions.never_raise") is None
+    assert merged.value("decisions.autonomy") == "unattended"  # when to ask is a mode's to change
+    for key in profile.AUTHORITY:
+        assert any(f"{key} grants authority, which a mode never sets" in w for w in merged.warnings), key
+    for pair in ("merge.policy=branches", "budgets.dollars_per_day=50", "decisions.gates=", "decisions.never_raise=x"):
+        with pytest.raises(cli.ColonyError, match="grants authority, which a mode never sets"):
+            run(capsys, "mode", "define", "late", "--set", pair)
 
 
 def test_a_prompt_that_is_a_modes_name_tells_the_lead_to_switch_it_on(repo):
@@ -371,7 +394,8 @@ def test_a_part_not_read_in_time_says_so_and_the_briefing_goes_on(repo, quiet_pa
     started = time.monotonic()
     lines = boot.briefing(CONFIG, deadline=0.5)
     assert time.monotonic() - started < 4
-    assert "Prs: not read in time." in lines and "Leads: not read (gh api failed: 401)." in lines
+    assert "Prs: not read in time; `gh pr list` reads them." in lines
+    assert "Leads: not read (gh api failed: 401); `colony who` reads them." in lines
 
 
 def test_a_new_lead_gets_the_briefing_without_asking(repo, monkeypatch, capsys):
@@ -384,13 +408,157 @@ def test_a_new_lead_gets_the_briefing_without_asking(repo, monkeypatch, capsys):
 
 
 def test_the_start_hook_briefs_a_lead_and_says_nothing_for_a_fresh_helper(repo, monkeypatch, capsys):
-    monkeypatch.setattr(boot, "briefing", lambda config, args=None: ["the briefing"])
+    monkeypatch.setattr(boot, "briefing", lambda config, args=None, deadline=None: ["the briefing"])
     monkeypatch.setattr(guards, "hook_event", lambda: {"source": "startup"})
     boot.session_hook(CONFIG, argparse.Namespace(event="start"))
     assert capsys.readouterr().out == "the briefing\n"
     monkeypatch.setenv(cli.SESSION_ENV, "builder-2")
     boot.session_hook(CONFIG, argparse.Namespace(event="start"))
     assert capsys.readouterr().out == ""
+
+
+# The hooks' time budget
+
+
+HANGING_GH = "#!/bin/sh\nexec sleep 30\n"
+LIMITED_GH = "#!/bin/sh\necho 'gh: API rate limit exceeded for user' >&2\nexit 1\n"
+
+
+@pytest.fixture
+def slow_github(repo, tmp_path, monkeypatch):
+    """A gh on PATH that a test makes hang or report a rate limit, through this computer's shared reads and gate, and
+    each hook's budget a few seconds."""
+    folder = tmp_path / "stub-bin"
+    folder.mkdir()
+    monkeypatch.setenv("PATH", stub_path(folder))
+    monkeypatch.setattr(wait, "GH_SHARED", True)
+    monkeypatch.setattr(wait, "SHARED_POLL", True)
+    monkeypatch.setattr(guards, "BUDGETS", {name: 3.0 for name in guards.BUDGETS})
+
+    def answer(script: str) -> None:
+        (folder / "gh").write_text(script)
+        (folder / "gh").chmod(0o755)
+    return answer
+
+
+def timed_hook(monkeypatch, event: str, payload: dict) -> float:
+    monkeypatch.setattr(guards, "hook_event", lambda: payload)
+    started = time.monotonic()
+    assert boot.session_hook(CONFIG, argparse.Namespace(event=event, person=None)) == 0
+    return time.monotonic() - started
+
+
+@pytest.mark.parametrize("script", [HANGING_GH, LIMITED_GH], ids=["hanging", "rate-limited"])
+def test_the_start_hook_briefs_inside_its_budget_and_names_what_it_couldnt_read(slow_github, script, monkeypatch,
+                                                                                 capsys):
+    slow_github(script)
+    took = timed_hook(monkeypatch, "start", {"source": "startup"})
+    out = capsys.readouterr().out
+    assert took < guards.BUDGETS["start"] + 1.5
+    assert out.startswith("Puffin Colony briefing for ana-main-lead") and "\nNext: " in out
+    assert re.search(r"Prs: not read( in time| \(.*rate-limited.*\)); `gh pr list` reads them\.", out)
+
+
+@pytest.mark.parametrize("script", [HANGING_GH, LIMITED_GH], ids=["hanging", "rate-limited"])
+@pytest.mark.parametrize("event", ["compact", "end"])
+def test_a_leads_handover_saves_inside_the_budget_and_waits_in_the_outbox(slow_github, script, event, monkeypatch):
+    slow_github(script)
+    decisions.record(CONFIG, kind="scope", question="a?", default="b", status="pending", lead="ana-main-lead")
+    took = timed_hook(monkeypatch, event, {"cwd": str(Path.cwd())})
+    assert took < guards.BUDGETS[event] + 1.5
+    assert json.loads(boot.handover_path(CONFIG, "ana-main-lead").read_text())["event"] == event
+    assert [item["line"][:28] for item in guards.read_outbox(CONFIG)] == ["handover from ana-main-lead,"]
+
+
+@pytest.mark.parametrize("event", ["turn", "tool"])
+def test_the_turn_and_tool_hooks_never_ask_github(slow_github, event, monkeypatch):
+    slow_github(HANGING_GH)
+    assert timed_hook(monkeypatch, event, {"cwd": str(Path.cwd()), "tool_name": "Bash"}) < 1.0
+
+
+def test_a_git_that_hangs_gives_up_at_the_hooks_budget(repo, tmp_path, monkeypatch):
+    folder = tmp_path / "slow-git"
+    folder.mkdir()
+    (folder / "git").write_text("#!/bin/sh\nexec sleep 30\n")
+    (folder / "git").chmod(0o755)
+    monkeypatch.setenv("PATH", stub_path(folder))
+    started = time.monotonic()
+    with wait.budget(1.0):
+        assert boot._git(repo, "status") is None
+    assert time.monotonic() - started < 2
+
+
+# A program that starts a grandchild holding its output, as a .cmd shim, a version manager's gh or `git push` does,
+# writes the grandchild's pid to the file argv[1] names, and sleeps.
+TREE = ("import subprocess, sys, time\n"
+        "kid = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'], stdout=sys.stdout, "
+        "stderr=sys.stderr)\n"
+        "open(sys.argv[1], 'w').write(str(kid.pid))\n"
+        "time.sleep(30)\n")
+
+
+def job_calls(whole: bool) -> tuple:
+    """What run_as_job puts a program in a job with, what ends that job, and the Popen arguments they need: Windows'
+    own job (portable.in_job, portable.end_job), and on macOS and Linux a session ended with killpg, so the steps
+    run_within takes on Windows run here too. Without `whole` the end reaches the program alone, as when a process
+    it started escaped the job."""
+    import signal
+
+    if portable.WINDOWS:
+        return portable.in_job, portable.end_job if whole else (lambda proc: proc.kill()), {}
+    return ((lambda proc: proc), (lambda proc: os.killpg(proc.pid, signal.SIGKILL)) if whole
+            else (lambda proc: proc.kill()), {"start_new_session": True})
+
+
+def gone(pid: int, within: float = 5.0) -> bool:
+    """Whether the process `pid` ends within `within` seconds."""
+    end = time.monotonic() + within
+    while checks.alive(pid) and time.monotonic() < end:
+        time.sleep(0.1)
+    return not checks.alive(pid)
+
+
+@pytest.mark.parametrize("whole", [True, False], ids=["tree-ended", "grandchild-escaped"])
+def test_a_timeout_holds_whatever_the_program_started_and_ends_its_whole_tree(tmp_path, whole):
+    join, end, more = job_calls(whole)
+    started = time.monotonic()
+    with pytest.raises(subprocess.TimeoutExpired):
+        portable.run_as_job([sys.executable, "-c", TREE, str(tmp_path / "pid")], 2.0, None, join, end,
+                            capture_output=True, text=True, **more)
+    assert time.monotonic() - started < 2.0 + portable.DRAIN_SECONDS + 1.5  # never the grandchild's 30 s
+    pid = int((tmp_path / "pid").read_text())
+    try:
+        assert gone(pid) if whole else checks.alive(pid)  # one outside the job is left, and never waited on
+    finally:
+        if portable.WINDOWS:
+            subprocess.run(["taskkill", "/F", "/PID", str(pid)], capture_output=True)
+        elif not whole:
+            os.kill(pid, 9)
+
+
+def test_a_call_in_a_job_takes_its_text_input_as_it_is_and_gives_its_output(tmp_path):
+    join, end, more = job_calls(True)
+    echo = "import sys; sys.stdout.write(repr(sys.stdin.buffer.read())); sys.stderr.write('said')"
+    run = portable.run_as_job([sys.executable, "-c", echo], 30, "a\nb\n", join, end, capture_output=True, text=True,
+                              **more)
+    assert (run.returncode, run.stdout, run.stderr) == (0, repr(b"a\nb\n"), "said")  # no \r\n from Windows' text mode
+
+
+@pytest.mark.skipif(portable.WINDOWS, reason="the stub gh is a POSIX script")
+def test_the_start_hook_process_ends_inside_its_budget_with_github_hanging(repo, tmp_path):
+    (repo / ".colony" / "colony.toml").write_text(
+        (Path(str(resources.files("colony"))) / "colony.toml.example").read_text()
+        .replace('name = "myapp"', 'name = "demo"', 1).replace('repo = "owner/myapp"', 'repo = "acme/demo"', 1))
+    write(tmp_path / "bin" / "gh", HANGING_GH).chmod(0o755)
+    env = {"HOME": os.environ["HOME"], "PATH": stub_path(tmp_path / "bin"), cli.SESSION_ENV: "lead",
+           cli.PERSON_ENV: "ana", wait.LEAD_ENV: "ana-main-lead", "COLONY_NO_USAGE_REFRESH": "1",
+           "COLONY_CONFIG_HOME": os.environ["COLONY_CONFIG_HOME"], "GIT_CEILING_DIRECTORIES": str(tmp_path)}
+    started = time.monotonic()
+    run = subprocess.run([sys.executable, "-m", "colony", "session-hook", "start"], capture_output=True, text=True,
+                         input=json.dumps({"source": "startup"}), cwd=repo, env=env, timeout=60)
+    took = time.monotonic() - started
+    assert run.returncode == 0 and took < guards.BUDGETS["start"] + 3  # the process's own start counts too
+    assert "Leads: not read in time; `colony who` reads them." in run.stdout and "\nNext: " in run.stdout
 
 
 # Request intake
@@ -464,11 +632,10 @@ def test_every_group_starts_with_the_plan_and_a_queued_one_opens_by_itself_when_
     assert "api (started, lead ana-api-lead)" in out and "docs (queued for room, place 1 of 1)" in out
 
 
-def test_526_a_spent_comment_share_keeps_a_group_queued_and_never_refuses_the_plan(repo, capsys, launched,
-                                                                                  monkeypatch):
+def test_526_a_rate_limit_keeps_a_group_queued_and_never_refuses_the_plan(repo, capsys, launched, monkeypatch):
     """Regression (puffin-colony #526): a group lead bound for a host opens through an open request, a comment, and
-    with this computer's share of comment writes spent its RateLimited refused all of `colony plan start`, before
-    the plan was written, so a group already opened lost its start. Now that group stays queued and the rest go on."""
+    under a rate limit its RateLimited refused all of `colony plan start`, before the plan was
+    written, so a group already opened lost its start. Now that group stays queued and the rest go on."""
     personal('mode = "orchestrator"\n[team]\nmax_leads = 2\n')
     run(capsys, "plan", "new", "Ship the notes")
     for name in ("web", "api"):
@@ -476,8 +643,7 @@ def test_526_a_spent_comment_share_keeps_a_group_queued_and_never_refuses_the_pl
 
     def open_or_limit(config, args, session, role, prompt, title=""):
         if title == "demo-web-lead":
-            raise wait.RateLimited("this computer's share of the login's comment writes, 132 an hour, is spent: "
-                                   "retry after 550 s", 550)
+            raise wait.RateLimited("rate-limited, retry after 550 s", 550)
         return launched.append((session, role, title, prompt)) or 0
 
     monkeypatch.setattr(cli, "launch", open_or_limit)
@@ -811,8 +977,10 @@ def test_a_helpers_first_prompt_carries_its_leads_orders_and_approvals(repo, mon
     decisions.write_approvals(CONFIG, [{"id": "A1", "rules": ["Bash(make migrate)"], "person": "ana",
                                         "until": time.time() + 600}])
     prompt = cli.builder_prompt("builder-1", CONFIG, boot.helper_brief(CONFIG))
-    assert prompt.startswith("Read .colony/playbook.md, Builder section. You are builder-1. Start the wait. Before you "
-                             "change anything on a card, study its files and the pages that decide them.\n\n")
+    assert prompt.startswith("Run `colony playbook builder`, your part of .colony/playbook.md. You are builder-1. "
+                             "Start the wait. Before you change anything on a card, study its files and the pages that "
+                             "decide them. A bug card starts with the diagnosing-bugs skill: reproduce the bug before "
+                             "you edit.\n\n")
     assert "Standing orders for ana's helper" in prompt and "the full suite once per batch" in prompt
     assert "Decide alone" not in prompt  # a lead's order, not a helper's
     assert "The person approved at their own terminal, so it runs without a permission question: A1: " \
@@ -941,10 +1109,31 @@ def test_the_lead_does_hands_on_work_only_under_small_self_and_an_orchestrator_r
                  "leave nothing idle"):
         assert part in orchestrator, part
     lead = (PACKAGE / "skills" / "colony-lead" / "SKILL.md").read_text()
-    for part in ("You do no hands-on work, besides one exception: under the person's `colony small self`",
-                 "`colony boot`", "`colony plan new`", "`colony ask`",
+    assert "You do no hands-on work" not in lead  # the Lead section holds it, and `colony playbook lead` prints it
+    for part in ("`colony boot`", "`colony plan new`", "`colony ask`",
                  "`colony answer`", "`colony approve", "`colony mode <name>`"):
         assert part in lead, part
+
+
+def test_a_bug_is_reproduced_under_the_reporters_conditions_before_anyone_fixes_it():
+    """instructions.md section 6: seven fixes for one onboarding bug, each verified on a fresh account, while the
+    failure lived on the reporter's existing account with real data. No role was told to reproduce it."""
+    lead = section("Lead")
+    for part in ("A bug report is the exception for diagnosis", "under the reporter's conditions",
+                 "as its `Reproduce:` line", "`Report:` line with the reporter's own words",
+                 "the `Reproduce:` command fails before the fix and passes after",
+                 "only after the diagnosis names the cause", "besides a bug card, which never does"):
+        assert part in lead, part
+    assert "exception for diagnosis" in section("Orchestrator")
+    builder = section("Builder")
+    assert "never starts lean: load the `diagnosing-bugs` skill and finish its phases 1 and 2" in builder
+    assert "reading anywhere in the repo" in builder
+    skills = PACKAGE / "skills"
+    assert "A bug report is the exception for diagnosis" in (skills / "colony-lead" / "SKILL.md").read_text()
+    assert "never starts lean" in (skills / "colony-builder" / "SKILL.md").read_text()
+    for page in (skills / "colony-walker" / "SKILL.md", PACKAGE / "prompts" / "walker.md"):
+        assert "When a card has a `Reproduce:` line, walk its flow under those conditions first" in page.read_text()
+    assert "Reproduce a bug report yourself" in cli.LEAD_PROMPT and "diagnosing-bugs" in cli.BUILDER_PROMPT
 
 
 def test_the_playbook_starts_a_session_from_the_briefing_and_asks_through_colony_ask():
@@ -979,7 +1168,7 @@ def test_a_group_leads_brief_names_its_study_step_with_the_vault_when_there_is_o
     brief = boot.lead_brief(CONFIG, held, group)
     assert ("Before you write a card, study your group's area: the code in web/, ui/, and the pages that decide it, "
             "their README and AGENTS.md files and the docs on them.") in brief
-    assert brief.index("Lead section, and start.") < brief.index("study your group's area") < brief.index(
+    assert brief.index("`colony playbook lead`, and start.") < brief.index("study your group's area") < brief.index(
         "The request:")
     vaulted = boot.lead_brief({**CONFIG, "knowledge": {"vault": "vault/"}}, held, group)
     assert "their README and AGENTS.md files and the `vault/` pages on them." in vaulted
@@ -1004,3 +1193,9 @@ def test_the_docs_name_every_command_of_this_workstream():
         assert f"`colony {command}" in commands, command
     for page in ("boot.md", "decisions.md"):
         assert f"(docs/{page})" in (root / "README.md").read_text()
+
+
+def test_the_lead_batches_a_done_card_at_once_as_leads_do():
+    """70% of batches hold one card, so "every 3 to 5 done cards" told leads to wait for cards they never waited for."""
+    lead = section("Lead")
+    assert "Every 3 to 5 done cards" not in lead and "most batches hold one card" in lead

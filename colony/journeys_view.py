@@ -5,12 +5,13 @@ The map is a transit line: each step a station, the trunk down the middle and ea
 leaves at, joining the trunk again at the step it returns to. The canvas fills the view: drag pans it, the wheel, a
 pinch and the − and + buttons zoom it, and Fit shows the whole tree with every label whole. Each branch opens and closes
 at the step it leaves at. A click, a tap or Enter on a step opens its side panel (a bottom sheet on a phone): what the
-user does and what the screen shows; three sections, Verification (its tests, each green or red with its last run),
-Validation (its persona walks and the person's looks) and Cards (its open cards), each saying so when empty
-(sections); its last check, walk and look, its kept screenshots, and Open in Colony Local, signed in at that step. Walk mode steps through one
-journey screen by screen, with Next, Back and the arrow keys. Step ids stay out of the map and show only in a panel. The
-view keeps its pan, zoom, open branches, panel and walk when the page's refresh swaps the body in. Python 3.11+
-standard library only.
+user does and what the screen shows, its state with the level of proof behind it, and whether its inputs are declared
+only; three sections, Verification (its tests, each passed, failed or blocked with its last run and its level of
+proof), Validation (its persona walks and the person's looks) and Cards (its open cards), each saying so when empty
+(sections); its last check, walk and look, its kept screenshots, and Open in Colony Local, signed in at that step. Walk
+mode steps through one journey screen by screen, with Next, Back and the arrow keys. Step ids stay out of the map and
+show only in a panel. The view keeps its pan, zoom, open branches, panel and walk when the page's refresh swaps the
+body in. Python 3.11+ standard library only.
 """
 from __future__ import annotations
 
@@ -18,6 +19,8 @@ import html
 import json
 import urllib.parse
 from typing import TYPE_CHECKING
+
+from colony.journeys import SHOWN
 
 if TYPE_CHECKING:
     from colony.dashboard import Spot, Trail
@@ -50,6 +53,7 @@ def step_data(spot: Spot, colour_words: dict[str, str], repo: str) -> dict:
             "words": colour_words.get(spot.colour, spot.colour), "checks": spot.checks, "commit": spot.commit,
             "at": spot.at, "walk": spot.walk, "look": spot.look, "link": spot.link, "why": spot.why,
             "output": spot.output, "does": spot.does, "shows": spot.shows, "proofs": spot.proofs,
+            "proof": spot.proof, "declared": spot.declared,
             "cards": cards, "sections": sections(spot, cards), "shots": [shot_url(spot.id, name) for name in spot.shots]}
 
 
@@ -71,14 +75,14 @@ def script_json(found: dict) -> str:
 
 
 def html_of(trees: list[Trail], note: str, colour_words: dict[str, str], repo: str) -> str:
-    """The Journeys view: its bar with the count of steps by colour, Walk and the zoom controls; the canvas and the
-    panel the script fills; and what each colour means."""
+    """The Journeys view: its bar with the count of steps by state, Walk and the zoom controls; the canvas and the
+    panel the script fills; and what each state's colour means."""
     e = html.escape
     if note:
         return f'<section class="box" id="journeys"><h2>Journeys</h2><div class="empty">{e(note)}.</div></section>'
     found = data(trees, colour_words, repo)
     counted = {c: sum(s["colour"] == c for s in found["steps"].values()) for c in colour_words}
-    count = " · ".join(f"{n} {colour}" for colour, n in counted.items() if n)
+    count = " · ".join(f"{n} {SHOWN.get(state, state)}" for state, n in counted.items() if n)
     legend = "".join(f'<span><i class="c-{c}"></i>{e(words)}</span>' for c, words in colour_words.items())
     return (f'<section class="box jv" id="journeys"><div class="jv-bar"><h2>Journeys <span class="n">· '
             f'{len(found["steps"])} steps · {e(count)}</span></h2><span class="spacer"></span>'
@@ -95,7 +99,8 @@ def html_of(trees: list[Trail], note: str, colour_words: dict[str, str], repo: s
 
 
 STYLE = """
-.c-green{--c:var(--success)}.c-red{--c:var(--danger)}.c-unstable{--c:var(--warning)}.c-grey{--c:var(--grey)}
+.c-verified{--c:var(--success)}.c-failing{--c:var(--danger)}.c-blocked{--c:var(--info)}
+.c-intermittent{--c:var(--warning)}.c-stale{--c:var(--grey)}.c-unobserved{--c:var(--line)}
 .c-planned{--c:var(--ink-faint)}.j-legend i{background:var(--c)}
 .jv{padding:12px 12px 10px;display:flex;flex-direction:column;gap:8px}
 .jv-bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.jv-bar h2{margin:0}.jv-bar .spacer{flex:1}
@@ -190,8 +195,8 @@ function sv(tag,attrs,kids){var n=document.createElementNS(NS,tag);for(var k in 
 else if(attrs[k]!=null)n.setAttribute(k,attrs[k])}(kids||[]).forEach(function(c){if(c)n.appendChild(c)});return n}
 function human(name){var s=String(name||'').replace(/[-_]+/g,' ');return s.charAt(0).toUpperCase()+s.slice(1)}
 function day(at){if(!at)return'';var d=new Date(at*1000);return d.toLocaleString([],{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'})}
-function col(c){return{green:'var(--success)',red:'var(--danger)',unstable:'var(--warning)',grey:'var(--grey)',planned:'var(--ink-faint)'}[c]||'var(--grey)'}
-function res(r){return r==='pass'?'var(--success)':r==='fail'?'var(--danger)':'var(--grey)'}
+function col(c){return{verified:'var(--success)',failing:'var(--danger)',blocked:'var(--info)',intermittent:'var(--warning)',stale:'var(--grey)',unobserved:'var(--line)',planned:'var(--ink-faint)'}[c]||'var(--grey)'}
+function res(r){return r==='pass'?'var(--success)':r==='fail'?'var(--danger)':r==='blocked'?'var(--info)':'var(--grey)'}
 function root(){return document.getElementById('journeys')}
 function parse(text){var d=JSON.parse(text);d.trunks=d.journeys.filter(function(j){return!j.leaves_at&&!j.returns_to});
 d.branches=d.journeys.filter(function(j){return j.leaves_at||j.returns_to});return d}
@@ -288,12 +293,13 @@ if(!mob){var e=extent(S.t.kx,S.t.k),over=S.t.x+e.x1-(z.w-open-12),room=S.t.x+e.x
 function panel(){var box=root().querySelector('.jv-panel');while(box.firstChild)box.removeChild(box.firstChild);
 var s=S.sel&&D.steps[S.sel];box.classList.toggle('open',!!s);if(!s)return;
 box.appendChild(el('div',{'class':'jp-head'},[el('div',{},[el('h3',{text:s.name}),
-el('span',{'class':'jp-pill c-'+s.colour},[el('i'),document.createTextNode(s.words+' · '+human(L.pos[s.id].j))])]),
+el('span',{'class':'jp-pill c-'+s.colour},[el('i'),document.createTextNode(s.words+(s.proof?' by '+s.proof:'')+' · '+human(L.pos[s.id].j))])]),
 el('button',{'class':'jp-x',type:'button','data-jgo':'close','aria-label':'Close',text:'×'})]));
 var go=el('div',{'class':'jp-go'});
 if(s.link)go.appendChild(el('a',{'class':'jp-open',href:s.link,target:'_blank',rel:'noreferrer',text:'Open in Colony Local ↗'}));
 go.appendChild(el('button',{'class':'jp-ghost',type:'button','data-jgo':'walk-here',text:'▶ Walk from here'}));
 box.appendChild(go);if(!s.link&&s.why)box.appendChild(el('div',{'class':'jp-why',text:'No link: '+s.why}));
+if(s.declared)box.appendChild(el('div',{'class':'jp-why',text:'Declared inputs only: no run recorded the files this step runs'}));
 var pick=S.shot[s.id]||0,sec=el('div',{});
 if(s.shots.length){sec.appendChild(el('img',{'class':'jp-shot',src:s.shots[Math.min(pick,s.shots.length-1)],alt:'The newest screenshot of '+s.name,'data-jgo':'walk-here'}));
 if(s.shots.length>1){var th=el('div',{'class':'jp-thumbs'});s.shots.forEach(function(u,i){th.appendChild(el('img',{src:u,alt:'Screenshot '+(i+1),
@@ -306,7 +312,7 @@ if(s.shows)w.appendChild(el('p',{},[el('b',{text:'The screen shows'}),document.c
 s.sections.forEach(function(sc){var cs=el('div',{'class':'jp-sec','data-jsec':sc.title},[el('h4',{text:sc.title+' · '+sc.rows.length})]);
 if(!sc.rows.length)cs.appendChild(el('div',{'class':'jp-empty',text:sc.empty}));
 else if(sc.title==='Cards'){var cc=el('div',{'class':'jp-cards'});sc.rows.forEach(function(c){cc.appendChild(el(c.url?'a':'span',{href:c.url||null,target:c.url?'_blank':null,rel:'noreferrer',text:c.says}))});cs.appendChild(cc)}
-else sc.rows.forEach(function(c){var how={test:'Test',walk:'Persona walk',look:'Your look',none:'No proof yet'}[c.how]||c.how;
+else sc.rows.forEach(function(c){var how=c.proof?human(c.proof):{test:'Test',walk:'Persona walk',look:'Your look',none:'No proof yet'}[c.how]||c.how;
 var last=c.note||(c.result?(c.result==='pass'?'passed ':'failed ')+day(c.at):(c.how==='none'?'names no test yet':'not run yet'));
 cs.appendChild(el('div',{'class':'jp-check'},[el('i',{style:'--c:'+res(c.result)}),el('span',{text:c.says}),el('small',{text:how+' · '+last})]))});
 if(sc.title==='Verification'&&s.output)cs.appendChild(el('a',{href:s.output,target:'_blank',rel:'noreferrer',text:'The failing check’s output'}));box.appendChild(cs)});

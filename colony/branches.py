@@ -10,17 +10,14 @@ Colony names no branch itself. It reads three from the config, each with a defau
 
 `[release] long_lived` names any other long-lived branch each release goes into too, such as a staging branch.
 
-`colony branches` shows how far each long-lived branch is from the release branch, and the commits that sit on one
-branch alone, which conflict at release time. `colony branches --sync` opens a pull request that brings the release
-branch into each branch that lacks it (sync_pr). Colony never merges into a long-lived branch here, and never
-pushes to one: it pushes a branch of its own, `<project>/sync-<from>-into-<to>-<time>`, and a person merges the
-pull request.
+After a release, `colony release --after` opens a pull request that brings the release branch into each branch that
+lacks it (sync_pr). Colony never merges into a long-lived branch here, and never pushes to one: it pushes a branch of
+its own, `<project>/sync-<from>-into-<to>-<time>`, and a person merges the pull request.
 """
 from __future__ import annotations
 
 import json
 import re
-import shlex
 import sys
 import time
 from pathlib import Path
@@ -137,12 +134,6 @@ def tell_bundle(config: dict, bundle: dict, target: str, what: str) -> None:
         print(f"{cli.NAME}: the bundle #{bundle['number']}'s author didn't get the note: {e}", file=sys.stderr)
 
 
-def count(root: Path, *revs: str) -> int:
-    """How many commits `git rev-list` counts for the revisions, such as origin/a..origin/b; 0 when git can't."""
-    out = batch._git(root, "rev-list", "--count", *revs, check=False)
-    return int(out) if out.isdigit() else 0
-
-
 def slug(branch: str) -> str:
     """A branch name made safe for the middle of another branch's name: dev for dev, lead-x for lead/x."""
     return re.sub(r"[^\w.-]+", "-", branch).strip("-.") or "branch"
@@ -224,63 +215,3 @@ def sync_pr(config: dict, root: Path, source: str, target: str, why: str = "") -
     return wait.gh("pr", "create", "--repo", repo, "--base", target, "--head", branch, "--title",
                    f"{config['project']['name']}: bring {source} into {target}", "--body",
                    sync_body(config, source, target, why, conflicts)).strip()
-
-
-def drift(root: Path, found: Names) -> list[str]:
-    """One line per long-lived branch: how many of the release branch's commits it lacks, and how many commits sit
-    on it alone, in no other long-lived branch, which conflict at release time."""
-    lines = []
-    every = [b for b in (found.release, found.integration, *found.long_lived) if b]
-    for branch in [found.integration, *found.long_lived]:
-        if not merge._exists(root, f"origin/{branch}"):
-            lines.append(f"{branch}: not on origin")
-            continue
-        lacks = count(root, f"origin/{branch}..origin/{found.release}")
-        others = [f"origin/{b}" for b in every if b != branch and merge._exists(root, f"origin/{b}")]
-        alone = count(root, f"origin/{branch}", "--not", *others) if branch != found.integration else 0
-        parts = [f"lacks {lacks} commit{'' if lacks == 1 else 's'} of {found.release}" if lacks
-                 else f"holds all of {found.release}"]
-        if alone:
-            parts.append(f"has {alone} commit{'' if alone == 1 else 's'} no other long-lived branch has, which "
-                         "conflict at release time")
-        lines.append(f"{branch}: " + ", and ".join(parts))
-    return lines
-
-
-def run(config: dict, args) -> int:
-    """`colony branches [--sync]`: how far each long-lived branch is from the release branch, and with --sync, a pull
-    request that brings the release branch into each one that lacks it."""
-    root = cli.repo_root()
-    if args.dry_run:
-        found = names(config, root)
-        print(f"{cli.NAME} branches: dry run, nothing runs.\n  $ git fetch origin\n  release: {found.release or 'none'}"
-              f", integration: {found.integration}, long-lived: {', '.join(found.long_lived) or 'none'}")
-        if args.sync and found.release:
-            for target in (found.integration, *found.long_lived):
-                print(f"  open a pull request from {sync_prefix(config, found.release, target)}-<time> into {target} "
-                      f"when it lacks {found.release}: $ " + shlex.join(["gh", "pr", "create", "--base", target]))
-        return 0
-    merge._git(root, "fetch", "origin")
-    found = release_names(config, root)
-    print(f"release: {found.release}, integration: {found.integration}"
-          + (f", long-lived: {', '.join(found.long_lived)}" if found.long_lived else ""))
-    for line in drift(root, found):
-        print(f"  {line}")
-    if not args.sync:
-        return 0
-    for target in (found.integration, *found.long_lived):
-        if not merge._exists(root, f"origin/{target}"):
-            continue
-        url = sync_pr(config, root, found.release, target, f"`{cli.NAME} branches --sync` opened it.")
-        print(f"{target} holds {found.release}: nothing to bring" if url is None else f"{target}: {url}")
-    return 0
-
-
-def register(sub) -> None:
-    """The `branches` command."""
-    p = sub.add_parser("branches", help="the lead: how far each long-lived branch is from the release branch, and "
-                                        "--sync opens a pull request into each that lacks it")
-    p.add_argument("--sync", action="store_true", help="open a pull request that brings the release branch into each "
-                                                       "long-lived branch that lacks it")
-    p.add_argument("--dry-run", action="store_true", help="print the plan and run nothing")
-    p.set_defaults(run=run)

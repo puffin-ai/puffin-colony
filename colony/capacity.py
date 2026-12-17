@@ -650,12 +650,6 @@ def rank(config: dict, args, counts: dict[str, set[str]], kept: dict[str, list[s
             f"{name}; helpers {here} of {lead_cap(config, name, pool) if lead else cap(config, name, pool)}"), ""
 
 
-def helper_account(config: dict, args, counts: dict[str, set[str]],
-                   kept: dict[str, list[str]] | None = None) -> tuple[str, str, str] | None:
-    """The account a new helper opens on, as (name, folder, why) (place), or None when none takes it."""
-    return place(config, args, counts, kept)[0]
-
-
 def choose_helper_account(config: dict, args) -> None:
     """For `colony open` and `colony join`: put the account a new helper opens on in args.account, with why (place):
     under each account's cap of busy helpers, a live lead's own in its place in the ranking under a cap one lower,

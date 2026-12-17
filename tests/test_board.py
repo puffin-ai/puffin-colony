@@ -166,8 +166,8 @@ def card_item_answer(*items):
 
 
 def test_set_on_a_card_already_on_the_board_adds_nothing_and_writes_only_the_fields_that_change(gh, capsys):
-    # Each board write added the card first and wrote every field again, writes that changed nothing, until this
-    # computer's write share was spent and `colony card` and `colony take` were refused (puffin-colony #272).
+    # Each board write added the card first and wrote every field again, writes that changed nothing, until the
+    # login's writes were spent and `colony card` and `colony take` were refused (puffin-colony #272).
     gh.answer("project list", LISTED)
     gh.answer("fields(first", fields_answer(*FULL))
     gh.answer("projectItems", card_item_answer(("PVTI_OLD", "PVT_9", False, {}),

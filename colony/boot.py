@@ -44,9 +44,13 @@ from datetime import datetime, timezone
 from importlib import resources
 from pathlib import Path
 
-from colony import cli, profile, wait
+from colony import cli, portable, profile, wait
 
 DEADLINE = 12.0  # seconds the briefing's network parts get, together, so the SessionStart hook ends within its 20
+# What a session runs for a part of the briefing that wasn't read: the briefing says so rather than wait for it.
+NOT_READ = {"leads": f"; `{cli.NAME} who` reads them", "prs": "; `gh pr list` reads them",
+            "cards": f"; `{cli.NAME} board` reads them"}
+ASSEMBLY = 2.0  # seconds of the session start hook's budget kept for the briefing's local lines after its parts
 STALE_HANDOVER = 7 * 24 * 3600  # an automatic handover older than a week is left out of the briefing
 TAIL = 256 * 1024  # the bytes of a transcript's end the handover reads
 SAID_KEPT, SAID_MAX, LAST_MAX = 3, 600, 1000  # the person's last messages a handover keeps, and their length
@@ -54,13 +58,14 @@ EXPIRED = (cli.ColonyError, OSError, ValueError, KeyError, TypeError)  # what a 
 
 
 def _git(root, *args: str) -> str | None:
-    """One read-only git command's output in `root`, stripped, or None when it fails."""
+    """One read-only git command's output in `root`, stripped, or None when it fails or, inside a hook's time budget
+    (wait.budget), doesn't end within it."""
     import subprocess
 
     try:
-        run = subprocess.run(["git", "-C", str(root), "-c", "core.quotePath=false", *args], capture_output=True,
-                             text=True, timeout=60)
-    except (OSError, subprocess.SubprocessError):
+        run = portable.run_within(["git", "-C", str(root), "-c", "core.quotePath=false", *args],
+                                  wait.call_timeout(60, "git"), capture_output=True, text=True)
+    except (OSError, subprocess.SubprocessError, wait.OutOfTime):
         return None
     return run.stdout.strip() if run.returncode == 0 else None
 
@@ -215,11 +220,22 @@ def mode_profile(found: Mode) -> profile.Profile:
 
 
 MODE_WORD = re.compile(r"^\s*(mode\s+)?([a-z0-9][a-z0-9-]{0,39})(\s+mode)?\s*[.!]?\s*$", re.I)
+# The person's whole message saying they are away, such as "I'm going to sleep" or "away until 8:00", or back
+AWAY_WORDS = re.compile(r"^\s*(i['’]?m\s+|i\s+am\s+)?(going\s+to\s+(sleep|bed)|off\s+to\s+(sleep|bed)|away|afk|"
+                        r"signing\s+off|good\s*night)(\s+(until|till)\s+(\d{1,2}:\d{2}))?\s*[.!]*\s*$", re.I)
+BACK_WORDS = re.compile(r"^\s*(i['’]?m\s+|i\s+am\s+)?back\s*[.!]*\s*$", re.I)
 
 
 def prompt_lines(config: dict, prompt: str) -> list[str]:
-    """The prompt hook's part: when the person's whole message is a mode's name, such as `speed` or `mode speed`,
+    """The prompt hook's part: when the person's whole message says they are away, such as `going to sleep`, or back,
+    tell the lead to run `colony away` or `colony back`; when it is a mode's name, such as `speed` or `mode speed`,
     tell the lead to switch it on; `mode off` switches the mode off. It never raises."""
+    if away := AWAY_WORDS.match(prompt or ""):
+        until = f" --until {away[7]}" if away[7] else ""
+        return [f"The person says they are away: run `{cli.NAME} away{until}`, so no one asks them until they are "
+                "back. It changes when Colony asks, never what you may do."]
+    if BACK_WORDS.match(prompt or ""):
+        return [f"The person is back: run `{cli.NAME} back`."]
     found = MODE_WORD.match(prompt or "")
     if not found:
         return []
@@ -317,6 +333,9 @@ def define_mode(args, words: list[str], root: Path) -> int:
                                   f"`{cli.NAME} profile keys` lists them")
         if args.team and not key.team:
             raise cli.ColonyError(f"{key.name} is a person's own setting, which a team mode can't set")
+        if key.name in profile.AUTHORITY:
+            raise cli.ColonyError(f"{key.name} grants authority, which a mode never sets: set it in a profile, "
+                                  f"with `{cli.NAME} profile set`")
         profile.set_value(data, key.name, profile.parse_value(key, text))
     today = datetime.now(timezone.utc).date().isoformat()
     for rule in args.rule or []:
@@ -667,13 +686,12 @@ def last_handover(config: dict, name: str) -> dict | None:
 def team_comments(config: dict, number: int) -> list[dict]:
     """The comments on issue `number` that the team wrote, oldest first: by one of [people] logins, or, with none set,
     by someone GitHub says has access to the repo, as status comments are read (presence.by_team). An outsider's
-    comment on a public repo never reaches a session's prompt this way."""
+    comment on a public repo never reaches a session's prompt this way. They come from the waits' shared copy when it
+    holds them (presence.issue_comments), so the briefing seldom asks GitHub for them."""
     from colony import presence
 
-    out = wait.gh("api", "--paginate", f"repos/{config['project']['repo']}/issues/{number}/comments?per_page=100",
-                  "--jq", ".[]")
     logins = frozenset(str(login).lower() for login in config.get("people", {}).get("logins", []))
-    comments = [json.loads(line) for line in out.splitlines() if line.strip()]
+    comments = presence.issue_comments(config["project"]["repo"], number)
     return [comment for comment in comments if isinstance(comment, dict) and presence.by_team(comment, logins)]
 
 
@@ -896,7 +914,7 @@ def lead_brief(config: dict, held: dict, group: dict) -> str:
              f"{orchestrator} tells you the person said yes." if group.get("draft") and not group.get("approved")
              else "")
     return (f"You lead one task group of {orchestrator}'s plan. First run `{cli.NAME} claim {group['name']} "
-            f"{' '.join(group['folders'])}` inside this session, then read {cli.DIR}/playbook.md, Lead section, and "
+            f"{' '.join(group['folders'])}` inside this session, then run `{cli.NAME} playbook lead`, and "
             f"start. {study_step(config, group['folders'])} The request: \"{held['request']}\". Your group: "
             f"{group['name']}, in {', '.join(group['folders'])}. "
             f"Done when: {done}.{draft} Run at most {group['helpers']} helpers, and hand every hands-on task to them, "
@@ -989,8 +1007,8 @@ def open_group_lead(config: dict, args, held: dict, group: dict, lead: str) -> i
     """Open a task group's lead, in a session named `<project>-<group>-lead`, with its folders and brief
     (lead_brief), and mark the group started under that lead's name only once it opened, launch's code 0, which
     it returns: a host's "not opened", or no answer, leaves the group as it was. An open request GitHub can't take
-    now, such as with this computer's share of comment writes spent, returns 1 the same way, so the plan is still
-    written and the other groups still open. The caller writes the plan."""
+    now, such as under its rate limit, returns 1 the same way, so the plan is still written and the other groups
+    still open. The caller writes the plan."""
     title = f"{config['project']['name']}-{group['name']}-lead"
     ns = argparse.Namespace(person=getattr(args, "person", None), account=getattr(args, "account", None),
                             here=False, dry_run=args.dry_run, hosts=True)
@@ -1578,6 +1596,10 @@ def briefing(config: dict, args=None, offline: bool = False, deadline: float = D
                     if merged.value("decisions.never_raise") else "")
                  + f" (`{cli.NAME} profile show` lists them)."
                  + (f" {len(merged.unresolved)} wait for the person's answer once." if merged.unresolved else ""))
+    if away := profile.away_line(config, person):
+        lines.append(away)
+    from colony import preview  # the previews saved for the person's look while they were away
+    lines += preview.owed_lines(config)
     try:
         from colony import repos
         lines.append(repos.source_line(cli.repo_root()))  # the pin, or this computer's [colony] source
@@ -1613,8 +1635,8 @@ def briefing(config: dict, args=None, offline: bool = False, deadline: float = D
         if isinstance(result, list):
             lines += result
         elif part in got:
-            lines.append(f"{part.capitalize()}: not read in time." if result is None else
-                         f"{part.capitalize()}: not read ({clean(str(result), 150)}).")
+            lines.append(f"{part.capitalize()}: not read in time{NOT_READ.get(part, '')}." if result is None else
+                         f"{part.capitalize()}: not read ({clean(str(result), 150)}){NOT_READ.get(part, '')}.")
     held = read_plan(config, lead) if lead else None
     if held:
         done = len([g for g in held["groups"] if g.get("done_at")])
@@ -1687,8 +1709,9 @@ APPROVALS_LIVE = f'"$HOME/.{cli.NAME}"/*/approvals.live'
 def session_hook(config: dict, args) -> int:
     """`colony session-hook <event>`, which Claude Code runs: `start` (SessionStart) prints the briefing for a lead, or
     after a compaction the handover; `compact` (PreCompact) and `end` (SessionEnd) save the handover and post a lead's;
-    `turn` (Stop) keeps the snapshot current; `tool` (PreToolUse) lets a call the person approved through. It always
-    exits 0, and a problem goes to stderr."""
+    `turn` (Stop) keeps the snapshot current; `tool` (PreToolUse) lets a call the person approved through. Each runs
+    under its time budget (guards.hook_budget): a briefing part GitHub doesn't give in time says so, and a handover
+    GitHub doesn't take in time waits in the outbox. It always exits 0, and a problem goes to stderr."""
     from colony import decisions, guards
 
     payload = guards.hook_event()
@@ -1697,26 +1720,27 @@ def session_hook(config: dict, args) -> int:
         return 0
     name = wait.state_name(session)
     try:
-        if args.event == "tool":
-            answer = decisions.tool_decision(config, session, payload)
-            if answer:
-                print(json.dumps(answer))
-        elif args.event == "start":
-            source = str(payload.get("source") or "")
-            snap = last_handover(config, name)
-            if source == "compact":
-                if snap:
-                    print("\n".join([f"{cli.DISPLAY}: your conversation was compacted. Carry on from here.",
-                                     *handover_lines(snap)]))
-            elif session == cli.LEAD:
-                print("\n".join(briefing(config, args)))
-            elif snap and source == "resume":
-                print("\n".join(handover_lines(snap)))
-        else:
-            snap = snapshot(config, name, args.event, payload)
-            if args.event in ("compact", "end") and session == cli.LEAD:
-                post_handover(config, snap)
-            save_snapshot(config, name, snap)
+        with guards.hook_budget(args.event, "session-hook", args.event):
+            if args.event == "tool":
+                answer = decisions.tool_decision(config, session, payload)
+                if answer:
+                    print(json.dumps(answer))
+            elif args.event == "start":
+                source = str(payload.get("source") or "")
+                snap = last_handover(config, name)
+                if source == "compact":
+                    if snap:
+                        print("\n".join([f"{cli.DISPLAY}: your conversation was compacted. Carry on from here.",
+                                         *handover_lines(snap)]))
+                elif session == cli.LEAD:
+                    print("\n".join(briefing(config, args, deadline=max(1.0, wait.time_left() - ASSEMBLY))))
+                elif snap and source == "resume":
+                    print("\n".join(handover_lines(snap)))
+            else:
+                snap = snapshot(config, name, args.event, payload)
+                save_snapshot(config, name, snap)  # first, so a post that runs out of time never loses it
+                if args.event in ("compact", "end") and session == cli.LEAD and post_handover(config, snap):
+                    save_snapshot(config, name, snap)  # with what it posted
     except (wait.GhError, *EXPIRED) as e:
         print(f"{cli.NAME} session-hook {args.event}: {e}", file=sys.stderr)
     return 0

@@ -1,4 +1,4 @@
-"""Tests for the watchdog, which watches the team when every session has stopped, and for the status page it keeps."""
+"""Tests for the watchdog, which watches the team when every session has stopped."""
 import os
 import plistlib
 import subprocess
@@ -10,10 +10,10 @@ from pathlib import Path
 
 import pytest
 
-from colony import capacity, cli, guards, portable, presence, progress, recover, statuspage, wait, watch, watchdog
+from colony import capacity, cli, guards, portable, presence, progress, recover, wait, watch, watchdog
 
 CONFIG = {"project": {"name": "demo", "repo": "acme/demo"}, "accounts": {}, "people": {"logins": ["ana"]}}
-S = watch.Settings(page=False)
+S = watch.Settings()
 
 
 @pytest.fixture
@@ -163,28 +163,24 @@ def test_an_orchestrator_past_due_reaches_its_own_person(woken, posted, here):
     assert watchdog.person_logins(config, "ana-main-lead") == ["ana"]
 
 
-def test_a_silent_leads_line_shows_once_stays_on_the_page_and_leaves_when_it_moves(woken, posted, here):
+def test_a_silent_leads_person_hears_once_a_stretch_and_again_in_a_new_one(woken, posted, here):
     waits_past_due("ana-main-lead", by_minutes=70)
     held: dict = {}
     watchdog.tick(CONFIG, S, held)
     watchdog.tick(CONFIG, S, held)
     assert len(posted) == 1  # one mention for the stretch
-    [line] = statuspage.urgent_lines(CONFIG)
-    assert line.startswith("urgent: ana-main-lead on zerzar has been waiting on \"the person's yes on the plan\" "
-                           "since ")
     watch.set_intent("demo", "ana-main-lead", "waiting", "the person's yes on the second plan", until=time.time() + 600)
     watchdog.tick(CONFIG, S, held)
-    assert statuspage.urgent_lines(CONFIG) == [] and len(posted) == 1
+    assert len(posted) == 1
     waits_past_due("ana-main-lead", by_minutes=80)  # a new stretch: its new wait ran past due too
     watchdog.tick(CONFIG, S, held)
-    assert len(posted) == 2 and len(statuspage.urgent_lines(CONFIG)) == 1
+    assert len(posted) == 2
 
 
 def test_a_restarted_watchdog_mentions_no_one_twice_in_one_stretch(woken, posted, here, monkeypatch):
     """Regression (#3772): the watchdog kept what it raised in memory alone, so each restart inside one stretch, after
     a reboot, a login or a quit_hours exit, mentioned the person again. Its marks now outlive it, and old ones still
     go."""
-    monkeypatch.setattr(statuspage, "keep", lambda config, s, now, soon=False: "")
     waits_past_due("ana-main-lead", by_minutes=70)
     wait.write_json(watchdog.path("demo", "watchdog-raised"), {"escalate:old-lead:1": time.time() - 3 * 24 * 3600})
     assert watchdog.run(CONFIG, Namespace(stay=False, once=True)) == 0
@@ -216,7 +212,6 @@ def test_a_watchdog_the_computer_starts_after_a_restart_starts_every_lead_and_he
     saw no restart and opened nothing again. Its clock now outlives it, and what it starts again goes in one line on
     the coordination issue."""
     monkeypatch.setattr(cli, "running_sessions", lambda config: [])
-    monkeypatch.setattr(statuspage, "keep", lambda config, s, now: "")
     restarts = []
     monkeypatch.setattr(capacity, "restart", lambda config, prompt, reopen=False: restarts.append(reopen) or
                         ["ana-main-lead: no longer ran; started again under its own id"])
@@ -310,7 +305,7 @@ def test_install_says_what_to_do_on_a_system_it_does_not_know(home, monkeypatch)
         watchdog.install(CONFIG, Namespace(dry_run=False), system="win32")
 
 
-# The status page
+# What colony watch shows
 
 
 def team_and_cards():
@@ -323,67 +318,6 @@ def team_and_cards():
     cards = [progress.Card(41, "dark mode switch", "In progress", "builder-3", "ana-main-lead", "S", 20.0,
                            now - 30 * 60)]
     return team, cards, now
-
-
-def test_the_status_page_shows_what_needs_a_look_the_cards_and_each_session():
-    team, cards, now = team_and_cards()
-    text = statuspage.render(CONFIG, team, S, now, cards)
-    assert text.startswith("# demo: team status\n")
-    assert "- idle: builder-2 (25 min) has done nothing" in text
-    assert "| #41 | builder-3 | In progress | 20 min | 30 min, past its prediction | dark mode switch |" in text
-    assert "| builder-3 | ana-main-lead | working | #41 | 2 min ago: tests \\| pass | - |" in text
-    assert "| ana-main-lead | - | holding | merges until the release checks pass |" in text
-    assert statuspage.digest(text) == statuspage.digest(statuspage.render(CONFIG, team, S, now + 30, cards))
-
-
-def test_the_status_page_is_made_once_pinned_and_written_only_when_it_changed(home, monkeypatch):
-    calls = []
-
-    def gh(*args):
-        calls.append(args[:2] if args[0] != "api" else ("api", args[2]))
-        if args[:2] == ("issue", "list"):
-            return "[]"
-        if args[:2] == ("issue", "create"):
-            return "https://github.com/acme/demo/issues/9\n"
-        return "{}"
-    monkeypatch.setattr(wait, "gh", gh)
-    now = time.time()
-    assert statuspage.publish(CONFIG, "# page\nUpdated 10:00\nA\n", now=now) == "https://github.com/acme/demo/issues/9"
-    assert calls == [("issue", "list"), ("issue", "create"), ("issue", "pin"), ("api", "PATCH")]
-    statuspage.publish(CONFIG, "# page\nUpdated 10:05\nA\n", now=now + 60)
-    assert len(calls) == 4  # only the stamp changed
-    statuspage.publish(CONFIG, "# page\nUpdated 10:06\nB\n", now=now + 120)
-    statuspage.publish(CONFIG, "# page\nUpdated 10:40\nB\n", now=now + 120 + statuspage.REFRESH)
-    statuspage.publish(CONFIG, "# page\nUpdated 10:40\nB\n", now=now + 121 + statuspage.REFRESH, force=True)
-    assert calls[4:] == [("api", "PATCH")] * 3
-
-
-def test_the_watchdog_keeps_the_page_only_when_asked_and_not_too_often(home, monkeypatch):
-    written = []
-    monkeypatch.setattr(statuspage, "publish", lambda config, text, force=False, now=None: written.append(text) or "u")
-    monkeypatch.setattr(watch, "team_now", lambda config, now: ({}, ""))
-    monkeypatch.setattr(progress, "cards_or_note", lambda config: ([], "Progress: no board."))
-    now = time.time()
-    assert statuspage.keep(CONFIG, watch.Settings(page=False), now) == "" and written == []
-    statuspage.keep(CONFIG, watch.Settings(), now)
-    statuspage.keep(CONFIG, watch.Settings(), now + 60)
-    assert len(written) == 1 and "Progress: no board." in written[0]
-    statuspage.keep(CONFIG, watch.Settings(), now + 6 * 60)
-    assert len(written) == 2
-    assert statuspage.set_urgent(CONFIG, ["urgent: ana-main-lead on zerzar has done nothing since 10:00 UTC"])
-    assert not statuspage.set_urgent(CONFIG, ["urgent: ana-main-lead on zerzar has done nothing since 10:00 UTC"])
-    statuspage.keep(CONFIG, watch.Settings(), now + 7 * 60, soon=True)  # an urgent line changed: at once
-    assert len(written) == 3
-    assert "## Urgent\n\n- urgent: ana-main-lead on zerzar has done nothing since 10:00 UTC\n\n## Worth a look" in \
-        written[2]
-
-
-def test_the_status_page_opens_with_its_urgent_lines_only_while_there_are_any():
-    team, cards, now = team_and_cards()
-    text = statuspage.render(CONFIG, team, S, now, cards, urgent=["urgent: bo-web-orchestrator on zerzar has | been"])
-    assert text.index("## Urgent") < text.index("## Worth a look")
-    assert "- urgent: bo-web-orchestrator on zerzar has \\| been\n" in text
-    assert "## Urgent" not in statuspage.render(CONFIG, team, S, now, cards)
 
 
 def test_a_lead_whose_own_wait_saw_a_busy_helper_on_another_computer_is_not_idle(woken, posted):
@@ -417,7 +351,9 @@ def test_a_pass_with_no_session_alive_logs_a_done_card_no_batch_picked_up_as_a_b
     monkeypatch.setattr(cli, "running_sessions", lambda config: [])
     monkeypatch.setattr(presence, "everyone", lambda config: ([], [], ""))
     monkeypatch.setattr(improve, "_review", {"at": None, "cards": None})
-    monkeypatch.setattr(progress, "cards_or_note", lambda config: ([progress.Card(7, "t", "In review")], None))
+    from colony import board
+    monkeypatch.setattr(board, "find_board", lambda config: {"id": "P1"})
+    monkeypatch.setattr(board, "items", lambda found: [{"number": 7, "state": "OPEN", "fields": {"status": "In review"}}])
     improve.append({"kind": "open", "card": 7, "tier": "S", "expected": {"edit": 2.0}, "session": "ana-main-lead",
                     "helper": "builder-2", "at": time.time() - 4 * 3600})
     improve.append({"kind": "task", "card": 7, "tier": "S", "expected": {"edit": 2.0}, "minutes": 2.0,
@@ -442,7 +378,7 @@ def test_colony_watch_shows_each_session_and_what_is_worth_a_look(home, monkeypa
     team, cards, now = team_and_cards()
     monkeypatch.setattr(watch, "team_now", lambda config, now: (team, ""))
     monkeypatch.setattr(progress, "cards_or_note", lambda config: (cards, None))
-    assert watch.watch_command(CONFIG, Namespace(json=False, page=False, folded=False)) == 0
+    assert watch.watch_command(CONFIG, Namespace(json=False, folded=False)) == 0
     out = capsys.readouterr().out
     assert "- ana-main-lead: holding, merges until the release checks pass." in out
     assert "- builder-3 (helper of ana-main-lead): working, #41. Last report 2 min ago: tests | pass." in out
@@ -468,7 +404,7 @@ def started_group(monkeypatch, **group) -> float:
 def test_a_started_group_with_no_progress_for_an_hour_raises_one_urgent_line_naming_it_and_its_lead(
         woken, posted, here, monkeypatch):
     """Card #4258: an orchestrator's started group sat for hours with no card moving and no done line, and nobody was
-    woken. The watchdog tells its orchestrator once, and the status page shows it until the group moves."""
+    woken. The watchdog tells its orchestrator once a stretch."""
     now = started_group(monkeypatch)
     watch.set_intent("demo", "ana-web-lead", "working", "the web group", now=now - 90 * 60)
     watch.set_intent("demo", "builder-2", "working", "#41", now=now - 100 * 60)
@@ -478,12 +414,11 @@ def test_a_started_group_with_no_progress_for_an_hour_raises_one_urgent_line_nam
             f"was ana-web-lead's intent working at {watch.clock(now - 90 * 60)}")
     assert posted == [("ana-orchestrator", f"urgent: {what}: look at its lead's window, or stop the group", "colony")]
     assert lines == [f"ana-orchestrator: {what}; told"]
-    assert statuspage.urgent_lines(CONFIG) == [f"urgent: {what}"]
     watchdog.tick(CONFIG, S, held)
     assert len(posted) == 1  # one line for the stretch
     watch.set_intent("demo", "builder-2", "waiting", "its next card, after #41")  # a done line: the group moved
     watchdog.tick(CONFIG, S, held)
-    assert statuspage.urgent_lines(CONFIG) == [] and len(posted) == 1
+    assert len(posted) == 1
 
 
 def test_a_group_with_progress_a_declared_wait_or_done_raises_nothing(woken, posted, here, monkeypatch):

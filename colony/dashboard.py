@@ -132,8 +132,9 @@ SHA = re.compile(r"[0-9a-f]{7,40}")
 LEADING_CARD = re.compile(r"\s*(?:card\s+)?#?(\d+)\s*[:,;-]", re.IGNORECASE)  # a note that starts by naming its card
 TYPE_PREFIX = re.compile(r"\s*[a-z]+(?:\([^)]*\))?!?:\s*")  # a commit's type, such as `feat(dashboard): `
 OUTPUT_MAX = 256 * 1024  # bytes of a failing check's log the Output control shows, its end
-COLOUR_WORDS = {"green": "passing", "red": "failing", "unstable": "passes and fails on one code",
-                "grey": "not checked since it changed", "planned": "planned"}  # each journeys.COLOURS name, in words
+COLOUR_WORDS = {"verified": "verified", "failing": "failing", "blocked": "blocked: its check cannot run",
+                "intermittent": "intermittent: passes and fails on one code", "stale": "stale: changed since its run",
+                "unobserved": "never observed", "planned": "planned"}  # each journeys.STATES name, in words
 TASK_ORDER = ("you", "blocked", "working", "review", "off", "todo", "done")  # a group's tasks, most urgent first
 
 
@@ -400,7 +401,7 @@ class Spot:
 
     id: str
     name: str
-    colour: str  # a journeys.COLOURS name
+    colour: str  # a journeys.STATES name
     checks: int
     commit: str = ""
     at: float | None = None
@@ -412,6 +413,8 @@ class Spot:
     does: str = ""  # what the user does (the step's user_does)
     shows: str = ""  # what the screen shows (screen_shows)
     proofs: list[dict] = field(default_factory=list)  # each check with its newest result (journeys.check_rows)
+    proof: str = ""  # the level of proof behind its state, in words (journeys.proof_words)
+    declared: bool = False  # no run recorded what it executes, so its inputs are what its page declares
     cards: list[int] = field(default_factory=list)  # the open cards whose `Steps:` line names it
     shots: list[str] = field(default_factory=list)  # its kept screenshots' file names, newest first (kept_shots)
 
@@ -1342,7 +1345,8 @@ def trails(config: dict, cards: dict) -> tuple[list[Trail], str]:
         return Spot(step.id, found_row["name"], found_row["colour"], found_row["checks"], found_row["commit"],
                     found_row["at"], journeys.seen_text(found_row.get("walk")), journeys.seen_text(found_row.get("look")),
                     link=link, why=why, output=output, does=step.user_does, shows=step.screen_shows,
-                    proofs=journeys.check_rows(step, runs, walks), cards=open_cards.get(step.id, []),
+                    proofs=journeys.check_rows(step, runs, walks), proof=found_row["proof"],
+                    declared=found_row["declared"], cards=open_cards.get(step.id, []),
                     shots=[path.name for path in journeys.kept_shots(config, step.id)])
 
     made = [(journey, Trail(journey.name, [spot(r) for r in found_rows], journey.leaves_at, journey.returns_to))

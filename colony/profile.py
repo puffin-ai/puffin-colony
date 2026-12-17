@@ -61,7 +61,7 @@ import time
 import tomllib
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from colony import cli, portable
@@ -250,17 +250,21 @@ KEYS = (
         "the draft, such as new screens or schema changes.",
         "Draft these first, and build them only after the person's yes on the draft: {value}.", ["new screens"],
         roles=LEAD_ROLES),
-    # The self-improving agent (improve.py): it logs each task's steps and Colony's own bugs, and files issues for the
-    # top causes.
+    # The self-improving agent (improve.py): it logs each task's steps and Colony's own bugs, and proposes the top
+    # causes, filing issues for them only after the person's yes.
     Key("improve.enabled", "choice", "ask", "Whether Colony improves itself: `on` logs each finished task's steps and "
-        "each Colony bug, such as a slow task, a refused command or a check rerun, and files issues in Colony's own "
-        "repo for the top causes; `off` logs nothing.",
-        {"on": "Self-improve Colony: log each finished task's steps and Colony's bugs, and file issues for the top "
-               "causes.",
+        "each Colony bug, such as a slow task, a refused command or a check rerun, and proposes the top causes, "
+        "filing issues in Colony's own repo only after the person's yes; `off` logs nothing.",
+        {"on": "Self-improve Colony: log each finished task's steps and Colony's bugs, and propose the top causes, "
+               "filing issues only after the person's yes.",
          "off": "Don't log tasks or Colony bugs for self-improvement."},
         "on", choices=("on", "off"), roles=LEAD_ROLES),
 )
 BY_NAME = {key.name: key for key in KEYS}
+# The keys that grant authority: who may merge and where, what may be spent, what waits for the person's yes and what
+# is never raised. No mode sets them, so a mode such as unattended, or being away, changes when Colony asks, never
+# what an agent may do (layer_from, boot.define_mode).
+AUTHORITY = ("merge.policy", "merge.branches", "budgets.dollars_per_day", "decisions.gates", "decisions.never_raise")
 COMBINE_TEXT = {"stricter": "the stricter wins", "smaller": "the smaller wins", "both": "both apply",
                 "common": "only what both name applies", "ask": "the person is asked once"}
 
@@ -593,6 +597,9 @@ def layer_from(data: dict, level: str, label: str, path: Path | None = None) -> 
             continue
         if level == "team" and not key.team:
             layer.problems.append(f"{label}: {name} is a person's own setting, which a team profile can't set")
+            continue
+        if level == "mode" and name in AUTHORITY:
+            layer.problems.append(f"{label}: {name} grants authority, which a mode never sets, so it is not used")
             continue
         clean, problem = check_value(key, value)
         if problem:
@@ -936,18 +943,85 @@ def in_quiet_hours(hours: tuple[str, int, int] | None, minute: int) -> bool:
     return start <= minute < end if start < end else minute >= start or minute < end
 
 
+# The person's own word that they are away, `colony away [--until HH:MM]`, which counts before their quiet hours and
+# their last prompt (batch.away_reason), until `colony back` or the time it names. It is presence alone: being away
+# changes when Colony asks, never what it may do (boot.mode_layer drops the authority keys from any mode).
+AWAY_FILE = "away"  # ~/.colony/<project>/away.json: {"person": name or "", "since": epoch, "until": epoch or null}
+CLOCK = re.compile(r"\s*(\d{1,2}):(\d{2})\s*")
+
+
+def away_path(config: dict) -> Path:
+    from colony import wait
+
+    return wait.state_path(config["project"]["name"], AWAY_FILE)
+
+
+def stated_away(config: dict, person: str = "", now: float | None = None) -> dict | None:
+    """The person's word that they are away, as {person, since, until}, or None when they gave none, it names another
+    person, or the time it named has passed."""
+    from colony import wait
+
+    held = wait.read_json(away_path(config), None)
+    if not isinstance(held, dict) or (person and held.get("person") not in ("", None, person)):
+        return None
+    until = held.get("until")
+    if isinstance(until, (int, float)) and (time.time() if now is None else now) >= until:
+        return None
+    return held
+
+
+def next_clock(text: str, now: float | None = None) -> float:
+    """The next time this computer's clock reads `HH:MM`, today or tomorrow, as epoch seconds."""
+    match = CLOCK.fullmatch(text or "")
+    if not match or int(match[1]) > 23 or int(match[2]) > 59:
+        raise cli.ColonyError(f"--until takes a time on this computer's clock, such as 08:00, not {text!r}")
+    now_at = datetime.fromtimestamp(time.time() if now is None else now)
+    at = now_at.replace(hour=int(match[1]), minute=int(match[2]), second=0, microsecond=0)
+    return (at if at > now_at else at + timedelta(days=1)).timestamp()
+
+
+def away_line(config: dict, person: str = "", now: float | None = None) -> str:
+    """One line when the person said they are away, such as `Away: you said so at 23:10, until 08:00.`, else ""."""
+    held = stated_away(config, person, now)
+    if held is None:
+        return ""
+    since, until = held.get("since"), held.get("until")
+    said = f" at {datetime.fromtimestamp(since):%H:%M}" if isinstance(since, (int, float)) else ""
+    end = f"until {datetime.fromtimestamp(until):%H:%M}" if isinstance(until, (int, float)) else "until they are back"
+    return (f"Away: the person said so{said}, {end}, so no one asks them and screen checks follow their away mode "
+            f"(`{cli.NAME} back` clears it).")
+
+
+def away_cmd(config: dict, args) -> int:
+    """`colony away [--until HH:MM]`: the person says they are away, until `colony back` or that time."""
+    from colony import wait
+
+    now = time.time()
+    until = next_clock(args.until, now) if args.until else None
+    wait.write_json(away_path(config), {"person": person_of(args), "since": now, "until": until})
+    print(away_line(config, person_of(args), now))
+    return 0
+
+
+def back_cmd(config: dict, args) -> int:
+    """`colony back`: the person is back, so their word that they were away no longer counts."""
+    from colony import wait
+
+    was = stated_away(config, person_of(args)) is not None
+    wait.remove_json(away_path(config))
+    print("Back: you count as here again, unless it is inside your quiet hours." if was else
+          "You had not said you were away.")
+    from colony import preview  # the previews saved for the person's look while they were away
+    for line in preview.owed_lines(config):
+        print(line)
+    return 0
+
+
 def checks_line(config: dict | None = None, person: str | None = None) -> str:
     """The person's screen checks as one line, such as `Screen checks: here once; away loop while you are away`."""
     who, walks = screen_checks(config, person)
     line = f"{SWITCHES['checks'][1]}: {shown_checks(who, walks)}"
     return line + (f"; {shown_checks(*away_mode(config, person))} while you are away" if who == "here" else "")
-
-
-def switch_lines(config: dict | None = None) -> list[str]:
-    """Each switch in force as one line, such as `Small changes: self`, for the status page; the screen checks read
-    as checks_line does."""
-    return [checks_line(config) if command == "checks" else f"{label}: {switch(command, config)}"
-            for command, (_, label) in SWITCHES.items()]
 
 
 def stricter(config: dict, name: str, value):
@@ -1075,7 +1149,8 @@ QUESTIONS = (
     Question("budgets.dollars_per_day", "The most a session may spend a day on paid services and model calls "
              "without asking you, in dollars?"),
     Question("improve.enabled", "Self-improve Colony: on or off? On logs each finished task's steps and Colony's own "
-             "bugs, such as slow tasks and refused commands, and files issues in Colony's repo for the top causes."),
+             "bugs, such as slow tasks and refused commands, and proposes the top causes, filing issues in Colony's "
+             "repo only after your yes."),
 )
 DEFAULTS = {"decisions.autonomy": "routine", "decisions.answer_wait_minutes": 30, "decisions.without_answer": "hold",
             "monitoring.report": "progress", "tests.full_suite": "release", "merge.policy": "pr",
@@ -1142,9 +1217,11 @@ def session_id() -> str:
 
 
 def change_lines(config: dict, me: str, full: bool = False) -> list[str]:
-    """The orders session `me` hasn't seen: with `full`, the whole set once per Claude Code session (the prompt
-    hook, when a session starts), and after that each change as `now:` and `no longer:` lines. The record of what
-    the session saw is shared with its wait, so a change shows once."""
+    """The orders session `me` hasn't seen: with `full`, for a lead, the whole set once per Claude Code session (the
+    prompt hook, when a session starts), and after that each change as `now:` and `no longer:` lines. A helper's
+    first prompt already carries its lead's orders (boot.helper_brief), with the lead's mode and the person's
+    approvals and on any computer, so its hook records the set at start and shows only the changes after. The record
+    of what the session saw is shared with its wait, so a change shows once."""
     from colony import wait
 
     project = (config.get("project") or {}).get("name")
@@ -1160,7 +1237,7 @@ def change_lines(config: dict, me: str, full: bool = False) -> list[str]:
     out: list[str] = []
     starting = bool(sid) and (seen is None or seen.get("session") != sid)
     if starting:
-        out = render(profile, role).splitlines() if lines else []
+        out = render(profile, role).splitlines() if lines and role == "lead" else []
     elif seen is not None:
         old = [line for line in seen.get("orders") or [] if isinstance(line, str)]
         moved = [*(f"- now: {line}" for line in lines if line not in old),
@@ -1246,7 +1323,7 @@ def setup_nudge(config: dict, me: str) -> list[str]:
 
 
 def hook_lines(config: dict, me: str, prompt: str = "") -> list[str]:
-    """What the prompt hook adds for session `me`: the orders when it starts and any change since, and for a lead,
+    """What the prompt hook adds for session `me`: a lead's orders when it starts, any change since, and for a lead,
     the one-time setup reminder and a correction reminder. It never raises."""
     try:
         lines = change_lines(config, me, full=True)
@@ -1817,7 +1894,7 @@ def prefer_remove(args) -> int:
 
 
 def register(sub) -> None:
-    """cli.py's route to this module: `colony profile …` and `colony prefer …`."""
+    """cli.py's route to this module: `colony profile …`, `colony prefer …`, `checks`, `small`, `away` and `back`."""
     def person(p) -> None:
         p.add_argument("--person", help="whose profile, when $COLONY_PERSON is not set")
 
@@ -1895,6 +1972,15 @@ def register(sub) -> None:
                         "helper: every change goes to a helper")
     person(p)
     p.set_defaults(run=switch_cmd)
+
+    p = sub.add_parser("away", help="say you are away, until `colony back` or --until a time: no one asks you, and "
+                                    "screen checks follow your away mode. It never gives an agent more permission")
+    p.add_argument("--until", metavar="HH:MM", help="when you are back, on this computer's clock, such as 08:00")
+    person(p)
+    p.set_defaults(run=away_cmd)
+    p = sub.add_parser("back", help="say you are back, so `colony away` no longer counts")
+    person(p)
+    p.set_defaults(run=back_cmd)
 
     p = sub.add_parser("prefer", help="add, list or remove standing-order rules")
     rules = p.add_subparsers(dest="action", metavar="action", required=True)

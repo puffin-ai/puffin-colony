@@ -904,7 +904,7 @@ def test_an_overrun_is_a_colony_bug_with_its_cause_and_the_panel_shows_the_one_t
     assert "<h3 class=\"sub\">Trend by cause</h3>" in panel
     assert "<tr><td>slow task: edit</td><td>2 bugs, 12 min a task</td><td>worse: 1 bug</td></tr>" in panel
     assert "<tr><td>slow task: lock waits</td><td>1 bug</td><td>new</td></tr>" in panel
-    page = "\n".join(improve.page_lines(CONFIG, noon()))  # the same table on the status page and in colony improve
+    page = "\n".join(improve.page_lines(CONFIG, noon()))  # the same table in colony improve
     assert "| slow task: edit | 2 bugs, 12 min a task | worse: 1 bug |" in page and page.count("Trend by cause") == 1
 
 
@@ -1137,15 +1137,15 @@ def test_the_journeys_view_draws_the_trunk_in_walk_order_with_each_branch_beside
     assert [s.id for s in trunk.spots] == ["start.enter-email", "onboarding.modules", "onboarding.week"]
     [branch] = trunk.branches["onboarding.modules"]
     assert [s.id for s in branch.spots] == ["student.berkeley.sources", "student.berkeley.calendar"]
-    assert [s.colour for s in branch.spots] == ["grey", "planned"]
+    assert [s.colour for s in branch.spots] == ["unobserved", "planned"]
     page = dashboard.render(dashboard.View("demo", "acme/demo", noon(), journeys=trees))
     found = drawn(page)  # the map the page's script draws: the branch leaves Modules and comes back at Your week
     assert [(j["leaves_at"], j["returns_to"], j["steps"]) for j in found["journeys"]] == [
         ("", "", ["start.enter-email", "onboarding.modules", "onboarding.week"]),
         ("onboarding.modules", "onboarding.week", ["student.berkeley.sources", "student.berkeley.calendar"])]
     sources = found["steps"]["student.berkeley.sources"]
-    assert (sources["name"], sources["checks"], sources["words"]) == ("Sources step", 1, "not checked since it changed")
-    assert 'Journeys <span class="n">· 5 steps · 4 grey · 1 planned</span>' in page
+    assert (sources["name"], sources["checks"], sources["words"]) == ("Sources step", 1, "never observed")
+    assert 'Journeys <span class="n">· 5 steps · 4 never observed · 1 planned</span>' in page
     assert 'data-jgo="walk"' in page and 'data-jgo="fit"' in page and "data-jdir" not in page
 
 
@@ -1215,9 +1215,12 @@ def test_a_steps_panel_shows_its_failing_output_its_checks_and_its_open_cards(ho
     [trunk] = dashboard.trails(MAPPED, cards)[0]
     sources = trunk.branches["onboarding.modules"][0].spots[0]
     assert (sources.colour, sources.output, sources.cards) == (
-        "red", "/journeys/output?step=student.berkeley.sources", [7])
+        "failing", "/journeys/output?step=student.berkeley.sources", [7])
     [proof] = sources.proofs
     assert (proof["says"], proof["how"], proof["result"]) == (step.checks[0].says, "test", "fail") and proof["at"]
+    drawn_step = dashboard.journeys_view.step_data(sources, dashboard.COLOUR_WORDS, "acme/demo")
+    assert (drawn_step["proof"], drawn_step["declared"], proof["proof"]) == (  # a render test reads as one
+        "unit or render test", True, "unit or render test")
     modules, week = trunk.spots[1:]
     assert dashboard.journeys_view.step_data(modules, dashboard.COLOUR_WORDS, "acme/demo")["cards"] == [
         {"n": 7, "url": "https://github.com/acme/demo/issues/7"}]

@@ -4,7 +4,7 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](pyproject.toml)
 
-**A team of Claude Code agents for your repo. You say what you want. A lead plans it, helpers build it, a gate checks it until 0 problems are open, and you get one pull request.**
+**A team of Claude Code agents for your repo. You say what you want. A lead plans it, helpers build it, and you get one pull request with the checks and any unresolved findings.**
 
 ![A request becomes cards, helpers build them on their own branches, the gate runs until 0 open, and one pull request comes out](docs/media/demo.gif)
 
@@ -52,10 +52,12 @@ Prefer to install by hand? `uv tool install git+https://github.com/puffin-ai/puf
 1. You say what you want, in plain words: "Add a dark mode switch, and fix the date picker on phones."
 2. Your **lead**, the session you talk to, splits it into **cards** on a GitHub board. It asks you only what it can't decide, each time with a default.
 3. **Helpers** build the cards at the same time, each on its own branch.
-4. The **gate** runs your tests, a fresh **reviewer** that reads the change, and, for a web app, a **walker** that clicks through it in a browser. Each problem goes back to its card, for up to 3 rounds.
+4. The **gate** runs your tests, a fresh **reviewer** that reads the change, and, for a web app, a **walker** that clicks through it in a browser. Each problem goes back to its card, for up to 3 rounds. A failing test or a failed walk blocks the pull request, and the result says what ran, what failed and what was skipped, and why.
 5. You get **one pull request**. You read it and merge.
 
 While they work, `colony dashboard` shows on one local page, at `http://127.0.0.1:7777`, which accounts and computers have room, what each lead and helper builds, what waits on you, what landed today and what is queued. It reads only what Colony already keeps, and Ctrl+C stops it. [Watch](docs/watch.md#the-dashboard) says more.
+
+With a [journey map](docs/journeys.md), each step a person takes through your product reads verified, failing, blocked, intermittent, stale, never observed or planned, from its tests' runs on committed code. A preview of done work on your own computer says it is ready, or blocked and why, before it asks you to look. Say `colony away` when you step out, and nothing waits on you: what needs your look is saved for `colony back`.
 
 What the agents learn stays in your repo as pages, not in a chat that ends. [Explained simply](docs/explained-simply.md) says more about each part, and [How it works](docs/how-it-works.md) goes step by step.
 

@@ -469,9 +469,9 @@ def test_the_leads_wait_sends_an_unacted_start_again_with_a_warning_then_keeps_r
         "warning: builder-2 has not acted on the start line on #41 in 11 minutes, so it went again: its wait may "
         "have printed it to a session that never read it"]
     reads = [call for call in home if call[0] == "api"]
-    assert reads[:2] == [("api", "repos/acme/demo/issues/41"),  # an open card
+    assert len(reads) == 3 and reads[0][1].startswith("repos/acme/demo/issues/41/comments?since=")  # no own line
+    assert reads[1:] == [("api", "repos/acme/demo/issues/41"),  # an open card
                          ("api", "repos/acme/demo/issues/comments/11/reactions?per_page=100")]
-    assert len(reads) == 3 and reads[2][1].startswith("repos/acme/demo/issues/41/comments?since=")  # no own line
     [again] = bodies(home)
     assert again.startswith("for builder-2: start: the form (from lead)\n\n")
     assert wait.note_of(again) == {"from": "lead", "ack": True, "resent": 1}
@@ -482,6 +482,23 @@ def test_the_leads_wait_sends_an_unacted_start_again_with_a_warning_then_keeps_r
     assert len(bodies(home)) == 1 and len(messages.read_starts("demo", "lead")) == 1
     assert check(now + messages.START_DROP + 60) == [urgent.format((messages.START_DROP + 60) // 60)]
     assert messages.read_starts("demo", "lead") == []  # a day on, it is dropped
+
+
+def test_a_helpers_own_line_on_its_card_settles_its_start_from_the_shared_copy_with_no_call(home, monkeypatch):
+    config = {**CONFIG, "messages": {"start_ack_minutes": 10}, "people": {"logins": ["ana-gh"]}}
+    body = "for builder-2: start: the form (from lead)\n\n" + transport.sender_note({"from": "lead", "ack": True})
+    messages.record_start(config, transport.Sent(41, "https://x#issuecomment-11", 11), "builder-2", body)
+    check, now = messages.start_check(config, "demo", "lead"), time.time()
+    monkeypatch.setattr(wait, "SHARED_POLL", True)
+    at = time.strftime(wait.STAMP, time.gmtime(now + 5))
+    line = {"id": 12, "issue_url": "https://api.github.com/repos/acme/demo/issues/41", "created_at": at,
+            "updated_at": at, "body": "for lead: question: keep the old route? (from builder-2)",
+            "user": {"login": "ana-gh"}}
+    wait.write_json(wait.copy_path("acme/demo"), {"from": time.strftime(wait.STAMP, time.gmtime(now - 3600)),
+                                                  "since": at, "full": False, "fetched": time.time(),
+                                                  "comments": [line]})
+    assert check(now + 11 * 60) == [] and home == []  # the helper asked on its card: it acted, and GitHub isn't read
+    assert messages.read_starts("demo", "lead") == []
 
 
 def test_a_leads_stop_a_move_of_the_card_its_closing_or_colony_stop_ends_a_starts_resends(home, monkeypatch):
@@ -1094,24 +1111,3 @@ def test_refusing_local_paths_can_be_turned_off(home, monkeypatch):
     monkeypatch.setenv(cli.SESSION_ENV, "lead")
     config = {**CONFIG, "messages": {"refuse_local_paths": False}}
     assert wait.post(config, Namespace(card=41, to="builder-2", sentence="answer: see /tmp/x", urgent=False)) == 0
-
-
-# 58. Plain words in what reaches the person
-
-
-def test_a_line_for_a_person_is_checked_for_plain_words_and_posted_anyway(home, monkeypatch, capsys):
-    """Regression (audit, Job A task 58): nothing ran the plain-words check on what reaches the person. A post or say
-    to @login or @all now prints its findings as a warning beside the line, and posts the line anyway."""
-    monkeypatch.setenv(cli.SESSION_ENV, "lead")
-    monkeypatch.setenv(cli.PERSON_ENV, "ana")
-    assert wait.post(CONFIG, Namespace(card=41, to="@all", sentence="TD236 is done w/ the fix", urgent=False)) == 0
-    out = capsys.readouterr().out
-    assert "@all TD236 is done w/ the fix" in out and any(call[:2] == ("issue", "comment") for call in home)
-    assert "Warning: the person may not understand 2 things in this message, which went out anyway." in out
-    assert '- "TD236": an internal code.' in out and '- "w/": a chat abbreviation.' in out
-    assert wait.say(CONFIG, Namespace(to="@all", sentence="TD236 is done w/ the fix", urgent=False)) == 0
-    assert "Warning: the person may not understand 2 things" in capsys.readouterr().out
-    sent = len(home)
-    assert wait.post(CONFIG, Namespace(card=41, to="builder-2", sentence="answer: TD236 is done w/ the fix",
-                                       urgent=False)) == 0
-    assert len(home) > sent and "Warning" not in capsys.readouterr().out  # a line for a session: no warning

@@ -205,27 +205,34 @@ BOARD_STEP = '# Board\n\n```toml\njourney = "board"\n\n[[steps]]\nid = "board.vi
              '\n[[steps]]\nid = "board.week"\nuses = ["board.view"]\n```\n'
 
 
-def test_a_fast_check_fails_a_changed_step_its_cards_steps_line_does_not_name(card, config, capsys, tmp_path,
-                                                                             monkeypatch):
+def test_a_fast_check_notes_a_changed_step_its_cards_steps_line_does_not_name_and_goes_on(card, config, capsys,
+                                                                                         tmp_path, monkeypatch):
+    """Regression (gate census): an unnamed step failed the fast check, a refusal kept by hand-typed upkeep, and a
+    journey test shared by several steps would have failed it until the card named them all."""
     git(card, "checkout", "-q", "main")
-    commit(card, {"journeys/board.md": BOARD_STEP}, "the map")
+    shared = BOARD_STEP.replace('files = ["src/board.py"]\n', 'files = ["src/board.py"]\n\n[[steps.checks]]\n'
+                                'says = "The board shows"\nby = "tests/test_board.py::the board shows"\n')
+    commit(card, {"journeys/board.md": shared, "tests/test_board.py": "def test_x():  # the board shows\n"}, "the map")
     git(card, "checkout", "-q", "builder-1/7")
     git(card, "merge", "-q", "main")
     git(card, "push", "-q", "origin", "main")
-    config["journeys"] = {"dir": "journeys"}
-    commit(card, {"src/board.py": "b2\n"}, "the card")
+    config["journeys"] = {"dir": "journeys", "runners": {"tests/**": "true"}}
+    commit(card, {"src/board.py": "b2\n", "src/unmapped.py": "u\n"}, "the card")
     body = {"text": "Folders: src/\nSteps: board.view"}
     asked = []
     monkeypatch.setattr(wait, "gh", lambda *args: asked.append(args) or body["text"])
-    assert checks.run_fast_check(config, fast_args()) == 1
-    out = capsys.readouterr().out.splitlines()
-    assert out == ["step board.week uses board.view, which changed, and #7's Steps: line does not name it",
-                   "add it to the card: `Steps: board.view, board.week`",
-                   "fast check: failed, the card's Steps: line misses 1 changed step(s)"]
-    assert asked[0][:3] == ("issue", "view", "7")
-    body["text"] = "Folders: src/\nSteps: board.view, board.week"
     assert checks.run_fast_check(config, fast_args()) == 0
-    assert capsys.readouterr().out.splitlines()[-1].startswith("fast check: passed for py: ")
+    out = capsys.readouterr().out.splitlines()
+    assert out[:3] == ["note: no Journey step covers: src/unmapped.py",  # a change no step covers never passes silently
+                       "note: step board.week uses board.view, which changed, and #7's Steps: line does not name it",
+                       "note: add it to the card: `Steps: board.view, board.week`"]
+    assert out[-1].startswith("fast check: passed for py: ")
+    assert asked[0][:3] == ("issue", "view", "7")
+    git(card, "reset", "-q", "--hard", "HEAD~1")
+    commit(card, {"tests/test_board.py": "def test_x():  # the board shows, better\n"}, "a better test")
+    body["text"] = "Folders: tests/\nSteps: none"
+    assert checks.run_fast_check(config, fast_args()) == 0
+    assert not any("Steps: line" in line for line in capsys.readouterr().out.splitlines())  # a test file draws none
 
 
 def test_a_fast_check_runs_and_records_the_checks_of_the_steps_its_card_names(card, config, capsys, tmp_path,
@@ -960,3 +967,171 @@ def test_a_commits_check_worktree_inside_the_repo_stays_out_of_git_status(repo, 
     path = checks.ref_worktree(config, repo, git(repo, "rev-parse", "HEAD"))
     assert (repo / path).is_dir() and (repo / path).parent.resolve() == (repo / folder).resolve()
     assert git(repo, "status", "--porcelain") == ""
+
+
+# A bug card's reproduction: the builder's own command, recorded by the code it ran on
+
+
+def repro_args(command=None, **values):
+    """The args the parser makes for `colony check reproduce`."""
+    return Namespace(**{"command": command, "at": None, "card": None, **values})
+
+
+@pytest.fixture
+def bug_card(card, monkeypatch):
+    """The card fixture's branch builder-1/7 for a bug card whose `Reproduce:` line names `test -f src/fixed.txt`, a
+    command that fails until the fix adds that file. Each `gh issue view` reads the card."""
+    monkeypatch.setattr(wait, "gh", lambda *args, **kwargs: json.dumps(
+        {"title": "builder-1: fix: the week never drafts",
+         "body": "Report: \"it never finishes\"\nReproduce: `test -f src/fixed.txt`, exit 1"}))
+    return card
+
+
+def test_a_reproduction_is_recorded_with_the_code_it_ran_on_and_its_last_lines(bug_card, config, capsys):
+    head = git(bug_card, "rev-parse", "HEAD")
+    assert checks.check_reproduce(config, repro_args("echo drafting; echo stuck; test -f src/fixed.txt")) == 0
+    out = capsys.readouterr().out
+    assert "drafting\nstuck\n" in out  # its output shows as it comes
+    assert "reproduction: exit 1 on " + head[:7] + ", recorded for #7" in out
+    # The typed command differs from the card's line, which is said and never refused.
+    assert "#7's Reproduce: line is \"`test -f src/fixed.txt`, exit 1\", and you ran" in out
+    [run] = checks.reproductions(config, 7)
+    assert (run["command"], run["commit"], run["dirty"], run["exit"], run["result"], run["matches"]) == \
+        ("echo drafting; echo stuck; test -f src/fixed.txt", head, False, 1, "fail", False)
+    assert run["tree"] == git(bug_card, "rev-parse", "HEAD^{tree}") and run["tail"] == "drafting\nstuck"
+    assert run["at"] > 0 and "seconds" in run
+    # It is kept in the checks ledger, so `colony check status` shows it beside the checks of this code.
+    checks.check_status(config, Namespace(run_id=None, limit=8))
+    assert "reproduction failed at" in capsys.readouterr().out
+
+
+def test_a_reproduction_on_uncommitted_changes_is_recorded_as_dirty(bug_card, config):
+    (bug_card / "src" / "fixed.txt").write_text("x\n")
+    checks.check_reproduce(config, repro_args("test -f src/fixed.txt"))
+    [run] = checks.reproductions(config, 7)
+    assert (run["exit"], run["dirty"], run["matches"]) == (0, True, True)
+
+
+def test_a_reproduction_that_leaves_a_process_holding_its_output_ends_with_the_command(bug_card, config, capsys):
+    started = time.monotonic()
+    checks.check_reproduce(config, repro_args("sleep 20 & echo started; test -f src/fixed.txt"))
+    assert time.monotonic() - started < checks.LEFT_BEHIND + 8  # never the 20 s of the process it left behind
+    [run] = checks.reproductions(config, 7)
+    assert (run["exit"], run["tail"]) == (1, "started") and "started\n" in capsys.readouterr().out
+
+
+def test_a_reproduction_on_another_commit_runs_in_a_worktree_that_goes_away(bug_card, config, capsys):
+    """The pre-fix run never touches the builder's checkout: it runs in a detached worktree of the commit, after the
+    project's install, and the worktree goes away after."""
+    commit(bug_card, {"src/fixed.txt": "x\n"}, "the fix")
+    base = git(bug_card, "rev-parse", "main")
+    config["project"]["install"] = "echo installed > installed.txt"
+    checks.check_reproduce(config, repro_args("test -f installed.txt && test -f src/fixed.txt", at="main"))
+    out = capsys.readouterr().out
+    assert f"reproducing on main at {base[:7]}" in out and "$ echo installed" in out
+    [run] = checks.reproductions(config, 7)
+    assert (run["commit"], run["exit"], run["dirty"]) == (base, 1, False)  # read before the install wrote a file
+    assert git(bug_card, "status", "--porcelain") == "" and git(bug_card, "rev-parse", "--abbrev-ref", "HEAD") == \
+        "builder-1/7"
+    assert len(git(bug_card, "worktree", "list").splitlines()) == 1
+
+
+def test_colony_never_runs_the_cards_own_reproduce_line(card, config, monkeypatch, tmp_path):
+    """A card's body is anyone's to edit on GitHub: Colony runs only the command the builder typed."""
+    planted = tmp_path / "planted.txt"
+    monkeypatch.setattr(wait, "gh", lambda *a, **k: json.dumps(
+        {"title": "fix: x", "body": f"Reproduce: `touch {planted}`"}))
+    checks.check_reproduce(config, repro_args("true"))
+    checks.check_reproduce(config, repro_args())
+    assert not planted.exists()
+
+
+def test_a_card_that_cant_be_read_still_records_the_run(card, config, monkeypatch, capsys):
+    def gh(*args, **kwargs):
+        raise wait.GhError("HTTP 502")
+    monkeypatch.setattr(wait, "gh", gh)
+    checks.check_reproduce(config, repro_args("true"))
+    assert "#7 could not be read, so the command is not compared" in capsys.readouterr().out
+    assert checks.reproductions(config, 7)[0]["matches"] is None
+
+
+def test_a_reproduction_needs_a_card(repo, config, monkeypatch):
+    monkeypatch.chdir(repo)
+    with pytest.raises(cli.ColonyError, match="name the card"):
+        checks.check_reproduce(config, repro_args("true"))
+    parser = cli.build_parser()
+    parsed = parser.parse_args(["check", "reproduce", "pytest -k week", "--at", "origin/main", "--card", "9"])
+    assert parsed.run is checks.check_reproduce and (parsed.command, parsed.at, parsed.card) == \
+        ("pytest -k week", "origin/main", 9)
+
+
+def repro_run(tree, exit, command="pytest -k week", dirty=False, commit="", matches=True):
+    """One reproduction record, as the ledger keeps it."""
+    return {"kind": "reproduce", "card": 7, "command": command, "tree": tree, "commit": commit or tree * 7,
+            "dirty": dirty, "exit": exit, "matches": matches}
+
+
+def test_the_verdict_counts_a_pass_at_the_head_only_after_a_recorded_failure():
+    verdict = lambda runs: checks.repro_verdict(runs, "h")[0]  # noqa: E731
+    assert verdict([repro_run("b", 1), repro_run("h", 0)]) == checks.REPRODUCED == "reproduced and fixed"
+    # A pass with no recorded fail before it is not reproduced, never fixed.
+    assert verdict([repro_run("h", 0)]) == checks.NEVER_FAILED
+    assert checks.NEVER_FAILED.startswith("not reproduced")
+    assert verdict([repro_run("b", 1), repro_run("h", 1)]) == checks.STILL_FAILING
+    assert verdict([]) == checks.UNRECORDED == "no reproduction recorded"
+    # Dirty runs never count, either way.
+    assert verdict([repro_run("b", 1, dirty=True), repro_run("h", 0)]) == checks.NEVER_FAILED
+    assert checks.repro_verdict([repro_run("h", 0, dirty=True)], "h")[:2] == \
+        (checks.UNRECORDED, "it ran only on uncommitted changes, which never count")
+    # The failure is of the same command; a run on older code says what the head lacks.
+    assert verdict([repro_run("b", 1, command="false"), repro_run("h", 0)]) == checks.NEVER_FAILED
+    assert checks.repro_verdict([repro_run("b", 1)], "h")[:2] == \
+        (checks.UNRECORDED, "its last run was on bbbbbbb, not the head's code")
+    # The newest run on the head's code decides, and the record says when it was not the card's command.
+    assert verdict([repro_run("b", 1), repro_run("h", 0), repro_run("h", 1)]) == checks.STILL_FAILING
+    assert checks.repro_verdict([repro_run("b", 1), repro_run("h", 0, matches=False)], "h") == \
+        (checks.REPRODUCED, "failed at bbbbbbb, passes at hhhhhhh; it is not the card's Reproduce: command",
+         "pytest -k week")
+
+
+def test_a_fail_before_the_fix_and_a_pass_after_read_as_reproduced_and_fixed(bug_card, config, capsys):
+    checks.check_reproduce(config, repro_args("test -f src/fixed.txt", at="main"))
+    assert "at this head: still failing" in capsys.readouterr().out  # main and the branch hold the same code yet
+    commit(bug_card, {"src/fixed.txt": "x\n"}, "the fix")
+    checks.check_reproduce(config, repro_args())
+    assert "#7 at HEAD: no reproduction recorded: its last run was on" in capsys.readouterr().out
+    checks.check_reproduce(config, repro_args("test -f src/fixed.txt"))
+    head, base = git(bug_card, "rev-parse", "--short=7", "HEAD"), git(bug_card, "rev-parse", "--short=7", "main")
+    assert f"at this head: reproduced and fixed: failed at {base}, passes at {head}" in capsys.readouterr().out
+    # Judged at another head, such as the base, the same runs say it still fails there.
+    checks.check_reproduce(config, repro_args(at="main"))
+    assert "#7 at main: still failing" in capsys.readouterr().out
+
+
+def test_the_pull_request_lists_each_bug_card_with_its_verdict(repo, config, monkeypatch):
+    """The person reads in the pull request which fixes were seen failing before and passing after; a card that is
+    not a bug card, and cardless work, get no line, and a batch with no bug card gets no section."""
+    issues = {"11": {"title": "builder-1: fix: the week never drafts"}, "12": {"title": "bug: the export"},
+              "13": {"title": "builder-1: the menu"}, "14": {"title": "builder-2: x", "body": "Kind: bug"}}
+    monkeypatch.setattr(wait, "gh", lambda *args, **kwargs: json.dumps(issues[args[2]]))
+    b = batch.Batch.from_args(config, batch_args(repo, "11=card/a", "12=card/b", "13=card/c", "14=card/a",
+                                                 "builder-1/typo"))
+    b.state["rounds"] = []
+    monkeypatch.setattr(batch, "removed_tests", lambda b: [])
+    monkeypatch.setattr(batch, "card_stats", lambda b: "")
+    tree = lambda ref: git(repo, "rev-parse", f"{ref}^{{tree}}")  # noqa: E731
+    short = lambda ref: git(repo, "rev-parse", "--short=7", ref)  # noqa: E731
+    for card_, ref, exit_ in (("11", "main", 1), ("11", "card/a", 0), ("12", "card/b", 0)):
+        checks.record(checks.colony_home(config), f"{card_}-{ref}", {
+            "kind": "reproduce", "card": int(card_), "command": "pytest -k week", "commit": git(repo, "rev-parse", ref),
+            "tree": tree(ref), "dirty": False, "exit": exit_, "matches": True})
+    body = batch.pr_body(b)
+    assert body.split("## Bug cards\n", 1)[1].split("\n\n")[0].splitlines()[1:] == [
+        f"- #11, from `card/a`: reproduced and fixed: failed at {short('main')}, passes at {short('card/a')}, "
+        "`pytest -k week`",
+        f"- #12, from `card/b`: not reproduced: passes, never seen failing: passes at {short('card/b')} with no "
+        "recorded failure before the fix, `pytest -k week`",
+        "- #14, from `card/a`: no reproduction recorded: no `colony check reproduce` run"]
+    b = batch.Batch.from_args(config, batch_args(repo, "13=card/c"))
+    b.state["rounds"] = []
+    assert "## Bug cards" not in batch.pr_body(b)

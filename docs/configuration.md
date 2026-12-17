@@ -36,7 +36,7 @@ Colony keeps each repo's state on this computer in `~/.colony/<name>/`, such as 
 
 A folder an older Colony made records no repo. A repo claims it, with no step for you, when its saved lines name that repo more often than any other, so its state keeps working. When they name another repo as often, the repo starts in a fresh `<name>@<owner>-<repo>` folder instead.
 
-Colony saves an issue number with its repo, such as the coordination issue's and the status page's, and uses a saved number only for that repo. A number saved for another repo, or by an older Colony with no repo, is never used to post or edit. Colony finds the issue again by its title in this repo.
+Colony saves an issue number with its repo, such as the coordination issue's, and uses a saved number only for that repo. A number saved for another repo, or by an older Colony with no repo, is never used to post or edit. Colony finds the issue again by its title in this repo.
 
 `check_env_file` is often a path on one computer, so each computer can set its own: put `[project] check_env_file = "<path>"` in `.colony/colony.local.toml`, which counts over the team's value and which git never tracks (`colony config local` makes it). When the team's file is missing on a computer that sets no value of its own, that computer's own checks, such as `colony fast-check`, `colony merge` and a batch's rounds, run without it. Colony prints one note naming the setting and the local file. A value in `colony.local.toml` that names a missing file still stops with an error, since that is a typo on this computer. A host never runs another computer's batch checks that need the file without it: it answers "can't run here", naming the area that needs it, and the batch moves on to a computer that has it, because the file can carry the private test database settings. Its status says whether it has the file, so a batch doesn't ask it such a round in the first place. Which checks need it is `check_env_areas`: with `check_env_areas = ["backend"]`, a host without the file still runs a round that checks only `web`. With no `check_env_areas`, every check needs it.
 
@@ -109,10 +109,10 @@ researcher = { model = "claude-opus-5-5", effort = "high" }
 
 | Key | Required | Example | What it does |
 | --- | --- | --- | --- |
-| `rubric` | yes | `["bugs", "security and privacy", "tests", "performance", "accessibility"]` | The reviewer's checklist. Its report gives each item's open count. It is a checklist, not a score. A `docs` item, for docstrings, comments and living-spec lines the batch made untrue, joins it when no item names docs. |
+| `rubric` | yes | `["bugs", "security and privacy", "tests", "performance", "accessibility"]` | The reviewer's checklist. Its report gives each item's open count. It is a checklist, not a score. Docstrings, comments and living-spec lines the batch made untrue are docs notes outside every count. |
 | `rules` | no | `[".colony/core.md", ".colony/rules/*.md", "CLAUDE.md"]` | The files the reviewer and the retro check against. Setup lists the core, the preset's rules, and your own `CLAUDE.md` and `AGENTS.md`. |
 | `fix_rounds` | no | `2` | The most fixes one finding gets. Each fixer is told the fixes before it that did not hold: what each was told, its commits and the check that still failed. A finding still open after this many fixes stops the batch, so its card goes back to its lead to decide the cause. |
-| `max_rounds` | yes | `3` | The most rounds a batch runs, at most 3. When the last round passes its checks with review or walk findings open, each becomes a card and the PR opens listing them. Failing checks in the last round stop the batch. |
+| `max_rounds` | yes | `3` | The most rounds a batch runs, at most 3. When the last round passes its checks and walk with review findings open, each becomes a card and the PR opens listing them. Failing checks or a failing walk in the last round stop the batch; the person's `colony walked <batch> pass` overrides the walk. |
 | `check` | no | `"full"` | What a batch round runs: `"fast"`, `[project] fast_check` for the check areas the round touches, or `"full"`, the whole `[project] checks`. Default `"fast"` in every mode: the whole suites are left to CI and to release time, and `"full"` turns them back on for this project's batches. `colony batch --full` runs the full suite for one batch. |
 | `walk` | yes | `true` | Whether to walk the changed screens in a browser. Set `false` for a repo with no web UI. |
 | `walk_paths` | no | `["web/", "app/"]` | The user-facing files, as path prefixes or globs. A round that changes none of them skips the walk, unless the last walk failed, and prints one line that says so and why. Empty walks every round. With the person's screen checks `once` (`colony checks`), only the first round that walks does; no later round walks, even after a failed walk. |
@@ -271,10 +271,10 @@ Optional. Puts each done screen card on the person's local stack within minutes 
 
 | Key | Required | Example | What it does |
 | --- | --- | --- | --- |
-| `command` | yes | `"tools/start-puffin-local/start-puffin-local --branch {branches}"` | Starts the stack from the base with the named branches merged in. `{branches}` stands for each branch, and the flag right before it repeats once per branch, so `--branch {branches}` becomes `--branch origin/a --branch origin/b`. Its output ends on one `preview: {json}` line, with `web`, the stack's address, and `ready`, true once it answers. |
+| `command` | yes | `"tools/start-puffin-local/start-puffin-local --branch {branches}"` | Starts the stack from the base with the named branches merged in. `{branches}` stands for each branch, and the flag right before it repeats once per branch, so `--branch {branches}` becomes `--branch origin/a --branch origin/b`. Its output ends on one `preview: {json}` line, with `web`, the stack's address, `ready`, true once it answers, and `commit`, the commit the stack runs; `held`, the branches it merged, and `skipped`, each branch it left out as `{"branch", "reason"}`, are optional. Without `commit`, no card can be confirmed, so every card is blocked. An optional `{fixture}`, such as `--fixture {fixture}`, repeats the same way once per persona of the cards' Journey steps, so the stack can load their saved progress, and drops out with none. |
 | `host` | no | `"Macs-Laptop"` | The computer that runs the stack, by its `colony host` name. Unset, the lead's own computer runs it. Another computer gets a preview request on the coordination issue, like `colony open`'s open requests, which its `colony host` loop takes and answers once the run ends. |
 
-The lead's wait reads each `done` line. When the branch changes a file under `[gate] walk_paths`, and the person's screen checks are `here` and they count as at their computer, the preview host runs the command with every done screen branch whose commit `origin/<base>` doesn't hold yet, so earlier cards stay on the stack. One stack runs at a time: a card that comes while a run is going is on the next run. Then a guide agent opens the card's changed screen in a visible browser on the host, signed in with a test account and never a real one, at the changed step. The lead's digest gets the link, and the person gets an @-mention on their Needs issue with the card, the branch and the link, as soon as the guide reports and before any walk, so a run that dies in its walk still sends it. A card whose guide set up no screen, neither open nor waiting on a sign-in, goes to the lead's digest alone, with no mention. The walk's result follows as one more digest line. Only the lead whose done line asked for the preview pings, so two leads on one computer never ping twice. With the walker's `once`, the walker then walks that card's screens one time. With `loop`, it walks after each of the card's done lines, and a failed walk's findings go to the card's builder as a line on the card. The person turns it off with `colony checks away` or `colony checks later`, which keep the batch's walk as before, and back on with `colony checks here`. While they are away, by their quiet hours or by `[gate] walk_after_minutes` with no prompt typed, no card goes on the stack. The host keeps its log in `~/.colony/<project>/preview-run.log`, a line for each request, guide and walk, and the exception or the terminate signal that ended a run, and each run's guide and walk reports in `~/.colony/<project>/preview-reports/`.
+The lead's wait reads each `done` line. When the branch changes a file under `[gate] walk_paths`, and the person's screen checks are `here` and they count as at their computer, the preview host runs the command with every done screen branch whose commit `origin/<base>` doesn't hold yet, so earlier cards stay on the stack. The branches just asked for go first, so a conflict skips an earlier card's branch rather than the new one; a branch the stack skipped leaves the list until its card's next done line, and a card's newer branch, such as a rebased one, replaces its older one. One stack runs at a time: a card that comes while a run is going is on the next run. Then Colony checks that the stack holds the commit the card's done line pushed: a card the stack skipped, does not hold, or whose commit it can't confirm is **blocked**, with no guide and no walk, and the person hears "Preview blocked" and why, as they do when the stack did not start. Otherwise a guide agent opens the card's changed screen in a visible browser on the host, signed in with a test account and never a real one, at the changed step. With a journey map, the guide starts at the Journey step the card's change touches: the first built step whose `files` the change matches, its `route` opened through `[journeys] sign_in` on the stack's own address, signed in as its `start_as` persona, whose saved progress stands there, so nobody signs up or imports again to reach it. The line to the person names the step. When the map gives that step no route or no persona, the line says so and the guide finds the step from the card, as without a map. The lead's digest gets the link, and the person gets an @-mention on their Needs issue with the card, the branch and the link, as soon as the guide reports and before any walk, so a run that dies in its walk still sends it. A card whose guide set up no screen, neither open nor waiting on a sign-in, is blocked too, and no walk runs on it. Before the person is asked to look, four checks run, and the line to them names each: the revision; the sign-in, from the guide's `account:` line; the route, where Colony requests the guide's address itself, and Page not found, a server error or no answer blocks the card; and the test data, from the guide's `data:` line, where `missing` blocks it. A guide may also report `guide: blocked <reason>`, when the screen shows the old code or a service the step needs is off. Two times are kept apart in each result and named in the ready line: `startup_seconds`, until the stack answered, and each card's `ready_seconds`, from the run's start until its screen passed its checks. Your note on a preview, `colony preview note <card> "<text>"`, is kept with the commit and address you were shown and goes to the card's builder on the card; the card's next revision opens at that same state, and its line names the note and both commits. The walk's result follows as one more digest line. A failed walk also reaches the person on its own line, with its reason from the walk's report, never folded into the line that the screen is open. Only the lead whose done line asked for the preview pings, so two leads on one computer never ping twice. With the walker's `once`, the walker then walks that card's screens one time. With `loop`, it walks after each of the card's done lines, and a failed walk's findings go to the card's builder as a line on the card. The person turns it off with `colony checks away` or `colony checks later`, which keep the batch's walk as before, and back on with `colony checks here`. While they are away, by `colony away`, their quiet hours or `[gate] walk_after_minutes` with no prompt typed, no card goes on the stack: each done screen card is saved for their return with its revision, and so is a screen that opened, or waited on their sign-in, after they left, with its address. The briefing and `colony back` list them. The lead's first pass once they are back asks one preview for the saved cards whose branches still wait for a batch; a card a batch took meanwhile is to be looked at on the integration branch. A card stays saved, whatever any walk found, until `colony preview looked <card> pass` or `fail`, since an automated check never stands in for the person's look. The host keeps its log in `~/.colony/<project>/preview-run.log`, a line for each request, guide and walk, and the exception or the terminate signal that ended a run, and each run's guide and walk reports in `~/.colony/<project>/preview-reports/`.
 
 ## `[budget]`
 
@@ -311,26 +311,20 @@ How lines travel between sessions. See [messages.md](messages.md).
 
 ## `[knowledge]`
 
-The knowledge vault and its checks. See [knowledge.md](knowledge.md).
+The knowledge vault and the repo's own docs checks. See [knowledge.md](knowledge.md).
 
 | Key | Example | What it does |
 | --- | --- | --- |
 | `vault` | `"knowledge"` | The vault's folder, from the repo root. Default `knowledge`. |
 | `future_work` | `"knowledge/future-work.md"` | The future-work register `colony idea` and `colony tidy` write to, from the repo root. Unset, they use the one committed register: `future-work.md` or `future-work/README.md` inside the vault, or `.colony/future-work.md` with no vault. They refuse when there is none or several, and never make a file this setting doesn't name. |
-| `<check>` | `orphans = "warn"` | One check's mode: `off`, `warn` or `fail`. The checks are `page_types`, `links`, `orphans`, `readme_maps`, `code_paths`, `size_caps`, `dated_caps`, `copied_text`, `rule_budget`, `replaced_records` and `decision_log`. Every check fails by default except `size_caps`, which warns. A misspelled check name is an error. |
-| `caps` | `{ living-spec = 25000, prd = { chars = 15000, from = "2026-11-05" } }` | Size caps per page type, in characters. A cap with `from` holds only pages created on or after that day, under `dated_caps`. The defaults are 25,000 for `living-spec` and `design-spec`, 12,000 for `feature-spec`, and 3,000 for a README's text above its `## Pages`. |
-| `rules` | `[".colony/rules"]` | The folders that hold rules, which pages may link as `[[name]]` and the rule budget counts. Default `[".colony/rules"]`. |
-| `rule_chars` | `12000` | Each rule's size budget in characters. Default 12,000. |
-| `rule_budgets` | `{ performance = 16000 }` | A budget for one rule, by its file name. The example sets this one for the `puffin` preset's long `performance.md`. |
-| `code_roots` | `["src", "apps"]` | The top folders whose paths `code_paths` checks. Default: every top folder of the repo. |
-| `copy_words` | `20` | The shortest paragraph, in words, that `copied_text` compares. Default 20. |
-| `plugins` | `["tools/docs_checks.py"]` | The repo's own checks, as Python files in the repo. Each file has `CHECKS`, its checks with their default modes, an optional `ONE_PAGE` for the ones `--staged` runs, and `run(check, repo, vault, files)`, which returns `(path, line, message)` problems. Its checks take modes here like the built-in ones, and count in the same tally. A plug-in that crashes fails the run. |
+| `plugins` | `["tools/docs_checks.py"]` | The repo's own checks, as Python files in the repo. Each file has `CHECKS`, its checks with their default modes, an optional `ONE_PAGE` for the ones `--staged` runs, and `run(check, repo, vault, files)`, which returns `(path, line, message)` problems. A plug-in that crashes fails the run. |
+| `<check>` | `no_glass = "warn"` | One plug-in check's mode: `off`, `note`, `warn` or `fail`. A key that names no check is left alone. |
 
 ```toml
 [knowledge]
 vault = "knowledge"
-orphans = "warn"
-caps = { living-spec = 25000 }
+plugins = ["tools/docs_checks.py"]
+no_glass = "warn"
 ```
 
 ## `[journeys]`
@@ -428,7 +422,7 @@ How a session works for its person and the team, such as how much a lead decides
 
 ## Remembered repos
 
-`repos.json`, in the same folder as your personal profile, lists the repos Colony ran in on this computer, so a command works from any folder (see [commands.md](commands.md#any-folder)). Colony writes it, at most once a minute per repo, and a write that fails never stops a command. Change it with `colony repos default <path>` and `colony repos forget <path>`.
+`repos.json`, in the same folder as your personal profile, lists the repos Colony ran in on this computer, so a command works from any folder (see [commands.md](commands.md#any-folder)). Colony writes it, at most once a minute per repo, and a write that fails never stops a command. A repo under the system temp folder or `/tmp` is never remembered, and a repo whose folder is gone drops out of the list. Change it with `colony repos default <path>` and `colony repos forget <path>`.
 
 ```json
 {"default": "/Users/ana/code/shop", "repos": {"/Users/ana/code/shop": {"last_used": "2026-11-30T09:12:00+00:00"}}}
@@ -464,29 +458,22 @@ max_busy = 3
 
 ## `[github]`
 
-Optional, usually in `colony.local.toml`, since it is one computer's. Every Colony session on a computer shares one GitHub login, and so its limits: 5,000 REST calls an hour, a separate GraphQL budget, and secondary limits on bursts that refuse a call with "API rate limit already exceeded" even with points left. Every `gh` call Colony makes goes through one gate per computer, `~/.colony/gh/`:
+Optional, usually in `colony.local.toml`, since it is one computer's. Every Colony session on a computer shares one GitHub login, and so its limits: 5,000 REST calls an hour, a separate GraphQL budget, and secondary limits on bursts that refuse a call with "API rate limit already exceeded" even with points left. Every `gh` call Colony makes goes through one gate per computer, `~/.colony/gh/`. It keeps no budget or share of its own: only a limit GitHub gives holds a call back, so Colony never refuses its own command below GitHub's limits. Computers on one login can together pass the login's hourly limit; GitHub then refuses, and each computer's sessions wait it out, as below.
 
-- **A budget.** This computer makes at most `calls_per_minute` calls in any 60 seconds, however many sessions run. A call past it waits its turn. With the default, 60, 15 sessions on one computer make at most 3,600 calls an hour, which leaves room on the login's 5,000 for `gh` outside Colony and for the guard hook.
-- **One budget per login.** Computers on one GitHub login share its 5,000 calls an hour, and they share no file, so each reads the login's own count, `gh api rate_limit`, at most once a minute, and only once it has made 5 calls in the last minute: fewer can't spend the login. GitHub doesn't count that read, and it already sums every computer. Each computer takes its share of what is left until the reset: what is left, over the computers live on the login, over the minutes to the reset, and never more than `calls_per_minute`. The computers live on the login are the ones whose status comments it wrote in the last 15 minutes ([messages.md](messages.md#presence-heartbeats-and-status-comments)), so the count costs no call. Comment writes, which `rate_limit` doesn't show, hold at GitHub's 500 an hour, split the same way. A computer that reaches its share waits its turn, as above.
-- **Urgent calls first.** The lines sessions post to each other, `gh issue comment` and `gh pr comment`, go first. Replies, start and stop lines, and open and stop requests all go that way, and so do card and board writes: `gh issue create`, `gh issue edit`, `gh project` and the board's GraphQL mutations. Every other call, such as a status edit or a read, leaves the last fifth of each share for them, so when the budget runs short a status edit waits and a line still goes.
-- **Status edits give way.** A session's status comment is only kept fresh, so its posts and edits spend at most half of the computer's comment writes, and the other half stays for lines, cards and the board.
-- **Older sessions on one computer.** A session that started before 0.18.2 still counts calls in `~/.colony/gh/calls.json` against its own 60 a minute, and rewrites the file in its own shape. A newer session keeps its own calls and writes in `gate.json` beside it, and adds each call to `calls.json` too, so an older session counts it. A call in `calls.json` but not in `gate.json` is an older session's: the newer one counts those as another computer's on the login, so they never spend its share and never hold up a line. Restarting the older sessions' waits ends the split.
-- **A 304 is free.** A wait's poll asks with the last ETag, and GitHub counts no 304, the answer that nothing changed. Neither does the gate: a 304 leaves this computer's share as it was. Nor does a call whose `gh` never started, such as one Windows refuses for its command line: the gate gives back its call and its write, and the call log keeps it as `failed`.
-- **Long fields go on stdin.** Windows takes a command line of at most 32,767 characters. A `gh api` call over 30,000 sends its longest `-f name=value` on stdin as `-F name=@-`, which `gh` reads as the same text, so a long status or status page still goes out.
-- **A call log.** Each call goes in `~/.colony/gh/calls.jsonl`: when, which computer, which call, whether it writes, who made it, as the colony command and its session, such as `wait builder-2 (status)`, and how it ended: `ok`, `304`, `failed` or `rate-limited`. At 5 MB it moves to `calls.1.jsonl`. `colony gh-calls` counts the last hour's calls by call and ending, and its writes by who made them, `--minutes 30` another span. Run it on each computer to see what spends the login.
-- **Shared reads.** A read, such as `gh issue view`, `gh pr list`, `gh project item-list`, a `gh api` GET or a GraphQL query such as the board's items, comes from the copy another session on this computer got under `read_ttl` seconds ago. Any write from this computer drops every copy, so a session never reads its own change stale. The waits' poll of the coordination issue already shares one copy ([messages.md](messages.md#colony-wait)). A status comment is edited only when it says something new, and at least every 10 minutes so it stays live, each name at its own moment ([messages.md](messages.md#presence-heartbeats-and-status-comments)).
+- **A 304 is free.** A wait's poll asks with the last ETag, and GitHub counts no 304, the answer that nothing changed. A call whose `gh` never started, such as one Windows refuses for its command line, never reached GitHub, and the call log keeps it as `failed`.
+- **Long fields go on stdin.** Windows takes a command line of at most 32,767 characters. A `gh api` call over 30,000 sends its longest `-f name=value` on stdin as `-F name=@-`, which `gh` reads as the same text, so a long status still goes out.
+- **A call log.** Each call goes in `~/.colony/gh/calls.jsonl`: when, which computer, which call, whether it writes, who made it, as the colony command and its session, such as `wait builder-2 (status)`, the Colony function that asked for it, such as `presence.issue_comments`, and how it ended: `ok`, `304`, `failed` or `rate-limited`. At 5 MB it moves to `calls.1.jsonl`. `colony gh-calls` counts the last hour's calls by call and ending, and its writes by who made them, `--minutes 30` another span. Run it on each computer to see what spends the login.
+- **Shared reads.** A read, such as `gh issue view`, `gh pr list`, `gh project item-list`, a `gh api` GET or a GraphQL query such as the board's items, comes from the copy another session on this computer got under `read_ttl` seconds ago. Any write from this computer drops every copy, so a session never reads its own change stale, except a status comment's edit in place: the statuses are read up to `read_ttl` old, here as from any other computer. The waits' poll of the coordination issue already shares one copy ([messages.md](messages.md#colony-wait)). A status comment is edited only when it says something new, and at least every 10 minutes so it stays live, each name at its own moment ([messages.md](messages.md#presence-heartbeats-and-status-comments)).
 - **A rate limit waits.** When GitHub refuses a call for its rate limit, the call waits until the login's limit resets, by `gh api rate_limit`, which GitHub doesn't count. For a secondary limit it backs off 5 seconds, then 10, 20, up to 5 minutes, each with up to half again as jitter. Then it runs again, so the call is not lost. Every session on the computer waits it out too, rather than spend calls GitHub would refuse. A wait longer than `max_wait` raises `rate-limited, retry after N s` instead, and the command fails with that line. `colony wait` sleeps it out and reads again. The guard hook's refusal says the same ([safety.md](safety.md#the-merge-guard)).
 
 | Key | Default | What it does |
 | --- | --- | --- |
-| `calls_per_minute` | `60` | The most `gh` calls this computer makes in any 60 seconds, however much of the login's budget is left. |
-| `read_ttl` | `15` | Seconds a read's copy serves every session on this computer. `0` shares none. |
-| `max_wait` | `60` | The longest one call waits, in seconds, for the budget or a rate limit, before it fails with `rate-limited, retry after N s`. `colony dashboard` never waits: a read that would fails at once, and the page shows the last good reading. |
+| `read_ttl` | `60` | Seconds a read's copy serves every session on this computer. `0` shares none. |
+| `max_wait` | `60` | The longest one call waits, in seconds, for a rate limit, before it fails with `rate-limited, retry after N s`. `colony dashboard` never waits: a read that would fails at once, and the page shows the last good reading. |
 
 ```toml
 [github]
-calls_per_minute = 60
-read_ttl = 15
+read_ttl = 60
 max_wait = 60
 ```
 
@@ -573,7 +560,7 @@ Optional. How `colony try` starts the project's latest work on the person's own 
 | Key | Default | What it does |
 | --- | --- | --- |
 | `start` | none | The command that starts the project, such as `"npm run dev"` or `"docker compose up"`. It runs through your shell in the try worktree, `<worktrees>/<project>-try`, in a process group of its own that outlives `colony try`, and `colony try` records its pid with the time it started. The next `colony try` stops that process, with everything it started, before it starts the new code, and leaves the pid alone when another program has it now. On macOS and Linux a command that hands its server off and ends, such as a script that starts it in the background, is stopped through its process group. On Windows the command must keep running while the project runs, so no `docker compose up -d`: once it has ended, `colony try` can't reach what it started, and says so. |
-| `address` | none | Where to open the project once it runs, such as `"http://localhost:3000"`. `colony try` prints it after the start. |
+| `address` | none | Where to open the project once it runs, such as `"http://localhost:3000"`. `colony try` waits up to a minute for it to answer, then says ready with it, or `Try blocked` and why. With none, it can't tell whether the project is ready. |
 
 ```toml
 [try]
@@ -596,7 +583,7 @@ Optional. The self-improving agent's settings, used while the person's profile h
 - `similar`, 10 by default: how many of the nearest past tasks a prediction counts.
 - `bug_factor`, 1.5 by default: a task that takes longer than this many times its expected time is a Colony bug, while it runs too. It must be above 1.
 - `every_minutes`, 60 by default: how often the lead's wait runs a round while bugs come in. A batch runs one when it ends, too.
-- `top`, 3 by default: how many of the most frequent causes a round files an issue for.
+- `top`, 3 by default: how many of the most frequent causes a round proposes to the person, who says yes before any issue is filed.
 - `restarts`, 3 by default: a helper started afresh more times than this in a day is a Colony bug, `helper restarts`.
 - `repo`, `puffin-ai/puffin-colony` by default: the repo, as owner/name, that the issues go to.
 
@@ -634,7 +621,7 @@ Both also read the [`[services]`](#services) tables, the same ones `colony servi
 
 ## `[watch]`
 
-Optional. How the team watch, the reporting rhythm, the watchdog and the status page behave. Every key has a default. See [watch.md](watch.md).
+Optional. How the team watch, the reporting rhythm and the watchdog behave. Every key has a default. See [watch.md](watch.md).
 
 | Key | Default | What it does |
 | --- | --- | --- |
@@ -644,21 +631,19 @@ Optional. How the team watch, the reporting rhythm, the watchdog and the status 
 | `intent_hours` | `4` | A wait or a hold with no end time is checked after this long. |
 | `late_after` | `1` | A card In progress past this many times its predicted minutes is late, and its lead hears once, and once more at twice that. |
 | `every_minutes` | `2` | How often the lead's wait and the watchdog look at the team. |
-| `page` | `true` | Whether the watchdog keeps the status page, the pinned `Colony: status` issue. |
-| `page_minutes` | `5` | How often the status page may change. |
 | `watchdog` | `true` | Whether the lead's wait starts the watchdog when none runs on its computer. |
-| `escalate_minutes` | `60` | A lead or an orchestrator whose wait or hold is this long past due, or that has sat idle with no helper busy and no reason given this long past `idle_minutes`, has its person mentioned on GitHub and an urgent line on the status page. See [watch.md](watch.md#who-hears-a-silent-lead). |
+| `escalate_minutes` | `60` | A lead or an orchestrator whose wait or hold is this long past due, or that has sat idle with no helper busy and no reason given this long past `idle_minutes`, has its person mentioned on GitHub. See [watch.md](watch.md#who-hears-a-silent-lead). |
 | `stray_minutes` | `60` | A live helper with no card, waiting or holding for this long while its lead shows no live status, because the lead was stopped or its group is done, is named in `colony who` as one to stop, with the `colony stop` command for it. |
 | `orphan_minutes` | `60` | A helper whose lead has shown no live status for this long, its status gone stale or cleared, is stopped by its own computer's `colony host` at its next report, and the host says so on the coordination issue. One whose folder holds uncommitted work is kept, said once. |
 | `idle_close_minutes` | `30` | A helper with no open card on any lead's board this long, whose last card for its lead is done, is named in its lead's wait in a `done:` line to close, one of standing order p35's reasons. Before then its own `done` line takes its lead's next ready card, or moves it to a live lead of the same person with ready cards and no free helper. |
-| `group_stall_minutes` | `60` | A started plan group, not done, whose lead and helpers have sent no report or intent change for this long, gets one urgent line to its orchestrator and on the status page, unless its lead declared a wait or a hold. See [watch.md](watch.md#a-stalled-group). |
+| `group_stall_minutes` | `60` | A started plan group, not done, whose lead and helpers have sent no report or intent change for this long, gets one urgent line to its orchestrator, unless its lead declared a wait or a hold. See [watch.md](watch.md#a-stalled-group). |
 | `quit_hours` | `24` | A watchdog started without `--stay` ends after this long with no session alive on its computer. |
 
 ```toml
 [watch]
 idle_minutes = 30
 report_minutes = 45
-page = false
+watchdog = false
 ```
 
 ## `[dashboard]`
@@ -689,6 +674,7 @@ When a release renames or removes a setting, Colony reads the old one at its new
 | `[hack] deploy_environment` | `[project] deploy_environment`. |
 | `[people.<person>] prefer_account` | Gone: `[pool] order` and `[people.<person>] accounts` set which account goes first. |
 | `[people.<person>] drain` | Gone: `[pool] reserve` keeps an account free, and `[pool] out_at` says when a session switches. |
+| `[github] calls_per_minute` | Gone: Colony no longer caps its own calls, and waits out only a limit GitHub itself reports. |
 
 ## `[cards]`
 
@@ -705,19 +691,13 @@ auto_start = "waits"
 remind_minutes = 60
 ```
 
-## `[testers]`
-
-Optional. How testers share a release's findings list. See [testing.md](testing.md#the-findings-list).
-
-| Key | Default | What it does |
-| --- | --- | --- |
-| `claim_minutes` | `60` | How long a tester's claim on a card holds with no result. After it, the card is free for another tester, so a tester that stopped never keeps one. |
+## Test accounts and fixtures
 
 The test accounts and fixtures the person prepared live in `.colony/fixtures.toml`, which `colony fixtures add` writes. See [testing.md](testing.md#test-accounts-and-fixtures).
 
 ## Releases and branch health
 
-Optional. These keys set the release, the merge freeze, the long-lived branches, the shared branch's health, steps for the person, and plain status messages. [releases.md](releases.md) says how each works.
+Optional. These keys set the release, the merge freeze, and the long-lived branches. [releases.md](releases.md) says how each works.
 
 The branches come from `[project]`:
 
@@ -734,30 +714,7 @@ The branches come from `[project]`:
 | `freeze` | `true` | `colony release` freezes the integration branch for every person's leads while the release's checks run. |
 | `freeze_hours` | `12` | How long a freeze lasts unless it is lifted first, so a forgotten one never blocks the team for long. |
 | `migrations` | `[]` | Paths or globs of the project's migrations, such as `["db/changes/*"]`, besides the ones Colony knows by their path, such as `migrations/` or `.sql`. The release's description lists them. |
-| `long_lived` | `[]` | Other long-lived branches each release goes into too, such as `["staging"]`. `colony release --after` and `colony branches --sync` bring the release branch into each. |
-
-### `[health]`
-
-| Key | Default | What it does |
-| --- | --- | --- |
-| `branches` | the integration branch | The shared branches `colony health` keeps green. |
-| `source` | `"auto"` | Where a commit's result comes from: `"ci"` the code host's checks, `"local"` the full suite on this computer, `"auto"` CI when the commit has any checks, else the suite here. |
-| `every_minutes` | `60` | How often `colony health watch` looks. |
-| `pause` | `true` | A red branch pauses every lead's `colony merge` and `colony batch` until it passes again, except named fixes. |
-
-### `[steps]`
-
-| Key | Default | What it does |
-| --- | --- | --- |
-| `issue` | `0` | The issue that holds the person steps. `0` finds the open `Colony: person steps` issue, or opens one. |
-| `dry_runs` | `{}` | The project's own dry runs, as command starts and their tests, such as `{ "./deploy.sh" = "./deploy.sh --check" }`. They come before the ones Colony knows. |
-
-### `[plain]`
-
-| Key | Default | What it does |
-| --- | --- | --- |
-| `allow` | `[]` | Words `colony plain check` lets through, such as the project's own names in capitals. |
-| `jargon` | `[]` | The team's own shorthand, which `colony plain check` flags. |
+| `long_lived` | `[]` | Other long-lived branches each release goes into too, such as `["staging"]`. `colony release --after` brings the release branch into each. |
 
 ```toml
 [project]
@@ -767,9 +724,6 @@ release = "main"
 [release]
 long_lived = ["staging"]
 migrations = ["db/changes/*"]
-
-[health]
-source = "ci"
 ```
 
 ## What the sessions' environment holds

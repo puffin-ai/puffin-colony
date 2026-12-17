@@ -8,7 +8,9 @@ stale-card lines for the lead's wait.
 - `colony handover` posts the lead's handover on `Colony: coordination` and prints the command for a fresh lead.
 - `colony stats` sums each card's predicted and actual minutes and tokens, from its lines and its builder's
   Claude Code transcripts. `--calibrate` prints the median actual minutes per size over the last 30 cards,
-  and `colony card new` prints that median beside a new card's prediction.
+  and `colony card new` prints that median beside a new card's prediction. `--batches` counts the batches by how
+  they ended, those finished with findings open, and the walks passed, failed and skipped by rule, from each batch's
+  committed result.md alone.
 - `colony retro` runs one agent on a batch's reports that writes each lesson as a rule line and a check, or a
   decision, into a pull request.
 - `stale_lines(config, now)` is the lead's wait's board check, by each card's Status, Helper and Last update, and
@@ -517,9 +519,6 @@ def needs(config: dict, args) -> int:
     number = tidy.keep_short(config, find_issue(repo, needs_title(person), body))
     wait.gh("issue", "comment", str(number), "--repo", repo, "--body", line)
     print(f"#{number} {line}")
-    from colony import plain
-
-    plain.warn(config, f"{args.question} {args.default}")  # it reaches the person: a warning, never a stop
     return 0
 
 
@@ -941,9 +940,84 @@ def calibration_line(config: dict, size: str, prediction: Prediction | None) -> 
     return f"{guess}the last {count} {size.upper()} cards took a median of {duration_text(median)}"
 
 
+RESULT_LINE = re.compile(r"^result:\s*(.*)$", re.M)  # result.md's first line, which other tools read too
+ROUND_LINE = re.compile(r"^- Round (\d+): open (\S+), walk (\w+), checks (\w+)(.*)$", re.M)
+SKIP_RULE = re.compile(r"walk skipped by rule (\S+):")  # a round's walk skip rule, Colony 0.20 on (batch.SKIP_RULES)
+UNRECORDED = "unrecorded"  # the skip rule of a round from before Colony 0.20, whose result.md keeps no reason
+
+
+def batch_facts(text: str) -> dict:
+    """One batch's countable facts from its result.md alone: how it ended (done, open, stopped or other), whether it
+    finished with findings open, and each round's walk, with the rule of a skipped one (SKIP_RULE). A result.md from
+    before Colony 0.20 has no facts block and no skip rules: its skipped walks count as UNRECORDED, and a `done` whose
+    last round still counted open findings counts as finished with findings open, as it was."""
+    found = RESULT_LINE.search(text)
+    result = found[1].strip() if found else ""
+    rounds = ROUND_LINE.findall(text)
+    last_open = rounds[-1][1] if rounds else "0"
+    ended = ("stopped" if result.startswith("stopped") else "open" if re.fullmatch(r"\d+ findings? open", result)
+             else "done" if result == "done" else "other")
+    walks = []
+    for _, _, walk, _, rest in rounds:
+        override = "the person passed it" in rest
+        rule = (m[1] if (m := SKIP_RULE.search(rest)) else UNRECORDED) if walk == "skipped" else ""
+        walks.append((walk, rule, override))
+    return {"ended": ended, "with_open": ended == "open" or (ended == "done" and last_open.isdigit()
+                                                             and int(last_open) > 0),
+            "old_done_open": ended == "done" and last_open.isdigit() and int(last_open) > 0, "walks": walks}
+
+
+def batch_counts(folders: Iterable[Path]) -> dict:
+    """The facts of every batch folder that holds a result.md (batch_facts), summed: batches by how they ended,
+    those finished with findings open, and rounds by their walk, skipped ones by rule. Folders without one are left
+    out, so the count needs only the tracked reports."""
+    counts: dict = {"batches": 0, "ended": Counter(), "with_open": 0, "old_done_open": 0, "rounds": 0,
+                    "walks": Counter(), "skipped": Counter(), "overridden": 0}
+    for folder in folders:
+        path = folder / "result.md"
+        if not path.is_file():
+            continue
+        facts = batch_facts(path.read_text(errors="replace"))
+        counts["batches"] += 1
+        counts["ended"][facts["ended"]] += 1
+        counts["with_open"] += facts["with_open"]
+        counts["old_done_open"] += facts["old_done_open"]
+        for walk, rule, override in facts["walks"]:
+            counts["rounds"] += 1
+            counts["walks"][walk] += 1
+            counts["skipped"][rule] += bool(rule)
+            counts["overridden"] += override
+    return counts
+
+
+def counts_lines(counts: dict) -> list[str]:
+    """batch_counts as lines for `colony stats --batches` and the retro: how batches ended, those finished with
+    findings open, and the walks passed, failed and skipped by rule."""
+    ended, walks = counts["ended"], counts["walks"]
+    finished = ended["done"] + ended["open"]
+    old = f", {counts['old_done_open']} of them saying `result: done` (before Colony 0.20)" \
+        if counts["old_done_open"] else ""
+    skipped = ", ".join(f"{rule} {n}" for rule, n in counts["skipped"].most_common() if n)
+    return [f"Batches: {counts['batches']}; finished {finished}, stopped {ended['stopped']}"
+            + (f", other {ended['other']}" if ended["other"] else ""),
+            f"Finished with findings open: {counts['with_open']}{old}",
+            f"Rounds: {counts['rounds']}; walks passed {walks['pass']}, failed {walks['fail']}"
+            + (f" ({counts['overridden']} then passed by the person)" if counts["overridden"] else "")
+            + f", skipped {walks['skipped']}" + (f" ({skipped})" if skipped else "")]
+
+
 def stats(config: dict, args) -> int:
     """`colony stats --card N[=BRANCH] ...`: print the cards' table, or with --calibrate the median actual minutes
-    per size over the last CALIBRATE_CARDS cards, or with --steps each finished task's time per step (predict.py)."""
+    per size over the last CALIBRATE_CARDS cards, or with --steps each finished task's time per step (predict.py), or
+    with --batches the counts from every batch's tracked result.md in this checkout (batch_counts)."""
+    if getattr(args, "batches", False):
+        from colony import batch as runner
+
+        reports = cli.repo_root() / runner.REPORTS
+        folders = sorted(path for path in reports.iterdir() if path.is_dir()) if reports.is_dir() else []
+        print(f"From the result.md of each batch in {runner.REPORTS}:")
+        print("\n".join(counts_lines(batch_counts(folders))))
+        return 0
     if getattr(args, "steps", False):
         from colony import improve, predict
 
@@ -961,7 +1035,7 @@ def stats(config: dict, args) -> int:
             print(f"| {size} | {found[size][1]} | {duration_text(found[size][0])} |")
         return 0
     if not args.card:
-        raise cli.ColonyError("stats needs --card N[=BRANCH], or --calibrate")
+        raise cli.ColonyError("stats needs --card N[=BRANCH], or --calibrate, or --batches")
     print(stats_table(config, dict(args.card), args.base))
     return 0
 
@@ -970,6 +1044,8 @@ def stats(config: dict, args) -> int:
 
 RETRO_PROMPT = """You are the retro agent for {project}. Batch {batch} has ended, and its round reports are in \
 {reports}: each round's review, walk and checks, and minutes.md.
+
+From its result.md, Colony counts: {counted}.
 
 Read them all, and find the lessons: each problem the gate caught that a builder's fast check could have caught, \
 each problem that came back in a later round, and each card that ran far over its prediction.
@@ -1007,7 +1083,8 @@ def retro_names(config: dict, name: str) -> tuple[str, Path]:
 
 def retro_prompt(config: dict, name: str, reports: Path, checkout: Path, branch: str, report: Path,
                  trailer: str) -> str:
-    """The retro agent's prompt, filled in for one batch, its check commands for every check area."""
+    """The retro agent's prompt, filled in for one batch, its check commands for every check area, and the counts
+    from its result.md (batch_counts): how it ended, and its walks passed, failed and skipped by rule."""
     from colony import batch as runner
 
     project = config["project"]
@@ -1017,7 +1094,7 @@ def retro_prompt(config: dict, name: str, reports: Path, checkout: Path, branch:
                 rules=rules, protected=f"`{cli.DIR}/core.md`, `CLAUDE.md` and `AGENTS.md`",
                 checks=runner.every_area(config, project["checks"]),
                 fast_check=runner.every_area(config, runner.fast_check(project)),
-                trailer=trailer, report=report)
+                trailer=trailer, report=report, counted="; ".join(counts_lines(batch_counts([reports]))))
 
 
 def retro(config: dict, args) -> int:
@@ -1174,6 +1251,9 @@ def add_commands(sub) -> None:
     p.add_argument("--base", help="the branch the cards' branches are measured against, origin/<base> by default")
     p.add_argument("--calibrate", action="store_true",
                    help=f"print the median actual minutes per size over the last {CALIBRATE_CARDS} cards instead")
+    p.add_argument("--batches", action="store_true",
+                   help="count the batches by how they ended, those finished with findings open, and the walks "
+                        "passed, failed and skipped by rule, from each batch's committed result.md")
     p.add_argument("--steps", action="store_true",
                    help="print the self-improving agent's expected, ideal and actual time per step of each finished "
                         "task in this clone's history instead; with --card, only those cards")

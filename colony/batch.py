@@ -30,13 +30,13 @@ default, has the person walk first: a guide agent opens the changed screen in a 
 signed in with a test account and never a real one (guide_round), then the round asks the lead and waits
 `[gate] walk_after_minutes` for `colony walked`, whose answer stands in for the walker's (person_walk);
 `colony walked <name> walker` ends the wait at once and sends the walker. With no answer in time the walker walks
-from then on. A round that changes no screen asks no one. While the person is away, by their quiet hours or by no
-prompt typed in a lead or orchestrator session on this computer for walk_after_minutes (person_away), `here` becomes
-their away mode, `colony checks away-mode`, and asks no one. `away` has the walker walk and asks no one; `later`
-walks nothing and puts each changed screen on the later list the person walks when back (later_add), and
+from then on. A round that changes no screen asks no one. While the person is away, by `colony away`, by their quiet
+hours or by no prompt typed in a lead or orchestrator session on this computer for walk_after_minutes (person_away),
+`here` becomes their away mode, `colony checks away-mode`, and asks no one. `away` has the walker walk and asks no
+one; `later` walks nothing and puts each changed screen on the later list the person walks when back (later_add), and
 `colony walked` takes a batch's screens off it. The walker's `once` walks one time, and no later round walks again,
 even after a failed walk; `loop` walks again after a failed walk until one passes (walk_skip).
-A batch runs at most MAX_ROUNDS rounds: after the last, each finding still open becomes a card the pull request lists, while failing checks still stop it (carry_over). An agent that hits its account's rate limit, a 429 that lasts
+A batch runs at most MAX_ROUNDS rounds: after the last, each finding still open becomes a card the pull request lists, while failing checks or a failing walk still stop it (carry_over, walk_overridden). An agent that hits its account's rate limit, a 429 that lasts
 RATE_LIMIT_GRACE seconds or a message that gives up on it, is stopped and its step runs again on the person's next
 account with room (run_agent). Ctrl-C or SIGTERM, or Ctrl-Break on Windows, stops every agent, check and rerun the
 batch has running, each in its own process group, and ends the batch at once (stop_on_signal). However a batch ends,
@@ -88,10 +88,10 @@ PROVIDER_KEYS = ("ANTHROPIC_API_KEY", "OPENAI_API_KEY")
 OPEN = re.compile(r"open:\s*(\d+)\b", re.I)
 # A review report's line for one checklist item, `2. security and privacy: 0`, in the block right after `open: N`.
 ITEM_COUNT = re.compile(r"^\s*(?:\d+[.)]|[-*])?\s*[A-Za-z][^:]{0,60}:\s*\**(\d+)\**\s*$")
-# The checklist item every review carries, whatever [gate] rubric lists: a docstring, comment or living-spec line the
-# batch made untrue is an open problem. Batch 2026-12-02-gradescope's reviews carried such lines as uncounted notes,
-# since no item of its rubric held them, and the batch ended with them still untrue.
-DOCS_ITEM = "docs"
+# The review's section for wording findings: each docstring, comment or living-spec line the batch made untrue. They
+# stay out of `open: N`, so wording alone never drives a round, and the fixers of a round with counted findings fix
+# them too (round_notes), since batch 2026-12-02-gradescope ended with such lines still untrue.
+DOCS_NOTES = re.compile(r"^#{1,4}\s*docs notes\b.*$", re.I | re.M)
 WALK = re.compile(r"walk:\s*(pass|fail)\b", re.I)
 # A walk report's score of one screenshot against one `[gate] taste` rubric item (taste_scores):
 # `taste: <screen> <desktop|phone> — <item> — pass|miss — <reason> — <screenshot> — <likely file>`.
@@ -209,12 +209,15 @@ def parse_open(text: str) -> int | None:
     return max(int(match[1]), items)
 
 
-def review_rubric(gate: dict) -> list[str]:
-    """Answer the reviewer's checklist: `[gate] rubric`, with DOCS_ITEM last when the rubric has no docs item."""
-    rubric = list(gate["rubric"])
-    if not any(item.strip().lower().startswith(DOCS_ITEM) for item in rubric):
-        rubric.append(DOCS_ITEM)
-    return rubric
+def split_notes(text: str) -> tuple[str, str]:
+    """A review report as its counted part and its docs notes (DOCS_NOTES), the section that runs to the next heading
+    or the end; the notes are "" when the report has none."""
+    found = DOCS_NOTES.search(text)
+    if not found:
+        return text, ""
+    rest = text[found.end():]
+    end = re.search(r"^#{1,4}\s", rest, re.M)
+    return text[:found.start()] + (rest[end.start():] if end else ""), rest[:end.start()] if end else rest
 
 
 def parse_walk(text: str) -> str | None:
@@ -787,11 +790,6 @@ def other_failures(output: str, tests: set[str]) -> list[str]:
     return list(dict.fromkeys(found))
 
 
-def should_walk(settings: dict, rounds: list[dict], changed: list[str], screens: str = "here") -> bool:
-    """Say whether this round walks: when the last walk failed, or the change touches walk_paths (walk_skip)."""
-    return not walk_skip(settings, rounds, changed, screens)
-
-
 def walk_skip(settings: dict, rounds: list[dict], changed: list[str], screens: str = "here") -> str:
     """Why this round skips the walk, or "" when it walks: when the last walk failed, or the change touches
     `[gate] walk_paths`, every path when that is empty. With the person's screen checks `once` (profile.screen_checks),
@@ -803,13 +801,38 @@ def walk_skip(settings: dict, rounds: list[dict], changed: list[str], screens: s
     on a second walk of the same screens.
     """
     if not settings.get("walk"):
-        return "[gate] walk is off"
+        return settings.get("walk_off") or WALK_OFF
     reason = _walk_skip(settings, rounds, changed, screens)
     return LATER_SKIP if not reason and screens == "later" else reason
 
 
 LATER_SKIP = (f"screen checks are later (`{cli.NAME} checks`): the changed screens wait in the later list for the "
               "person")
+WALK_OFF = "[gate] walk is off"
+FAST_WALK_OFF = f"`{cli.NAME} batch --fast` runs no walk"  # from_args turns the walk off for --fast and --tiny
+TINY_WALK_OFF = f"`{cli.NAME} batch --tiny` runs no walk"
+# Each rule that skips a walk (walk_skip), by a short name the reports and `colony stats --batches` count, and the
+# words its reason starts with.
+SKIP_RULES = (("walk-off", WALK_OFF), ("fast", FAST_WALK_OFF), ("tiny", TINY_WALK_OFF), ("later", LATER_SKIP),
+              ("once", "screen checks are once"), ("no-screen-file", "a walk passed, and this change touches no screen"),
+              ("walk-paths", "this change touches none of [gate] walk_paths"))
+
+
+def skip_rule(reason: str) -> str:
+    """The short name of the rule that gave walk_skip's reason (SKIP_RULES), or "other" for a reason none starts,
+    such as a test's own."""
+    return next((rule for rule, words in SKIP_RULES if reason.startswith(words)), "other")
+
+
+def walk_word(x: dict, full: bool = True) -> str:
+    """A round's walk in the reports: pass, fail, the person's pass of a failed walk, or skipped with the rule that
+    skipped it (skip_rule) and, when `full`, its reason; a round from before Colony 0.20 keeps no reason."""
+    if x.get("walk_override"):
+        return f"{x['walk']} (the person passed it)"
+    if x["walk"] == "skipped" and x.get("walk_skip"):
+        rule = skip_rule(x["walk_skip"])
+        return f"skipped by rule {rule}: {x['walk_skip']}" if full else f"skipped ({rule})"
+    return str(x["walk"])
 
 
 def _walk_skip(settings: dict, rounds: list[dict], changed: list[str], screens: str) -> str:
@@ -1060,15 +1083,16 @@ class Batch:
         if checks_only and demo:
             raise SystemExit("colony batch --fast takes cards: --review alone reviews the demo build")
         if checks_only:
-            config = {**config, "gate": {**config["gate"], "check": "fast", "walk": False, "max_rounds": 1}}
+            config = {**config, "gate": {**config["gate"], "check": "fast", "walk": False, "max_rounds": 1,
+                                         "walk_off": FAST_WALK_OFF}}
             review = False
         tiny = bool(getattr(args, "tiny", False))
         if tiny and (len(cards) != 1 or checks_only or getattr(args, "full", False)):
             raise SystemExit("colony batch --tiny takes one --card, without --fast or --full")
         if tiny:
             reviewer = {**config["roles"]["reviewer"], "effort": "low"}  # one cheap reviewer
-            config = {**config, "gate": {**config["gate"], "check": "fast", "walk": False, "max_rounds": 1},
-                      "roles": {**config["roles"], "reviewer": reviewer}}
+            config = {**config, "gate": {**config["gate"], "check": "fast", "walk": False, "max_rounds": 1,
+                                         "walk_off": TINY_WALK_OFF}, "roles": {**config["roles"], "reviewer": reviewer}}
             review = True
         check_settings(config)
         account = _account(config, args)
@@ -1420,7 +1444,7 @@ def reviewer_prompt(b: Batch, r: int, head: str, prev: dict | None, risks: str, 
                 diff_range=diff_range,
                 generated=", ".join(f"`{g}`" for g in b.project.get("generated", [])), cards=cards,
                 previous=previous, risks=risks, stop_cases=stop_cases_brief(b, diff_range),
-                rubric="\n".join(f"{i}. {item}" for i, item in enumerate(review_rubric(gate), 1)),
+                rubric="\n".join(f"{i}. {item}" for i, item in enumerate(gate["rubric"], 1)),
                 rules=", ".join(f"`{rule}`" for rule in gate.get("rules", [])), report=b.reports / f"review-{r}.md")
 
 
@@ -1933,8 +1957,9 @@ def person_away(b: Batch, now: float | None = None) -> str:
 
 
 def away_reason(config: dict, person: str, root=None, now: float | None = None) -> str:
-    """Why the person counts as away from this computer, or "" when they count as here: the time is inside their
-    quiet hours (profile.quiet_hours), or the last prompt they typed in a lead or an orchestrator session on this
+    """Why the person counts as away from this computer, or "" when they count as here, read in order: they said so
+    with `colony away`, until `colony back` or the time they named (profile.stated_away); the time is inside their
+    quiet hours (profile.quiet_hours); or the last prompt they typed in a lead or an orchestrator session on this
     computer (recover.last_typed) is older than `[gate] walk_after_minutes`. With no such prompt yet, they count as
     here. Only this computer's sessions count, so a comment from their phone does not."""
     from datetime import datetime
@@ -1942,6 +1967,11 @@ def away_reason(config: dict, person: str, root=None, now: float | None = None) 
     from colony import profile, recover
 
     now = time.time() if now is None else now
+    stated = profile.stated_away(config, person, now)
+    if stated is not None:
+        until = stated.get("until")
+        return "they said they are away" + (f", until {datetime.fromtimestamp(until):%H:%M}"
+                                            if isinstance(until, (int, float)) else "")
     hours = profile.quiet_hours(config, person or None, root)
     clock = datetime.fromtimestamp(now)
     if profile.in_quiet_hours(hours, clock.hour * 60 + clock.minute):
@@ -2034,8 +2064,8 @@ def later_clear(config: dict, name: str) -> int:
 
 
 def later_lines(config: dict) -> list[str]:
-    """The later list as lines for `colony checks` and the status page: each screen with its batch, its pull request
-    or branch, and how to walk it. It names no path on a computer, so the status page can show it."""
+    """The later list as lines for `colony checks`: each screen with its batch, its pull request or branch, and how to
+    walk it."""
     found = later_entries(config)
     if not found:
         return ["Screens waiting for you: none"]
@@ -2102,7 +2132,7 @@ def close_guide(b: Batch, r: int) -> None:
     for step in steps:
         command, shell, env = portable.shell(step, dict(os.environ))
         try:
-            subprocess.run(command, shell=shell, cwd=b.walk_wt, env=env, capture_output=True, timeout=120)
+            portable.run_within(command, 120, shell=shell, cwd=b.walk_wt, env=env, capture_output=True)
         except (OSError, subprocess.SubprocessError) as e:
             print(f"colony batch {b.name}: round {r}'s guide left something running: {step}: {e}", flush=True)
 
@@ -2399,6 +2429,30 @@ def rerun_stray_type_errors(b: Batch, r: int, cmd: str, output: str, log: Path, 
     return code, log.read_text(errors="replace").split(marker, 1)[1], line
 
 
+TEST_COUNT = re.compile(r"\b\d+ (?:passed|failed|tests?)\b")  # a runner's count line, such as `412 passed, 3 skipped`
+
+
+def checks_facts(b: Batch, where: str = "", minutes: float | None = None, output: str = "", last: str = "",
+                 log: str = "") -> list[str]:
+    """checks-<round>.md's lines under its result line, so a reader with only the tracked reports can tell what ran:
+    the commit and tree it ran on, where it ran and how long it took, the runner's own count line when its output has
+    one apart from the result line, and where its log stays, since no log is committed. `where` is a host's name, or
+    "" for this computer."""
+    from colony import presence
+
+    sha, tree = ((b.git("rev-parse", "HEAD", "HEAD^{tree}") or "").split() + ["?", "?"])[:2]
+    here = presence.computer()
+    lines = [f"- commit {sha} (tree {tree})"]
+    if minutes is not None:
+        lines.append(f"- ran on {where or f'this computer ({here})'} in {minutes:.1f} minutes")
+    count = next((line.strip(" =") for line in reversed(output.splitlines()) if TEST_COUNT.search(line)), "")
+    if count and count not in last:
+        lines.append(f"- tests: {count}")
+    if log:
+        lines.append(f"- log: `{log}` on {where or here}, not committed")
+    return lines
+
+
 def run_checks(b: Batch, r: int, cmd: str, proc: subprocess.Popen, log: Path, started: float, clock: str,
                watcher: threading.Thread | None = None, cap: float = 0, env: dict | None = None):
     """Wait for the round's background checks, run them once more when they failed only on type errors outside the
@@ -2436,7 +2490,8 @@ def run_checks(b: Batch, r: int, cmd: str, proc: subprocess.Popen, log: Path, st
     if passed and code == 0 and ran_nothing(output):
         last = f"{ONLY_NOT_RUN}{last}"
     status = ("not run" if last.startswith(ONLY_NOT_RUN) else "pass") if passed else "fail"
-    summary = [f"checks: {status}", "", f"`{cmd}` exited {code}: {last}", ""]
+    summary = [f"checks: {status}", "", f"`{cmd}` exited {code}: {last}", "",
+               *checks_facts(b, "", minutes, output, last, log.name)]
     alone = ([again] if again else []) + [f"- passed alone on a rerun, so not counted: {test}" for test in cleared]
     (b.reports / f"checks-{r}.md").write_text("\n".join(summary + alone + [f"- {f.text}" for f in failures]) + "\n",
                                               newline="\n")
@@ -2676,8 +2731,8 @@ def gate(b: Batch, r: int, last: bool = False) -> list[Finding]:
     round's change and the guards, beside the fast check, and the tests the round before failed (checks.round_plan);
     `colony batch --full` runs the full suite. A pass the ledger keeps for the same code and command is reused, and
     the first failing line is marked in state.json the moment it streams (checks.watch_log). The review runs when
-    b.review is set, and the walk when should_walk says so. The paid checks run when the checks pass and nothing else
-    is open, or in the `last` round when the checks pass. Once the checks and the review are both done, in either
+    b.review is set, and the walk unless walk_skip gives a reason. The paid checks run when the checks pass and
+    nothing else is open, or in the `last` round when the checks pass. Once the checks and the review are both done, in either
     order, the review report gets the checks' line (checks_line) under its own `## Checks` heading, read after the
     report's open count and findings. The round is done, and the findings empty, when the checks
     pass, the review reports `open: 0` or was skipped, and the walk passed or was skipped.
@@ -2789,11 +2844,13 @@ def gate(b: Batch, r: int, last: bool = False) -> list[Finding]:
             line = (f"reused: passed on this same code at {scoped.clock(reused.get('at', 0))}: "
                     f"{reused.get('line', '')}")
             passed, check_findings, check_minutes = True, [], 0.0
-            (b.reports / f"checks-{r}.md").write_text(f"checks: pass\n\n`{cmd}` {line}\n", newline="\n")
+            (b.reports / f"checks-{r}.md").write_text("\n".join(["checks: pass", "", f"`{cmd}` {line}", "",
+                                                                 *checks_facts(b)]) + "\n", newline="\n")
             b.saved(f"checks-r{r}", float(reused.get("seconds") or 0) / 60)
         elif proc is None:
             passed, line, check_findings, check_minutes = True, "skipped: the change touches no check area", [], 0.0
-            (b.reports / f"checks-{r}.md").write_text(f"checks: skipped\n\n{line}\n", newline="\n")
+            (b.reports / f"checks-{r}.md").write_text("\n".join(["checks: skipped", "", line, "", *checks_facts(b)])
+                                                      + "\n", newline="\n")
         else:
             passed, line, check_findings, check_minutes = run_checks(b, r, cmd, proc, log, started, clock, watcher,
                                                                      cap, slot_env)
@@ -2814,7 +2871,7 @@ def gate(b: Batch, r: int, last: bool = False) -> list[Finding]:
     if proc is not None and (areas is None or set(areas) == set(check_areas(b.config))):
         b.state.setdefault("every_area_minutes", check_minutes)
     record_saved(b, r, areas, check_minutes, walk, walked)
-    review_text = review_report.read_text() if b.review else ""
+    review_text, notes = split_notes(review_report.read_text()) if b.review else ("", "")
     open_count = parse_open(review_text) if b.review else 0
     walk_text = walk_report.read_text() if walk else ""
     walk_result = parse_walk(walk_text) if walk else "skipped"
@@ -2827,12 +2884,13 @@ def gate(b: Batch, r: int, last: bool = False) -> list[Finding]:
         else "pass"
     screens = round_walk_screens(b.config, b.state["rounds"], changed)
     b.state["rounds"].append({"round": r, "head": head, "open": open_count if b.review else "skipped", "walk": walk_result,
-                              "screens": screens, "walk_tokens": result_tokens(walked),
+                              "walk_skip": skip, "screens": screens, "walk_tokens": result_tokens(walked),
                               "checks": checks, "checks_cmd": cmd if ran else "", "checks_line": line,
                               "checks_signature": signature, "areas": areas,
                               "failed_areas": failed_areas(b, areas, check_findings),
                               "failed_tests": [test_id(f) for f in check_findings if test_id(f)],
-                              "on_start": [f.text for f in on_start]})
+                              "on_start": [f.text for f in on_start],
+                              "notes": [list(f._replace(source="docs")) for f in parse_findings(notes)]})
     b.save()
     if b.review:  # the reviewer ran beside the checks, so its report gets their result once both are done
         with review_report.open("a") as out:
@@ -2885,17 +2943,25 @@ def card_steps(b: Batch) -> list[str]:
 
 def journey_checks(b: Batch, r: int) -> list[Finding]:
     """Run the checks of every step the batch's cards name on their `Steps:` lines in round r, in the batch's
-    worktree, recording each (journeys.run_checks), and return the failed ones as findings. Nothing runs without a
+    worktree, recording each (journeys.run_checks), and return the failed ones as findings. First it names the changed
+    product source no step covers (journeys.uncovered_line), a note that never fails the round. Nothing runs without a
     map; a card that does not read, a cardless branch and a card for another repo name no step here."""
     from colony import journeys
 
     if (mapped := journeys.load(b.config, b.wt)) is None:
         return []
+    try:
+        line = journeys.uncovered_line(b.config, mapped, branch_changes(b.wt, b.config["project"]["base"]))
+    except (cli.ColonyError, KeyError):  # origin has no base to compare with
+        line = ""
+    if line:
+        print(f"colony batch {b.name}: {line}", flush=True)
     if not (steps := journeys.steps_by_id(mapped, card_steps(b))):
         return []
     print(f"colony batch {b.name}: round {r} runs the checks of steps {', '.join(s.id for s in steps)}", flush=True)
     results = journeys.run_checks(b.config, b.wt, steps)
-    return [Finding(by.split("::", 1)[0], 0, f"failing journey check {by}; "
+    return [Finding(by.split("::", 1)[0], 0, f"{'blocked' if entry['result'] == 'blocked' else 'failing'} journey "
+                    f"check {by}; "
                     + (f"its output: {entry['log']}" if entry["log"] else entry.get("why", "")))
             for by, entry in results.items() if entry["result"] != "pass"]
 
@@ -3229,6 +3295,12 @@ def earlier_text(b: Batch, card: str, items: list[Finding]) -> str:
                       "cause another way; say in your commit why this fix differs.", "", *lines])
 
 
+def round_notes(b: Batch) -> list[Finding]:
+    """The docs notes of the newest round's review: wording findings outside its open count (DOCS_NOTES), which go to
+    the fixers of a round that has counted findings, and never start a round of their own."""
+    return [Finding(*f) for f in (b.state["rounds"][-1].get("notes") or [])] if b.state["rounds"] else []
+
+
 def fix_round(b: Batch, r: int, findings: list[Finding]) -> None:
     """Route the findings to their cards, run one fixer per card in parallel, and merge every fix branch into the batch.
     A fixer stopped as silent (fix_card) has the edits it left uncommitted committed on its branch (keep_edits), and
@@ -3249,7 +3321,7 @@ def fix_round(b: Batch, r: int, findings: list[Finding]) -> None:
     most = int(b.config["gate"].get("fix_rounds", FIX_ROUNDS))
     for card, items in groups.items():
         for f in items:
-            if len(tried := earlier_tries(b, card, f)) >= most:
+            if f.source != "docs" and len(tried := earlier_tries(b, card, f)) >= most:  # a docs note never stops it
                 rounds = ", ".join(str(t["round"]) for t in tried)
                 raise Stop(f"{f.text} survived {len(tried)} fixes on {card_lines.label(card)} (rounds {rounds}), so no "
                            f"fixer tries it again: the card goes back to its lead to decide the cause")
@@ -3383,21 +3455,108 @@ def carry_over(b: Batch, r: int, findings: list[Finding]) -> list[str]:
     return lines
 
 
+PRODUCTION = "production: not verified by this batch"  # no check, review or walk of a batch reaches production
+RESULT_WORDS = {"pass": "passed", "fail": "failed"}  # a round's checks or walk as a summary line says it
+
+
+def walk_summary(b: Batch, rounds: list[dict]) -> str:
+    """The summary's walk line (result_summary): the last round's walk, passed, failed, failed then passed by the
+    person, or skipped with the rule and reason that skipped it, then the screens and the journey steps it covered
+    (from its report's `step <id>:` lines), and, after a skip, the last round that walked and its result."""
+    from colony import journeys
+
+    if not rounds:
+        return "walk: not run, since no round ran"
+    last = rounds[-1]
+    walked = [x for x in rounds if x["walk"] in ("pass", "fail")]
+    if last["walk"] == "skipped":
+        line = (f"walk: skipped in round {last['round']} by rule {skip_rule(last['walk_skip'])}: {last['walk_skip']}"
+                if last.get("walk_skip") else f"walk: skipped in round {last['round']}")
+        if not walked:
+            return line + ("" if len(rounds) == 1 else "; no round walked")
+        last, line = walked[-1], line + "; "
+    else:
+        line = "walk: "
+    line += f"{RESULT_WORDS.get(last['walk'], last['walk'])} in round {last['round']}"
+    line += ", then passed by the person (`colony walked`)" if last.get("walk_override") else ""
+    report = b.reports / f"walk-{last['round']}.md"
+    steps = journeys.parse_step_walks(report.read_text(errors="replace")) if report.exists() else {}
+    covered = ([f"screens {', '.join(last['screens'])}"] if last.get("screens") else []) + \
+        ([f"steps {', '.join(f'{step} {said}' for step, said in steps.items())}"] if steps else []) + \
+        ([report.name] if report.exists() else [])
+    return line + (f" ({'; '.join(covered)})" if covered else "")
+
+
+def result_summary(b: Batch, result: str) -> list[str]:
+    """The short block of facts under result.md's first line, and at the top of the pull request body, one bullet
+    each, so no single word stands for them all: whether the batch finished or stopped and why, the last checks that
+    ran with their command and commit, the review and what it left open, the walk (walk_summary), what is still open
+    and the cards it became, and that nothing here verified production. A reader needs only the tracked reports."""
+    rounds = b.state["rounds"]
+    n = len(rounds)
+    if result.startswith("stopped:"):
+        lines = [f"batch: stopped {f'after round {n}' if n else 'before round 1'}: {result.removeprefix('stopped:').strip()}"]
+    elif result == "done" or result.endswith(("finding open", "findings open")):
+        lines = [f"batch: finished after round {n}, with a pull request into {b.project['base']}"]
+    else:
+        lines = [f"batch: {result}"]
+    ran = [x for x in rounds if x["checks"] != "skipped"]
+    if not ran:
+        lines.append(f"checks: not run{f' in any of the {n} rounds' if n > 1 else ''}"
+                     + (f": {rounds[-1]['checks_line'].removeprefix('skipped: ')}" if rounds else ""))
+    else:
+        x = ran[-1]
+        said = RESULT_WORDS.get(x["checks"], x["checks"])
+        lines.append(f"checks: {said} in round {x['round']}" + (f", `{x['checks_cmd']}`" if x["checks_cmd"] else "")
+                     + f", on commit {x['head'][:12]} (checks-{x['round']}.md)"
+                     + (f"; round {rounds[-1]['round']} skipped them" if x is not rounds[-1] else ""))
+    reviewed = [x for x in rounds if x["open"] != "skipped"]
+    notes = round_notes(b) if rounds else []
+    if not reviewed:
+        lines.append("review: not run" + (f", since `{cli.NAME} batch --fast` runs none" if b.checks_only else ""))
+    else:
+        x = reviewed[-1]
+        lines.append(f"review: ran in {len(reviewed)} round{'s' if len(reviewed) != 1 else ''}; round {x['round']} "
+                     f"counted {x['open']} open" + (f", and {len(notes)} docs note{'s' if len(notes) != 1 else ''} "
+                                                     "outside that count" if notes else ""))
+    lines.append(walk_summary(b, rounds))
+    carried = b.state.get("carried") or []
+    if carried:
+        cards = re.findall(r"^- #(\d+)", "\n".join(carried), re.M)
+        lines.append(f"open: {len(carried)} finding{'s' if len(carried) != 1 else ''}"
+                     + (f", now cards {', '.join(f'#{c}' for c in cards)}" if cards else "")
+                     + (f"; {len(carried) - len(cards)} without a card, listed below" if len(cards) < len(carried) else ""))
+    elif result.startswith("stopped:") and rounds:
+        x = rounds[-1]
+        left = ([f"{x['open']} review finding{'s' if x['open'] != 1 else ''}"] if isinstance(x["open"], int) and x["open"]
+                else []) + (["failing checks"] if x["checks"] == "fail" else []) + \
+            (["a failing walk"] if x["walk"] == "fail" and not x.get("walk_override") else [])
+        lines.append(f"open: {' and '.join(left)} from round {x['round']}, not made into cards, since the batch stopped"
+                     if left else f"open: none counted in round {x['round']}")
+    else:
+        lines.append("open: none")
+    return [f"- {line}" for line in lines + [PRODUCTION]]
+
+
 def commit_reports(b: Batch, result: str) -> None:
-    """Write result.md and commit the batch's Markdown reports to the batch branch, and push the screenshots its
-    walks scored against the taste rubric to their own branch (save_shots), never the batch branch, so no image
-    reaches the base's history."""
+    """Write result.md, its first line `result: <result>`, which other tools read, then its facts (result_summary)
+    and each round, and commit the batch's Markdown reports to the batch branch, and push the screenshots its walks
+    scored against the taste rubric to their own branch (save_shots), never the batch branch, so no image reaches the
+    base's history."""
     if not b.reports.is_dir():
         return
     b.state["result"] = result
     b.save()
-    rounds = [f"- Round {x['round']}: open {x['open']}, walk {x['walk']}, checks {x['checks']}" for x in b.state["rounds"]]
+    rounds = [f"- Round {x['round']}: open {x['open']}, walk {x['walk']}, checks {x['checks']}"
+              + (f"; walk {walk_word(x)}" if x.get("walk_skip") or x.get("walk_override") else "")
+              for x in b.state["rounds"]]
     carried, stopped = b.state.get("carried", []), stopped_lines(b)
     rounds += ["", "Left open, now cards:", *carried] if carried else []
     rounds += ["", "Fixers stopped as silent:", *stopped] if stopped else []
     held = held_lines(b)
     rounds += ["", "Fixes held back:", *held] if held else []
-    (b.reports / "result.md").write_text("\n".join([f"result: {result}", "", *rounds]) + "\n", newline="\n")
+    (b.reports / "result.md").write_text("\n".join([f"result: {result}", "", *result_summary(b, result), "", *rounds])
+                                         + "\n", newline="\n")
     b.git("add", "--", *sorted(str(p.relative_to(b.wt)) for p in b.reports.glob("*.md")))
     if _run(["git", "diff", "--cached", "--quiet"], b.wt, check=False).returncode:
         b.git("commit", "-m", f"docs(colony): batch {b.name} reports\n\n{b.trailer}")
@@ -3484,22 +3643,37 @@ def pr_card_lines(b: Batch) -> list[str]:
             else f"- Closes #{n}, from `{ref}`" for n, ref in b.cards.items()]
 
 
+def pr_reproductions(b: Batch) -> list[str]:
+    """The pull request's section on the batch's bug cards, each with its reproduction's verdict
+    (checks.reproduction_lines); none when the batch has no bug card."""
+    from colony import checks
+
+    found = checks.reproduction_lines(b.config, b.root, b.cards)
+    return ["## Bug cards", "Only `reproduced and fixed` shows the bug failing before the fix and passing after, by "
+            "the runs `colony check reproduce` recorded on this computer.", *found, ""] if found else []
+
+
 def pr_body(b: Batch) -> str:
-    """The pull request body: the cards (pr_card_lines), each as `Closes #N` so the merge closes it, or `Refs #N` for a
-    card `--keep-open` names, the findings the last round left
-    open as cards of their own (carry_over), the open problems by round, the check results, the account switches, the
-    removed and weakened tests, the minutes, and the card stats."""
+    """The pull request body: result.md's first line and facts (result_summary), the cards (pr_card_lines), each as
+    `Closes #N` so the merge closes it, or `Refs #N` for a card `--keep-open` names, the findings the last round left
+    open as cards of their own (carry_over), the last review's docs notes (round_notes), the open problems by round,
+    the check results, the account switches, the removed and weakened tests, the minutes, and the card stats."""
     rounds, carried, switches = b.state["rounds"], b.state.get("carried", []), b.state.get("switches", [])
     minutes = (b.reports / "minutes.md").read_text().splitlines() if (b.reports / "minutes.md").exists() else []
+    result = result_line(len(carried))
     return "\n".join([
         *(["gate: fast", ""] if b.checks_only else []),
         *(["gate: tiny", ""] if b.tiny else []),
+        f"result: {result}", "", *result_summary(b, result), "",
         "## Cards", *pr_card_lines(b), "",
+        *pr_reproductions(b),
         *(["## Left open, now cards", f"Round {len(rounds)}, the last, left these open; the merge leaves them open.",
            *carried, ""] if carried else []),
+        *(["## Docs notes", "Wording the last review found untrue, outside its open count:",
+           *[f"- `{f.path}:{f.line}` — {f.text}" for f in round_notes(b)], ""] if round_notes(b) else []),
         "## Open problems by round", " → ".join(str(x["open"]) for x in rounds), "",
         "| Round | Open | Walk | Checks |", "| --- | --- | --- | --- |",
-        *[f"| {x['round']} | {x['open']} | {x['walk']} | {x['checks']} |" for x in rounds], "",
+        *[f"| {x['round']} | {x['open']} | {walk_word(x, full=False)} | {x['checks']} |" for x in rounds], "",
         "## Checks", *[checks_line(x) for x in rounds], "",
         "## Paid checks", *paid_lines(b), "",
         *(["## Account switches", *[f"- {s['at']} {s['step']} hit the rate limit on {s['from']}, and ran again on "
@@ -3523,13 +3697,19 @@ def pr_cmd(b: Batch, body: Path) -> list[str]:
             "--title", f"{b.tag}: batch {b.name} (" + ", ".join(card_lines.label(n) for n in b.cards) + ")", "--body-file", str(body)]
 
 
+def result_line(left: int) -> str:
+    """The result of a batch whose pull request opened: `done` only when no finding is left open, else how many the
+    last round left open as cards (carry_over), so no reader takes a batch with open findings for a finished one."""
+    return f"{left} finding{'s' if left != 1 else ''} open" if left else "done"
+
+
 def open_pr(b: Batch) -> str:
     """Commit the reports, push the batch branch, and open its pull request into the base; return the PR's address."""
     if b.branch == b.project["base"] or not b.branch.startswith(f"{b.tag}/batch-"):
         raise Stop(f"refusing to push {b.branch}")
     body = b.reports / "pr.md"
     body.write_text(pr_body(b), newline="\n")
-    commit_reports(b, "done")
+    commit_reports(b, result_line(len(b.state.get("carried") or [])))
     _run(push_cmd(b), b.wt)
     return _run(pr_cmd(b, body), b.wt).stdout.strip()
 
@@ -3667,7 +3847,7 @@ def plan(b: Batch) -> str:
         lines.append("  fixers, in parallel: $ " + shlex.join(claude_cmd(b.config, "fixer", "<fixer prompt>", [b.reports])))
     lines += [f"  rounds: at most {rounds}; done at {', '.join(done)}"
               + ("" if b.checks_only else f"; after round {rounds}, each finding still open becomes a card and the PR "
-                 "opens, unless the checks fail"),
+                 "opens, unless the checks or the walk fail"),
               "  an agent on a rate-limited account runs again on the person's next account with room",
               "  done: $ " + shlex.join(push_cmd(b)),
               "        $ " + shlex.join(pr_cmd(b, b.reports / "pr.md")), "", "Prompts for round 1:", ""]
@@ -3771,24 +3951,75 @@ def note_remote_database(b: Batch) -> None:
                         "as runs pile up; give the checks a database of their own")
 
 
+WALK_STOP = "walk failing"  # how a last round's failed walk starts its stop reason, which readers match
+
+
+def finish(b: Batch, r: int, rounds: int, findings: list[Finding]) -> int:
+    """Open the pull request after round r: done when no finding is open, or, after the last round, with each
+    finding still open made a card of its own (carry_over) that the pull request lists."""
+    if findings:
+        route(b, findings)
+        carry_over(b, r, findings)
+    url = open_pr(b)
+    record_quality(b)
+    if not findings:
+        print(f"colony batch {b.name}: done in round {r}. {url} {land(b, url, later_opened(b, url))}".rstrip())
+        return 0
+    waiting = later_opened(b, url)
+    left = land(b, url, f"round {r} left {len(findings)} findings open, now cards"
+                + (f", and {waiting}" if waiting else ""))
+    print(f"colony batch {b.name}: round {r} of {rounds} left {len(findings)} findings open, now cards "
+          f"the pull request lists. {url} {left}".rstrip())
+    return 0
+
+
+def walk_overridden(b: Batch) -> list[Finding] | None:
+    """The findings a resumed batch opens its pull request with, when its last round stopped only on a failing walk
+    (run_rounds) and the person has since passed that walk with `colony walked <name> pass`: the round's other
+    findings, which become cards. None when there is no such pass, or when the cards gained commits since that
+    round, so the next round checks and walks the new code; the pass is then used up, since it judged older code."""
+    blocked, answer = b.state.get("walk_blocked") or {}, b.reports / WALKED
+    r = len(b.state["rounds"])
+    if blocked.get("round") != r or not answer.exists() or parse_walk(answer.read_text()) != "pass":
+        return None
+    moved = [path for path in b.git("diff", "--name-only", f"{b.state['rounds'][-1]['head']}..HEAD").splitlines()
+             if not path.startswith(f"{REPORTS}/")]
+    if moved:
+        answer.unlink()
+        print(f"colony batch {b.name}: the person's walk passed round {r}, but the cards changed since "
+              f"({moved[0]}), so the next round walks the new code", flush=True)
+        return None
+    answer.replace(b.reports / f"walked-{r}.md")
+    b.state["rounds"][-1]["walk_override"] = "pass, by the person"
+    b.state.pop("walk_blocked")
+    b.save()
+    print(f"colony batch {b.name}: the person's walk passes round {r}'s failed walk, so the pull request opens",
+          flush=True)
+    return [Finding(*f) for f in blocked.get("findings") or []]
+
+
 def run_rounds(b: Batch) -> int:
     """Assemble the cards, or go on with a stopped batch (resume), then gate and fix round by round, at most MAX_ROUNDS
     rounds from there, until the PR opens or a stop rule fires. When the last round passes its checks with findings
-    still open, each becomes a card (carry_over) and the PR opens listing them; failing checks in the last round stop
-    the batch. However it ends, no step stays marked running in state.json."""
-    rounds = min(int(b.config["gate"].get("max_rounds", MAX_ROUNDS)), MAX_ROUNDS)
+    still open, each becomes a card (carry_over) and the PR opens listing them; failing checks or a failing walk in
+    the last round stop the batch, and a resume after the person passed that walk opens the PR (walk_overridden).
+    However it ends, no step stays marked running in state.json."""
+    asked = int(b.config["gate"].get("max_rounds", MAX_ROUNDS))
+    rounds = min(asked, MAX_ROUNDS)
+    if asked > MAX_ROUNDS:
+        print(f"colony batch {b.name}: [gate] max_rounds = {asked} is above Colony's cap of {MAX_ROUNDS}; running "
+              f"{MAX_ROUNDS}", flush=True)
     try:
         resume(b) if b.resume else assemble(b)
         note_remote_database(b)
         first = len(b.state["rounds"]) + 1
         rounds = first + rounds - 1  # the last round's number
+        if b.resume and (overridden := walk_overridden(b)) is not None:
+            return finish(b, len(b.state["rounds"]), len(b.state["rounds"]), overridden)
         for r in range(first, rounds + 1):
             findings = gate(b, r, last=r == rounds)
             if not findings:
-                url = open_pr(b)
-                record_quality(b)
-                print(f"colony batch {b.name}: done in round {r}. {url} {land(b, url, later_opened(b, url))}".rstrip())
-                return 0
+                return finish(b, r, rounds, findings)
             if b.checks_only:
                 raise Stop(f"the fast check failed, and --fast runs no fixers: {findings[0].text}")
             if b.tiny:
@@ -3801,17 +4032,13 @@ def run_rounds(b: Batch) -> int:
                 if failing:
                     raise Stop(f"round {r} of {rounds} still fails its checks ({failing[0].text}), and a failing "
                                "check blocks the pull request")
-                route(b, findings)
-                carry_over(b, r, findings)
-                url = open_pr(b)
-                record_quality(b)
-                waiting = later_opened(b, url)
-                left = land(b, url, f"round {r} left {len(findings)} findings open, now cards"
-                            + (f", and {waiting}" if waiting else ""))
-                print(f"colony batch {b.name}: round {r} of {rounds} left {len(findings)} findings open, now cards "
-                      f"the pull request lists. {url} {left}".rstrip())
-                return 0
-            fix_round(b, r, findings)
+                if walk := [f for f in findings if f.source == "walk"]:
+                    b.state["walk_blocked"] = {"round": r, "findings": [list(f) for f in findings if f not in walk]}
+                    raise Stop(f"{WALK_STOP} in round {r} of {rounds} ({walk[0].text}), and a failing walk blocks the "
+                               f"pull request. The person's `{cli.NAME} walked {b.name} pass` overrides it, and "
+                               f"`{cli.NAME} batch --resume --name {b.name}` then opens the pull request")
+                return finish(b, r, rounds, findings)
+            fix_round(b, r, findings + round_notes(b))
     except Refused as stop:
         # never `stopped:`, which tells the lead to make a card of the cause and resume: a refusal stopped nothing
         print(f"colony batch {b.name}: --resume refused: {stop}\nReports: {b.reports}, as they were")

@@ -3,7 +3,7 @@ type: rule
 created: 2026-11-05
 description: Where the vault's pages enter the software life cycle, from the research and specs before a card to the living specs and wiki changed with the code and the one docs commit of each batch. The lead reads it before planning a FEATURE or closing a batch, and it loads for every vault page.
 assisted-by: claude-code:claude-fable-5
-enforced-by: colony check-docs for links, types, and the living spec cap, human review in the pull request
+enforced-by: human review in the pull request
 paths:
   - "**/{knowledge}/**"
 ---
@@ -81,4 +81,4 @@ Every change to {product}'s code or vault, every card, batch, and batch pull req
 
 ## How it is enforced
 
-`colony check-docs` refuses a broken link, a page of no known type, and a living spec past its size cap, in the mode the repository sets. The reviewer of the batch checks that each changed capability's living spec changed with it, and the owner's merge checks the rest.
+`colony check-docs` runs the repository's own docs checks. The reviewer of the batch checks that each changed capability's living spec changed with it, and the owner's merge checks the rest.

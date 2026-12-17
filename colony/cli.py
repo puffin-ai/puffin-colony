@@ -39,9 +39,19 @@ CLAUDE_SESSION_ENV = "CLAUDE_CODE_SESSION_ID"  # Claude Code gives each command 
 CLAUDE_SESSION_ID = re.compile(r"[A-Za-z0-9-]{1,100}")
 LEAD = "lead"
 ORCHESTRATOR = "orchestrator"  # an orchestrator's name is <person>-<area>-orchestrator, and it runs as a lead
-LEAD_PROMPT = "Run `colony` and do what it prints, then read {dir}/playbook.md, {section} section, and start."
-BUILDER_PROMPT = ("Read {dir}/playbook.md, {section} section. You are {builder}. Start the wait. Before you change "
-                  "anything on a card, study its files and the pages that decide them.")
+LEAD_PROMPT = ("Run `colony` and do what it prints, then run `colony playbook lead`, your part of {dir}/playbook.md, "
+               "and start. Reproduce a bug report yourself, under the conditions the reporter had, before you make its "
+               "card.")
+BUILDER_PROMPT = ("Run `colony playbook builder`, your part of {dir}/playbook.md. You are {builder}. Start the wait. "
+                  "Before you change anything on a card, study its files and the pages that decide them. A bug card "
+                  "starts with the diagnosing-bugs skill: reproduce the bug before you edit.")
+# The playbook sections each role reads at start (`colony playbook <role>`): its own, and the shared ones it needs.
+# The intro comes first; any other section prints by its name.
+PLAYBOOK_ROLES = {"lead": ("Lead", "Lines", "Stop list", "Talking with the person", "Recovery"),
+                  "builder": ("Builder", "Lines", "Stop list"),
+                  "orchestrator": ("Orchestrator", "Requests", "Needs you", "Lines", "Stop list",
+                                   "Talking with the person", "Recovery"),
+                  "hack": ("Hack", "Lines", "Stop list", "Talking with the person")}
 # A builder's prompt when `colony open` continues its last conversation (recover.continuable): it knows the playbook.
 CONTINUE_PROMPT = ("You are {builder}, and `{name} open` continued your last conversation, which still has room. "
                    "Start the wait again and carry on from your last line.")
@@ -58,11 +68,10 @@ WARM_PROMPT = ("You open warm, with no card yet: read your role's skill and the 
 RENAME = ("Rename this session in the app's sidebar to {name}, with the app's own rename tool when you have one; "
           "when you have none, skip this quietly.")
 SESSION_NAME = re.compile(r"[a-z0-9][a-z0-9.-]*")
-RESEARCHER, SPEC, TESTER = "researcher", "spec", "tester"  # the sessions `colony research`, `spec` and `tester` open
+RESEARCHER, SPEC = "researcher", "spec"  # the sessions `colony research` and `colony spec` open
 ROLES = ("lead", "builder", "reviewer", "walker", "fixer")
 # Roles a colony.toml may leave out: each one missing takes the builder's settings.
-BUILDER_LIKE = (RESEARCHER, SPEC, TESTER)
-FULL = 90.0  # an account at or past this percent of a window has no room, for has_room
+BUILDER_LIKE = (RESEARCHER, SPEC)
 REQUIRED = {
     "project": ("name", "repo", "base", "checks"),
     "gate": ("rubric", "max_rounds", "walk"),
@@ -420,24 +429,6 @@ def read_windows(saved, now: datetime) -> dict[str, tuple[float, datetime | None
     return found
 
 
-def five_hour_usage(config_dir: str) -> float | None:
-    """The account's saved 5-hour usage in percent, 0 once that window has reset, or None when none is saved."""
-    window = usage(config_dir).get("five_hour")
-    return None if window is None else window[0]
-
-
-def fullest(config_dir: str) -> float | None:
-    """The account's binding usage: its fuller window's percent, or None when it has no reading."""
-    windows = usage(config_dir)
-    return max(used for used, _ in windows.values()) if windows else None
-
-
-def has_room(config_dir: str) -> bool:
-    """Whether an account's folder is on this computer and every saved window, if any, is under FULL percent."""
-    used = fullest(config_dir)
-    return Path(config_dir).is_dir() and (used is None or used < FULL)
-
-
 def room_text(name: str, config_dir: str) -> str:
     """One account's room for a status, such as `admin: 5h 40% (resets 23:50 UTC), week 63% (resets Sat 10:00 UTC),
     read 3 min ago`, or `admin: no reading`. The reading's age shows whenever Claude Code saved its time, so an old
@@ -522,12 +513,6 @@ def pick_with_room(config: dict, person: str, now: datetime | None = None, skip=
                 _, _, name, why = ranked[0]
                 return name, config["accounts"][name]["config_dir"], why + (" (last resort)" if names is last else "")
     return None
-
-
-def pick_account(config: dict, person: str) -> tuple[str, str]:
-    """The person's account for a new session, as (name, config_dir) (pick)."""
-    name, folder, _ = pick(config, person)
-    return name, folder
 
 
 def choose_account(config: dict, args) -> tuple[str, str]:
@@ -743,7 +728,7 @@ def launch_path(config: dict, title: str, suffix: str) -> Path:
 
 
 def launch(config: dict, args, session: str, role: str, prompt: str, title: str = "") -> int:
-    """Open one session on --account, else the person's account (pick_account): in cmux, in this terminal, or in the
+    """Open one session on --account, else the person's account (pick): in cmux, in this terminal, or in the
     background.
 
     A background session runs under Remote Control, so the person follows it in the Claude app, or with
@@ -1055,11 +1040,6 @@ def lead_pairs(config: dict, args, name: str, token: str) -> list[tuple[str, str
     return [(SESSION_ENV, LEAD), (wait.LEAD_ENV, name), (PERSON_ENV, person_of(config, args)), (wait.TOKEN_ENV, token)]
 
 
-def lead_env(config: dict, args, name: str, token: str) -> str:
-    """The env line a claimed lead starts every colony command with."""
-    return env_line(*lead_pairs(config, args, name, token))
-
-
 def claim(config: dict, args) -> int:
     """`colony claim <stream> [folder ...]`: this session becomes the lead `<person>-<stream>-lead` over the folders,
     which no other live lead holds. No folders: the rest of the repo."""
@@ -1169,8 +1149,8 @@ def here(args) -> int:
     if me and not (me == LEAD and not wait.named()):
         role = section(config, "Lead" if me == LEAD else "Builder")
         kind = "a lead" if me == LEAD else "a helper, for good: it never asks the person anything"
-        print(f"This session is {me}, which {NAME} opened, and is {kind}. Follow the {role} section of "
-              f"{DIR}/playbook.md.")
+        print(f"This session is {me}, which {NAME} opened, and is {kind}. Run `{NAME} playbook {role.lower()}` and "
+              "follow what it prints.")
         return 0
     try:
         person = person_of(config, args)
@@ -1285,7 +1265,7 @@ def become_orchestrator(config: dict, args, person: str, area: str) -> int:
           "claim them.")
     print(take_name(name))
     print(f"Next: {identity_note(*lead_pairs(config, args, name, token))}; start `{NAME} wait` in the background "
-          f"within 2 minutes, load the colony-lead skill, and follow the Orchestrator section of {DIR}/playbook.md.")
+          f"within 2 minutes, load the colony-lead skill, and follow what `{NAME} playbook orchestrator` prints.")
     from colony import boot  # the startup routine, without being asked
 
     boot.after_claim(config, args)
@@ -1670,10 +1650,52 @@ def section(config: dict, role: str) -> str:
     return "Hack" if mode(config) == "hack" else role
 
 
+def playbook_parts(text: str) -> tuple[str, dict[str, str]]:
+    """A playbook's intro, and each `##` or `###` section by its lowercased name, a `##` one with its subsections. A
+    name both levels use, such as The board, is the `##` section's, which comes first."""
+    heads = list(re.finditer(r"^(#{2,3}) +(.+?)\s*$", text, re.M))
+    parts: dict[str, str] = {}
+    for i, head in enumerate(heads):
+        end = next((after.start() for after in heads[i + 1:] if len(after[1]) <= len(head[1])), len(text))
+        parts.setdefault(head[2].lower(), text[head.start():end].strip())
+    return (text[:heads[0].start()] if heads else text).strip(), parts
+
+
+def playbook(config: dict, args) -> int:
+    """`colony playbook <role or section> ...`: print only the named parts of this repo's installed playbook, so a
+    session reads its own part and not the whole file. A role, lead, builder, orchestrator or hack, prints the intro,
+    its own section and the shared ones it needs (PLAYBOOK_ROLES), and in hack mode lead and builder mean hack. Any
+    other word names one section, such as tiers or capacity. With no playbook installed it reads the package's."""
+    path = repo_root() / DIR / "playbook.md"
+    if path.is_file():
+        text = path.read_text(encoding="utf-8")
+    else:
+        print(f"{NAME}: {DIR}/playbook.md is not installed here, so this is the package's copy", file=sys.stderr)
+        text = package_file("playbook.md")
+    intro, parts = playbook_parts(text)
+    out: list[str] = []
+    for word in args.names:
+        word = " ".join(word.replace("-", " ").replace("_", " ").split()).lower()
+        if word in ("lead", "builder"):
+            word = section(config, word.title()).lower()
+        names = [name.lower() for name in PLAYBOOK_ROLES.get(word, (word,))]
+        if names[0] not in parts:  # an older copy may lack a shared section, which a role then goes without
+            known = ", ".join(dict.fromkeys([*PLAYBOOK_ROLES, *parts]))
+            raise ColonyError(f"{path} has no {names[0]} section; name a role or a section: {known}")
+        names = [name for name in names if name in parts]
+        if word in PLAYBOOK_ROLES and intro not in out:
+            out.append(intro)
+        out += [parts[name] for name in names if parts[name] not in out]
+    print("\n\n".join(out))
+    rest = [name for name in parts if parts[name] not in out and not any(parts[name] in part for part in out)]
+    if rest:
+        print(f"\nOther sections, each with `{NAME} playbook <section>` when a step points there: {', '.join(rest)}.")
+    return 0
+
+
 def lead(config: dict, args) -> int:
     """Open the person's lead."""
-    return launch(config, args, LEAD, "lead", LEAD_PROMPT.replace("{dir}", DIR).replace("{section}",
-                                                                                         section(config, "Lead")))
+    return launch(config, args, LEAD, "lead", LEAD_PROMPT.replace("{dir}", DIR))
 
 
 def with_orders(prompt: str, orders: str) -> str:
@@ -1685,7 +1707,7 @@ def builder_prompt(name: str, config: dict, orders: str = "", card=None) -> str:
     """A builder's first prompt, with the standing orders its lead passes it (boot.helper_brief) after it. Opened for
     a small card (`colony open <name> --card <n>`, cards.starts_lean), it is the lean prompt instead: the card's body,
     its paths and the rule lines that bind them (cards.lean_brief), with no playbook to read first. A card that can't
-    be read, or isn't small, gets the usual prompt."""
+    be read, isn't small, or is a bug card, gets the usual prompt."""
     if card not in (None, "") and mode(config) != "hack":
         from colony import cards, wait
 
@@ -1697,11 +1719,11 @@ def builder_prompt(name: str, config: dict, orders: str = "", card=None) -> str:
                   file=sys.stderr)
             found = {}
         body = found.get("body") or ""
-        if found and cards.starts_lean(body):
+        if found and cards.starts_lean(body, title=found.get("title") or ""):
             prompt = LEAN_PROMPT.format(builder=name, card=card, name=NAME, dir=DIR)
             brief = cards.lean_brief(repo_root(), int(card), found.get("title") or "", body)
             return with_orders(f"{prompt}\n\n{brief}", orders)
-    prompt = BUILDER_PROMPT.replace("{dir}", DIR).replace("{section}", section(config, "Builder")).replace("{builder}", name)
+    prompt = BUILDER_PROMPT.replace("{dir}", DIR).replace("{builder}", name)
     return with_orders(prompt, orders)
 
 
@@ -2106,7 +2128,7 @@ def brief(name: str) -> tuple[str, str]:
 
 
 def open_brief(config: dict, args, role: str, **values: str) -> int:
-    """Open a researcher, the spec agent or a tester on this computer, whose first prompt is its brief filled in:
+    """Open a researcher or the spec agent on this computer, whose first prompt is its brief filled in:
     `{project}`, `{knowledge}` (the vault folder, `[knowledge] vault`) and the request (`{question}`, `{feature}` or
     `{release}`)."""
     from colony import batch, vault
@@ -2121,7 +2143,7 @@ def open_brief(config: dict, args, role: str, **values: str) -> int:
                             **values)
     except KeyError as e:
         raise ColonyError(f"{source}: {e.args[0]}") from None
-    from colony import boot, capacity  # a lead's researcher, spec agent or tester is its helper: placed as one,
+    from colony import boot, capacity  # a lead's researcher or spec agent is its helper: placed as one,
 
     capacity.choose_helper_account(config, args)  # off a live lead's own account, and started with its orders
     return launch(config, args, role, role, with_orders(prompt, boot.helper_brief(config)))
@@ -2135,11 +2157,6 @@ def research(config: dict, args) -> int:
 def spec(config: dict, args) -> int:
     """`colony spec "<feature>"`: open the spec agent, which writes a FEATURE's requirements, design and tasks."""
     return open_brief(config, args, SPEC, feature=args.feature)
-
-
-def tester(config: dict, args) -> int:
-    """`colony tester "<release pull request>"`: open a tester, which checks a release's cards on the deployed app."""
-    return open_brief(config, args, TESTER, release=args.release)
 
 
 def origin_url() -> str:
@@ -2339,8 +2356,8 @@ def join(config: dict, args) -> int:
                   f"account, open one with `{NAME} open <name>` instead.")
         print(rename_line(name))
         print(f"Next: {how}; start `{NAME} wait` in the background now, which tells "
-              f"{args.lead_name} you are here, load the colony-builder skill, and read {DIR}/playbook.md, "
-              f"{section(config, 'Builder')} section. Never ask the person anything: your lead gives you cards.")
+              f"{args.lead_name} you are here, load the colony-builder skill, and run `{NAME} playbook builder`. "
+              "Never ask the person anything: your lead gives you cards.")
         from colony import boot  # the standing orders its lead passes its helpers
 
         if orders := boot.helper_brief(config, args.lead_name, fetch=True):
@@ -2538,7 +2555,7 @@ def take(config: dict, args) -> int:
         try:
             board.set_fields(config, args.card, mark)
             print(f"#{args.card} is yours, {me}: In progress.")
-        except wait.RateLimited as e:  # its checks passed: only the write budget holds the mark back (board.owe)
+        except wait.RateLimited as e:  # its checks passed: only the rate limit holds the mark back (board.owe)
             board.owe(config, args.card, mark)
             print(f"#{args.card} is yours, {me}: In progress once your wait sends its board mark, as {e}.")
     else:  # a mode with the board off, such as solo, has no board to mark: the claim is the start line's ack
@@ -2550,6 +2567,9 @@ def take(config: dict, args) -> int:
     from colony import improve
 
     improve.task_open(config, args.card, card.get("body") or "")  # the self-improving agent times the task from here
+    if other := cards.elsewhere(config, card.get("body") or ""):  # a Colony fix's work lives in its own repo
+        print(other_worktree(config, me, args.card, other))
+        return 0
     start = f"origin/{config['project']['base']}"
     if subprocess.run(["git", "rev-parse", "--verify", "--quiet", f"origin/{card_branch(args.card)}"],
                       capture_output=True).returncode == 0:
@@ -2557,6 +2577,25 @@ def take(config: dict, args) -> int:
         print(f"Its images are on {start}, so your branch starts there, not from the base.")
     print("Make its worktree with:\n  " + worktree_command(config, me, args.card, start))
     return 0
+
+
+def other_worktree(config: dict, me: str, card: int, repo: str) -> str:
+    """Where a card whose `Repo:` line names another repo gets its worktree: in that repo's own clone on this
+    computer (repos.clone_of), in the clone's worktrees folder, from its origin's default branch, so its own
+    `colony tidy` and git see it; or, with no clone known here, the words that say to make it in that clone."""
+    from colony import repos
+
+    name = f"{config['project']['name']}-{me}-{card}"
+    clone = repos.clone_of(repo, repo_root())
+    if clone is None:
+        return (f"Its work lives in {repo}, and no clone of it is known on this computer: make its worktree in your "
+                f"own clone of {repo}, in that clone's worktrees folder, such as `git worktree add .worktrees/{name} "
+                f"-b {me}/{card} origin/HEAD` run inside it, never in this repo's worktrees folder.")
+    git = f"git -C {shlex.quote(clone.as_posix())}"
+    start = _out(["git", "-C", str(clone), "symbolic-ref", "--short", "refs/remotes/origin/HEAD"]) or "origin/HEAD"
+    folder = repos.worktrees_of(clone) / name
+    return (f"Its work lives in {repo}, so its worktree goes in that repo's clone, {clone.as_posix()}. Make it with:\n"
+            f"  {git} fetch origin && {git} worktree add {shlex.quote(folder.as_posix())} -b {me}/{card} {start}")
 
 
 def worktree_command(config: dict, me: str, card: int, start: str) -> str:
@@ -2791,9 +2830,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     for command, run, field, text in (
             ("research", research, "question", "open a researcher on one question, answered with cited sources"),
-            ("spec", spec, "feature", "open the spec agent on a FEATURE: requirements, design and tasks"),
-            ("tester", tester, "release", "open a tester after a release: it checks the release's cards on the deployed "
-                                          "app and files one findings issue")):
+            ("spec", spec, "feature", "open the spec agent on a FEATURE: requirements, design and tasks")):
         p = sub.add_parser(command, help=text)
         p.add_argument(field, help=f"the {field}, in quotes")
         p.add_argument("--person", help="whose accounts to use")
@@ -2957,9 +2994,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--dry-run", action="store_true", help="print what it would write, and run nothing")
     p.set_defaults(run=tools)
 
+    p = sub.add_parser("playbook", help=f"print only your part of {DIR}/playbook.md: a role's sections, or named ones")
+    p.add_argument("names", nargs="+", metavar="role-or-section",
+                   help=f"{', '.join(PLAYBOOK_ROLES)}, or a section's name, such as tiers")
+    p.set_defaults(run=playbook)
+
     from colony import messages  # the messages workstream: ack, redeliver, waits and nudge
     messages.register(sub)
-    from colony import testers  # the test accounts and fixtures registry, and the shared findings list
+    from colony import testers  # the test accounts and fixtures registry
     testers.register(sub)
     from colony import repos  # the remembered repos: `colony repos`
     repos.register(sub)
@@ -2976,9 +3018,9 @@ def main(argv=None) -> int:
     if portable.needs_utf8():
         return portable.relaunch_in_utf8(sys.argv[1:] if argv is None else list(argv))
     from colony import repos  # the repo's pin decides the version, before parsing, and an old install says so
-    if note := repos.update_notice():
-        print(note, file=sys.stderr)
     words = sys.argv[1:] if argv is None else list(argv)
+    if words[:1] not in (["session-hook"], ["hooks"]) and (note := repos.update_notice()):  # a hook keeps its budget
+        print(note, file=sys.stderr)
     handed = repos.hand_off(words)
     if handed is not None:
         return handed
@@ -3017,7 +3059,7 @@ def main(argv=None) -> int:
             return args.run(config, args) or 0
     except ColonyError as e:
         print(f"{NAME}: {e}", file=sys.stderr)
-        if config:  # a refused command is a Colony bug for the self-improving agent
+        if config:  # kept for the self-improving agent, a Colony bug only when it counts (improve.suspected)
             from colony import improve
             improve.refused(config, args.command, str(e), sys.argv[1:] if argv is None else list(argv))
         return 2

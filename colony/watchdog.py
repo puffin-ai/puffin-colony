@@ -19,13 +19,12 @@ Each pass, every `[watch] every_minutes`, it:
    does, but one a person stopped on purpose (capacity.restart), and names them in one line on the coordination
    issue (capacity.post_restart);
 4. when a lead or an orchestrator has been silent too long (silence), mentions its person on GitHub, whose phone
-   hears it, once per stretch, even across a restart of the watchdog (kept_raised), and puts one urgent line on the status page until the session moves: its wait or hold
+   hears it, once per stretch, even across a restart of the watchdog (kept_raised): its wait or hold
    past due by `[watch] escalate_minutes`, or idle, with no helper busy and no reason given or its reason past due,
    for `escalate_minutes` past `idle_minutes`. Its transcript says when it last moved, and its own wait's last look
    says which of its helpers, on any computer, are busy;
 5. logs each card running past `[improve] bug_factor` times its prediction as a Colony bug, naming the step it is
-   stuck in (improve.running_check), so a card whose sessions all stopped is still counted;
-6. keeps the status page current (statuspage.keep), with those urgent lines at its top.
+   stuck in (improve.running_check), so a card whose sessions all stopped is still counted.
 
 Its heartbeat, ~/.colony/<project>/watchdog.json, holds its process id and its last pass; a file lock makes one run per
 project on each computer. `colony watchdog stop` ends it by that exact process id. Started without --stay, it ends
@@ -297,18 +296,16 @@ def tick(config: dict, s, held: dict, now: float | None = None) -> list[str]:
             lines += [f"this computer {what}; {line}" for line in done]
         elif not held.get("gone"):  # a listing that lost every session keeps the note until it is sure
             capacity.remember_seen(config, found)
-    from colony import presence, statuspage
+    from colony import presence
 
-    urgent = []
     for name, member in team.items():  # 4. a lead or an orchestrator silent too long
         found_silence = silence(name, member, team, s, now)
         if found_silence is None:
             continue
         key, what = found_silence
         where = member.computer or presence.computer()
-        urgent.append(f"urgent: {name} on {where} {what}")
         if key in raised:
-            continue  # its person heard it once in this stretch; the page keeps the line until the session moves
+            continue  # its person heard it once in this stretch
         raised[key] = now
         mention = " ".join(f"@{login}" for login in person_logins(config, name))
         sentence = f"urgent: {name} {what}; " + (f"{mention}, please " if mention else "please ") + \
@@ -319,18 +316,14 @@ def tick(config: dict, s, held: dict, now: float | None = None) -> list[str]:
     if stalls:  # this computer's pulses alone may miss a lead elsewhere: its status comment settles it
         stalls = watch.stalled_groups(config, watch.team_now(config, now)[0], s, now)
     for key, owner, what in stalls:
-        urgent.append(f"urgent: {what}")
         if key in raised:
-            continue  # one line for each stretch; the page keeps it until the group moves
+            continue  # one line for each stretch
         raised[key] = now
         guards.post(config, owner, f"urgent: {what}: look at its lead's window, or stop the group", cli.NAME)
         lines.append(f"{owner}: {what}; told")
     from colony import improve
 
     lines += improve.running_check(config, now)  # 5. a card past its prediction is a bug while it runs
-    changed = statuspage.set_urgent(config, urgent)
-    if line := statuspage.keep(config, s, now, soon=changed):  # 6. the status page, at once for a new urgent line
-        lines.append(line)
     return lines
 
 
@@ -481,9 +474,9 @@ def service_files_quiet(config: dict) -> Path | None:
 
 
 def status(config: dict) -> int:
-    """`colony watchdog status`: whether it runs, since when, its last pass, whether the computer starts it, its log,
-    and the status page's link."""
-    from colony import statuspage, watch
+    """`colony watchdog status`: whether it runs, since when, its last pass, whether the computer starts it, and its
+    log."""
+    from colony import watch
 
     project = config["project"]["name"]
     held, now = running(config), time.time()
@@ -497,9 +490,6 @@ def status(config: dict) -> int:
     print(f"The computer starts it at login: {installed}." if installed else
           f"The computer does not start it by itself; `{cli.NAME} watchdog install` makes it.")
     print(f"Its log: {log_path(project)}")
-    page = wait.read_json(statuspage.state_path(config), {})
-    if isinstance(page, dict) and page.get("repo") == config["project"]["repo"] and isinstance(page.get("number"), int):
-        print(f"The status page: https://github.com/{config['project']['repo']}/issues/{page['number']}")
     return 0
 
 

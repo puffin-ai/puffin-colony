@@ -52,7 +52,7 @@ The report goes out in its status comment, sets its intent to `working` when it 
 
 ## Helper agents
 
-A helper may start helper agents of its own, such as Claude Code's subagents, for a quick search or a browser check alone: builders run as helpers, never as subagents, and the subagent guard caps each session at `[subagents] max_running` (see [safety.md](safety.md#the-subagent-guard)). The watch finds each one that runs, from the helper's transcript folder: what it does, when it started and when it last moved. They show in the helper's status comment, in `colony watch` and on the status page.
+A helper may start helper agents of its own, such as Claude Code's subagents, for a quick search or a browser check alone: builders run as helpers, never as subagents, and the subagent guard caps each session at `[subagents] max_running` (see [safety.md](safety.md#the-subagent-guard)). The watch finds each one that runs, from the helper's transcript folder: what it does, when it started and when it last moved. They show in the helper's status comment and in `colony watch`.
 
 When one runs past `agent_minutes` (45), the helper's own wait tells it with one `urgent:` line, and again past twice that: the helper reads the agent's output and stops it unless it is about to finish. Past twice the limit, the lead hears an `agent:` line too. Colony can't stop an agent inside another session itself, so the helper stops it with its own agent tool.
 
@@ -80,8 +80,7 @@ Each pass, every `every_minutes`, it:
 2. tells an idle session about a background task of its that something stopped from outside, such as the agent tool or a crash, with what to start again. It reads the task files recovery keeps, and says what the session's own Stop hook would say at the end of its next turn, so the session hears it once ([safety.md](safety.md#recovery));
 3. when no lead's wait runs on this computer, does that wait's part: wakes the sessions whose usage limit reset, and after a sleep, a restart of the computer or a restart of Claude Code starts again every lead and helper that stopped, but one a person stopped on purpose, and names them in one line on the coordination issue ([capacity.md](capacity.md#sleep-and-wake));
 4. raises a lead or an orchestrator on this computer that has been silent too long to its person, as [who hears what](#who-hears-a-silent-lead) says, and a started plan group that has stalled to its orchestrator, as [a stalled group](#a-stalled-group) says;
-5. logs each card running past `[improve] bug_factor` times its prediction as a Colony bug, naming the step it is stuck in ([cycle.md](cycle.md#self-improve));
-6. keeps the status page current.
+5. logs each card running past `[improve] bug_factor` times its prediction as a Colony bug, naming the step it is stuck in ([cycle.md](cycle.md#self-improve)).
 
 ### Who hears a silent lead
 
@@ -94,7 +93,8 @@ Who hears what, and when:
 
 1. **The session itself** hears it first. Its own wait gives it one `urgent:` line as soon as its wait or hold is past due, or once it has been idle for `idle_minutes`.
 2. **Its person** hears it next, through the watchdog on the session's computer, so it works after the session has ended. Their phone gets one GitHub mention for each stretch, on the session's card or the coordination issue. The mention says who is silent, since when, on which computer, and what the session said it waited on, such as `urgent: bo-web-orchestrator has been waiting on "the web group's leads" since 14:05 UTC, due 15:00 UTC, now 1 h 30 min past it; @bo, please look at its window on zerzar`. A lead's person comes from its name, `<person>-<stream>-lead`, and an orchestrator's from `<person>[-<area>]-orchestrator`.
-3. **The status page** gets the same line, in an Urgent section at its top. The watchdog writes the page at once when that section changes, and keeps the line there until the session moves. A wait or hold past due moves when the session gives a new reason with `colony intent`, and an idle session moves when its transcript does. A new stretch brings a new mention. A restart of the watchdog, such as after a reboot, a login or a `quit_hours` exit, repeats no mention: it keeps what it raised in `~/.colony/<project>/watchdog-raised.json` and forgets each mark after two days.
+
+A wait or hold past due moves when the session gives a new reason with `colony intent`, and an idle session moves when its transcript does. A new stretch brings a new mention. A restart of the watchdog, such as after a reboot, a login or a `quit_hours` exit, repeats no mention: it keeps what it raised in `~/.colony/<project>/watchdog-raised.json` and forgets each mark after two days.
 
 A session that said it is done, waits for its usage limit to reset, or has been quiet past `quit_hours` raises nothing.
 
@@ -102,21 +102,13 @@ A session that said it is done, waits for its usage limit to reset, or has been 
 
 A task group of an orchestrator's plan on this computer stalls when it started, isn't done, and has shown no progress for `group_stall_minutes` (60). Its progress is its start, and each report or intent change of its lead and the lead's helpers, such as a `colony take`, a done line or a `colony report`. Before it raises one, the watchdog reads the status comments on GitHub, so a lead on another computer counts too.
 
-The orchestrator gets one `urgent:` line for each stretch, naming the group, its lead and its last progress, such as `urgent: plan group web of ana-orchestrator, lead ana-web-lead, has shown no progress for 1 h 30 min: its last was builder-2's intent working at 14:05 UTC: look at its lead's window, or stop the group`. The status page shows the same line in its Urgent section until the group moves. A group whose lead declared `colony intent waiting` or `holding` raises nothing.
+The orchestrator gets one `urgent:` line for each stretch, naming the group, its lead and its last progress, such as `urgent: plan group web of ana-orchestrator, lead ana-web-lead, has shown no progress for 1 h 30 min: its last was builder-2's intent working at 14:05 UTC: look at its lead's window, or stop the group`. A group whose lead declared `colony intent waiting` or `holding` raises nothing.
 
 The lead's wait starts the watchdog by itself when `[watch] watchdog` is on (the default) and none runs on its computer. `colony watchdog start` starts it by hand, and `colony watchdog status` says whether it runs, its last pass and its log. Started so, it ends after `quit_hours` (24) with no session alive on the computer.
 
 For a watchdog the computer keeps running across restarts and logins, run `colony watchdog install`. On macOS it writes a launchd agent, `~/Library/LaunchAgents/com.colony.watchdog.<project>.plist`, and on Linux a systemd user unit, each set to start at login and again whenever it ends. Both carry your PATH and HOME, and nothing else from your environment. `colony watchdog uninstall` removes it. On other systems, `install` says which command to have the computer run at login.
 
 `colony watchdog stop` ends it by its exact process id, from its heartbeat, `~/.colony/<project>/watchdog.json`. One runs per project on each computer: a second start says one runs already.
-
-## The status page
-
-The status page is one pinned issue, `Colony: status`, whose body the watchdog keeps current: a link the person can open on a phone. While a lead or an orchestrator is silent too long, the page opens with its urgent line ([who hears a silent lead](#who-hears-a-silent-lead)). It shows what is worth a look, the cards' progress with their predictions and when the work left ends, each account read on the watchdog's computer with when it was read and its forecast, and each lead and helper with what it does and why, its last report and its helper agents. A reading past `[pool] stale_minutes` says so, so an old number is never taken for today's; `colony watch` shows the same accounts with how long ago each was read. See [capacity.md](capacity.md#fresh-readings).
-
-The watchdog writes it at most every `page_minutes` (5), only when something changed, and at least every 30 minutes so a reader sees it is alive. `colony watch --page` writes it at once and prints its link. Colony makes the issue the first time, and pins it when the repo has room for one more pinned issue. Set `[watch] page = false` to keep no page.
-
-The page holds what the status comments already hold, plus card numbers and titles: never a path on a computer, a command's output, or a secret. On a public repo, anyone can read it, as they can the status comments.
 
 ## The dashboard
 
@@ -167,7 +159,7 @@ The page uses Puffin's glass look, frosted panels on warm charcoal, amber for wh
 
 It costs almost nothing. It makes no model call and never fetches a usage reading: it shows the readings Colony already saved. It reads only what Colony already keeps: the state folder on this computer, and on GitHub the status comments, the board and the merged pull requests. It reads GitHub at most once a minute, one of the three each time, the oldest first, so none is more than three minutes old, unless you press Refresh. The Improve panel's tokens come from the self-improve history, with no GitHub read. The commits come from your local git, with no network call. A reload builds the page again at most every 30 seconds, and with no browser open it reads nothing.
 
-The server binds 127.0.0.1 alone and answers only a request addressed to `127.0.0.1` or `localhost`. A GET only reads. A button's POST must come from the page itself, by its Origin, and carry the random token the server minted when it started and put in the page, so another web page can't press a button for you. Like the status page, it shows no path on a computer, no command output and no secret.
+The server binds 127.0.0.1 alone and answers only a request addressed to `127.0.0.1` or `localhost`. A GET only reads. A button's POST must come from the page itself, by its Origin, and carry the random token the server minted when it started and put in the page, so another web page can't press a button for you. It shows no path on a computer, no command output and no secret.
 
 ## Helper chatter
 

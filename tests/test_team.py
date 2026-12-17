@@ -162,7 +162,7 @@ def test_colony_installs_the_subagent_guard_with_its_other_hooks(tmp_path, monke
 # The shared world for 81 to 85: three accounts of one person, from the capacity tests
 
 from test_capacity import CONFIG, home, host, load, running  # noqa: E402,F401  (home and host are fixtures)
-from colony import accounts, capacity, forecast, presence, statuspage, watch  # noqa: E402
+from colony import accounts, capacity, forecast, presence, watch  # noqa: E402
 
 
 def reading(folder: Path, five=None, week=None, five_resets_in=timedelta(hours=3), week_resets_in=timedelta(days=3),
@@ -208,14 +208,14 @@ def test_a_live_leads_own_account_takes_its_place_in_the_soonest_reset_ranking(h
     leads = capacity.lead_accounts(config, [presence.Status("ana-main-lead", "lead", account="main")])
     assert leads == {"main": ["ana-main-lead"]}
     counts = {"main": set(), "team": set(), "spare": set()}
-    name, _, why = capacity.helper_account(config, ana(), counts, leads)
+    name, _, why = capacity.place(config, ana(), counts, leads)[0]
     assert name == "main" and why.startswith(f"{capacity.SHARED} ana-main-lead") and "helpers 0 of 2" in why, why
     counts["main"] = {"builder-1", "builder-2"}  # the lead's account at its cap one lower: the next soonest reset
-    assert capacity.helper_account(config, ana(), counts, leads)[0] == "team"
+    assert capacity.place(config, ana(), counts, leads)[0][0] == "team"
     counts["main"] = set()
     reading(host.parent / "main", five=5, week=5, week_resets_in=timedelta(days=6, hours=12))
-    assert capacity.helper_account(config, ana(), counts, leads)[0] == "team"  # the lead's resets last now
-    assert capacity.helper_account(config, ana("main"), counts, leads)[0] == "main"  # --account still wins
+    assert capacity.place(config, ana(), counts, leads)[0][0] == "team"  # the lead's resets last now
+    assert capacity.place(config, ana("main"), counts, leads)[0][0] == "main"  # --account still wins
 
 
 def test_when_every_account_runs_a_lead_or_the_orchestrator_a_helper_still_opens_where_there_is_room(host):
@@ -308,8 +308,8 @@ def lead_on_main(host, monkeypatch):
     return '[pool]\norder = "listed"\n'
 
 
-def test_researchers_spec_agents_and_testers_keep_the_lead_its_room(lead_on_main, host, capsys):
-    """Task 81's gap: a lead's researcher, spec agent or tester took the plain pick, main, the lead's own account,
+def test_researchers_and_spec_agents_keep_the_lead_its_room(lead_on_main, host, capsys):
+    """Task 81's gap: a lead's researcher or spec agent took the plain pick, main, the lead's own account,
     with no room kept for the lead. It now opens as any helper does (capacity.place): main's 5-hour window at 70%
     with an hour to its reset fits one more session, but not the lead's 10% too."""
     reading(host.parent / "main", five=70, week=10, five_resets_in=timedelta(hours=1))
@@ -413,18 +413,16 @@ def test_every_room_line_says_how_old_its_reading_is(host):
     assert cli.room_text("main", str(host.parent / "main")).endswith(", read 3 min ago")
 
 
-def test_the_watch_and_the_status_page_show_each_readings_age(host, monkeypatch):
+def test_the_watch_shows_each_readings_age(host, monkeypatch):
     reading(host.parent / "main", five=40, week=63, read_ago=180)
     reading(host.parent / "team", five=10, week=10, read_ago=2 * 3600)
     config = load()
     lines = forecast.account_lines(config)
     assert lines[0].startswith("main: 5h 40% (resets ") and lines[0].endswith("read 3 min ago")
     assert "read 2 h ago: stale, past [pool] stale_minutes (15)" in lines[1] and lines[2] == "spare: no reading"
-    page = statuspage.render(config, {}, watch.settings(config), time.time())
-    assert "## Accounts" in page and "- main: 5h 40%" in page and ", read at " in page
     monkeypatch.setattr(watch, "team_now", lambda config, now: ({}, ""))
     monkeypatch.setattr("colony.progress.cards_or_note", lambda config: ([], "no board"))
-    args = argparse.Namespace(json=False, page=False, folded=False)
+    args = argparse.Namespace(json=False, folded=False)
     out = io_run(lambda: watch.watch_command(config, args))
     assert "Accounts on this computer:" in out and "- main: 5h 40%" in out and "read 3 min ago" in out
 
@@ -460,7 +458,7 @@ def test_a_helper_that_would_run_an_account_out_before_its_reset_opens_on_anothe
     counts = {"main": {"builder-1", "builder-2"}, "team": set(), "spare": set()}
     fit, why = forecast.fits(config, "main", 3)
     assert not fit and "3 helpers on main would run its 5-hour window out around" in why
-    name, _, why = capacity.helper_account(config, ana(), counts, {})
+    name, _, why = capacity.place(config, ana(), counts, {})[0]
     assert name == "team" and "it lasts to its 5-hour reset" in why
 
 
@@ -786,7 +784,7 @@ def test_the_playbook_and_the_skills_say_builders_run_only_as_helpers():
     assert "never to subagents of yours or theirs" in section(playbook, "## Orchestrator")
     assert "at least every 30 minutes" in section(playbook, "### Capacity")
     lead = (PACKAGE / "skills" / "colony-lead" / "SKILL.md").read_text()
-    assert "Never start a subagent to build" in lead and "at least every 30 minutes" in lead
+    assert "Never start a subagent to build" in lead  # Capacity's every 30 minutes is in `colony playbook lead`
     builder = (PACKAGE / "skills" / "colony-builder" / "SKILL.md").read_text()
     assert "only for a quick search or a browser check" in builder and "for speed" not in builder
     orchestrator = tomllib.loads((PACKAGE / "modes" / "work" / "orchestrator.toml").read_text())

@@ -26,6 +26,7 @@ import re
 import shlex
 import subprocess
 import sys
+import threading
 import time
 from collections import Counter
 from contextlib import contextmanager
@@ -43,6 +44,13 @@ ASKING_REPEAT = 600  # a builder posts at most one asking line per 10 minutes
 ERROR_CODE = re.compile(r"[a-z_]{1,40}")
 UNREAD_EVERY = 30  # with no wait running, the prompt hook reads GitHub itself at most once per 30 seconds
 WAIT_FRESH = 60  # a wait whose last poll is under a minute old is running, and the prompt hook leaves GitHub to it
+STALE_AFTER = 60  # unread lines from a read of GitHub older than this say how old they are
+# Each hook's time budget in seconds (hook_budget), well inside the timeout Claude Code gives it: the prompt and tool
+# hooks a few seconds, the session start, which prints the briefing, somewhat more. Past it a GitHub call gives up
+# (wait.budget), and HARD_GRACE seconds later the hook ends itself with what it printed.
+BUDGETS = {"unread": 3.0, "tool": 3.0, "tasks": 3.0, "ended": 3.0, "asking": 5.0, "stopped": 5.0, "turn": 5.0,
+           "compact": 5.0, "end": 5.0, "start": 8.0}
+HARD_GRACE = 2.0
 HOOK_TIMEOUT = 20  # seconds Claude Code gives the prompt hook before it goes on without it
 # Seconds Claude Code gives the wait guard. Claude Code runs a call whose hook runs past its timeout, so this sits
 # above the guard's own deadline (wait_guard.DEADLINE), past which the guard refuses the call itself.
@@ -502,8 +510,8 @@ def version_of(tag: str) -> tuple[int, ...] | None:
 def latest_release() -> str | None:
     """The newest release tag on GitHub, such as v0.4.0, or None when git can't reach it within a few seconds."""
     try:
-        run = subprocess.run(["git", "ls-remote", "--tags", "--refs", GITHUB, "v*"], capture_output=True, text=True,
-                             timeout=UPGRADE_TIMEOUT)
+        run = portable.run_within(["git", "ls-remote", "--tags", "--refs", GITHUB, "v*"], UPGRADE_TIMEOUT,
+                                  capture_output=True, text=True)
     except (OSError, subprocess.SubprocessError):
         return None
     tags = [line.rsplit("refs/tags/", 1)[-1] for line in run.stdout.splitlines()] if not run.returncode else []
@@ -512,12 +520,56 @@ def latest_release() -> str | None:
 
 
 UPGRADE_EVERY = 24 * 3600  # the lead's note on a newer release shows at most once a day
-UPGRADE_TIMEOUT = 5  # seconds the note may spend asking GitHub for the tags
+UPGRADE_TIMEOUT = 5  # seconds the background read may spend asking GitHub for the tags
+RELEASES = "newest-release.txt"  # in wait.gh_home(): the newest release tag the background read found, or nothing
 
 
-def upgrade_note(config: dict, now: float | None = None, latest=latest_release) -> str:
+def known_release(now: float | None = None) -> str | None:
+    """The newest release tag as the background read (keep_releases) found it under UPGRADE_EVERY ago, "" when it
+    found none or couldn't reach GitHub, or None when there is no such read yet: then it starts one, which the prompt
+    hook never waits for."""
+    from colony import wait
+
+    path = wait.gh_home() / RELEASES
+    try:
+        if (time.time() if now is None else now) - path.stat().st_mtime < UPGRADE_EVERY:
+            return path.read_text(encoding="utf-8").strip()
+    except OSError:
+        pass
+    detach("keep_releases")
+    return None
+
+
+def keep_releases() -> None:
+    """The background half of the lead's upgrade note: ask GitHub for the newest release tag (latest_release) and keep
+    it, or nothing, for known_release."""
+    from colony import wait
+
+    tag = latest_release() or ""
+    path = wait.gh_home() / RELEASES
+    path.parent.mkdir(parents=True, exist_ok=True)
+    part = path.with_name(f".{path.name}.{os.getpid()}")
+    part.write_text(tag + "\n", newline="\n")
+    os.replace(part, path)
+
+
+def detach(function: str) -> None:
+    """Run one of this module's functions in a process of its own that the hook never waits for, in its own session
+    with no output: the network half of a hook's work. A failure to start it says so on stderr."""
+    package = str(Path(__file__).resolve().parent.parent)
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(filter(None, [package, os.environ.get("PYTHONPATH")]))}
+    try:
+        portable.start_group([sys.executable, "-c", f"from colony import guards; guards.{function}()"],
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env)
+    except OSError as e:
+        print(f"{cli.NAME}: {function} did not start: {e}", file=sys.stderr)
+
+
+def upgrade_note(config: dict, now: float | None = None, latest=None) -> str:
     """The lead's line when a newer Colony release than the running one, the repo's pin, exists, with a link to what
-    changed, at most once a day per project, else an empty string. The day counts from the last check."""
+    changed, at most once a day per project, else an empty string. The day counts from the last check. The tag comes
+    from `latest`, else from the background read (known_release): while that runs, the note waits for a later
+    prompt, so the prompt hook never asks GitHub itself."""
     from colony import wait
 
     now = time.time() if now is None else now
@@ -525,8 +577,10 @@ def upgrade_note(config: dict, now: float | None = None, latest=latest_release) 
     last = wait.read_json(path, 0)
     if isinstance(last, (int, float)) and now - last < UPGRADE_EVERY:
         return ""
+    tag = latest() if latest else known_release()
+    if tag is None:
+        return ""
     wait.write_json(path, now)
-    tag = latest()
     if not tag or version_of(tag) <= version_of(f"v{__version__}"):
         return ""
     return (f"{cli.DISPLAY} {tag} is out, and this repo pins v{__version__}; what changed: {GITHUB}/blob/{tag}/"
@@ -591,6 +645,38 @@ def hook_event() -> dict:
     return event if isinstance(event, dict) else {}
 
 
+@contextmanager
+def hook_budget(event: str, *command: str):
+    """Run a hook under its time budget, BUDGETS[event]: every GitHub call in it gives up at the budget's end
+    (wait.budget), so no hook waits on the network, a rate limit or the shared copy's lock. When this process is the
+    hook itself, `colony <command>`, it also ends itself HARD_GRACE seconds past the budget with what it printed, exit
+    0, whatever else it waits on, so Claude Code never cancels it at its own timeout."""
+    from colony import wait
+
+    seconds = BUDGETS[event]
+    timer = None
+    if command and sys.argv[1:1 + len(command)] == list(command):
+        timer = threading.Timer(seconds + HARD_GRACE, hard_stop, args=(" ".join(command), seconds))
+        timer.daemon = True
+        timer.start()
+    try:
+        with wait.budget(seconds):
+            yield
+    finally:
+        if timer is not None:
+            timer.cancel()
+
+
+def hard_stop(command: str, seconds: float) -> None:
+    """End a hook that ran past its budget: say so on stderr, keep what it printed, and exit 0."""
+    try:
+        print(f"{cli.NAME} {command}: stopped at its {seconds:g} s time budget, with what it had", file=sys.stderr)
+        sys.stdout.flush()
+        sys.stderr.flush()
+    finally:
+        os._exit(0)
+
+
 def outbox_path(config: dict) -> Path:
     """The outbox: ~/.colony/<project>/outbox.json."""
     from colony import wait
@@ -599,9 +685,11 @@ def outbox_path(config: dict) -> Path:
 
 
 @contextmanager
-def outbox_lock(config: dict, block: bool = True):
-    """Hold the outbox's file lock, and yield whether it is held: a flush that finds another one running skips."""
-    path = outbox_path(config).with_suffix(".lock")
+def outbox_lock(config: dict, block: bool = True, suffix: str = ".lock"):
+    """Hold the outbox's flush lock, and yield whether it is held: a flush that finds another one running skips. With
+    suffix `.edit.lock`, the lock on the file's contents, which only a read and write of the file holds, never a
+    post, so a hook that keeps a line never waits on GitHub behind a flush."""
+    path = outbox_path(config).with_suffix(suffix)
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "a") as handle, portable.lock(handle, block) as got:
         yield got
@@ -634,7 +722,8 @@ POST_FAILURES = (OSError, ValueError, KeyError, subprocess.SubprocessError)
 
 def flush_outbox(config: dict) -> int:
     """Post the outbox's lines, oldest first, and return how many posted. The first that fails again stays, with every
-    later one, for the next hook run or wait poll. It never raises, and skips while another flush runs."""
+    later one, for the next hook run or wait poll. It never raises, and skips while another flush runs. A line kept
+    while it posts stays, after the ones it didn't post."""
     from colony import transport, wait
 
     try:
@@ -656,7 +745,9 @@ def flush_outbox(config: dict) -> int:
                 except cli.ColonyError as e:
                     print(f"{cli.NAME}: an outbox line can never post, and is dropped: {e}", file=sys.stderr)
                 sent += 1
-            write_outbox(config, items[sent:])
+            with outbox_lock(config, suffix=".edit.lock"):
+                done = items[:sent]
+                write_outbox(config, [item for item in read_outbox(config) if item not in done])
             return sent
     except (OSError, ValueError, KeyError) as e:
         print(f"{cli.NAME}: the outbox was not read: {e}", file=sys.stderr)
@@ -667,7 +758,7 @@ def keep_in_outbox(config: dict, to: str, line: str, card: int | None = None) ->
     """Add a line to the end of the outbox, for issue `card`, or for the coordination issue or board when None
     (transport.send)."""
     item = {"to": to, "line": line, "at": time.time(), **({"card": int(card)} if card is not None else {})}
-    with outbox_lock(config):
+    with outbox_lock(config, suffix=".edit.lock"):
         write_outbox(config, [*read_outbox(config), item])
 
 
@@ -718,7 +809,8 @@ def asking(config: dict, args) -> int:
     asking`, the Notification hook for permission_prompt, which runs once a prompt has gone about six seconds without
     a keystroke and covers a Claude Code without PermissionRequest: an urgent line for the builder's lead, at most
     once per 10 minutes, so one prompt posts one line. It decides nothing, so the prompt stays for a person to answer.
-    The lead posts none, because its own pop-up is in front of its person."""
+    The lead posts none, because its own pop-up is in front of its person. It runs under its time budget
+    (hook_budget): a line GitHub doesn't take in time waits in the outbox."""
     from colony import wait
 
     hook_event()  # read and dropped: a prompt can quote a command, a path or a token, so it stays in the window
@@ -730,7 +822,8 @@ def asking(config: dict, args) -> int:
     if isinstance(last, (int, float)) and time.time() - last < ASKING_REPEAT:
         return 0
     wait.write_json(last_path, time.time())
-    return post(config, lead, f"urgent: {me} waits for a person's approval on {platform.node()[:60]}", me)
+    with hook_budget("asking", "hooks", str(getattr(args, "action", "") or "asking")):
+        return post(config, lead, f"urgent: {me} waits for a person's approval on {platform.node()[:60]}", me)
 
 
 def stopped(config: dict, args) -> int:
@@ -748,10 +841,11 @@ def stopped(config: dict, args) -> int:
     capacity.note_limited(config, me, cause)  # a usage limit: wake the session once its account resets
     keep_ledger("stopped", lambda: recover.note_error(config, cause.replace(" ", "_")))
     at = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-    if me == cli.LEAD:
-        sender = lead if person else cli.LEAD
-        return post(config, person or cli.LEAD, f"{sender} stopped on an error ({cause}) at {at}", sender)
-    return post(config, lead, f"{me} stopped on an error ({cause}) at {at}", me)
+    with hook_budget("stopped", "hooks", "stopped"):  # a line GitHub doesn't take in time waits in the outbox
+        if me == cli.LEAD:
+            sender = lead if person else cli.LEAD
+            return post(config, person or cli.LEAD, f"{sender} stopped on an error ({cause}) at {at}", sender)
+        return post(config, lead, f"{me} stopped on an error ({cause}) at {at}", me)
 
 
 def keep_ledger(action: str, record) -> None:
@@ -768,7 +862,8 @@ def ended(config: dict, args) -> int:
     from colony import recover
 
     event = hook_event()
-    keep_ledger("ended", lambda: recover.note_end(config, event))
+    with hook_budget("ended", "hooks", "ended"):
+        keep_ledger("ended", lambda: recover.note_end(config, event))
     return 0
 
 
@@ -779,12 +874,13 @@ def tasks(config: dict, args) -> int:
     from colony import recover
 
     event = hook_event()
-    keep_ledger("tasks", lambda: recover.note_session(config, event, "turn"))
-    try:
-        note = recover.task_note(config, event)
-    except (OSError, ValueError, KeyError, TypeError) as e:
-        print(f"{cli.NAME} hooks tasks: {e}", file=sys.stderr)
-        return 0
+    with hook_budget("tasks", "hooks", "tasks"):
+        keep_ledger("tasks", lambda: recover.note_session(config, event, "turn"))
+        try:
+            note = recover.task_note(config, event)
+        except (OSError, ValueError, KeyError, TypeError) as e:
+            print(f"{cli.NAME} hooks tasks: {e}", file=sys.stderr)
+            return 0
     if note:
         print(json.dumps({"decision": "block", "reason": note}))
     return 0
@@ -810,15 +906,16 @@ def read_unread(config: dict, args, me: str) -> list[dict]:
     if not running and now - float(state.get("hook_polled_at") or 0) >= UNREAD_EVERY:
         state["hook_polled_at"] = now  # before the call, so a hanging network is tried again only after the interval
         save_state(path, state)
-        flush_outbox(config)  # a running wait flushes it at each poll
         wait.read_from(config["project"]["name"], wait.state_name(me), state, me != cli.LEAD)
         state.setdefault("pending", [])
         try:
             wait.poll(config["project"]["repo"], state, wait.session(config, args, me))
+            state["hook_read_at"] = time.time()  # stale_note's age of the lines
         except (cli.ColonyError, OSError, ValueError, KeyError, subprocess.SubprocessError) as e:
             print(f"{cli.NAME} hooks unread: GitHub was not read, and the hook tries again in {UNREAD_EVERY} seconds: "
                   f"{e}", file=sys.stderr)
         save_state(path, state)
+        flush_outbox(config)  # with the time the read left; a running wait flushes it at each poll
     entries = [entry for entry in state.get("unread") or [] if isinstance(entry, dict)]
     if not entries:
         return []
@@ -837,6 +934,22 @@ def read_unread(config: dict, args, me: str) -> list[dict]:
         state["listed"] = [text for text in state.get("listed", []) if text not in shown]
     save_state(path, state)
     return entries
+
+
+def stale_note(config: dict, me: str, now: float | None = None) -> str:
+    """The line that says the session's lines may be missing, when its last read of GitHub, by its wait (`polled_at`)
+    or by the prompt hook (`hook_read_at`), is over STALE_AFTER old, as when GitHub didn't answer within the hook's
+    budget, else an empty string."""
+    from colony import wait
+
+    state = wait.read_json(wait.state_path(config["project"]["name"], wait.state_name(me)), {})
+    state = state if isinstance(state, dict) else {}
+    read = max(float(state.get("polled_at") or 0), float(state.get("hook_read_at") or 0))
+    now = time.time() if now is None else now
+    if now - read < STALE_AFTER:
+        return ""
+    read_when = f"was last read for {me} {cli.ago(now - read)} ago" if read else f"wasn't read for {me}"
+    return f"GitHub {read_when}, so lines may be missing: `{cli.NAME} wait` reads it."
 
 
 def watchdog_note(config: dict, me: str, now: float | None = None) -> str:
@@ -865,7 +978,16 @@ def unread(config: dict, args) -> int:
     reads GitHub itself through wait.poll, with the wait's read time and ETag, at most once per UNREAD_EVERY seconds,
     so the lines it shows never print again in a later wait. It never stops the prompt: a problem goes to stderr. It
     also stamps the session ledger (recover.note_session), from the event's ids, and for a prompt the person typed in
-    a lead or an orchestrator session, the time they typed it."""
+    a lead or an orchestrator session, the time they typed it.
+
+    It runs under its time budget (hook_budget, a few seconds): GitHub not read within it, or not read for over
+    STALE_AFTER seconds, is one line saying so (stale_note), and the lines it has show all the same."""
+    with hook_budget("unread", "hooks", "unread"):
+        return show_unread(config, args)
+
+
+def show_unread(config: dict, args) -> int:
+    """The prompt hook's work, under its budget (unread)."""
     from colony import messages, recover, wait
 
     # The prompt stays in the window and is never kept: only the standing orders' correction reminder reads it
@@ -898,12 +1020,15 @@ def unread(config: dict, args) -> int:
             print(note)
     try:
         entries = read_unread(config, args, me)
+        stale = stale_note(config, me)
     except (cli.ColonyError, OSError, ValueError, KeyError, TypeError) as e:
         print(f"{cli.NAME} hooks unread: {e}", file=sys.stderr)
         return 0
     if entries:
         print(f"Unread lines for {me}, which colony wait won't print again:")
         print("\n".join(wait.unread_text(entry) for entry in entries))
+    if stale:
+        print(stale)
     # After a compaction or a restart, the lines shown before it that the session hasn't acknowledged (messages.py).
     messages.redeliver_hook(config, me, {key: event.get(key) for key in ("hook_event_name", "source")},
                             [wait.unread_text(entry) for entry in entries])

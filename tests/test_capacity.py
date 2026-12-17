@@ -224,12 +224,12 @@ def test_a_helper_opens_on_an_account_under_its_cap(host, monkeypatch):
     config["accounts"]["team"]["max_busy"] = 1
     args = argparse.Namespace(person="ana", account=None)
     counts = {"main": {"builder-1", "builder-2"}, "team": set(), "spare": set()}
-    assert capacity.helper_account(config, args, counts)[0] == "team"
+    assert capacity.place(config, args, counts)[0][0] == "team"
     counts["team"].add("builder-3")
-    name, _, why = capacity.helper_account(config, args, counts)
+    name, _, why = capacity.place(config, args, counts)[0]
     assert name == "spare" and why.endswith("helpers 0 of 2")
     counts["spare"] |= {"builder-4", "builder-5"}
-    assert capacity.helper_account(config, args, counts) is None
+    assert capacity.place(config, args, counts)[0] is None
 
 
 def bill(folder: Path, kind: str) -> None:
@@ -250,7 +250,7 @@ def test_a_helper_opens_on_a_subscription_account_and_never_on_an_api_billed_one
     assert capacity.billing(config, "team") == capacity.API
     args = argparse.Namespace(person="ana", account=None)
     counts = {"main": set(), "team": set(), "spare": set()}
-    assert capacity.helper_account(config, args, counts)[0] == "main"
+    assert capacity.place(config, args, counts)[0][0] == "main"
     counts["main"] |= {"builder-1", "builder-2", "builder-3"}  # main is at its cap: only API-billed ones are left
     found, why = capacity.place(config, args, counts)
     assert found is None and "account team is billed at API prices" in why and "api_billing = true" in why
@@ -259,7 +259,7 @@ def test_a_helper_opens_on_a_subscription_account_and_never_on_an_api_billed_one
     with pytest.raises(cli.ColonyError, match="account team is billed at API prices"):
         capacity.choose_helper_account(config, named)
     config["accounts"]["team"]["api_billing"] = True  # the person's yes for team, and only team
-    assert capacity.helper_account(config, args, counts)[0] == "team"
+    assert capacity.place(config, args, counts)[0][0] == "team"
     capacity.choose_helper_account(config, named)
     assert named.account == "team"
     assert capacity.billing_text(config, "team") == "billing: API, allowed by api_billing"
@@ -285,7 +285,7 @@ def test_an_account_with_no_reading_or_a_stale_one_takes_no_helper_and_its_cap_h
     config = load('[pool]\norder = "listed"\n')
     args = argparse.Namespace(person="ana", account=None)
     counts = {"main": set(), "team": set(), "spare": set()}
-    assert capacity.helper_account(config, args, counts)[0] == "main"
+    assert capacity.place(config, args, counts)[0][0] == "main"
     counts["main"] |= {"builder-1", "builder-2", "builder-3"}  # main is at its cap: team has no reading, spare a stale one
     found, why = capacity.place(config, args, counts)
     assert found is None and why.startswith(capacity.NO_READING)
@@ -368,8 +368,10 @@ def test_each_helper_a_wave_opens_starts_with_its_leads_standing_orders(host, mo
     assert capacity.open_wave(config, args, 2, set()) == (2, "")
     assert [name for name, _ in prompts] == ["builder-1", "builder-2"]
     for name, prompt in prompts:
-        assert prompt.startswith(f"Read .colony/playbook.md, Builder section. You are {name}. Start the wait. Before "
-                                 "you change anything on a card, study its files and the pages that decide them.\n\n")
+        assert prompt.startswith(f"Run `colony playbook builder`, your part of .colony/playbook.md. You are {name}. "
+                                 "Start the wait. Before you change anything on a card, study its files and the pages "
+                                 "that decide them. A bug card starts with the diagnosing-bugs skill: reproduce the "
+                                 "bug before you edit.\n\n")
         assert "Standing orders for ana's helper" in prompt and "the full suite once per batch" in prompt
 
 
@@ -743,7 +745,8 @@ def test_warm_helpers_open_up_to_n_primed_and_each_counts_against_its_accounts_c
     alive = []
     opened, prompts = warm_world(monkeypatch, alive)
     assert capacity.fill_warm(config, "ana-web-lead") == (["builder-1", "builder-2"], "")
-    assert prompts["builder-1"].startswith("Read .colony/playbook.md, Builder section. You are builder-1.")
+    assert prompts["builder-1"].startswith("Run `colony playbook builder`, your part of .colony/playbook.md. You are "
+                                           "builder-1.")
     assert 'then run `colony intent holding "warm"` and wait for a start line' in prompts["builder-1"]
     # Still priming, with no status yet, they fill the pool: a second fill opens none.
     assert capacity.fill_warm(config, "ana-web-lead") == ([], "")

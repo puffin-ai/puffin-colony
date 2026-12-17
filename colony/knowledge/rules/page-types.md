@@ -3,7 +3,7 @@ type: rule
 created: 2026-11-05
 description: The rule that gives every page exactly one type. Read before creating a page or judging where content belongs.
 assisted-by: claude-code:claude-fable-5
-enforced-by: colony check-docs for a known type, human review in the pull request
+enforced-by: human review in the pull request
 paths:
   - "**/{knowledge}/**"
 ---
@@ -67,4 +67,4 @@ None.
 
 ## How it is enforced
 
-`colony check-docs` refuses a page whose `type` is missing or names no type in `{knowledge}/.types/`, in the mode the repository sets. Human review in the pull request checks that the frontmatter and the skeleton match the type's definition, and that the content matches the type's purpose.
+Human review in the pull request checks that each page's `type` names a type in `{knowledge}/.types/`, that the frontmatter and the skeleton match the type's definition, and that the content matches the type's purpose.

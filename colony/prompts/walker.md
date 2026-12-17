@@ -8,7 +8,7 @@ The flows come from the cards' done-when lists (`gh issue view <n>`): {cards}
 {browser}
 {taste}
 
-Walk each flow at desktop 1280×800 and at phone 390×844, using touch input on the phone, in light and dark, from a fresh load each time. Time any interaction a card names.
+Walk each flow at desktop 1280×800 and at phone 390×844, using touch input on the phone, in light and dark, from a fresh load each time. When a card has a `Reproduce:` line, walk its flow under those conditions first, its kind of account, data size and screen, before any fresh account: a fix that passes only on a fresh account is not verified. Time any interaction a card names.
 
 Write your report to {report}:
 - The first line is exactly `walk: pass` when every flow passes, or `walk: fail`.

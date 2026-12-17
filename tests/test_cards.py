@@ -360,7 +360,7 @@ def test_a_sized_card_with_no_prediction_gets_one_from_its_size_naming_where_it_
     cards.refuse_unsized(CONFIG, 14, "Folders: src/\n")
     assert calls == [["issue", "edit", "14", "--repo", "acme/demo", "--body", f"Folders: src/\n\n{line}"]]
     assert capsys.readouterr().out.strip() == f"#14 {line}"
-    # Its minutes and tokens now show wherever "-" showed: stats, progress and the status page read this line.
+    # Its minutes and tokens now show wherever "-" showed: stats and progress read this line.
     guess = cycle.prediction_of(line)
     assert (guess.size, guess.minutes, guess.tokens) == ("M", 52.4 if medians else 3.0, 8_000_000)
     # A card that predicts its own time keeps its line.
@@ -678,7 +678,7 @@ def test_card_next_start_skips_a_card_another_live_helper_holds(gh, lead_env, ca
 def test_card_next_leaves_out_a_card_a_take_owes_its_board_mark(gh, lead_env, capsys):  # noqa: F811
     gh.answer("project list", LISTED)
     gh.answer("items(first", items_answer(node(14, "To do", "the login form"), node(15, "To do", "the export button")))
-    board.owe(CONFIG, 14, [("Status", "In progress"), ("Helper", "builder-2")])  # its take met a spent write share
+    board.owe(CONFIG, 14, [("Status", "In progress"), ("Helper", "builder-2")])  # its take met GitHub's rate limit
     args = parse("card", "next")
     assert args.run(CONFIG, args) == 0
     assert capsys.readouterr().out.splitlines() == ["ready: #15 the export button"]
@@ -795,6 +795,39 @@ def test_a_helpers_done_line_carries_its_changed_files_and_other_lines_carry_non
     wait.post(MAIN, Namespace(card=41, to="lead", sentence="question: keep it? I'm going with yes", urgent=False))
     assert "changed files" not in sent[1]
 
+
+
+def test_a_bug_cards_done_line_carries_its_reproductions_verdict(gh, clone, monkeypatch):  # noqa: F811
+    """A bug card's done line says whether its fix was seen failing before and passing after, from the runs `colony
+    check reproduce` recorded, so the lead's digest shows it; the card is read once, for the verdict and the files."""
+    from colony import checks
+
+    sent = []
+    monkeypatch.setattr(transport, "send", lambda config, to, body, card=None: sent.append(body) or 41)
+    monkeypatch.setattr(wait, "in_review", lambda config, card: None)
+    monkeypatch.chdir(clone)
+    monkeypatch.setenv(cli.SESSION_ENV, "builder-2")
+    bug = {"title": "builder-2: fix: the week never drafts", "body": "Folders: src/"}
+    gh.answer("issue view 41", bug, once=True)
+    done = "done, builder-2/41 pushed, fast check: passed"
+    wait.post(MAIN, Namespace(card=41, to="lead", sentence=done, urgent=False))
+    assert sent[0].startswith(f"for lead: {done} (reproduction: no reproduction recorded: no `colony check "
+                              "reproduce` run) (from builder-2)")
+    head, base = (git(clone, "rev-parse", ref) for ref in ("HEAD", "origin/main"))
+    for commit_, exit_ in ((base, 1), (head, 0)):
+        checks.record(checks.colony_home(MAIN), commit_, {
+            "kind": "reproduce", "card": 41, "command": "pytest -k week", "commit": commit_, "exit": exit_,
+            "tree": git(clone, "rev-parse", f"{commit_}^{{tree}}"), "dirty": False, "matches": True})
+    gh.answer("issue view 41", bug, once=True)
+    wait.post(MAIN, Namespace(card=41, to="lead", sentence=done, urgent=False))
+    assert sent[1].startswith(f"for lead: {done} (reproduction: reproduced and fixed: failed at {base[:7]}, passes "
+                              f"at {head[:7]}) (from builder-2)")
+    assert "attached: changed files: 3" in sent[1]
+    assert len(gh.called("issue", "view", "41")) == 2  # one read per done line
+    # A card that is not a bug card carries no verdict.
+    gh.answer("issue view 41", {"title": "builder-2: the export", "body": "Folders: src/"})
+    wait.post(MAIN, Namespace(card=41, to="lead", sentence=done, urgent=False))
+    assert "reproduction" not in sent[2]
 
 
 BOARD_ON = {**MAIN, "features": {"board": True}}  # a done line takes a next card only where the config has a board
@@ -959,7 +992,7 @@ def test_a_done_line_with_no_ui_paths_and_no_shots_never_reads_its_card_from_git
     sent = []
     monkeypatch.setattr(transport, "send", lambda config, to, body, card=None: sent.append(body) or 41)
     monkeypatch.setattr(wait, "in_review", lambda config, card: None)
-    monkeypatch.setattr(cards, "done_files", lambda config, card, text, cwd=None: text)  # its own read, which copes
+    monkeypatch.setattr(cards, "done_files", lambda config, card, text, cwd=None, body=None: text)  # its own read, which copes
     monkeypatch.setenv(cli.SESSION_ENV, "builder-2")
 
     def down(*args, **kwargs):
@@ -976,7 +1009,7 @@ def test_a_done_line_whose_card_github_does_not_return_goes_with_a_note_unless_i
     line, on a card with no screens too. With no --shots it now goes, saying the UI card check didn't run; screenshots
     are checked against the card, so a line with --shots still waits for it."""
     config, sent = ui_post
-    monkeypatch.setattr(cards, "done_files", lambda config, card, text, cwd=None: text)
+    monkeypatch.setattr(cards, "done_files", lambda config, card, text, cwd=None, body=None: text)
 
     def down(*args, **kwargs):
         raise wait.GhError("gh issue view failed: GitHub is down")

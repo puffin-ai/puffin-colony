@@ -2,10 +2,12 @@
 gh is the stand-in from test_board, git is real, in a temporary repository, and nothing reaches GitHub."""
 import argparse
 import json
+import os
 import re
 import subprocess
 import time
 from argparse import Namespace
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -123,6 +125,33 @@ def test_card_new_refuses_a_body_with_no_folders_line_since_take_would_refuse_th
     with pytest.raises(cli.ColonyError, match="names the folders it touches on a `Folders:` line"):
         args.run(CONFIG, args)
     assert gh.calls() == []
+
+
+@pytest.mark.parametrize("title,body", [
+    ("fix: the week never drafts", BODY), ("builder-2: bug: the week never drafts", BODY),
+    ("builder-2: the week never drafts", f"Kind: bug\n{BODY}"), ("fix: the week", f"Reproduce:\n{BODY}"),
+    ("fix: the week", f"Reproduce: TBD\n{BODY}")])
+def test_card_new_refuses_a_bug_card_with_no_reproduce_line_and_says_what_to_add(gh, title, body):  # noqa: F811
+    args = parse("card", "new", title, "--body", body, "--size", "S")
+    with pytest.raises(cli.ColonyError) as refused:
+        args.run(CONFIG, args)
+    said = str(refused.value)
+    assert "needs a `Reproduce:` line" in said and "under the reporter's conditions" in said
+    assert "fails before the fix and passes after" in said
+    assert "`Reproduce: not reproduced: <what you ran, under which conditions, and what it showed>`" in said
+    assert gh.calls() == []
+
+
+def test_card_new_takes_a_bug_card_the_lead_could_not_reproduce_when_it_says_what_it_tried(gh):  # noqa: F811
+    args = parse("card", "new", "fix: the week", "--body", f"Reproduce: not reproduced\n{BODY}", "--size", "S")
+    with pytest.raises(cli.ColonyError, match="says what you tried"):
+        args.run(CONFIG, args)
+    gh.answer("issue create", "https://github.com/acme/demo/issues/41\n")
+    for body in ("Reproduce: not reproduced: pytest -k drafts on a fresh account passes; no existing account here",
+                 "Reproduce: `pytest -k drafts` on persona full-calendar: times out after 30 s"):
+        args = parse("card", "new", "fix: the week", "--body", f"{body}\n{BODY}", "--size", "S", "--lead", "ana-lead")
+        assert args.run({**CONFIG, "features": {"board": False}}, args) == 0
+    assert len(gh.called("issue", "create")) == 2
 
 
 def test_card_new_makes_the_issue_and_puts_it_on_the_board_as_to_do_with_its_lead_and_size(gh, capsys):  # noqa: F811
@@ -560,12 +589,42 @@ def test_a_computer_whose_new_issue_a_racing_rotation_closed_moves_to_the_open_o
     assert github.open_ones() == [6]
     computer(tmp_path, monkeypatch, "win")
     assert wait.coordination_issue("acme/demo", "demo") == 7  # remembered, and checked a moment ago
-    # win's host posts its status: it finds #7 closed, follows #7's note to #6, and posts there.
+    # win's next look at its checked issue, due after 10 minutes, finds #7 closed, follows #7's note to #6, and win's
+    # host posts its status there.
+    wait.write_json(wait.state_path("demo", "lead-coordination-checked"), time.time() - 601)
     state = {"status_id": None, "status_at": 0.0, "status_issue": 7}
     status = presence.Status("host-win", "host", person="ana", computer="win", at=time.time())
     assert presence.keep(CONFIG_DEMO, status, state)
     assert state["status_issue"] == 6 and wait.coordination_issue("acme/demo", "demo") == 6
     assert [c["body"] for c in github.issues[6]["comments"]] == [presence.body(status)]
+
+
+def test_a_status_edit_makes_no_read_and_follows_a_moved_note_its_wait_read(tmp_path, monkeypatch):
+    github = Issues(full=5, count=0)
+    calls = []
+
+    def gh(*args: str) -> str:
+        calls.append(args)
+        return "{}" if "PATCH" in args else github(*args)
+
+    monkeypatch.setattr(wait, "gh", gh)
+    computer(tmp_path, monkeypatch, "win")
+    assert wait.coordination_issue("acme/demo", "demo") == 5
+    state = {}
+    status = presence.Status("host-win", "host", person="ana", computer="win", at=time.time())
+    assert presence.keep(CONFIG_DEMO, status, state)
+    calls.clear()
+    state.pop("status_at")
+    assert presence.keep(CONFIG_DEMO, status, state)
+    assert [args[:3] for args in calls] == [("api", "-X", "PATCH")]  # the edit alone: no check of the issue first
+    github.issues[6] = {"title": wait.COORDINATION, "state": "open", "body": "", "comments": []}
+    github.issues[5]["state"] = "closed"
+    note = github.add_comment(5, "Closed at 200 comments; this thread goes on in #6.")
+    assert wait.follow_move("acme/demo", "demo", [note]) == 6  # what the wait's next poll of the shared feed does
+    calls.clear()
+    assert presence.keep(CONFIG_DEMO, status, state)  # the issue moved: at once, though the last edit is new
+    assert state["status_issue"] == 6 and [c["body"] for c in github.issues[6]["comments"]] == [presence.body(status)]
+    assert not any(args[1:2] == ("repos/acme/demo/issues/5",) for args in calls)
 
 
 def test_a_post_on_a_full_needs_issue_rotates_it_first_and_names_the_unanswered_decisions(gh):  # noqa: F811
@@ -853,6 +912,71 @@ def test_tidy_dry_run_lists_the_worktrees_it_leaves_with_their_size_and_last_com
     assert str(repo) + ":" not in out  # the main checkout is never listed
 
 
+@pytest.fixture
+def other_clone(repo):
+    """Another clone, as Colony's own beside a product repo, with main on origin, and a config for `repo` whose
+    worktrees folder is repo/.worktrees."""
+    other = repo.parent / "colony-clone"
+    other.mkdir()
+    git(other, "init", "-q", "-b", "main")
+    (other / "c.txt").write_text("c\n")
+    git(other, "add", "-A")
+    git(other, "commit", "-qm", "colony base")
+    git(other, "remote", "add", "origin", str(repo.parent / "colony-origin.git"))  # never fetched
+    git(other, "update-ref", "refs/remotes/origin/main", "HEAD")
+    folder = repo / ".worktrees"
+    folder.mkdir()
+    return other, {**CONFIG, "project": {**CONFIG["project"], "worktrees": str(folder)}}
+
+
+def foreign(other, folder, branch, merged=False, dirty=False, commit=True):
+    """A worktree of `other` in `folder` on `branch`, as `colony take`'s command makes it from the other clone, with a
+    commit of its own unless `commit` is false, merged into the other clone's origin/main when `merged`."""
+    path = folder / f"puffin-{branch.replace('/', '-')}"
+    git(other, "worktree", "add", "-q", "-b", branch, str(path), "origin/main")
+    if commit:
+        (path / f"{branch.replace('/', '-')}.txt").write_text("fix\n")
+        git(path, "add", "-A")
+        git(path, "commit", "-qm", f"fix on {branch}")
+    if merged:
+        git(other, "update-ref", "refs/remotes/origin/main", git(path, "rev-parse", "HEAD"))
+    if dirty:
+        (path / "notes.txt").write_text("not committed\n")
+    return path
+
+
+def test_tidy_removes_another_clones_merged_worktree_in_its_folder_and_leaves_dirty_unmerged_and_open_ones(
+        gh, repo, other_clone, capsys):  # noqa: F811
+    """99 worktrees of the Colony clone sat in the Calendar repo's .worktrees: Colony fix cards' builders made them
+    there, and each repo's tidy listed only its own clone's."""
+    other, config = other_clone
+    folder = repo / ".worktrees"
+    merged = foreign(other, folder, "builder-1/12", merged=True)
+    unmerged = foreign(other, folder, "builder-2/13")
+    dirty = foreign(other, folder, "builder-3/14", merged=True, dirty=True)
+    still_open = foreign(other, folder, "builder-4/15", merged=True)
+    fresh = foreign(other, folder, "cfix-16", commit=False)
+    gone = foreign(other, folder, "builder-5/17")
+    git(gone, "config", "branch.builder-5/17.remote", "origin")
+    git(gone, "config", "branch.builder-5/17.merge", "refs/heads/builder-5/17")  # pushed, then deleted on merge
+    git(other, "update-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+    later = git(other, "commit-tree", "origin/main^{tree}", "-p", "origin/main", "-m", "main moves on")
+    git(other, "update-ref", "refs/remotes/origin/main", later)
+    quiet(gh, issues=[{"number": 15, "title": "builder-4: card 15"}])
+    gh.answer("issue view", {"state": "CLOSED"})
+    assert tidy.run_tidy(config, repo, dry=True) == 0
+    out = capsys.readouterr().out
+    assert merged.exists() and f"remove the worktree {merged} of {other}" in out
+    assert "The other worktrees, which tidy leaves:" in out and f"{unmerged}:" in out and f"{dirty}:" in out
+    assert tidy.run_tidy(config, repo) == 0
+    assert not merged.exists() and not gone.exists()
+    assert unmerged.exists() and dirty.exists() and still_open.exists() and fresh.exists()
+    out = capsys.readouterr().out
+    assert "its branch builder-5/17 is gone from origin" in out
+    assert f"{dirty} (uncommitted or untracked changes, a worktree of {other})" in out
+    assert str(merged) not in git(other, "worktree", "list")
+
+
 # colony tidy
 
 
@@ -1087,3 +1211,42 @@ def test_tidy_drops_a_removed_batchs_fix_branches_and_worktrees_and_keeps_a_runn
     assert "delete the fix branch demo/fix-b0-11-r1 (here): batch b0 has been removed" in out
     assert "delete the fix branch demo/fix-b0-11-r2 (here) and its worktree: batch b0 has been removed" in out
     assert "branches: 6 deleted, 2 kept with work on no target" in out  # the running batch's fix branch is one
+
+
+def aged(path: Path, days: float, text: str = "{}") -> Path:
+    """Write a file whose last change was `days` days ago."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    then = time.time() - days * 86400
+    os.utime(path, (then, then))
+    return path
+
+
+def test_tidy_removes_the_state_of_helpers_long_gone_and_old_reports_never_a_live_ones_or_a_leads(
+        gh, repo, capsys):  # noqa: F811
+    folder = wait.state_folder(CONFIG["project"]["name"])
+    gone = [aged(folder / f"builder-4{part}", 20) for part in (
+        ".json", ".heartbeat", "-status.json", "-handover.json", "-listener.json", "-pulse.json", "-intent.json",
+        "-orders.json", "-delivered.json", "-acked.json", "-shown.json", "-shown.lock", "-starts.lock", "-queue.json",
+        "-waiting.json", "-folded.json", "-asking.json", "-opened.json", ".profile.toml")]
+    live = [aged(folder / "builder-5-handover.json", 20), aged(folder / "builder-5-status.json", 0)]
+    lead = [aged(folder / "ana-web-lead.heartbeat", 30), aged(folder / "ana-web-lead-handover.json", 30),
+            aged(folder / "builder-4-web-lead-status.json", 1)]
+    shared = [aged(folder / "decisions.json", 30), aged(folder / "lead-coordination.json", 30),
+              aged(folder / "lead.heartbeat", 30)]
+    old_report, new_report = aged(folder / "preview-reports" / "r1" / "report.md", 20), \
+        aged(folder / "launch" / "builder-5.sh", 0)
+    os.utime(old_report.parent, (time.time() - 20 * 86400,) * 2)
+    old_launch = aged(folder / "launch" / "builder-4.sh", 20)
+    quiet(gh)
+    now = datetime.now(timezone.utc)  # the files' times are real, and the stand-in's clock is fixed
+    assert tidy.run_tidy(CONFIG, repo, dry=True, now=now) == 0
+    out = capsys.readouterr().out
+    assert f"remove {len(gone)} state files of builder-4: none changed in 7 days" in out
+    assert "remove 2 preview reports and launch files older than 7 days" in out
+    assert "builder-5" not in out and "ana-web-lead" not in out and "of lead" not in out
+    assert all(path.exists() for path in gone + [old_launch, old_report])
+    assert tidy.run_tidy(CONFIG, repo, now=now) == 0
+    assert not any(path.exists() for path in gone + [old_launch, old_report.parent])
+    assert all(path.exists() for path in live + lead + shared + [new_report])
+    assert f"old state files removed: {len(gone) + 2}" in capsys.readouterr().out

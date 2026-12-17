@@ -26,11 +26,11 @@ The wiki and `specs/system/` cover the same product from two sides. The wiki rec
 
 ### Finding a decision
 
-A decision record's title is the decision as one sentence, its area's readme lists it, and its description states the call. A replaced record links its replacement. `decisions.md`, at the top of this folder, is the decision log: `colony check-docs` writes it from every decision record, grouped by area, with the active records first and each replaced record marked. Nobody edits the log by hand.
+A decision record's title is the decision as one sentence, its area's readme lists it, and its description states the call. A replaced record links its replacement. `decisions.md`, at the top of this folder, is the decision log: `colony check-docs --index` writes it from every decision record, grouped by area, with the active records first and each replaced record marked. Nobody edits the log by hand.
 
 ## Pages
 
-- [decisions](decisions.md): every decision record by area, the active ones first, written by `colony check-docs`.
+- [decisions](decisions.md): every decision record by area, the active ones first, written by `colony check-docs --index`.
 - [future-work](future-work.md): which ideas and deferred features remain open, and why each waits.
 - [wiki](wiki/README.md): what {product} is and what we have decided, area by area.
 - [specs](specs/README.md): what each feature had to deliver, how its build went, and what each capability does now.

@@ -175,7 +175,8 @@ def test_a_failed_read_never_stops_the_prompt_and_waits_30_seconds_to_try_again(
     session.monkeypatch.setattr(wait, "gh_get", refuse)
     assert session.hook() == 0
     out, err = capsys.readouterr()
-    assert out == "" and "GitHub was not read" in err and "401" in err
+    assert out == "GitHub wasn't read for lead, so lines may be missing: `colony wait` reads it.\n"
+    assert "GitHub was not read" in err and "401" in err
     assert session.hook() == 0 and len(session.reads) == 1
     session.path.write_text("{broken")
     session.clock.now = 2000
@@ -434,11 +435,9 @@ def test_a_hack_lead_and_builder_open_on_the_hack_section(tmp_path, monkeypatch)
     monkeypatch.setenv("HOME", str(tmp_path))
     hack = {"project": {"mode": "hack"}}
     assert cli.section(hack, "Lead") == "Hack" and cli.section({"project": {}}, "Lead") == "Lead"
-    assert cli.builder_prompt("builder-1", hack) == \
-        ("Read .colony/playbook.md, Hack section. You are builder-1. Start the wait. Before you change anything on a "
-         "card, study its files and the pages that decide them.")
-    assert cli.builder_prompt("builder-1", {"project": {"mode": "solo"}}).startswith(
-        "Read .colony/playbook.md, Builder section.")
+    # The prompt names the role, and `colony playbook builder` prints the Hack section in hack mode.
+    assert cli.builder_prompt("builder-1", hack) == cli.builder_prompt("builder-1", {"project": {"mode": "solo"}})
+    assert cli.builder_prompt("builder-1", hack).startswith("Run `colony playbook builder`, your part of ")
 
 
 def test_the_docs_say_board_unread_prints_every_new_post_and_marks_yours():

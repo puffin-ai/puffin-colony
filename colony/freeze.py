@@ -1,12 +1,13 @@
-"""colony freeze: pause new landings on a shared branch, for every person's leads, while a release is checked or while
-the branch fails its checks.
+"""colony freeze: pause new landings on a shared branch, for every person's leads, while a release is checked or by
+hand.
 
 A hold pauses landings on one branch. There are three kinds:
 
 - `freeze`: a lead or the person froze the branch by hand, with `colony freeze on`;
 - `release`: `colony release` froze the integration branch while the release's checks run, so no lead's merge forces
   another long test run; `colony release --after` lifts it;
-- `red`: `colony health` found the branch failing its checks, and pauses new landings until it passes again.
+- `red`: the branch failed its checks, a hold an older Colony's `colony health` put; `colony freeze off --red`
+  lifts one still on origin.
 
 The holds live on the code host, as one commit on origin's `refs/colony/holds` whose message holds them as JSON, so
 every computer reads the same holds, whoever's leads run there. A change reads the holds, changes them, and writes
@@ -16,12 +17,11 @@ push to refs/colony/*: a new commit on top of the one read, then GraphQL's updat
 commit read (its beforeOid), as REST's fast-forward check doesn't hold outside refs/heads/. Elsewhere it is a git push
 with a lease. A refused write holds nothing, and its command stops with the code host's reason.
 A `freeze` or `release` hold ends by itself at its `until` time, `[release] freeze_hours` after it started by
-default, so a forgotten freeze never blocks the team for long. A `red` hold stays until the branch passes again.
+default, so a forgotten freeze never blocks the team for long. A `red` hold stays until it is lifted.
 
 While a branch holds a hold, `colony merge` refuses to land on it and `colony batch` refuses to start for it, except
 for the fixes the hold names: a branch name, or a card as `#<n>`, which `colony freeze allow` adds. Each change to a
-hold posts one `@all` line, so every lead hears it. `colony freeze check` answers for other tools, such as a merge
-guard, with its exit code.
+hold posts one `@all` line, so every lead hears it.
 """
 from __future__ import annotations
 
@@ -127,9 +127,14 @@ def write_by_api(root, repo: str, old: str, holds: list[dict]) -> bool:
 
 def _git(root, *args: str, text: str | None = None) -> subprocess.CompletedProcess:
     """One git command run as Colony, so a commit it makes names Colony and not a person. The names go in the
-    environment, since a person's own GIT_AUTHOR_NAME there would win over git's settings."""
-    return subprocess.run(["git", *args], cwd=root, input=text, capture_output=True, text=True,
-                          env={**os.environ, **AS_COLONY})
+    environment, since a person's own GIT_AUTHOR_NAME there would win over git's settings. `text` goes to its stdin
+    as UTF-8 bytes, exactly as given: Windows' text mode would write each \\n as \\r\\n, and the blobs and trees
+    journeys.publish makes from it then held a \\r in every line and every name, `runs.json\\r`, which no other
+    computer found."""
+    run = subprocess.run(["git", *args], cwd=root, input=None if text is None else text.encode("utf-8"),
+                         capture_output=True, env={**os.environ, **AS_COLONY})
+    return subprocess.CompletedProcess(run.args, run.returncode, run.stdout.decode("utf-8", "replace"),
+                                       run.stderr.decode("utf-8", "replace"))
 
 
 def read(root) -> tuple[str, list[dict]]:
@@ -355,7 +360,7 @@ def lead_only(what: str = "a merge freeze") -> None:
 
 
 def run(config: dict, args) -> int:
-    """`colony freeze on|off|allow|status|check`: see the module's docstring."""
+    """`colony freeze on|off|allow|status`: see the module's docstring."""
     try:
         return act(config, args, cli.repo_root())
     except Unreadable as e:
@@ -371,11 +376,6 @@ def act(config: dict, args, root) -> int:
         print("\n".join(describe(h) for h in holds) if holds else
               f"nothing is frozen{f' on {branch}' if args.branch else ''}: work lands as usual")
         return 0
-    if args.action == "check":
-        groups = [(card_or_branch(name),) for name in args.names] or [("",)]
-        held = blocking(config, root, branch, groups)
-        print(describe(held[0]) if held else f"{', '.join(args.names) or 'work'} may land on {branch}")
-        return 1 if held else 0
     lead_only()
     me = wait.lead_name(config, args)
     if args.action == "on":
@@ -419,8 +419,7 @@ def register(sub) -> None:
     for name, text in (("on", "freeze the integration branch, or --branch, for every person's leads"),
                        ("off", "lift the freeze on the branch, and with --red its red hold too"),
                        ("allow", "name fixes that may land while the branch is held: branches, or cards as numbers"),
-                       ("status", "what is held, on every branch or on --branch"),
-                       ("check", "exit 0 when the named work may land on the branch, 1 while a hold refuses it")):
+                       ("status", "what is held, on every branch or on --branch")):
         a = actions.add_parser(name, help=text)
         a.add_argument("--branch", help="the branch, instead of the integration branch")
         if name == "on":
@@ -429,9 +428,8 @@ def register(sub) -> None:
             a.add_argument("--allow", action="append", metavar="NAME", help="a fix that may land anyway; repeat it")
         if name == "off":
             a.add_argument("--red", action="store_true", help="lift the red hold too, as for a false alarm")
-        if name in ("allow", "check"):
-            a.add_argument("names", nargs="*" if name == "check" else "+", metavar="name",
-                           help="a branch, or a card's number")
+        if name == "allow":
+            a.add_argument("names", nargs="+", metavar="name", help="a branch, or a card's number")
         a.set_defaults(run=run, action=name)
 
 

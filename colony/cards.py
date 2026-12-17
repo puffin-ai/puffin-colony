@@ -446,10 +446,51 @@ AREA_FILES = ("AGENTS.md", "CLAUDE.md")
 RULE_PATHS = re.compile(r"^paths:\s*\n((?:\s+-\s*.+\n?)+)", re.M)  # a path-scoped rule's `paths:` list
 
 
-def starts_lean(body: str, size: str = "") -> bool:
+# A bug card: its title starts `fix:` or `bug:`, after the helper it names when it names one, or its body has a
+# `Kind: bug` line. Its `Reproduce:` line names the command that shows the bug under the reporter's conditions.
+BUG_TITLE = re.compile(r"^(?:[a-z0-9][a-z0-9.-]*:\s*)?(?:fix|bug)(?:\([^)]*\))?:", re.I)
+BUG_KIND = re.compile(r"^\W*kind\W*:\s*bug\b", re.I | re.M)
+REPRODUCE = re.compile(r"^\W*reproduce\W*:[ \t]*(.*)$", re.I | re.M)
+
+
+def is_bug(title: str, body: str) -> bool:
+    """Whether a card is a bug card, by its title (`fix: …`, `bug: …`, `builder-2: fix: …`) or a `Kind: bug` line."""
+    return BUG_TITLE.match((title or "").strip()) is not None or BUG_KIND.search(body or "") is not None
+
+
+NOT_REPRODUCED = re.compile(r"^not\s+reproduced\W*", re.I)  # `Reproduce: not reproduced: <what was tried>`
+PLACEHOLDERS = {"", "todo", "tbd", "n/a", "na", "none", "unknown", "-", "?", "..."}
+REPRODUCE_HOW = ("the command that shows the bug under the reporter's conditions (their kind of account, their data "
+                 "size, the screen they were on) and what it printed, such as `Reproduce: pytest tests/test_week.py -k "
+                 "drafts on an existing account with 17,700 events: times out after 30 s`. It fails before the fix and "
+                 "passes after, so the fix is checked against the bug the person saw, not a fresh account. When you "
+                 "tried and could not reproduce it, write `Reproduce: not reproduced: <what you ran, under which "
+                 "conditions, and what it showed>`, and its builder reproduces it first")
+
+
+def refuse_unreproduced(title: str, body: str) -> None:
+    """Refuse a bug card (is_bug) without a `Reproduce:` line that says something: the failing command under the
+    reporter's conditions, or `not reproduced:` with what was tried, so a lead that could not reproduce the bug is
+    never pushed into making a command up. Seven fixes for one onboarding bug were declared without one."""
+    if not is_bug(title, body):
+        return
+    found = REPRODUCE.search(body or "")
+    text = found[1].strip().strip("`").strip() if found else ""
+    if not found or text.lower() in PLACEHOLDERS:
+        raise cli.ColonyError(f"a bug card, titled `fix:` or `bug:` or with a `Kind: bug` line, needs a `Reproduce:` "
+                              f"line: {REPRODUCE_HOW}")
+    if NOT_REPRODUCED.match(text) and NOT_REPRODUCED.sub("", text, count=1).strip().lower() in PLACEHOLDERS:
+        raise cli.ColonyError("a bug card's `Reproduce: not reproduced` line says what you tried: `Reproduce: not "
+                              "reproduced: <what you ran, under which conditions, and what it showed>`, so its builder "
+                              "starts from there")
+
+def starts_lean(body: str, size: str = "", title: str = "") -> bool:
     """Whether a card is small enough that its builder starts lean: size S, by its prediction or its board `size`, or
     a `Tier: TINY` or `Tier: SMALL` line. Its builder reads only the card and the files it names at startup, and its
-    first prompt carries them (lean_brief)."""
+    first prompt carries them (lean_brief). A bug card, or one with a `Reproduce:` line, never starts lean: its
+    builder reproduces the bug first and may need to read anywhere in the repo to find the cause."""
+    if is_bug(title, body) or REPRODUCE.search(body or ""):
+        return False
     return is_small(body) or size.upper() == "S" or TIER_LINE.search(body or "") is not None
 
 
@@ -594,7 +635,7 @@ def board_size(config: dict, number: int) -> str:
 def refuse_unsized(config: dict, number: int, body: str) -> None:
     """Refuse to hand out card `number`, by a start line or `colony take`, when it has no size: no prediction line
     and no Size on the board. A card with a Size and no line gets its line now (cycle.derived_prediction), so its
-    predicted minutes and tokens show in `colony stats`, `colony progress` and the status page."""
+    predicted minutes and tokens show in `colony stats` and `colony progress`."""
     from colony import cycle
 
     if cycle.prediction_of(body or ""):
@@ -797,7 +838,7 @@ class Queue:
 
 def queue_of(config: dict, items: list[dict], lead: str) -> Queue:
     """The lead's queue: its open To do cards on the board, split into the ready and the waiting. A card a helper
-    took while the write budget held its mark back (board.owe) reads To do until a wait sends it, so it is left out."""
+    took while a rate limit held its mark back (board.owe) reads To do until a wait sends it, so it is left out."""
     queue = Queue(view=Landing(config, items))
     taken = board.owed(config)
     todo = sorted((item for item in items if board.is_open_card(item) and item.get("number")
@@ -1189,11 +1230,38 @@ def card_head(cwd, helper: str, card: int) -> str:
     return "HEAD" if remote.returncode else f"origin/{own}"
 
 
-def done_files(config: dict, card: int | None, text: str, cwd=None) -> str:
+def done_evidence(config: dict, card: int, cwd=None) -> tuple[str, str | None]:
+    """A bug card's done line's reproduction verdict, ` (reproduction: <verdict>: <why>)`, at the head its changed
+    files are read from (card_head), from the runs `colony check reproduce` recorded (checks.repro_verdict), with the
+    card's body read for it, which done_files reuses. "" for a card that wants no reproduction, and ("", None) outside
+    a clone of the repo, as done_files goes, or when the card can't be read: missing evidence is shown and counted in
+    review, and never stops a done line."""
+    from colony import checks
+
+    cwd = cwd or Path.cwd()
+    try:
+        if not same_repo(config, cwd):
+            return "", None
+        issue = checks.card_issue(config, card)
+    except (cli.ColonyError, OSError, ValueError):
+        return "", None
+    body = issue.get("body") or ""
+    if not checks.bug_lines(issue.get("title") or "", body)[0]:
+        return "", body
+    try:
+        tree = checks.tree_of(cwd, card_head(cwd, os.environ.get(cli.SESSION_ENV, "").lower(), card))
+    except (cli.ColonyError, OSError, subprocess.SubprocessError):
+        tree = None
+    verdict, why, _ = checks.repro_verdict(checks.reproductions(config, card), tree)
+    return f" (reproduction: {verdict}: {why})", body
+
+
+def done_files(config: dict, card: int | None, text: str, cwd=None, body: str | None = None) -> str:
     """A helper's done comment with its branch's changed files attached, read from its diff against the base, so the
     lead never relies on a list the helper typed. The branch is the folder's HEAD, or the pushed card branch when the
     helper posts from another folder (card_head); for cardless work, with no card, it is the folder's HEAD. Outside a
-    clone of the repo, or when git can't tell, the comment goes as it is, and stderr says why."""
+    clone of the repo, or when git can't tell, the comment goes as it is, and stderr says why. `body` is the card's
+    body when the caller has read it already (done_evidence)."""
     from colony import transport
 
     cwd = cwd or Path.cwd()
@@ -1201,7 +1269,7 @@ def done_files(config: dict, card: int | None, text: str, cwd=None) -> str:
         if not same_repo(config, cwd):
             return text
         try:
-            card_body = "" if card is None else json.loads(wait.gh(
+            card_body = body if body is not None else "" if card is None else json.loads(wait.gh(
                 "issue", "view", str(card), "--repo", config["project"]["repo"], "--json", "body") or "{}"
             ).get("body") or ""
         except (cli.ColonyError, ValueError, AttributeError):

@@ -24,6 +24,7 @@ def home(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
     monkeypatch.setenv("PATH", stub_path(tmp_path / "bin"))
     monkeypatch.setenv(cli.SESSION_ENV, "builder-2")
+    monkeypatch.setattr(repos, "TEMP_FOLDERS", ())  # these tests' repos live in the temp folder
     return tmp_path
 
 
@@ -83,6 +84,24 @@ def test_remembering_writes_at_most_once_a_minute(home):
     assert saved()["repos"][str(repo)]["last_used"] == "2026-11-30T10:00:00+00:00"
     repos.remember(repo, now + timedelta(minutes=2))
     assert saved()["repos"][str(repo)]["last_used"] == "2026-11-30T10:02:00+00:00"
+
+
+def test_a_repo_in_the_temp_folder_is_never_remembered(home, monkeypatch):
+    repo = make_repo(home / "demo")
+    monkeypatch.setattr(repos, "TEMP_FOLDERS", (str(home),))
+    repos.remember(repo)
+    assert not repos.path().exists()
+
+
+def test_reading_the_list_drops_repos_whose_folder_is_gone(home):
+    kept = make_repo(home / "kept")
+    repos.remember(kept)
+    data = saved()
+    data["repos"][str(home / "deleted")] = {"last_used": "2026-12-01T10:00:00+00:00"}
+    repos.path().write_text(json.dumps(data))
+    assert list(repos.read()["repos"]) == [str(kept)]
+    repos.remember(make_repo(home / "other"))
+    assert sorted(saved()["repos"]) == sorted([str(kept), str(home / "other")])
 
 
 def test_a_repos_file_it_cannot_write_never_breaks_the_command(home, monkeypatch):
@@ -428,6 +447,18 @@ def test_a_repo_pin_newer_than_the_newest_tag_is_named(home, notice, monkeypatch
 
 def test_an_up_to_date_install_says_nothing(home, elsewhere, notice):
     assert repos.update_notice(latest=lambda: f"v{repos.__version__}") == ""
+
+
+def test_no_hook_command_waits_on_the_update_notice(home, monkeypatch):
+    """The update notice can ask GitHub for up to 5 seconds once a day, and cli.main asked it before every command,
+    the hooks too, which keep a time budget. A hook command now never asks it; every other command still does."""
+    asked = []
+    monkeypatch.setattr(repos, "update_notice", lambda: asked.append(True) or "")
+    monkeypatch.setattr(repos, "hand_off", lambda words: 0)  # stop right after the notice
+    for words in (["session-hook", "start"], ["hooks", "prompted"], ["hooks", "unread"]):
+        assert cli.main(words) == 0
+    assert asked == []
+    assert cli.main(["status"]) == 0 and asked == [True]
 
 
 def test_the_update_notice_is_silent_offline_in_a_helper_and_for_the_launcher(home, elsewhere, notice, monkeypatch):

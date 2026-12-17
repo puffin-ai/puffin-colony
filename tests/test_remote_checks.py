@@ -108,7 +108,7 @@ def test_a_hosts_pass_and_fail_replies_become_the_rounds_result(tmp_path):
     passed, line, failures, minutes = remote_checks.result(b, 2, "pytest -q", reply)
     assert not passed and len(failures) == 1 and "test_one" in failures[0].text
     report = (tmp_path / "checks-2.md").read_text()
-    assert report.startswith("checks: fail") and "ran on win" in report
+    assert report.startswith("checks: fail") and "\n- ran on win in 1.0 minutes\n" in report
 
 
 def test_a_cant_run_here_reply_moves_on_to_the_next_host(setting, tmp_path):

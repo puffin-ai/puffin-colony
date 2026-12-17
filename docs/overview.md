@@ -14,7 +14,7 @@ There are three kinds of session:
 
 ### The four rules
 
-1. **You talk only to leads.** The session you open and type into is your lead. When no lead runs, `colony hi` makes your session the lead. You never chat with a helper.
+1. **You talk only to leads.** The session you open and type into is your lead. When no lead runs, `colony`, run inside it, makes your session the lead. You never chat with a helper.
 2. **Each helper belongs to one lead.** It works on that lead's cards, each on its own branch, so its context stays on its job.
 3. **Builders are helpers, never subagents.** More helpers means more cards at once, and each one opens on an account with room, in waves, under each account's cap, the most weekly room an hour until its reset first, the lead's own account among them, where helpers leave the lead room. A subagent runs on its session's own account, where Colony can't see it, so a helper starts one only for a quick search or a browser check, and a lead never starts one to build.
 4. **Leads talk to leads.** On a team, each person's lead meets the others on one coordination issue. A lead never gives orders to another lead's helpers.
@@ -48,7 +48,7 @@ flowchart LR
 
 | You want | How |
 | --- | --- |
-| A lead | Run `colony` in the repo. Or open Claude Code there and say hi: the line setup adds to `CLAUDE.md` runs `colony hi`. |
+| A lead | Run `colony` in the repo. Or open Claude Code there and say hi: the line setup adds to `CLAUDE.md` runs `colony`. |
 | Helpers on this computer | Tell the lead, such as "use 2 helpers". It runs `colony open`, which opens cmux windows when cmux is there, and background sessions otherwise. |
 | A helper on another computer | The lead prints a `colony join <name>` line. Paste it on that computer. |
 | To see the lead | `colony status` prints this computer's lead, its account and its heartbeat age. |
@@ -182,7 +182,7 @@ flowchart LR
 ```
 
 - There are 29 page types, each with a fixed shape, such as a PRD, a research report, a decision record, a runbook and a threat model.
-- `colony check-docs` runs 11 checks: page types, links, orphans, folder maps, code paths that must exist, size caps, copied text, the rule budget, replaced records and the decision log. A repo can add its own checks as plug-ins.
+- `colony check-docs` runs the repo's own docs checks, as plug-ins, and `--index` writes the decision log.
 - Ideas go in `future-work.md`, never in issues.
 
 More: [knowledge.md](knowledge.md).
@@ -197,7 +197,6 @@ What keeps it safe and small:
 | Never | Push to the base branch (except `colony merge` in Hack), spend model money without your yes, print secrets, or weaken a check. |
 | Suppressions ledger | Lint and type ignores can only shrink. `colony suppressions` fails when a count grows. |
 | Stale cards | A card with no update for 2.5 hours gives the lead a `stale:` line, so a quiet helper gets noticed. |
-| Rule budget | Each rule file stays within its size, checked by `colony check-docs`. |
 | Stuck batches | A batch stops when the checks fail the same way two rounds in a row, when a fixer commits nothing, or after `max_rounds`. |
 
 More: [safety.md](safety.md).

@@ -8,8 +8,8 @@ what was read, by the issue's last change.
 
 `colony progress` lists the lead's open cards, or every lead's with --all, and estimates the minutes left and when the
 work ends, from the predictions and the helpers working (estimate). The lead's wait warns once when a card In progress
-passes `[watch] late_after` times its prediction, and once more at twice that (late_check). `colony watch` and the
-status page show the same.
+passes `[watch] late_after` times its prediction, and once more at twice that (late_check). `colony watch` shows the
+same.
 """
 from __future__ import annotations
 

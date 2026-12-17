@@ -146,6 +146,18 @@ def test_a_hold_put_from_one_clone_is_read_from_another(world):
     assert git(world.origin, "log", "-1", "--format=%an", freeze.HOLDS_REF) == "Colony"  # never a person's name
 
 
+def test_text_reaches_git_exactly_as_given_and_a_tree_names_its_files_exactly(tmp_path):
+    import hashlib
+
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    text = '{"a": 1}\nweb/sources-step.test.tsx\n'
+    blob = freeze._git(tmp_path, "hash-object", "-w", "--stdin", text=text).stdout.strip()
+    # git's own id of those bytes: on Windows, text mode had written each \n as \r\n, so the id was another
+    assert blob == hashlib.sha1(b"blob %d\0" % len(text.encode()) + text.encode()).hexdigest()
+    tree = freeze._git(tmp_path, "mktree", text=f"100644 blob {blob}\truns.json\n").stdout.strip()
+    assert freeze._git(tmp_path, "ls-tree", "--name-only", tree).stdout == "runs.json\n"  # never `runs.json\r`
+
+
 def test_origin_with_no_holds_reads_as_none(world):
     assert freeze.read(world.clone) == ("", [])
 
@@ -397,15 +409,15 @@ def test_freeze_on_lasts_freeze_hours_by_default(world):
     assert 3 * 3600 - 100 < held["until"] - held["since"] < 3 * 3600 + 100
 
 
-def test_freeze_check_exits_1_while_held_and_0_for_a_named_fix(world, capsys):
+def test_a_hold_refuses_work_until_freeze_allow_names_it(world, capsys):
     config = world.config()
-    assert colony(config, "check", "bob/x") == 0
+    assert freeze.blocking(config, world.clone, "main", [("bob/x",)]) == []
     assert colony(config, "on", "--allow", "12") == 0
-    assert colony(config, "check", "bob/x") == 1
-    assert colony(config, "check", "12") == 0  # the card named when it froze
+    assert len(freeze.blocking(config, world.clone, "main", [("bob/x",)])) == 1
+    assert freeze.blocking(config, world.clone, "main", [("#12",)]) == []  # the card named when it froze
     assert colony(config, "allow", "bob/x") == 0
-    assert colony(config, "check", "bob/x") == 0
-    assert colony(config, "check", "--branch", "dev", "carl/y") == 0
+    assert freeze.blocking(config, world.clone, "main", [("bob/x",)]) == []
+    assert freeze.blocking(config, world.clone, "dev", [("carl/y",)]) == []
     assert world.holds_on_origin()[0]["allow"] == ["#12", "bob/x"]
     assert world.said[-1][1].startswith("@all freeze: bob/x may land on main as a named fix")
 
@@ -447,7 +459,7 @@ def test_a_helper_may_not_freeze_lift_or_allow(world, monkeypatch):
     for argv in (["on"], ["off"], ["allow", "bob/x"]):
         with pytest.raises(cli.ColonyError, match="never a helper"):
             colony(config, *argv)
-    assert colony(config, "status") == 0 and colony(config, "check", "bob/x") == 0  # reading is fine
+    assert colony(config, "status") == 0  # reading is fine
     assert world.holds_on_origin() == []
 
 

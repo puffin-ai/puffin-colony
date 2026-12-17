@@ -540,7 +540,9 @@ def acknowledged(repo: str, comment: int, team) -> bool:
 def helper_posted(repo: str, project: str, item: dict, team) -> bool:
     """Whether a start line's helper signed a line of its own on the start's card since the start first went, such as
     its done, ready or question: a helper that posted on its card acted on the start, whether or not its wait saw the
-    start or reacted to it. Only a comment the team (`team`, team_check) wrote counts, and a withdrawn line doesn't."""
+    start or reacted to it. Only a comment the team (`team`, team_check) wrote counts, and a withdrawn line doesn't.
+    The card's comments come from the waits' shared copy of the repo's comments, with no call, when it holds every
+    change since the start first went (wait.copy_since), else from GitHub."""
     import json
     from datetime import datetime, timezone
 
@@ -548,8 +550,13 @@ def helper_posted(repo: str, project: str, item: dict, team) -> bool:
 
     first = datetime.fromtimestamp(float(item.get("first", item.get("at", 0))), timezone.utc)
     since = first.strftime("%Y-%m-%dT%H:%M:%SZ")
-    comments = json.loads(wait.gh("api", f"repos/{repo}/issues/{item['card']}/comments?since={since}&per_page=100")
-                          or "[]")
+    comments = wait.copy_since(repo, since)
+    if comments is not None:
+        comments = [comment for comment in comments
+                    if str(comment.get("issue_url", "")).endswith(f"/issues/{item['card']}")]
+    else:
+        comments = json.loads(wait.gh("api", f"repos/{repo}/issues/{item['card']}/comments?since={since}"
+                                      "&per_page=100") or "[]")
     for comment in comments if isinstance(comments, list) else []:
         if not isinstance(comment, dict) or str(comment.get("created_at") or "") < since \
                 or not team(str((comment.get("user") or {}).get("login") or "")):
@@ -592,10 +599,11 @@ def start_check(config: dict, project: str, name: str):
                 continue
             settled.add(item["comment"])
             try:
-                # a cardless start's issue is the coordination issue, which closes only to move to a fresh one
-                if (not item.get("cardless") and card_closed(repo, item["card"])) \
-                        or acknowledged(repo, item["comment"], team) \
-                        or helper_posted(repo, project, item, team):
+                # a helper's own line comes first, often with no call (helper_posted); a cardless start's issue is
+                # the coordination issue, which closes only to move to a fresh one
+                if helper_posted(repo, project, item, team) \
+                        or (not item.get("cardless") and card_closed(repo, item["card"])) \
+                        or acknowledged(repo, item["comment"], team):
                     continue
             except (cli.ColonyError, OSError, ValueError):
                 if now - float(item.get("first", item.get("at", 0))) < START_DROP:
