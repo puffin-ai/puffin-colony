@@ -393,7 +393,7 @@ The anti-bloat limits that `colony card new` and `colony tidy` keep. See [cycle.
 | `stale_days` | `7` | After this many days with no update, `colony tidy` closes a card, or moves it to future-work when its work never started |
 | `issue_comments` | `200` | At this many comments, the coordination issue or a Needs issue closes with a summary of its open items, and a fresh one goes on |
 | `archive_days` | `7` | After this many days Done, or closed, `colony tidy` archives a board item |
-| `tidy_writes` | `20` | The most GitHub changes one `colony tidy` run makes: card closes, archives and branch deletes on origin, finished cards first, then stale ones, then the oldest items. The rest wait for later runs, and tidy says how many. GitHub's secondary limits allow about 80 content-creating requests a minute and 500 an hour for a login, shared by every session on it. |
+| `tidy_writes` | `20` | The most GitHub changes one `colony tidy` run makes: card closes, archives and branch deletes on origin, finished cards first, then stale ones, then the oldest items. The rest wait for later runs, and tidy says how many. `0` makes no GitHub change at all, a rotation of a full issue included, and leaves the local steps, such as removing finished worktrees. GitHub's secondary limits allow about 80 content-creating requests a minute and 500 an hour for a login, shared by every session on it. |
 | `board_comments` | `300` | Hack mode: at this many comments, the next post closes the board, opens a fresh `Board: <project>` issue that links the old one, and pins it. `tools/board` follows it. |
 
 ## `[tidy]`
