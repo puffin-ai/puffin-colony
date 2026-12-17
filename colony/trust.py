@@ -88,13 +88,13 @@ def answer(config_dir: str, folder: str, windows: bool = portable.WINDOWS) -> bo
     whether the file now says so. False, with the file untouched, when it is missing, a link, does not parse, would
     not be written back byte for byte, keeps changing, or its lock stays held."""
     path = cli.usage_file(config_dir)
-    key = folder.replace("\\", "/") if windows else folder  # Claude Code keys a Windows folder with forward slashes
+    key = project_key(folder, windows)
     lock = Path(f"{path}.lock")
     if not take(lock):
         return False
     try:
         for _ in range(TRIES):
-            done = write_once(path, key, windows)
+            done = write_once(path, key)
             if done is not None:
                 return done
         return False
@@ -127,7 +127,15 @@ def take(lock: Path) -> bool:
         time.sleep(0.05 + random.random() * 0.15)
 
 
-def write_once(path: Path, key: str, windows: bool) -> bool | None:
+def project_key(folder: str, windows: bool = portable.WINDOWS) -> str:
+    """The key Claude Code files a folder's project entry under, and reads its trust from: the folder itself, with
+    forward slashes on Windows (C:/Users/ana/demo), as Claude Code 2.1.309 writes it. It reads the entry under exactly
+    this key, so an older entry under C:\\Users\\ana\\demo or in another letter case does not count, and Colony
+    adds the entry Claude Code would add instead of changing one Claude Code does not read."""
+    return folder.replace("\\", "/") if windows else folder
+
+
+def write_once(path: Path, key: str) -> bool | None:
     """One read, change and write of the state file: True once written or already answered, False when it must not
     be written, None when the file changed before the rename, so the caller reads it again."""
     try:
@@ -147,16 +155,13 @@ def write_once(path: Path, key: str, windows: bool) -> bool | None:
     projects = data.setdefault("projects", {})
     if not isinstance(projects, dict):
         return False
-    name = next((known for known in projects if known == key), None) or next(
-        (known for known in projects if windows and "\\" not in known and portable.same_path(known, key, windows)),
-        key)
-    entry = projects.get(name)
+    entry = projects.get(key)
     if entry is not None and not isinstance(entry, dict):
         return False
     if isinstance(entry, dict) and entry.get(KEY) is True:
         return True
     if entry is None:
-        projects[name] = dict(NEW_ENTRY)
+        projects[key] = dict(NEW_ENTRY)
     else:
         entry[KEY] = True
     temp = path.with_name(f"{path.name}.colony.{os.getpid()}.{secrets.token_hex(6)}")

@@ -17,6 +17,7 @@ import pytest
 
 from conftest import stub_path
 from colony import cli, presence, wait
+from colony.trust import project_key
 
 PACKAGE = Path(str(resources.files("colony")))
 CONFIG = """
@@ -1361,7 +1362,8 @@ def test_a_helper_opened_in_the_background_starts_trusted_and_the_line_says_why(
     assert f"Colony answered Claude Code's trust question \"Yes, I trust this folder\" for {host} on account " \
            "admin, as it is this repository's checkout" in out and "Tell the lead" not in out
     projects = json.loads(state.read_text())["projects"]
-    assert list(projects) == ["/elsewhere", str(host)] and projects[str(host)]["hasTrustDialogAccepted"] is True
+    key = project_key(str(host))  # C:/Users/... on Windows, as Claude Code writes it
+    assert list(projects) == ["/elsewhere", key] and projects[key]["hasTrustDialogAccepted"] is True
     state.write_text("{broken")  # a file Colony can't write back exactly falls back to the person's answer
     join(config, dry_run=False, here=False, account="admin")
     out = capsys.readouterr().out

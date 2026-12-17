@@ -69,7 +69,8 @@ def test_a_worktree_of_the_project_answers_for_the_main_checkout_and_changes_not
     git("worktree", "add", "-q", "-b", "card", str(tree), cwd=repo)
     folder, why = trust.own_folder(CONFIG, str(tree))
     assert folder == str(repo) and why == f"it is a worktree of this repository's checkout {repo}"
-    before = state_text({"/elsewhere/other": entry(True), folder: entry(False, mcpServers={"x": {"command": "y"}}),
+    key = trust.project_key(folder)  # the key Claude Code writes: C:/Users/... on Windows
+    before = state_text({"/elsewhere/other": entry(True), key: entry(False, mcpServers={"x": {"command": "y"}}),
                          "/elsewhere/last": entry(False)})
     work = account(home, before)
     assert trust.answer(work, folder)
@@ -77,10 +78,10 @@ def test_a_worktree_of_the_project_answers_for_the_main_checkout_and_changes_not
     changed = [(old, new) for old, new in zip(before.splitlines(), after.splitlines()) if old != new]
     assert len(before.splitlines()) == len(after.splitlines())
     assert changed == [('      "hasTrustDialogAccepted": false,', '      "hasTrustDialogAccepted": true,')]
-    assert json.loads(after)["projects"][folder]["hasTrustDialogAccepted"] is True
+    assert json.loads(after)["projects"][key]["hasTrustDialogAccepted"] is True
     lines = after.splitlines()
     at = next(n for n, (old, new) in enumerate(zip(before.splitlines(), lines)) if old != new)
-    assert lines.index(f"    {json.dumps(folder)}: {{") < at < lines.index('    "/elsewhere/last": {')  # in that entry
+    assert lines.index(f"    {json.dumps(key)}: {{") < at < lines.index('    "/elsewhere/last": {')  # in that entry
     assert not after.endswith("\n")
     assert sorted(os.listdir(work)) == [".claude.json"]  # no temporary file and no lock left behind
     assert cli.trusted(work, str(tree)) and cli.trusted(work, str(repo))
@@ -102,9 +103,10 @@ def test_a_missing_entry_is_added_last_in_claude_codes_own_shape(home, repo):
     assert trust.answer(work, str(repo))
     after = (Path(work) / ".claude.json").read_text(encoding="utf-8")
     projects = json.loads(after)["projects"]
-    assert list(projects) == ["/elsewhere/other", str(repo)] and projects[str(repo)] == trust.NEW_ENTRY
+    key = trust.project_key(str(repo))
+    assert list(projects) == ["/elsewhere/other", key] and projects[key] == trust.NEW_ENTRY
     data = json.loads(after)
-    del data["projects"][str(repo)]
+    del data["projects"][key]
     assert trust.dumps(data) == before  # the rest, byte for byte
     mode = (Path(work) / ".claude.json").stat().st_mode & 0o777
     assert trust.answer(work, str(repo)) and (Path(work) / ".claude.json").read_text(encoding="utf-8") == after
@@ -127,7 +129,7 @@ def test_a_file_that_changes_before_the_rename_is_read_again(home, repo, monkeyp
     monkeypatch.setattr(trust.os, "fsync", claude_writes_meanwhile)
     assert trust.answer(work, str(repo))
     data = json.loads(path.read_text(encoding="utf-8"))
-    assert len(writes) == 2 and data["numStartups"] == 42 and data["projects"][str(repo)]["hasTrustDialogAccepted"]
+    assert len(writes) == 2 and data["numStartups"] == 42 and data["projects"][trust.project_key(str(repo))]["hasTrustDialogAccepted"]
     assert sorted(os.listdir(work)) == [".claude.json"]
 
 
@@ -143,7 +145,7 @@ def test_a_file_that_never_holds_still_is_left_alone(home, repo, monkeypatch):
 
     monkeypatch.setattr(trust.os, "fsync", always_changes)
     assert not trust.answer(work, str(repo))
-    assert str(repo) not in json.loads(path.read_text(encoding="utf-8"))["projects"]
+    assert trust.project_key(str(repo)) not in json.loads(path.read_text(encoding="utf-8"))["projects"]
     assert sorted(os.listdir(work)) == [".claude.json"]
 
 
@@ -175,7 +177,8 @@ def test_claude_codes_live_lock_is_waited_for_and_a_dead_ones_taken_over(home, r
     lock.mkdir()  # a live holder: Claude Code refreshes it while it writes
     monkeypatch.setattr(trust, "LOCK_SECONDS", 0.3)
     assert not trust.answer(work, str(repo))
-    assert lock.is_dir() and str(repo) not in (Path(work) / ".claude.json").read_text(encoding="utf-8")
+    assert lock.is_dir() and trust.project_key(str(repo)) not in json.loads(
+        (Path(work) / ".claude.json").read_text(encoding="utf-8"))["projects"]
     old = time.time() - trust.STALE_SECONDS - 5
     os.utime(lock, (old, old))  # its holder died long ago
     assert trust.answer(work, str(repo)) and not lock.exists()
@@ -211,18 +214,23 @@ def test_a_checkout_at_home_is_refused(home, monkeypatch):
     assert trust.own_folder(CONFIG, str(home)) is None
 
 
-def test_windows_keys_take_forward_slashes_and_reuse_an_entry_in_another_case(home):
+def test_windows_keys_take_forward_slashes_and_an_old_entry_claude_code_no_reads_gets_a_twin(home):
     folder = "C:\\Users\\ana\\demo"
-    work = account(home, state_text({"C:\\Users\\ana\\demo": entry(False), "c:/users/ana/DEMO": entry(False)}))
+    assert trust.project_key(folder, windows=True) == "C:/Users/ana/demo"
+    assert trust.project_key("/Users/ana/demo", windows=False) == "/Users/ana/demo"
+    old = {"C:\\Users\\ana\\demo": entry(False), "c:/users/ana/DEMO": entry(False)}
+    work = account(home, state_text(old))
     assert trust.answer(work, folder, windows=True)
     projects = json.loads((Path(work) / ".claude.json").read_text(encoding="utf-8"))["projects"]
-    assert projects["c:/users/ana/DEMO"]["hasTrustDialogAccepted"] is True  # the key Claude Code reads, any case
-    assert projects["C:\\Users\\ana\\demo"]["hasTrustDialogAccepted"] is False  # an old backslash key is left
+    # Claude Code reads only the exact forward-slash key, so it adds that entry as Claude Code would, and the
+    # entries it does not read are left as they were
+    assert list(projects) == [*old, "C:/Users/ana/demo"] and projects["C:/Users/ana/demo"] == trust.NEW_ENTRY
+    assert all(projects[name] == entry(False) for name in old)
     assert cli.trusted(work, "C:/Users/ana/demo", windows=True)
-    fresh = account(home, state_text({}))
-    assert trust.answer(fresh, folder, windows=True)
-    assert list(json.loads((Path(fresh) / ".claude.json").read_text(encoding="utf-8"))["projects"]) == [
-        "C:/Users/ana/demo"]
+    work = account(home, state_text({"C:/Users/ana/demo": entry(False)}))
+    assert trust.answer(work, folder, windows=True)
+    projects = json.loads((Path(work) / ".claude.json").read_text(encoding="utf-8"))["projects"]
+    assert list(projects) == ["C:/Users/ana/demo"] and projects["C:/Users/ana/demo"]["hasTrustDialogAccepted"]
 
 
 def test_the_pool_setting_is_true_or_false(home):
