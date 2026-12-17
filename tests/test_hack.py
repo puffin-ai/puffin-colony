@@ -175,7 +175,8 @@ def test_a_failed_read_never_stops_the_prompt_and_waits_30_seconds_to_try_again(
     session.monkeypatch.setattr(wait, "gh_get", refuse)
     assert session.hook() == 0
     out, err = capsys.readouterr()
-    assert out == "" and "GitHub was not read" in err and "401" in err
+    assert out == "GitHub wasn't read for lead, so lines may be missing: `colony wait` reads it.\n"
+    assert "GitHub was not read" in err and "401" in err
     assert session.hook() == 0 and len(session.reads) == 1
     session.path.write_text("{broken")
     session.clock.now = 2000

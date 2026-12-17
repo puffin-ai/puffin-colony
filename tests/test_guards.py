@@ -2093,6 +2093,17 @@ def test_the_prompt_hook_says_once_a_day_when_the_session_runs_without_the_retry
     assert guards.watchdog_note(CONFIG, "builder-2", now=time.time() + 3 * guards.WATCHDOG_EVERY) == ""
 
 
+def test_an_old_read_says_its_age_and_a_fresh_one_says_nothing(posted, monkeypatch):
+    path = wait.state_path("demo", "builder-2")
+    wait.write_json(path, {"hook_read_at": time.time() - 30})
+    assert guards.stale_note(CONFIG, "builder-2") == ""
+    wait.write_json(path, {"hook_read_at": time.time() - 300, "polled_at": time.time() - 600})
+    assert guards.stale_note(CONFIG, "builder-2") == ("GitHub was last read for builder-2 5 min ago, so lines may be "
+                                                     "missing: `colony wait` reads it.")
+    wait.write_json(path, {"polled_at": time.time() - 5})  # a running wait's poll
+    assert guards.stale_note(CONFIG, "builder-2") == ""
+
+
 FILES = {
     "src/app.py": "import os  # noqa: F401\nx = y  # type: ignore[name-defined]\nz = 1  # noqa\n",
     "web/page.tsx": "// eslint-disable-next-line no-console\nconsole.log(1)\n// @ts-expect-error old type\nconst a = 1\n",

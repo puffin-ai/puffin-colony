@@ -43,6 +43,7 @@ ASKING_REPEAT = 600  # a builder posts at most one asking line per 10 minutes
 ERROR_CODE = re.compile(r"[a-z_]{1,40}")
 UNREAD_EVERY = 30  # with no wait running, the prompt hook reads GitHub itself at most once per 30 seconds
 WAIT_FRESH = 60  # a wait whose last poll is under a minute old is running, and the prompt hook leaves GitHub to it
+STALE_AFTER = 60  # unread lines from a read of GitHub older than this say how old they are
 HOOK_TIMEOUT = 20  # seconds Claude Code gives the prompt hook before it goes on without it
 # Seconds Claude Code gives the wait guard. Claude Code runs a call whose hook runs past its timeout, so this sits
 # above the guard's own deadline (wait_guard.DEADLINE), past which the guard refuses the call itself.
@@ -815,6 +816,7 @@ def read_unread(config: dict, args, me: str) -> list[dict]:
         state.setdefault("pending", [])
         try:
             wait.poll(config["project"]["repo"], state, wait.session(config, args, me))
+            state["hook_read_at"] = time.time()  # stale_note's age of the lines
         except (cli.ColonyError, OSError, ValueError, KeyError, subprocess.SubprocessError) as e:
             print(f"{cli.NAME} hooks unread: GitHub was not read, and the hook tries again in {UNREAD_EVERY} seconds: "
                   f"{e}", file=sys.stderr)
@@ -837,6 +839,22 @@ def read_unread(config: dict, args, me: str) -> list[dict]:
         state["listed"] = [text for text in state.get("listed", []) if text not in shown]
     save_state(path, state)
     return entries
+
+
+def stale_note(config: dict, me: str, now: float | None = None) -> str:
+    """The line that says the session's lines may be missing, when its last read of GitHub, by its wait (`polled_at`)
+    or by the prompt hook (`hook_read_at`), is over STALE_AFTER old, as when GitHub didn't answer within the hook's
+    budget, else an empty string."""
+    from colony import wait
+
+    state = wait.read_json(wait.state_path(config["project"]["name"], wait.state_name(me)), {})
+    state = state if isinstance(state, dict) else {}
+    read = max(float(state.get("polled_at") or 0), float(state.get("hook_read_at") or 0))
+    now = time.time() if now is None else now
+    if now - read < STALE_AFTER:
+        return ""
+    read_when = f"was last read for {me} {cli.ago(now - read)} ago" if read else f"wasn't read for {me}"
+    return f"GitHub {read_when}, so lines may be missing: `{cli.NAME} wait` reads it."
 
 
 def watchdog_note(config: dict, me: str, now: float | None = None) -> str:
@@ -865,7 +883,8 @@ def unread(config: dict, args) -> int:
     reads GitHub itself through wait.poll, with the wait's read time and ETag, at most once per UNREAD_EVERY seconds,
     so the lines it shows never print again in a later wait. It never stops the prompt: a problem goes to stderr. It
     also stamps the session ledger (recover.note_session), from the event's ids, and for a prompt the person typed in
-    a lead or an orchestrator session, the time they typed it."""
+    a lead or an orchestrator session, the time they typed it. When this session's last read of GitHub is over
+    STALE_AFTER seconds old, one line says so (stale_note), and the lines it has show all the same."""
     from colony import messages, recover, wait
 
     # The prompt stays in the window and is never kept: only the standing orders' correction reminder reads it
@@ -898,12 +917,15 @@ def unread(config: dict, args) -> int:
             print(note)
     try:
         entries = read_unread(config, args, me)
+        stale = stale_note(config, me)
     except (cli.ColonyError, OSError, ValueError, KeyError, TypeError) as e:
         print(f"{cli.NAME} hooks unread: {e}", file=sys.stderr)
         return 0
     if entries:
         print(f"Unread lines for {me}, which colony wait won't print again:")
         print("\n".join(wait.unread_text(entry) for entry in entries))
+    if stale:
+        print(stale)
     # After a compaction or a restart, the lines shown before it that the session hasn't acknowledged (messages.py).
     messages.redeliver_hook(config, me, {key: event.get(key) for key in ("hook_event_name", "source")},
                             [wait.unread_text(entry) for entry in entries])

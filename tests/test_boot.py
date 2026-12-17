@@ -390,7 +390,8 @@ def test_a_part_not_read_in_time_says_so_and_the_briefing_goes_on(repo, quiet_pa
     started = time.monotonic()
     lines = boot.briefing(CONFIG, deadline=0.5)
     assert time.monotonic() - started < 4
-    assert "Prs: not read in time." in lines and "Leads: not read (gh api failed: 401)." in lines
+    assert "Prs: not read in time; `gh pr list` reads them." in lines
+    assert "Leads: not read (gh api failed: 401); `colony who` reads them." in lines
 
 
 def test_a_new_lead_gets_the_briefing_without_asking(repo, monkeypatch, capsys):

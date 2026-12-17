@@ -47,6 +47,9 @@ from pathlib import Path
 from colony import cli, profile, wait
 
 DEADLINE = 12.0  # seconds the briefing's network parts get, together, so the SessionStart hook ends within its 20
+# What a session runs for a part of the briefing that wasn't read: the briefing says so rather than wait for it.
+NOT_READ = {"leads": f"; `{cli.NAME} who` reads them", "prs": "; `gh pr list` reads them",
+            "cards": f"; `{cli.NAME} board` reads them"}
 STALE_HANDOVER = 7 * 24 * 3600  # an automatic handover older than a week is left out of the briefing
 TAIL = 256 * 1024  # the bytes of a transcript's end the handover reads
 SAID_KEPT, SAID_MAX, LAST_MAX = 3, 600, 1000  # the person's last messages a handover keeps, and their length
@@ -1629,8 +1632,8 @@ def briefing(config: dict, args=None, offline: bool = False, deadline: float = D
         if isinstance(result, list):
             lines += result
         elif part in got:
-            lines.append(f"{part.capitalize()}: not read in time." if result is None else
-                         f"{part.capitalize()}: not read ({clean(str(result), 150)}).")
+            lines.append(f"{part.capitalize()}: not read in time{NOT_READ.get(part, '')}." if result is None else
+                         f"{part.capitalize()}: not read ({clean(str(result), 150)}){NOT_READ.get(part, '')}.")
     held = read_plan(config, lead) if lead else None
     if held:
         done = len([g for g in held["groups"] if g.get("done_at")])
