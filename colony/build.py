@@ -72,8 +72,13 @@ RISK = {"kinds": ["migrations", "auth", "payments", "deletion"], "lines": 200}
 # large modules held about 17 minutes of one agent's module work (the plain session's sub-agents took 1.7 to 5.9
 # minutes each) and gained from fanning out, while the medium six took one plain session 1.5 minutes in all.
 LARGE = {"cards": 3, "minutes": 15}
-DEFAULTS = {"builders": "panes", "review": "session", "slim": True, "walk": True, "risk": RISK, "large": LARGE}
+# The fast mode (colony/fast.py): cards split into at most `parts` parts by the files they own, one builder and one
+# reviewer per part at once. 3: this Mac's cap of three helper sessions; 6 at most, one task per builder.
+FAST = {"parts": 3}
+DEFAULTS = {"builders": "panes", "review": "session", "slim": True, "walk": True, "risk": RISK, "large": LARGE,
+            "mode": "serial", "fast": FAST}
 BUILDERS = ("panes", "headless")
+MODES = ("serial", "fast")
 PLACEMENTS = ("session", "subagent")
 # The context cuts measured in trial 3's preflight: a first turn of 9,180 tokens against 31,135 without them, with
 # the tool definitions, MCP servers and skill listing gone (research-context.md, cuts 1, 2, 3, 7 and 8).
@@ -119,6 +124,12 @@ def settings(config: dict) -> dict:
     found = {**DEFAULTS, **(config.get("build") or {})}
     found["risk"] = {**RISK, **(found.get("risk") or {})}
     found["large"] = {**LARGE, **(found.get("large") or {})}
+    found["fast"] = {**FAST, **(found.get("fast") or {})}
+    parts = found["fast"]["parts"]
+    if isinstance(parts, bool) or not isinstance(parts, int) or not 1 <= parts <= 6:
+        raise cli.ColonyError("[build] fast is { parts = <1 to 6 builders at once> }")
+    if found["mode"] not in MODES:
+        raise cli.ColonyError(f'[build] mode is "serial" or "fast", not {found["mode"]!r}')
     large = found["large"]
     if any(isinstance(large.get(k), bool) or not isinstance(large.get(k), (int, float)) or large[k] < 1
            for k in ("cards", "minutes")):
@@ -200,6 +211,79 @@ def read_plan(path: Path) -> Plan:
     if not cards:
         raise cli.ColonyError(f"the plan {path} has no `[[cards]]`: one table per card, each with its title")
     return Plan(request, [str(c) for c in data.get("constraints") or []], cards, Path(path))
+
+
+HEADING = re.compile(r"^(#{1,6})[ \t]+(\S.*?)[ \t]*#*[ \t]*$")
+NUMBERED = re.compile(r"^(\d+)[.)][ \t]+(\S.*)$")
+CHECK_LINE = re.compile(r"^[ \t]*(?:[-*][ \t]+)?(?:checks?|verify|verified by|tests?|run)[ \t]*:(.*)$", re.I)
+TICKED = re.compile(r"`([^`\n]+)`")
+PATHLIKE = re.compile(r"^[\w.-]+(?:/[\w.-]+)*/?$")
+
+
+def request_sections(text: str) -> list[tuple[str, str]]:
+    """The person's words split into cards' (title, text), each text word for word: by the headings of the shallowest
+    level that appears at least twice outside code fences, else by numbered items at the line's start, else one card
+    of the whole request. Text before the first section stays in the request, which every role reads whole."""
+    lines, fenced, heads, items = text.splitlines(), False, [], []
+    for n, line in enumerate(lines):
+        if line.lstrip().startswith(("```", "~~~")):
+            fenced = not fenced
+            continue
+        if fenced:
+            continue
+        if found := HEADING.match(line):
+            heads.append((n, len(found[1]), found[2]))
+        elif found := NUMBERED.match(line):
+            items.append((n, 0, found[2]))
+    levels = Counter(level for _, level, _ in heads)
+    marks = [h for h in heads if h[1] == min((lv for lv, c in levels.items() if c >= 2), default=0)]
+    if len(marks) < 2:
+        marks = items if len(items) >= 2 else []
+    if not marks:
+        first = next((line.strip() for line in lines if line.strip()), "the request")
+        return [(first.lstrip("#").strip()[:80], text.strip())]
+    ends = [n for n, _, _ in marks[1:]] + [len(lines)]
+    return [(title.strip()[:80], "\n".join(lines[n:end]).strip()) for (n, _, title), end in zip(marks, ends)]
+
+
+def request_plan(path: Path, root: Path, ref: str) -> Plan:
+    """A plan made by code from the person's words alone, with no model turn: the request word for word, one card per
+    section (request_sections), each card's files the backticked paths it names that exist at `ref` or whose folder
+    does, and its checks the backticked commands on its `Check:`, `Verify:`, `Test:` or `Run:` lines. A request file
+    is the person's own local words, like a lead's plan: never a line read from an issue."""
+    try:
+        text = Path(path).read_text()
+    except OSError as e:
+        raise cli.ColonyError(f"the request {path} does not read: {e}") from None
+    if not text.strip():
+        raise cli.ColonyError(f"the request {path} is empty: it is the person's words, word for word")
+    files = set(batch._git(root, "ls-tree", "-r", "--name-only", ref, check=False).splitlines())
+    dirs = {parent.as_posix() for f in files for parent in Path(f).parents if parent.as_posix() != "."}
+
+    def is_path(word: str) -> bool:  # a file at `ref`, a folder there, or a new file in a folder there
+        word = word.strip()
+        bare = word.rstrip("/")
+        if not bare or not PATHLIKE.match(word):
+            return False
+        return bare in files or bare in dirs or Path(bare).parent.as_posix() in dirs
+
+    cards = []
+    for title, section in request_sections(text):
+        checks = [cmd.strip() for line in section.splitlines() if (m := CHECK_LINE.match(line))
+                  for cmd in TICKED.findall(m[1]) if not is_path(cmd)]
+        owned = [w.strip() for w in TICKED.findall(section) if is_path(w) and w.strip() not in checks]
+        cards.append(Card(title, section, checks=list(dict.fromkeys(checks)), files=list(dict.fromkeys(owned))))
+    return Plan(text.strip(), [], cards, Path(path))
+
+
+def plan_toml(plan: Plan) -> str:
+    """A plan as the TOML read_plan reads, for the record of a plan code made from the words."""
+    q = json.dumps
+    out = [f"request = {q(plan.request)}", f"constraints = {q(plan.constraints)}"]
+    for card in plan.cards:
+        out += ["", "[[cards]]", f"title = {q(card.title)}", f"task = {q(card.task)}", f"checks = {q(card.checks)}",
+                f"files = {q(card.files)}"]
+    return "\n".join(out) + "\n"
 
 
 def split(plan: Plan) -> list[Plan]:
@@ -607,16 +691,24 @@ def build_name(args, plan_path: Path | None) -> str:
     return name
 
 
-def make(config: dict, args) -> Build:
-    """The Build for the command line: its plan, name, account (batch._account), person, placement and start."""
-    plan = read_plan(Path(args.plan).expanduser())
+def make(config: dict, args, started: float = 0.0) -> Build:
+    """The Build for the command line: its plan, the lead's file or one code makes from the person's words
+    (`--request`, request_plan), name, account (batch._account), person, placement and start. `started` is the clock
+    at the request, when the caller took it first."""
+    start = getattr(args, "from_branch", None) or f"origin/{config['project']['base']}"
+    if getattr(args, "request", None):
+        root = batch._root(config, args)
+        plan = request_plan(Path(args.request).expanduser(), root,
+                            start if batch._git(root, "rev-parse", "--verify", "--quiet", start, check=False)
+                            else "HEAD")
+    else:
+        plan = read_plan(Path(args.plan).expanduser())
     placement = getattr(args, "review", None) or settings(config)["review"]
     account = batch._account(config, args)
-    start = getattr(args, "from_branch", None) or f"origin/{config['project']['base']}"
     labels = {str(card.issue) if card.issue else f"card-{n}": "" for n, card in enumerate(plan.cards, 1)}
     b = Build(config, build_name(args, plan.path), labels, start, batch._root(config, args), account,
               bool(getattr(args, "dry_run", False)), True, person=batch._person(config, args, account[0]),
-              plan=plan, placement=placement)
+              plan=plan, placement=placement, started=started)
     b.cards = dict.fromkeys(labels, b.branch)
     b.size, why = sizing(config, plan)
     b.record.update(size=b.size, size_why=why)
@@ -814,13 +906,14 @@ def open_draft(b: Build) -> None:
 # The review
 
 
-def diff_file(b: Build, name: str, base: str, head: str) -> Path:
+def diff_file(b: Build, name: str, base: str, head: str, paths=()) -> Path:
     """Write the review's package: the commits, a stat and the full diff from `base` to `head`, generated paths left
-    out, with surrounding context; return its path."""
+    out, with surrounding context, only `paths` when given; return its path."""
     exclude = [f":(exclude){glob}" for glob in b.project.get("generated", [])]
+    scope = [f":(literal){p}" for p in paths] or ["."]
     log = b.git("log", "--format=%h %s", f"{base}..{head}", check=False)
-    stat = b.git("diff", "--stat", base, head, "--", ".", *exclude, check=False)
-    diff = batch._run(["git", "diff", "--no-color", "--no-ext-diff", "-U10", base, head, "--", ".", *exclude],
+    stat = b.git("diff", "--stat", base, head, "--", *scope, *exclude, check=False)
+    diff = batch._run(["git", "diff", "--no-color", "--no-ext-diff", "-U10", base, head, "--", *scope, *exclude],
                       b.wt).stdout
     path = b.reports / name
     path.write_text(f"Range {base}..{head}\n\nCommits:\n{log or '(none)'}\n\n{stat}\n\n{diff or '(no change)'}\n",
@@ -1076,8 +1169,8 @@ def open_findings(reviews: list[dict], answers: dict[str, dict]) -> list[dict]:
 # The fix round
 
 
-def findings_file(b: Build, r: int, items: list[dict]) -> Path:
-    """Write round r's findings for the builder, each with its id, and return the path."""
+def findings_file(b: Build, r: int, items: list[dict], name: str = "") -> Path:
+    """Write round r's findings for the builder, each with its id, and return the path (`name`, or findings-<r>.md)."""
     lines = [f"# Round {r}: to fix or decline", ""]
     for f in items:
         place = f"{f.get('file', '')}:{f.get('line', 0)}" if f.get("file") else "no file"
@@ -1085,7 +1178,7 @@ def findings_file(b: Build, r: int, items: list[dict]) -> Path:
                   f.get("what_goes_wrong", ""), *([f"Input: {f['input_that_shows_it']}"]
                                                   if f.get("input_that_shows_it") else []),
                   *([f"Smallest fix: {f['smallest_fix']}"] if f.get("smallest_fix") else []), ""]
-    path = b.reports / f"findings-{r}.md"
+    path = b.reports / (name or f"findings-{r}.md")
     path.write_text("\n".join(lines), newline="\n")
     return path
 
@@ -1492,6 +1585,9 @@ def resume_line(config: dict, folder: Path) -> str:
     record = {}
     with contextlib.suppress(OSError, ValueError):
         record = json.loads((folder / "record.json").read_text())
+    if record.get("parts"):  # the fast mode: one builder per part, each in its own worktree
+        lines = [f"part {p['part']}: {p['resume']}" for p in record["parts"] if p.get("resume")]
+        return "; ".join(lines) or "no part's builder has started yet"
     sid = record.get("builder_session") or session_id(read_stream(folder / "build.jsonl"))
     if not sid:
         return "the builder's session has not started yet"
@@ -1646,13 +1742,21 @@ def run_build(config: dict, args) -> int:
     EXIT[status]."""
     if any(getattr(args, key, None) for key in ("status", "follow", "pause", "go_on", "stop")):
         return control(config, args)
-    if not getattr(args, "plan", None):
-        raise cli.ColonyError(f"`{cli.NAME} build` needs a plan file: `{cli.NAME} build <plan.toml>`")
+    started = time.monotonic()  # the request: every step's seconds count from here
+    if not getattr(args, "plan", None) and not getattr(args, "request", None):
+        raise cli.ColonyError(f"`{cli.NAME} build` needs a plan file, `{cli.NAME} build <plan.toml>`, or the person's "
+                              f"words, `{cli.NAME} build --request <words.md>`")
+    if getattr(args, "plan", None) and getattr(args, "request", None):
+        raise cli.ColonyError(f"`{cli.NAME} build` takes a plan file or --request, not both")
     if not headless_on(config):
         raise cli.ColonyError('`colony build` runs headless builders, a pilot: set [build] builders = "headless" in '
                               f"{cli.DIR}/{cli.CONFIG_NAME} or {cli.DIR}/colony.local.toml to use it. With pane "
                               "builders the lead hands out cards and runs `colony batch`, as before")
-    b = make(config, args)
+    if getattr(args, "fast", False) or settings(config)["mode"] == "fast":
+        from colony import fast
+
+        return fast.run_fast(config, args, started)
+    b = make(config, args, started)
     if b.dry:
         print(plan_text(b))
         return 0
@@ -1674,6 +1778,11 @@ def register(sub) -> None:
     p = sub.add_parser("build", help="the default path: one headless builder for a plan, checks, a fresh review run "
                                      "by code, fixes by the same builder, one pull request, and one of three statuses")
     p.add_argument("plan", nargs="?", help="the plan file: the person's words and the cards with their checks")
+    p.add_argument("--request", metavar="FILE", help="the person's words instead of a plan: code splits them into "
+                                                     "cards by their headings or numbered items, word for word")
+    p.add_argument("--fast", action="store_true", help="the fast mode ([build] mode = \"fast\"): the cards split "
+                                                       "by the files they own, a builder and a reviewer per part at "
+                                                       "once, each review starting as its part's commit lands")
     p.add_argument("--name", help="the build's name, the plan file's name by default")
     p.add_argument("--review", choices=PLACEMENTS, help="where the reviewer runs: a fresh session code starts "
                                                         "(session, the default) or a sub-agent inside the builder's "
