@@ -216,7 +216,7 @@ Work reaches a pull request that is ready for review only through `colony batch`
 - a `gh api` call that opens a pull request with no `draft=true`, or the GraphQL `markPullRequestReadyForReview` or `createPullRequest` without `draft: true`;
 - a GitHub tool's `create_pull_request` without `draft: true`, or `update_pull_request` with `draft: false`.
 
-A draft always passes, and the person marks it ready. Each batch writes the head commit it pushed for its pull request to `~/.colony/<project>/gates.json`, which the file guard keeps from the file tools. The guard follows `sh -c` and `eval`, as the merge guard does, and the person's own sessions in the repo are not held to it. Like every hook, it stops an honest mistake, not a determined agent: the code host's required reviews are the lock.
+A draft always passes, and the person marks it ready. Each batch writes the head commit it pushed for its pull request to `~/.colony/<project>/gates.json`, which the file guard keeps from the file tools, and a Bash line that names `gates.json`, even split by quotes, is refused, as for the merge state files. The guard follows `sh -c`, `eval` and gh aliases, and refuses an `xargs` that runs `gh pr create`, `gh pr ready` or `gh api`, as the merge guard does. The person's own sessions in the repo are not held to it. Like every hook, it stops an honest mistake, not a determined agent: a program the line runs, such as `python3 -c` with a subprocess call, `curl` to GitHub's API, or a GraphQL query read from a file, gets past it, and the code host's required reviews are the lock.
 
 ### The kill guard
 
