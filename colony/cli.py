@@ -68,10 +68,10 @@ WARM_PROMPT = ("You open warm, with no card yet: read your role's skill and the 
 RENAME = ("Rename this session in the app's sidebar to {name}, with the app's own rename tool when you have one; "
           "when you have none, skip this quietly.")
 SESSION_NAME = re.compile(r"[a-z0-9][a-z0-9.-]*")
-RESEARCHER, SPEC, TESTER = "researcher", "spec", "tester"  # the sessions `colony research`, `spec` and `tester` open
+RESEARCHER, SPEC = "researcher", "spec"  # the sessions `colony research` and `colony spec` open
 ROLES = ("lead", "builder", "reviewer", "walker", "fixer")
 # Roles a colony.toml may leave out: each one missing takes the builder's settings.
-BUILDER_LIKE = (RESEARCHER, SPEC, TESTER)
+BUILDER_LIKE = (RESEARCHER, SPEC)
 FULL = 90.0  # an account at or past this percent of a window has no room, for has_room
 REQUIRED = {
     "project": ("name", "repo", "base", "checks"),
@@ -2158,7 +2158,7 @@ def brief(name: str) -> tuple[str, str]:
 
 
 def open_brief(config: dict, args, role: str, **values: str) -> int:
-    """Open a researcher, the spec agent or a tester on this computer, whose first prompt is its brief filled in:
+    """Open a researcher or the spec agent on this computer, whose first prompt is its brief filled in:
     `{project}`, `{knowledge}` (the vault folder, `[knowledge] vault`) and the request (`{question}`, `{feature}` or
     `{release}`)."""
     from colony import batch, vault
@@ -2173,7 +2173,7 @@ def open_brief(config: dict, args, role: str, **values: str) -> int:
                             **values)
     except KeyError as e:
         raise ColonyError(f"{source}: {e.args[0]}") from None
-    from colony import boot, capacity  # a lead's researcher, spec agent or tester is its helper: placed as one,
+    from colony import boot, capacity  # a lead's researcher or spec agent is its helper: placed as one,
 
     capacity.choose_helper_account(config, args)  # off a live lead's own account, and started with its orders
     return launch(config, args, role, role, with_orders(prompt, boot.helper_brief(config)))

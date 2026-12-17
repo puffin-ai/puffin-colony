@@ -709,7 +709,7 @@ def test_research_opens_a_researcher_whose_brief_holds_the_question(config, caps
 
 
 def test_a_leads_researcher_starts_with_its_leads_standing_orders(config, capsys, monkeypatch):
-    """The profile and boot join: a researcher, spec agent or tester a lead opens is its helper, and its first prompt
+    """The profile and boot join: a researcher or spec agent a lead opens is its helper, and its first prompt
     carries the lead's standing orders for helpers, read through profile.py (boot.helper_brief)."""
     from colony import profile
 
@@ -756,9 +756,9 @@ def test_a_brief_with_an_unknown_placeholder_or_an_empty_request_is_refused(conf
     assert error in capsys.readouterr().err
 
 
-def test_a_config_without_the_researcher_spec_or_tester_role_takes_the_builders_settings(config):
-    assert "researcher" not in CONFIG and "spec =" not in CONFIG and "tester" not in CONFIG  # an 0.1 colony.toml loads
-    for role in (cli.RESEARCHER, cli.SPEC, cli.TESTER):
+def test_a_config_without_the_researcher_or_spec_role_takes_the_builders_settings(config):
+    assert "researcher" not in CONFIG and "spec =" not in CONFIG  # an 0.1 colony.toml loads
+    for role in (cli.RESEARCHER, cli.SPEC):
         assert config["roles"][role] == config["roles"]["builder"] == {"model": "m", "effort": "medium"}
     config["roles"]["builder"]["effort"] = "low"
     assert config["roles"][cli.SPEC]["effort"] == "medium"  # a copy, not the builder's own table

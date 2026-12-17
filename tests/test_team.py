@@ -308,8 +308,8 @@ def lead_on_main(host, monkeypatch):
     return '[pool]\norder = "listed"\n'
 
 
-def test_researchers_spec_agents_and_testers_keep_the_lead_its_room(lead_on_main, host, capsys):
-    """Task 81's gap: a lead's researcher, spec agent or tester took the plain pick, main, the lead's own account,
+def test_researchers_and_spec_agents_keep_the_lead_its_room(lead_on_main, host, capsys):
+    """Task 81's gap: a lead's researcher or spec agent took the plain pick, main, the lead's own account,
     with no room kept for the lead. It now opens as any helper does (capacity.place): main's 5-hour window at 70%
     with an hour to its reset fits one more session, but not the lead's 10% too."""
     reading(host.parent / "main", five=70, week=10, five_resets_in=timedelta(hours=1))

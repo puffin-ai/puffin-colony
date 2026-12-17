@@ -1,10 +1,10 @@
 # Real-use testing
 
-Testers and leads check work on a running app the way a person would use it. This page covers what they share: the test accounts and fixtures the person prepared.
+Leads and walkers check work on a running app the way a person would use it. This page covers the test accounts and fixtures the person prepared, which leads reuse.
 
 ## Test accounts and fixtures
 
-A person often prepares test accounts and test data before testing starts, such as an admin account on staging, a shop seeded with orders, or a sandbox payment account. Colony keeps a list of them, the registry, in `.colony/fixtures.toml`. It is committed with the repo, so every tester and every lead on every computer reads the same list, and reuses what is there instead of asking the person again.
+A person often prepares test accounts and test data before testing starts, such as an admin account on staging, a shop seeded with orders, or a sandbox payment account. Colony keeps a list of them, the registry, in `.colony/fixtures.toml`. It is committed with the repo, so every lead on every computer reads the same list, and reuses what is there instead of asking the person again.
 
 The registry holds references only: what each one is, where it lives, its login name, how to make or reset it, and where its secret is kept, such as a password manager's entry. It never holds a password, a token or any other secret: `colony fixtures add` refuses a value that looks like one.
 
