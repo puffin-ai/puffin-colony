@@ -1,7 +1,8 @@
 """Ending a person's part. Without it, a lead closes its helpers by finding and killing their processes, can miss
 one, and after a handoff the other person's builders keep asking the side that closed.
 
-`colony stop [<name> ...]` stops this project's Colony sessions on this computer: a background one with `claude stop`,
+`colony stop [<name> ...]` stops this project's Colony sessions on this computer that run in this clone, its main
+checkout or a worktree of it, never another clone's of the same names (this_clone): a background one with `claude stop`,
 which keeps its conversation, and an interactive one with a terminate signal to the one process id `claude agents`
 lists for it. It is the safe way to close a session by name, where a kill by pattern, which the kill guard refuses,
 can end every session on the computer. It never stops the session that runs it, and keeps one whose own folders hold
@@ -76,6 +77,30 @@ def uncommitted(config: dict, agent: dict) -> str:
     return ""
 
 
+def this_clone(agent: dict) -> bool:
+    """Whether a listed session runs in this clone, the main checkout or a worktree of it, by the git common dir its
+    folder shares with the one stop runs in; a folder in no clone counts, a folder gone from disk counts when it was
+    inside the main checkout, and a session that names no folder counts. In trial 2 `colony stop builder-1` in a fresh clone found the old builder-1
+    sessions of another checkout of the same project, under the same names, and kept them for that checkout's
+    uncommitted work, while the trial's own builders went on."""
+    from colony import folders
+
+    cwd = str(agent.get("cwd") or "")
+    if not cwd:
+        return True
+    try:
+        ours = folders.common_dir().resolve()
+    except cli.ColonyError:
+        return True  # outside a clone stop can't tell, and stops by name as before
+    if Path(cwd).is_dir():
+        try:
+            return folders.common_dir(Path(cwd)).resolve() == ours
+        except cli.ColonyError:
+            return True  # a folder in no clone is no other clone's
+    main = ours.parent if ours.name == ".git" else None
+    return main is not None and (Path(cwd).resolve() == main or main in Path(cwd).resolve().parents)
+
+
 def short(project: str, agent: dict) -> str:
     """A session's Colony name, without `<project>-`, in lower case, such as builder-2."""
     return str(agent.get("name", "")).removeprefix(f"{project}-").lower()
@@ -98,7 +123,8 @@ def workspace_sessions(config: dict, wanted: set[str], skip: str) -> list[dict]:
     found = []
     for space in cli.cmux_workspaces():
         name = space["title"].lower().removeprefix(f"{project}-")
-        if space["title"].lower().startswith(f"{project}-") and name in wanted and space["id"] != skip:
+        if space["title"].lower().startswith(f"{project}-") and name in wanted and space["id"] != skip \
+                and this_clone(space):
             found.append({"name": f"{project}-{name}", "kind": "cmux", "cmux_workspace": space["id"],
                           "cwd": space["cwd"]})
     return found
@@ -175,8 +201,8 @@ class Missing(cli.ColonyError):
 
 
 def close(config: dict, names: list[str], force: bool = False, missing_ok: bool = False) -> tuple[list[str], list[str]]:
-    """Stop this project's sessions by name, or every other one when `names` is empty, on any account and in any
-    terminal: background and interactive sessions `claude agents` lists on each settings folder, and, for a name it
+    """Stop this project's sessions in this clone (this_clone) by name, or every other one when `names` is empty, on
+    any account and in any terminal: background and interactive sessions `claude agents` lists on each settings folder, and, for a name it
     lists nowhere, the cmux workspace Colony opened it in. It never stops the session that runs it, and keeps one
     whose own folders (own_folders) hold uncommitted work unless `force`. A stopped lead's queued waves are cancelled,
     and its helpers stop with it, as `plan done` closes a group's lead through here: its warm ones (capacity.drop_warm)
@@ -190,7 +216,7 @@ def close(config: dict, names: list[str], force: bool = False, missing_ok: bool 
     own_space = os.environ.get(cli.CMUX_WORKSPACE_ENV, "")
     project = config["project"]["name"]
     here = [agent for agent in cli.running_sessions(config) if not (me and agent.get("sessionId") == me)
-            and not (own_space and agent.get("cmux_workspace") == own_space)]
+            and not (own_space and agent.get("cmux_workspace") == own_space) and this_clone(agent)]
     given = [name.strip().lower() for name in names if name.strip()]
     missing: list[str] = []
     if given:
