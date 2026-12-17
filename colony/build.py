@@ -61,6 +61,16 @@ from colony.batch import Finding, Stop
 READY, BLOCKED, PERSON = "ready", "blocked", "needs the person"
 STATUSES = (READY, BLOCKED, PERSON)
 EXIT = {READY: 0, BLOCKED: 1, PERSON: 3}  # the command's exit code for each status
+# One meaning per status, and what the lead does next. ready: code proved the checks and a review at the pull
+# request's head. blocked: code could not prove it (a check fails or none ran, the review is missing, unproven or
+# stale, the walk fails, a step or GitHub failed); the person steps in only to say whether to try again. needs the
+# person: everything code can prove holds, and a decision only the person may make is left: a finding the builder and
+# the reviewer still disagree on after two rounds, or their yes to risk-flagged work.
+NEXT = {READY: "give the person the pull request; the merge is theirs",
+        BLOCKED: "tell the person what failed, then, with their say, fix the cause in a new plan and run "
+                 "`colony build` again under a new --name",
+        PERSON: "ask the person the one decision above; on their yes to risk-flagged work they mark the pull request "
+                "ready, and on a disputed finding their answer goes into a new plan"}
 MAX_ROUNDS = 2  # review rounds: a full review, then one read of the fix; a third is the person's call
 # Risk-flagged work, as data: a change on the risk list (cycle.risks_of) under one of these kinds, or at least
 # `lines` changed lines of code (cycle.counts: tests, lockfiles and generated files left out). `[build] risk` names
@@ -141,6 +151,21 @@ def settings(config: dict) -> dict:
 def headless_on(config: dict) -> bool:
     """Whether this repo runs the headless pilot, `[build] builders = "headless"`."""
     return settings(config)["builders"] == "headless"
+
+
+def entry_line(config: dict) -> str:
+    """What Colony itself tells a lead in a repo that builds with `colony build`, wherever it would take the old card
+    and helper path: the briefing, `colony playbook lead`, and `colony helpers`, `colony open` and `colony card new`.
+    "" while pane builders are on. A live lead given a task in such a repo took the old path twice before."""
+    try:
+        if not headless_on(config):
+            return ""
+    except cli.ColonyError:
+        return ""
+    return (f"This repo builds with `{cli.NAME} build <plan>` ([build] builders = \"headless\"): write one plan file "
+            f"with the person's words and the cards, run `{cli.NAME} build <plan>` once in the background, and wait "
+            "for ready, blocked or needs the person. Open no helper and make no card for that work; "
+            f"`{cli.NAME} playbook build` says how.")
 
 
 def now() -> str:
@@ -533,8 +558,14 @@ class Build(batch.Batch):
 
     def agent_env(self) -> dict:
         """The batch's agent environment without the lead's session keys (SESSION_KEYS), so a builder or reviewer
-        hook never takes it for the lead that ran `colony build`."""
-        return {k: v for k, v in super().agent_env().items() if k not in SESSION_KEYS}
+        hook never takes it for the lead that ran `colony build`, and with a Colony identity of its own,
+        `build-<name>`, so the guards hold it, the ready guard among them, while $COLONY_BUILD quiets the hooks that
+        show a lead's or helper's lines (cli.BUILD_QUIET). A large build's builder may fan out past the subagent
+        guard's cap ($COLONY_FAN_OUT)."""
+        env = {k: v for k, v in super().agent_env().items() if k not in SESSION_KEYS}
+        env.update({cli.SESSION_ENV: f"build-{self.name}".lower(), cli.BUILD_ENV: self.name,
+                    "COLONY_FAN_OUT": "1" if self.size == "large" else "0"})
+        return env
 
     def spawn(self, cmd, **kwargs) -> subprocess.Popen:
         """The batch's spawn, with each running process's id kept in state.json, so `--pause` and `--go-on` reach
@@ -1346,7 +1377,7 @@ def verdict(b: Build, flags: list[str], answers: dict[str, dict]) -> tuple[str, 
         return BLOCKED, f"the checks {last.get('result')} on the final head: {last.get('line', '')}"
     if why := covered(b, b.record["reviews"], final):
         said = b.record.get("subagent_proof") if b.placement == "subagent" and not b.record.get("risk") else ""
-        return PERSON, f"no proven review covers the final head: {said or why}"
+        return BLOCKED, f"no proven review covers the final head: {said or why}"
     left = open_findings(b.record["reviews"], answers)
     if blocking := [f for f in left if f["severity"] == "blocking"]:
         return PERSON, (f"{len(blocking)} blocking finding(s) still open after {len(b.record['reviews'])} review "
@@ -1375,7 +1406,8 @@ def evidence(b: Build, status: str, why: str, answers: dict[str, dict], flags: l
     review and walk with the head it covers, every finding with the builder's answer, and the measurements."""
     final = b.head() if b.wt.exists() else ""
     rec = b.record
-    lines = [f"status: {status}: {why}", "", *[f"> {line}" for line in b.plan.request.splitlines()], "", "## Cards"]
+    lines = [f"status: {status}: {why}", "", f"next: {NEXT[status]}", "",
+             *[f"> {line}" for line in b.plan.request.splitlines()], "", "## Cards"]
     lines += [f"- {c.title}" + (f" (Closes #{c.issue})" if c.issue else "") for c in b.plan.cards]
     lines += ["", f"## Proof at the final head `{final[:12]}`", "", "| Step | Range or head | Result |",
               "| --- | --- | --- |"]
@@ -1415,8 +1447,9 @@ def evidence(b: Build, status: str, why: str, answers: dict[str, dict], flags: l
                  f"{tokens_text(totals['subagents']['tokens'])}" if totals["subagents"]["count"] else ""),
               f"- GitHub, before this record: {len(rec['github'])} calls, {sum(c['write'] for c in rec['github'])} "
               f"writes, {sum(issue_comment(c['call']) for c in rec['github'])} issue comments; this record and, when "
-              f"ready, the ready mark follow; pushes {rec['pushes']}; retries {rec['retries']}; interventions "
-              f"{len(rec['interventions'])}",
+              f"ready, the ready mark follow; pushes {rec['pushes']}; retries {rec['retries']}",
+              f"- interventions through colony build: {len(rec['interventions'])}; the lead's conversation with the "
+              "person is not counted",
               f"- record: `{b.reports / 'record.json'}`", "", b.trailer, ""]
     return "\n".join(lines)
 
@@ -1487,6 +1520,7 @@ def finish(b: Build, status: str, why: str, answers: dict[str, dict], flags: lis
                 b.gh("api", "-X", "PATCH", f"repos/{b.project['repo']}/pulls/{pr['number']}", "-f",
                      f"body={body.read_text()}")
                 if status == READY:
+                    batch.record_gate(b)  # the gate record the ready guard reads, at the exact reviewed head
                     b.gh("pr", "ready", str(pr["number"]), "--repo", b.project["repo"])
                     b.record["ready_at"] = now()
                 elif not held.get("isDraft", True):  # marked ready by anything but code: take it back
@@ -1497,13 +1531,19 @@ def finish(b: Build, status: str, why: str, answers: dict[str, dict], flags: lis
                 b.record["ready_seconds"] = None
     elif status == READY:  # no pull request to mark: nothing is ready
         status, why, b.record["ready_seconds"] = BLOCKED, "no pull request was opened", None
-    b.record.update(status=status, why=why, ended=now(), seconds=b.seconds(),
-                    totals=session_totals(b.record["sessions"]))
+    b.record.update(status=status, why=why, next=NEXT[status], ended=now(), seconds=b.seconds(),
+                    totals=session_totals(b.record["sessions"]),
+                    final_head=b.head() if b.wt.exists() else "",
+                    interventions_note=INTERVENTIONS_NOTE)
     b.record["interventions"] += read_interventions(b)
     b.state.update(result=f"{status}: {why}", running={}, pids=[])
     b.save()
     b.save_record()
     return status
+
+
+INTERVENTIONS_NOTE = ("counts only what reached `colony build` (--pause, --go-on, --stop); what the person says to the "
+                      "lead is not counted")
 
 
 def pr_state(b: Build, number) -> dict:
@@ -1593,6 +1633,35 @@ def resume_line(config: dict, folder: Path) -> str:
     return f"cd {shlex.quote(record.get('worktree', ''))} && {env}claude --resume {sid}"
 
 
+def recheck(config: dict, folder: Path, record: dict) -> str:
+    """For a build that ended ready: read the pull request's head on GitHub, and when it is no longer the head code
+    checked and reviewed, such as after a commit pushed later, take the ready mark back, record the build as blocked,
+    and say so. "" when it still holds, or the build did not end ready."""
+    from colony import wait
+
+    pr = record.get("pr") or {}
+    if record.get("status") != READY or not pr.get("number") or not record.get("final_head"):
+        return ""
+    repo = config["project"]["repo"]
+    try:
+        held = json.loads(wait.gh("pr", "view", str(pr["number"]), "--repo", repo, "--json", "headRefOid,isDraft")
+                          or "{}")
+    except (wait.GhError, ValueError) as e:
+        return f"GitHub could not be read to check the pull request's head, so ready is not confirmed: {e}"
+    if held.get("headRefOid") == record["final_head"]:
+        return ""
+    if not held.get("isDraft", True):
+        wait.gh("pr", "ready", str(pr["number"]), "--repo", repo, "--undo")
+    why = (f"the pull request's head moved to {str(held.get('headRefOid'))[:12]} after the review of "
+           f"{record['final_head'][:12]}, so it is a draft again")
+    record.update(status=BLOCKED, why=why, next=NEXT[BLOCKED], ready_seconds=None, ready_withdrawn=now())
+    (folder / "record.json").write_text(json.dumps(record, indent=1, default=str), newline="\n")
+    state = state_of(folder)
+    state["result"] = f"{BLOCKED}: {why}"
+    (folder / "state.json").write_text(json.dumps(state, indent=2), newline="\n")
+    return f"ready withdrawn: {why}"
+
+
 def note_intervention(folder: Path, what: str) -> None:
     """Note an intervention for the running build, which adds it to its record when it ends."""
     with (folder / "interventions.jsonl").open("a") as out:
@@ -1666,7 +1735,12 @@ def control(config: dict, args) -> int:
         record = {}
         with contextlib.suppress(OSError, ValueError):
             record = json.loads((folder / "record.json").read_text())
+        if withdrawn := recheck(config, folder, record):
+            state = state_of(folder)
+            print(f"build {name}: {withdrawn}")
         print(f"build {name}: {state.get('result') or 'running, step ' + str(state.get('step', 'starting'))}")
+        if record.get("next"):
+            print(f"next: {record['next']}")
         print(f"live log: {folder}/*.jsonl, or `{cli.NAME} build --follow {name}`")
         print(f"builder's session in a terminal: {resume_line(config, folder)}")
         if record.get("pr"):
@@ -1758,7 +1832,7 @@ def run_build(config: dict, args) -> int:
         restore()
     pr = (b.record.get("pr") or {}).get("url", "")
     print(f"colony build {b.name}: {status}: {b.record['why']}." + (f" {pr}" if pr else "")
-          + f"\nRecord: {b.reports / 'record.json'}", flush=True)
+          + f"\nNext: {NEXT[status]}.\nRecord: {b.reports / 'record.json'}", flush=True)
     return EXIT[status]
 
 

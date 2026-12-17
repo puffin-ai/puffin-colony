@@ -35,6 +35,11 @@ DISPLAY = "Puffin Colony"
 DIR = f".{NAME}"  # the folder a host repo keeps Colony's files in: the config, rules, playbook and reports
 CONFIG_NAME = f"{NAME}.toml"
 SESSION_ENV, PERSON_ENV = f"{NAME.upper()}_SESSION", f"{NAME.upper()}_PERSON"
+BUILD_ENV = f"{NAME.upper()}_BUILD"  # set in a `colony build` session, which a Colony identity names for the guards
+# The hooks a build session skips: they show a lead's or helper's lines, orders and handover, which a headless builder
+# or reviewer has none of. The guards still hold it.
+BUILD_QUIET = (["session-hook"], ["hooks", "unread"], ["hooks", "prompted"], ["hooks", "asking"],
+               ["hooks", "stopped"], ["hooks", "ended"], ["hooks", "tasks"])
 CLAUDE_SESSION_ENV = "CLAUDE_CODE_SESSION_ID"  # Claude Code gives each command and hook its session's id
 CLAUDE_SESSION_ID = re.compile(r"[A-Za-z0-9-]{1,100}")
 LEAD = "lead"
@@ -1711,7 +1716,12 @@ def playbook(config: dict, args) -> int:
         print(f"{NAME}: {DIR}/playbook.md is not installed here, so this is the package's copy", file=sys.stderr)
         text = package_file("playbook.md")
     intro, parts = playbook_parts(text)
-    out: list[str] = []
+    _, packaged = playbook_parts(package_file("playbook.md"))
+    added: list[str] = []  # a role's section an older copy lacks, such as Build, printed from the package
+    from colony import build
+
+    out: list[str] = [line] if (line := build.entry_line(config)) and any(
+        word.lower() in ("lead", "build", "orchestrator") for word in args.names) else []
     for word in args.names:
         word = " ".join(word.replace("-", " ").replace("_", " ").split()).lower()
         if word in ("lead", "builder"):
@@ -1724,12 +1734,19 @@ def playbook(config: dict, args) -> int:
         if names[0] not in parts:  # an older copy may lack a shared section, which a role then goes without
             known = ", ".join(dict.fromkeys([*PLAYBOOK_ROLES, *parts]))
             raise ColonyError(f"{path} has no {names[0]} section; name a role or a section: {known}")
+        if word in PLAYBOOK_ROLES:
+            for name in names:
+                if name not in parts and name in packaged:
+                    parts[name] = packaged[name]
+                    added.append(name)
         names = [name for name in names if name in parts]
         if word in PLAYBOOK_ROLES and intro not in out:
             out.append(intro)
         out += [parts[name] for name in names if parts[name] not in out]
     print("\n\n".join(out))
-    rest = [name for name in parts if parts[name] not in out and not any(parts[name] in part for part in out)]
+    if used := [name for name in added if packaged[name] in out]:
+        print(f"\n({', '.join(used)}: from the installed package, since {path.name} here has no such section)")
+    rest = [name for name in parts if name not in added and parts[name] not in out and not any(parts[name] in part for part in out)]
     if rest:
         print(f"\nOther sections, each with `{NAME} playbook <section>` when a step points there: {', '.join(rest)}.")
     return 0
@@ -1781,7 +1798,10 @@ def open_builder(config: dict, args) -> int:
     its status comment (wait.expect_status). A task group's lead name opens that group's lead instead, or refuses
     (boot.open_plan_lead). A builder whose last session for this lead stopped with its context under half full
     continues that conversation on its account instead of starting afresh (recover.continuable)."""
-    from colony import wait
+    from colony import build, wait
+
+    if note := build.entry_line(config):
+        print(f"{NAME}: note: {note}", file=sys.stderr)
 
     from colony import recover
 
@@ -1905,6 +1925,10 @@ def helpers(config: dict, args) -> int:
     the next default, in .colony/local.toml. `--open` opens them in waves, each on an account under its cap of busy
     helpers, while this computer has room (capacity.open_helpers). The question names the account the first would
     open on now (capacity.place), never a live lead's own unless the rule for it allows."""
+    from colony import build
+
+    if note := build.entry_line(config):
+        print(f"{NAME}: note: {note}", file=sys.stderr)
     from colony import wait
 
     lead = wait.lead_name(config, args)
@@ -3132,6 +3156,8 @@ def main(argv=None) -> int:
         return portable.relaunch_in_utf8(sys.argv[1:] if argv is None else list(argv))
     from colony import repos  # the repo's pin decides the version, before parsing, and an old install says so
     words = sys.argv[1:] if argv is None else list(argv)
+    if os.environ.get(BUILD_ENV) and any(words[:len(quiet)] == quiet for quiet in BUILD_QUIET):
+        return 0
     if words[:1] not in (["session-hook"], ["hooks"]) and (note := repos.update_notice()):  # a hook keeps its budget
         print(note, file=sys.stderr)
     handed = repos.hand_off(words)

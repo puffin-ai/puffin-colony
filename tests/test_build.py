@@ -6,6 +6,7 @@ import os
 import re
 import shlex
 import subprocess
+import sys
 from argparse import Namespace
 from pathlib import Path
 
@@ -197,6 +198,17 @@ by = "walk"
 """
 
 
+@pytest.fixture(autouse=True)
+def own_home(tmp_path, monkeypatch):
+    """Each test's home folder is its own, so the gate record a ready build writes (batch.record_gate) never reaches
+    the real ~/.colony."""
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    return home
+
+
 @pytest.fixture
 def repo(tmp_path, monkeypatch):
     """A clone of a bare origin on main, with a doc, a service and a Python module."""
@@ -363,7 +375,7 @@ def test_a_clean_build_is_ready_with_a_draft_first_one_evidence_record_and_no_is
     # The builder: headless, on the picked account, a short prompt pointing at its brief, with its context cut.
     assert builder["prompt"].startswith("Read your brief at ") and len(builder["prompt"]) < 300
     assert builder["config_dir"] == config["accounts"]["one"]["config_dir"]
-    assert builder["colony_session"] == ""  # never taken for the lead by its hooks
+    assert builder["colony_session"] == "build-bunch"  # a Colony identity of its own, never the lead's
     argv = builder["argv"]
     assert argv[argv.index("--tools") + 1] == "Bash,Read,Edit,Write"
     for flag in ("--strict-mcp-config", "--disable-slash-commands", "--json-schema", "--disallowedTools"):
@@ -458,7 +470,7 @@ def test_a_review_the_session_skipped_is_never_recorded_as_ready(tmp_path, repo,
     config = make_config(tmp_path, 'review = "subagent"')
     monkeypatch.setenv("STUB_BUILD", "skip-review")
     code, record = run(config, tmp_path, repo)
-    assert record["status"] == build.PERSON and record["ready_seconds"] is None
+    assert record["status"] == build.BLOCKED and record["ready_seconds"] is None
     assert "started no reviewer sub-agent" in record["why"] and record["reviews"] == []
     assert ["pr", "ready", "7"] not in [call[:3] for call in gh_calls(stubs)]
     # Code asked once for the proof, in the same session, then stopped asking.
@@ -483,7 +495,7 @@ def test_proof_of_review_that_does_not_cover_the_final_head_is_rejected(tmp_path
     # The sub-agent read the first commit, a second commit came after it, and asked again the builder proves nothing.
     monkeypatch.setenv("STUB_BUILD", "stale-proof,no-second-proof")
     code, record = run(config, tmp_path, repo)
-    assert record["status"] == build.PERSON and "no proven review reaches the final head" in record["why"]
+    assert record["status"] == build.BLOCKED and "no proven review reaches the final head" in record["why"]
     first = record["reviews"][0]
     assert first["why"] == "" and first["head"] != git(tmp_path / "wt" / "demo-build-bunch", "rev-parse", "HEAD")
     assert ["pr", "ready", "7"] not in [call[:3] for call in gh_calls(stubs)]
@@ -504,7 +516,7 @@ def test_proof_of_review_that_does_not_cover_the_final_head_is_rejected(tmp_path
 def test_a_reviewer_reply_naming_another_head_is_no_proof(tmp_path, repo, config, stubs, monkeypatch):
     monkeypatch.setenv("STUB_REVIEW", "wrong-head")
     code, record = run(config, tmp_path, repo)
-    assert record["status"] == build.PERSON and "not the range it was given" in record["why"]
+    assert record["status"] == build.BLOCKED and "not the range it was given" in record["why"]
     assert [c["role"] for c in claude_calls(stubs)] == ["builder", "reviewer", "reviewer"]  # one more try, then stop
     assert record["ready_seconds"] is None
 
@@ -512,7 +524,7 @@ def test_a_reviewer_reply_naming_another_head_is_no_proof(tmp_path, repo, config
 def test_a_reviewer_whose_stream_shows_no_read_of_the_diff_is_no_proof(tmp_path, repo, config, stubs, monkeypatch):
     monkeypatch.setenv("STUB_REVIEW", "no-read")
     code, record = run(config, tmp_path, repo)
-    assert record["status"] == build.PERSON and "no read of the diff" in record["why"]
+    assert record["status"] == build.BLOCKED and "no read of the diff" in record["why"]
 
 
 def test_valid_review_checks_every_field_itself():
@@ -936,3 +948,80 @@ def test_a_resume_runs_on_the_builders_own_account_after_a_move(tmp_path, repo, 
     fix = next(c for c in calls if c["resume"])
     assert fix["config_dir"] == config["accounts"]["one"]["config_dir"]
     assert [c["config_dir"] for c in calls if c["role"] == "reviewer"] == [config["accounts"]["two"]["config_dir"]] * 2
+
+
+# The live preview run: one test per finding
+
+
+def test_a_ready_build_records_its_gate_at_the_reviewed_head_for_the_ready_guard(
+        tmp_path, repo, config, stubs, own_home):
+    code, record = run(config, tmp_path, repo)
+    gates = json.loads((own_home / ".colony" / "demo" / "gates.json").read_text())
+    assert list(gates) == [record["final_head"]] and gates[record["final_head"]]["branch"] == "demo/build-bunch"
+
+
+def test_a_commit_after_a_ready_build_withdraws_ready_on_status(tmp_path, repo, config, stubs, capsys):
+    code, record = run(config, tmp_path, repo)
+    assert record["status"] == build.READY
+    wt = tmp_path / "wt" / "demo-build-bunch"
+    commit(wt, {"late.txt": "after the review\n"}, "late")
+    git(wt, "push", "-q", "origin", "demo/build-bunch")
+    capsys.readouterr()
+    assert build.run_build(config, args_for(None, repo, status="bunch")) == 0
+    out = capsys.readouterr().out
+    assert "ready withdrawn" in out and "build bunch: blocked:" in out
+    assert ["pr", "ready", "7", "--repo", "example/demo", "--undo"] in gh_calls(stubs)
+    record = json.loads((tmp_path / "wt" / "demo-build-bunch-reports" / "record.json").read_text())
+    assert record["status"] == build.BLOCKED and record["ready_seconds"] is None
+
+
+def test_each_status_says_what_to_do_next_and_interventions_say_what_they_count(tmp_path, repo, config, stubs, capsys):
+    code, record = run(config, tmp_path, repo)
+    out = capsys.readouterr().out
+    assert f"Next: {build.NEXT[build.READY]}." in out and record["next"] == build.NEXT[build.READY]
+    assert "lead is not counted" in record["interventions_note"]
+    body = next(arg for call in gh_calls(stubs) for arg in call if arg.startswith("body=status"))
+    assert "next: give the person" in body and "the lead's conversation with the person is not counted" in body
+    assert set(build.NEXT) == set(build.STATUSES)
+
+
+def test_the_running_colony_tells_the_lead_this_repo_builds_with_colony_build(tmp_path, repo, config, monkeypatch,
+                                                                              capsys):
+    from colony import boot
+
+    line = build.entry_line(config)
+    assert "colony build <plan>" in line and "Open no helper" in line
+    assert build.entry_line({**config, "build": {"builders": "panes"}}) == ""
+    # An installed playbook from before the Build section still prints it, from the package.
+    (repo / ".colony").mkdir(exist_ok=True)
+    old = cli.package_file("playbook.md")
+    (repo / ".colony" / "playbook.md").write_text(old[:old.index("\n## Build\n")] + old[old.index("\n## Lead\n"):])
+    monkeypatch.chdir(repo)
+    cli.playbook(config, Namespace(names=["lead"]))
+    out = capsys.readouterr().out
+    assert out.startswith(line) and "## Build" in out and "from the installed package" in out
+    monkeypatch.setattr(boot, "run_parts", lambda parts, deadline: {})
+    monkeypatch.setattr(boot, "lead_of", lambda config, args: "pat-main-lead")
+    assert line in boot.briefing(config, None, offline=True)
+
+
+@pytest.mark.parametrize("argv", [["hooks", "unread"], ["session-hook", "start"], ["hooks", "prompted"]])
+def test_a_build_session_skips_the_hooks_that_show_a_leads_lines(monkeypatch, argv, capsys):
+    monkeypatch.setenv(cli.BUILD_ENV, "bunch")
+    monkeypatch.setenv(cli.SESSION_ENV, "build-bunch")
+    assert cli.main(argv) == 0 and capsys.readouterr().out == ""
+
+
+def test_the_guards_hold_a_build_session_and_its_fan_out_passes_the_subagent_cap(tmp_path):
+    root = Path(cli.__file__).parent / "hooks"
+    call = json.dumps({"tool_name": "Bash", "tool_input": {"command": "echo '{}' > ~/.colony/demo/gates.json"},
+                       "cwd": str(tmp_path)})
+    env = {**os.environ, cli.SESSION_ENV: "build-bunch", cli.BUILD_ENV: "bunch", "HOME": str(tmp_path)}
+    guard = subprocess.run([sys.executable, str(root / "wait_guard.py")], input=call, capture_output=True, text=True,
+                           env=env)
+    assert guard.returncode == 2 and "gates.json" in guard.stderr
+    agent = json.dumps({"tool_name": "Task", "tool_input": {"prompt": "card 1"}, "session_id": "s",
+                        "cwd": str(tmp_path)})
+    fanned = subprocess.run([sys.executable, str(root / "agent_guard.py")], input=agent, capture_output=True,
+                            text=True, env={**env, "COLONY_FAN_OUT": "1"})
+    assert fanned.returncode == 0

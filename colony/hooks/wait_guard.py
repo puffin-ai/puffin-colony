@@ -109,7 +109,7 @@ for the repo (file_refusal): any colony.local.toml, anything under a .git folder
 pinned releases under ~/.cache/puffin-colony, and the files of the checkout [colony] source names, outside its
 worktrees. It refuses them too on the files the merge guard reads the person's merge yes from: a project's
 ~/.colony/<project>/approvals.json, yes-log.json, merges.json and merge-yeses.json, and a session's saved identity
-under ~/.colony/sessions/. A Bash line that names merges.json or merge-yeses.json, even split by quotes, is refused
+under ~/.colony/sessions/. A Bash line that names merges.json, merge-yeses.json or gates.json, even split by quotes, is refused
 too (state_refusal). A Bash line that writes one of the others, or a program that builds one's name itself, is not:
 no reading of a line can find every way a program writes a file.
 
@@ -358,7 +358,7 @@ MERGE_YESES = "merge-yeses.json"  # the person's yes to each pull request in ask
 MERGE_YES_PHRASE = "colony merge yes"  # decisions.MERGE_YES_PHRASE: a comment's yes, before the head commit's sha
 # A Bash line that names a file the merge guard reads the person's ask mode from, quotes left out: only `colony merges`
 # at their own terminal writes them (state_refusal).
-MERGE_STATE = re.compile(r"(?<![\w-])(merge-yeses|merges)\.json(?![\w-])", re.IGNORECASE)
+MERGE_STATE = re.compile(r"(?<![\w-])(merge-yeses|merges|gates)\.json(?![\w-])", re.IGNORECASE)
 PR_MERGE_VALUE_OPTIONS = {"-t", "--subject", "-b", "--body", "-F", "--body-file", "--match-head-commit", "-A",
                           "--author-email"}
 GH_API_VALUE_OPTIONS = {"-X", "--method", "-H", "--header", "-f", "--raw-field", "-F", "--field", "--input", "-q",
@@ -3081,13 +3081,17 @@ def main() -> int:
 
 def state_refusal(command: str) -> str:
     """Why a Bash line may not run because it names merges.json or merge-yeses.json, the files the merge guard reads
-    each lead's merge mode and the person's yes in ask mode from, or "". Only `colony merges` at the person's own
+    each lead's merge mode and the person's yes in ask mode from, or gates.json, the ready guard's gate record, or "". Only `colony merges` at the person's own
     terminal writes them, and no reading of a line can tell every write of a file from a read, so a line that names one,
     even split by quotes, is refused, and the Read and Grep tools read them. A program that builds the name itself
     gets past it, as docs/safety.md says."""
     named = MERGE_STATE.search(command.replace('"', "").replace("'", ""))
     if not named:
         return ""
+    if named.group(1).lower() == "gates":
+        return (f"ready guard: refused, this line names {named.group(0)}, which holds the head commits `colony batch` "
+                "and `colony build` gated, for the ready guard, so only they write it, and no Bash line names it. "
+                "Read it with the Read or Grep tool.")
     holds = "each lead's merge mode" if named.group(1).lower() == "merges" else \
         "the person's yes to each pull request in ask mode"
     return (f"merge guard: refused, this line names {named.group(0)}, which holds {holds} for the merge guard, so "
