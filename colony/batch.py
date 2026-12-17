@@ -1448,12 +1448,39 @@ def review_cards_text(b: Batch) -> str:
     reproduction's verdict (checks.card_reproduction), so Colony alone says which cards owe a reproduction: in a
     trial the reviewer judged four ordinary cards bug cards by itself and asked each for a verdict its builder was
     never told to record, which cost a whole round."""
-    from colony import checks
-
     def one(n: str, ref: str) -> str:
-        said = checks.card_reproduction(b.config, b.root, n, ref)
+        said = reproduction_now(b, n)
         return f"{card_lines.label(n)} (`{ref}`" + (f"; bug card, reproduction: {said})" if said else ")")
     return ", ".join(one(n, ref) for n, ref in b.cards.items())
+
+
+EVIDENCE = re.compile(r"reproduc", re.I)  # a finding that asks for a bug card's reproduction to be recorded
+
+
+def reproduction_now(b: Batch, card: str) -> str | None:
+    """A batch card's reproduction verdict now (checks.card_reproduction), at its own branch's head, else at the
+    batch's head, where a fixer records it on the batch's code; None for a card that is no bug card."""
+    from colony import checks
+
+    said = checks.card_reproduction(b.config, b.root, card, b.cards[card])
+    if said is None or said.startswith(checks.REPRODUCED) or not Path(b.wt).is_dir():
+        return said
+    head = b.git("rev-parse", "HEAD", check=False)
+    at_head = checks.card_reproduction(b.config, b.root, card, head) if head else None
+    return at_head if at_head and at_head.startswith(checks.REPRODUCED) else said
+
+
+def settled_by_evidence(b: Batch, card: str, items: list[Finding]) -> bool:
+    """Whether every one of a card's findings asked for evidence, not code, and the records now show it: each names the
+    card's reproduction (EVIDENCE), none says the fix still fails, and the verdict, read again by the rule the reviewer
+    is given (reproduction_now), is `reproduced and fixed`. Such findings are settled by `colony check reproduce`,
+    which commits nothing, so an answer with no new commit ends them instead of stopping the batch."""
+    from colony import checks
+
+    if not items or not all(EVIDENCE.search(f.text) and checks.STILL_FAILING not in f.text for f in items):
+        return False
+    said = reproduction_now(b, card)
+    return bool(said) and said.startswith(checks.REPRODUCED)
 
 
 def risk_list(b: Batch, head: str) -> str:
@@ -3226,7 +3253,9 @@ def fix_card(b: Batch, r: int, card: str, items: list[Finding], head: str) -> tu
     FIXER_SILENT_SECONDS is stopped. One stopped so before its first commit starts again at once in the same worktree,
     with its edits, once; stopped so again, or after a commit, it raises Silent. Colony then runs the fixer's own check
     (check_fix), unless the fix touches no check area, and a fix that fails it goes straight back to its fixer with the
-    failing lines, once; the third value is what fails the check after that, or "" once it passes."""
+    failing lines, once; the third value is what fails the check after that, or "" once it passes. A fixer that
+    commits nothing stops the batch, unless every finding asked for evidence the records now show
+    (settled_by_evidence): then its empty branch merges as nothing, and the next round reads the verdict again."""
     from colony import checks
 
     branch, path = b.fix_names(card, r)
@@ -3253,6 +3282,10 @@ def fix_card(b: Batch, r: int, card: str, items: list[Finding], head: str) -> tu
         run_agent(b, "fixer", prompt, path, step, add_dirs=[b.reports], silent=FIXER_SILENT_SECONDS, moved=moved,
                   label=f"{step}-restart")
     if _git(path, "rev-list", "--count", f"{head}..HEAD") == "0":
+        if settled_by_evidence(b, card, items):  # it recorded what was asked, which needs no commit
+            print(f"colony batch {b.name}: the fixer for {card_lines.label(card)} in round {r} committed nothing, and "
+                  "needed no commit: the reproduction its findings asked for is recorded now, reproduced and fixed", flush=True)
+            return branch, path, ""
         raise Stop(f"the fixer for {card_lines.label(card)} in round {r} committed nothing")
     touched = _git(path, "diff", "--name-only", f"{head}..HEAD").splitlines()
     if checks.round_plan(b, touched, round_areas(b, None, touched)).cmd is None:
@@ -3483,7 +3516,8 @@ def owner_fix(b: Batch, r: int, card: str, items: list[Finding], head: str, owne
     `[gate] owner_fix_minutes`. The request has an id (request_id) kept in state.json with its batch, round, card,
     builder and the commit of the card's branch it was raised on; the wait ends only on a done line from that builder
     naming that id, followed by a new commit on that card's branch. A matching done line with no new commit is
-    counted as a retry (an `owner-retry` minutes line) and the wait goes on. Returns what fix_card returns: the
+    counted as a retry (an `owner-retry` minutes line) and the wait goes on, unless every finding asked for evidence
+    the records now show (settled_by_evidence), which ends the wait with nothing new to merge. Returns what fix_card returns: the
     builder's pushed branch to merge, a detached worktree of it, which hold_to_stop_cases reads, and "" for its check,
     which the builder ran and the next round runs again. A builder that is gone, a line that can't be posted, or no
     answer in time leaves the card to a fixer (hand_to_fixer, then fix_card), and says why."""
@@ -3517,6 +3551,10 @@ def owner_fix(b: Batch, r: int, card: str, items: list[Finding], head: str, owne
                     ref, times = new_commits(b, card, tip)
                     if times:
                         first = times[0]
+                        break
+                    if settled_by_evidence(b, card, items):  # it recorded the reproduction asked for: no commit due
+                        print(f"colony batch {b.name}: {owner} answered {rid} with the reproduction its findings asked "
+                              "for, reproduced and fixed, so the round ends its wait with no new commit", flush=True)
                         break
                     since = request.get("replied") or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
                     b.minute(f"owner-retry-r{r}-{card}", 0.0)

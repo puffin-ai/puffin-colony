@@ -996,6 +996,60 @@ def test_the_owner_path_nudges_a_builder_whose_wait_stopped_and_looks_for_its_do
     assert looks.count("card") == 2  # once as the round starts (owners), once in the three looks for its done line
 
 
+REPRO_FINDING = Finding("", 0, "#12 is a bug card and its reproduction says no reproduction recorded: no `colony "
+                                "check reproduce` run")
+
+
+def test_a_fixer_that_records_the_reproduction_its_findings_asked_for_needs_no_commit(repo, config, monkeypatch,
+                                                                                     capsys):
+    """Relay pass, 2026-12-17: round 1's only finding on a bug card was "no reproduction recorded". The fixer recorded
+    it with `colony check reproduce`, which commits nothing, and the batch stopped with no pull request. A finding
+    that asks for evidence is settled by the evidence: the round reads the verdict again, by the rule the reviewer is
+    given, and stops for a fixer that committed nothing only while a finding that needs code is still open."""
+    b = batch.Batch.from_args(config, batch_args(repo, "12=card/b"))
+    batch.assemble(b)
+    b.state["rounds"] = [{"round": 1}]
+    head = git(b.wt, "rev-parse", "HEAD")
+    monkeypatch.setattr(batch, "run_agent", lambda *args, **kwargs: None)  # a fixer that commits nothing
+    verdict = ["reproduced and fixed: failed at 1111111, passes at 2222222, `pytest -k week`"]
+    monkeypatch.setattr(checks, "card_reproduction", lambda config, root, n, ref: verdict[0])
+    branch, path, failing = batch.fix_card(b, 1, "12", [REPRO_FINDING], head)
+    assert (branch, failing) == ("demo/fix-b1-12-r1", "")
+    assert "committed nothing, and needed no commit: the reproduction its findings asked for is recorded now" in \
+        capsys.readouterr().out
+    batch.merge_into_batch(b, branch)  # an empty fix merges as nothing
+    assert git(b.wt, "rev-parse", "HEAD") == head
+    git(b.root, "worktree", "remove", "--force", str(path))
+    git(b.root, "branch", "-D", branch)
+    with pytest.raises(batch.Stop, match="committed nothing"):  # a finding that needs code is still open
+        batch.fix_card(b, 1, "12", [REPRO_FINDING, Finding("b.txt", 1, "line 1 is wrong")], head)
+    git(b.root, "worktree", "remove", "--force", str(path))
+    git(b.root, "branch", "-D", branch)
+    verdict[0] = "no reproduction recorded: no `colony check reproduce` run"
+    with pytest.raises(batch.Stop, match="committed nothing"):  # the records don't show it yet
+        batch.fix_card(b, 1, "12", [REPRO_FINDING], head)
+
+
+def test_an_owner_that_answers_with_the_reproduction_asked_for_ends_the_wait_with_no_new_commit(
+        repo, config, monkeypatch, capsys):
+    """The owner path likewise: a done line naming the request with no new commit was a retry that waited on, up to
+    45 minutes, though the reproduction asked for was recorded. Once every finding of the request asked for evidence
+    the records now show, the wait ends, with nothing new to merge."""
+    b = batch.Batch.from_args(config, batch_args(repo, "12=card/b"))
+    batch.assemble(b)
+    b.state["rounds"] = [{"round": 1}]
+    head = git(b.wt, "rev-parse", "HEAD")
+    owned(monkeypatch, lambda name: True)
+    b.lead = "pat-lead"
+    monkeypatch.setattr(batch, "owner_done", lambda b, card, since: "done, card/b pushed (from card)")
+    monkeypatch.setattr(checks, "card_reproduction", lambda config, root, n, ref: "reproduced and fixed: failed at 1")
+    ref, path, failing = batch.owner_fix(b, 1, "12", [REPRO_FINDING], head, "card")
+    assert failing == "" and git(path, "rev-parse", "HEAD") == git(repo, "rev-parse", "card/b")
+    assert "answered fix-b1-r1-12-card-" in capsys.readouterr().out
+    request = next(iter(b.state["owner_requests"].values()))
+    assert request["status"] == "answered"
+
+
 def test_a_card_whose_builder_is_gone_gets_a_fixer_as_before(repo, config, stubs, capsys, monkeypatch):
     looks = iter([True, False])  # live when the round starts, gone at its first look
     owned(monkeypatch, lambda name: next(looks, False))
