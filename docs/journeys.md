@@ -269,7 +269,7 @@ sign_in = "http://localhost:3000/as/{persona}?to={route}"
 app = "http://localhost:3000"
 
 [journeys.runners]
-"apps/web/**/*.test.tsx" = "npx vitest run {path} -t {name}"
+"apps/web/**/*.test.tsx" = "npx vitest run {path} -t {name} --reporter=verbose"
 "apps/backend/**/test_*.py" = "uv run pytest {path} -k {name}"
 ```
 

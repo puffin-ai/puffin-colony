@@ -212,7 +212,7 @@ def read_settings(config: dict) -> Settings:
     runners = table.get("runners", {})
     if not isinstance(runners, dict) or not all(isinstance(v, str) for v in runners.values()):
         raise cli.ColonyError("[journeys.runners] maps a path glob to a command, such as "
-                              "\"apps/web/**/*.test.tsx\" = \"npx vitest run {path} -t {name}\"")
+                              "\"apps/web/**/*.test.tsx\" = \"npx vitest run {path} -t {name} --reporter=verbose\"")
     folder = table.get("dir", DEFAULT_DIR).strip().rstrip("/")
     if not folder:
         raise cli.ColonyError("[journeys] dir must name a folder, such as \"journeys\"")

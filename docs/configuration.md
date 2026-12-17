@@ -337,7 +337,7 @@ The journey map and the commands its checks run. See [journeys.md](journeys.md#s
 | `routes` | `"python3 tools/list_routes.py"` | A command that prints the app's routes, one per line. `colony journeys check` fails on a route no step covers and no `unmapped` entry names, and on a built step's route it no longer prints; without it the check skips route drift. See [journeys.md](journeys.md#route-drift). |
 | `sign_in` | `"http://localhost:3000/as/{persona}?to={route}"` | A link pattern that turns a persona and a route into one sign-in link. It must use the app's own host, because the session cookie its persona page sets reaches no other host: `localhost` and `127.0.0.1` differ. `colony journeys check` fails when the persona page redirects to another host. See [journeys.md](journeys.md#settings). |
 | `app` | `"http://localhost:3000"` | The app's local address. Colony refuses a `sign_in` whose host differs from it, naming both hosts. |
-| `runners` | `{ "apps/web/**/*.test.tsx" = "npx vitest run {path} -t {name}" }` | Test path glob to the command that runs one test, with `{path}` and `{name}`. `colony journeys check` fails on a check's `by` whose file no glob matches. |
+| `runners` | `{ "apps/web/**/*.test.tsx" = "npx vitest run {path} -t {name} --reporter=verbose" }` | Test path glob to the command that runs one test, with `{path}` and `{name}`. The command must print each test's own result, as TAP, a verbose reporter or pytest do, or its checks stay blocked. `colony journeys check` fails on a check's `by` whose file no glob matches. |
 
 ## `[board]`
 
