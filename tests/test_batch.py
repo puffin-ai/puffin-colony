@@ -415,6 +415,39 @@ def test_a_walk_line_in_another_form_is_kept_whole(repo, config):
     assert [batch.card_named(f.text, cards) for f in found] == ["12", ""]
 
 
+def test_a_new_finding_at_the_place_of_a_carried_fixed_one_is_its_own_finding():
+    """Replay of 585 real reviews: in 7, a new finding sat on the same file and line as a carried finding the reviewer
+    marked fixed, and the reader merged them by place, so the new finding read as fixed and no one got it. These are
+    the shapes of the real lines of batch 2026-12-03-data-sources, round 2, with the product's words replaced by
+    neutral ones. Two lines at one place are two findings unless their words match or neither is marked fixed."""
+    report = """open: 1
+bugs: 0
+docs: 1
+
+## Round 1 findings
+
+knowledge/wiki/sources/page.md:33 — The mail row said "proposals from received mail", which says the app does not \
+read sent mail, but it does. — docs — Make the row match the other one. — fixed (the row now reads "received and sent \
+mail")
+knowledge/wiki/sources/page.md:10 — The convention line said every source carries its status, and the rows did not \
+follow it. — docs, guide/page-types/singleton.md — Reword the line. — fixed (reworded, but the new wording raises the \
+new finding below)
+
+## New findings
+
+knowledge/wiki/sources/page.md:10 — The reworded convention says a source carries "its state where it has one", but \
+two rows with a state name none, so the page does not follow the convention it names. — docs — Drop the clause from \
+line 10, or add the state to both rows.
+""".replace("\\\n", "")
+    assert batch.parse_findings(report) == [Finding("knowledge/wiki/sources/page.md", 10, (
+        "The reworded convention says a source carries \"its state where it has one\", but two rows with a state name "
+        "none, so the page does not follow the convention it names. — docs — Drop the clause from line 10, or add the "
+        "state to both rows."))]
+    # The same words read twice are one finding, and a repeat with no mark still merges with an open one.
+    again = "open: 1\na.py:3 — wrong — bugs — fix it\na.py:3 — wrong — bugs — fix it — fixed\n"
+    assert batch.parse_findings(again) == []
+
+
 def test_walk_failures_and_check_failures_become_findings():
     walk = "walk: fail\nlogin: fail, 900ms\nlogin — the button does nothing — shots/login.png — apps/web/src/login.tsx:40\n"
     assert batch.parse_walk_failures(walk) == [Finding("apps/web/src/login.tsx", 40, walk.splitlines()[2])]
