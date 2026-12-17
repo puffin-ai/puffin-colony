@@ -449,6 +449,18 @@ def test_an_up_to_date_install_says_nothing(home, elsewhere, notice):
     assert repos.update_notice(latest=lambda: f"v{repos.__version__}") == ""
 
 
+def test_no_hook_command_waits_on_the_update_notice(home, monkeypatch):
+    """The update notice can ask GitHub for up to 5 seconds once a day, and cli.main asked it before every command,
+    the hooks too, which keep a time budget. A hook command now never asks it; every other command still does."""
+    asked = []
+    monkeypatch.setattr(repos, "update_notice", lambda: asked.append(True) or "")
+    monkeypatch.setattr(repos, "hand_off", lambda words: 0)  # stop right after the notice
+    for words in (["session-hook", "start"], ["hooks", "prompted"], ["hooks", "unread"]):
+        assert cli.main(words) == 0
+    assert asked == []
+    assert cli.main(["status"]) == 0 and asked == [True]
+
+
 def test_the_update_notice_is_silent_offline_in_a_helper_and_for_the_launcher(home, elsewhere, notice, monkeypatch):
     assert repos.update_notice(latest=lambda: None) == ""  # offline: git can't reach GitHub
     monkeypatch.setattr(repos, "NOTICE_EVERY", 0)

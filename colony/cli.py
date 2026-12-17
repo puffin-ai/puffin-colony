@@ -3018,9 +3018,9 @@ def main(argv=None) -> int:
     if portable.needs_utf8():
         return portable.relaunch_in_utf8(sys.argv[1:] if argv is None else list(argv))
     from colony import repos  # the repo's pin decides the version, before parsing, and an old install says so
-    if note := repos.update_notice():
-        print(note, file=sys.stderr)
     words = sys.argv[1:] if argv is None else list(argv)
+    if words[:1] not in (["session-hook"], ["hooks"]) and (note := repos.update_notice()):  # a hook keeps its budget
+        print(note, file=sys.stderr)
     handed = repos.hand_off(words)
     if handed is not None:
         return handed

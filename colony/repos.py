@@ -25,8 +25,8 @@
   (source_line).
 - Your own install says, at most once a day, on stderr in one line, when it is older than the newest release tag on
   GitHub or the pin of the repo it runs for, with the command that updates it for how it was installed
-  (update_notice). It never installs anything, and it says nothing offline, inside a helper session, or when it
-  can't tell how it was installed.
+  (update_notice). It never installs anything, and it says nothing offline, inside a helper session, before a hook
+  command (cli.main), or when it can't tell how it was installed.
 - `colony repos` lists the remembered repos, marking the default and any that are gone. `colony repos default <path>`
   sets the default, and `colony repos forget <path>` drops one.
 
