@@ -1038,13 +1038,16 @@ def test_counted_runs_reach_every_computer_through_their_own_refs_and_a_person_r
     rows = journeys.rows(RUN_CONFIG, b, journeys.load(RUN_CONFIG, b))
     assert next(r["colour"] for _, found in rows for r in found if r["id"] == "student.berkeley.sources") == "verified"
     journeys.run_checks(RUN_CONFIG, b, [berkeley(b)])  # both write at once, each its own ref, so neither conflicts
+    bo = journeys.own_ref(RUN_CONFIG)
+    as_computer(monkeypatch, tmp_path, "ana-laptop")
+    ana = journeys.own_ref(RUN_CONFIG)
     refs = git(origin, "for-each-ref", "--format=%(refname)", "refs/colony/journeys/").split()
-    assert refs == ["refs/colony/journeys/ana-laptop", "refs/colony/journeys/bo-desk"]
+    assert sorted(refs) == sorted([ana, bo]) and ana.startswith("refs/colony/journeys/ana-laptop-")
     # A person without Colony: the runs, the commit and the files each was proven on, with git alone.
-    shown = json.loads(git(origin, "show", "refs/colony/journeys/ana-laptop:runs.json"))
+    shown = json.loads(git(origin, "show", f"{ana}:runs.json"))
     [run] = shown[f"{TEST}::shows the title"]
     assert "log" not in run and run["kind"] == "unit"
-    listed = git(origin, "show", f"refs/colony/journeys/ana-laptop:files/{run['inputs']}.txt").split("\n")
+    listed = git(origin, "show", f"{ana}:files/{run['inputs']}.txt").split("\n")
     assert listed == [TEST]
     commit(a, {"notes.txt": "unrelated\n"}, "an unrelated change")
     assert git(a, "diff", "--quiet", run["commit"], "HEAD", "--", *listed) == ""  # nothing relevant changed
@@ -1069,7 +1072,43 @@ def test_a_refused_push_keeps_the_evidence_on_this_computer_and_old_runs_stay_re
     kept = journeys.read_runs(RUN_CONFIG)[f"{TEST}::shows the title"]
     assert [run["commit"] for run in kept] == ["c0", git(a, "rev-parse", "HEAD")]
     assert git(origin, "for-each-ref", "refs/colony/journeys/") == ""
-    assert git(a, "for-each-ref", "--format=%(refname)", "refs/colony/journeys/") == "refs/colony/journeys/ana-laptop"
+    assert git(a, "for-each-ref", "--format=%(refname)", "refs/colony/journeys/") == journeys.own_ref(RUN_CONFIG)
+    assert "or set [journeys] share = false to keep the evidence on this computer" in out
+
+
+def test_two_computers_of_one_name_write_two_refs_and_a_ref_of_another_writer_is_never_overwritten(two, tmp_path,
+                                                                                                    monkeypatch, capsys):
+    """Review of 0.20.0: the ref was named by the computer, which two machines can share, and force-pushed."""
+    a, b, origin = two
+    as_computer(monkeypatch, tmp_path, "desk")
+    journeys.run_checks(RUN_CONFIG, a, [berkeley(a)])
+    first, writer = journeys.own_ref(RUN_CONFIG), journeys.runs_folder(RUN_CONFIG) / journeys.WRITER
+    pushed = git(origin, "rev-parse", first)
+    journeys.run_checks(RUN_CONFIG, a, [berkeley(a)])  # its own next push replaces its own ref
+    assert git(origin, "rev-parse", first) != pushed
+    pushed = git(origin, "rev-parse", first)
+    monkeypatch.setattr(checks, "HOME", tmp_path.parent / f"{tmp_path.name}-home-desk-2")  # another "desk"
+    journeys.run_checks(RUN_CONFIG, b, [berkeley(b)])
+    assert journeys.own_ref(RUN_CONFIG) != first
+    assert len(git(origin, "for-each-ref", "--format=%(refname)", "refs/colony/journeys/").split()) == 2
+    copied = journeys.runs_folder(RUN_CONFIG) / journeys.WRITER  # a copied Colony folder: the same writer id
+    copied.write_text(writer.read_text())
+    capsys.readouterr()
+    journeys.run_checks(RUN_CONFIG, b, [berkeley(b)])
+    assert git(origin, "rev-parse", first) == pushed  # not overwritten
+    out = capsys.readouterr().out
+    assert f"origin's {first} holds runs this computer did not write, so it was not overwritten" in out
+
+
+def test_share_false_keeps_the_evidence_on_this_computer(two, tmp_path, monkeypatch):
+    a, _, origin = two
+    as_computer(monkeypatch, tmp_path, "ana-laptop")
+    local = {**RUN_CONFIG, "journeys": {**RUN_CONFIG["journeys"], "share": False}}
+    journeys.run_checks(local, a, [berkeley(a)])
+    assert git(origin, "for-each-ref", "refs/colony/journeys/") == ""
+    assert [run["result"] for run in journeys.read_runs(local)[f"{TEST}::shows the title"]] == ["pass"]
+    with pytest.raises(cli.ColonyError, match="share must be true or false"):
+        journeys.read_settings({"journeys": {"share": "no"}})
 
 
 # Measuring the selection

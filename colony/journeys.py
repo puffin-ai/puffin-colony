@@ -61,13 +61,14 @@ PROBE_TIMEOUT = 5  # seconds `journeys check` waits on the persona page
 
 @dataclass
 class Settings:
-    """`[journeys]`: the map's folder, the route command, the sign-in link pattern, the app's local address, and a
-    runner per test path glob."""
+    """`[journeys]`: the map's folder, the route command, the sign-in link pattern, the app's local address, a
+    runner per test path glob, and whether counted runs are shared through origin."""
     dir: str = DEFAULT_DIR
     routes: str = ""
     sign_in: str = ""
     app: str = ""
     runners: dict[str, str] = field(default_factory=dict)
+    share: bool = True  # push this computer's counted runs to origin (publish); false keeps them local
 
 
 @dataclass
@@ -203,12 +204,14 @@ def read_settings(config: dict) -> Settings:
     table = config.get("journeys", {})
     if not isinstance(table, dict):
         raise cli.ColonyError("[journeys] must be a table")
-    known = {"dir", "routes", "sign_in", "app", "runners"}
+    known = {"dir", "routes", "sign_in", "app", "runners", "share"}
     if unknown := sorted(set(table) - known):
         raise cli.ColonyError(f"[journeys] has no key {unknown[0]!r}: the keys are {', '.join(sorted(known))}")
     for key in ("dir", "routes", "sign_in", "app"):
         if not isinstance(table.get(key, ""), str):
             raise cli.ColonyError(f"[journeys] {key} must be a string")
+    if not isinstance(table.get("share", True), bool):
+        raise cli.ColonyError("[journeys] share must be true or false")
     runners = table.get("runners", {})
     if not isinstance(runners, dict) or not all(isinstance(v, str) for v in runners.values()):
         raise cli.ColonyError("[journeys.runners] maps a path glob to a command, such as "
@@ -219,7 +222,8 @@ def read_settings(config: dict) -> Settings:
     sign_in, app = table.get("sign_in", ""), table.get("app", "")
     if sign_in and app and (why := host_mismatch(sign_in, app, "app is at")):
         raise cli.ColonyError(f"[journeys] {why}")
-    return Settings(dir=folder, routes=table.get("routes", ""), sign_in=sign_in, app=app, runners=dict(runners))
+    return Settings(dir=folder, routes=table.get("routes", ""), sign_in=sign_in, app=app, runners=dict(runners),
+                    share=table.get("share", True))
 
 
 def host_of(link: str) -> str:
@@ -786,15 +790,39 @@ def record_runs(config: dict, results: dict[str, dict]) -> None:
         wait.write_json(folder / "runs.json", found)
 
 
-SHARED_REFS = "refs/colony/journeys/"  # one ref per computer, each holding that computer's counted runs
+SHARED_REFS = "refs/colony/journeys/"  # one ref per writer, each holding that writer's counted runs
 PUSH_TIMEOUT = 60  # seconds a push or fetch of the shared evidence may take
+WRITER = "writer.txt"  # this computer's writer id for the project, made once (writer_id)
+PUSHED = "pushed.json"  # the commit this writer last pushed to its ref, the lease of its next push (publish)
 
 
-def own_ref() -> str:
-    """This computer's evidence ref, `refs/colony/journeys/<computer>` (presence.computer), in letters git takes."""
+def writer_id(config: dict) -> str:
+    """This computer's stable, unique evidence writer id for the project, `<computer>-<12 random hex>`, made once and
+    kept in the runs folder. Two computers may share a name, so the name alone could make them write one ref."""
+    import uuid
+
+    path = runs_folder(config) / WRITER
+    try:
+        found = path.read_text(encoding="utf-8").strip()
+    except OSError:
+        found = ""
+    if found:
+        return found
     from colony import presence
 
-    return SHARED_REFS + (re.sub(r"[^A-Za-z0-9_-]+", "-", presence.computer()).strip("-") or "computer")
+    made = f"{re.sub(r'[^A-Za-z0-9_-]+', '-', presence.computer()).strip('-') or 'computer'}-{uuid.uuid4().hex[:12]}"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        with path.open("x", encoding="utf-8", newline="\n") as out:  # another process made it first: read theirs
+            out.write(made + "\n")
+    except FileExistsError:
+        return path.read_text(encoding="utf-8").strip() or made
+    return made
+
+
+def own_ref(config: dict) -> str:
+    """This computer's evidence ref, `refs/colony/journeys/<writer id>` (writer_id)."""
+    return SHARED_REFS + writer_id(config)
 
 
 def has_origin(root: Path) -> bool:
@@ -804,10 +832,16 @@ def has_origin(root: Path) -> bool:
 
 def publish(config: dict, root: Path) -> None:
     """Write this computer's counted runs, those on a committed, clean tree, to its own ref (own_ref) as one commit
-    of `runs.json` and the file lists its runs name under `files/`, and push that ref to origin. Each computer writes
-    only its own ref, so two never conflict, and a person without Colony reads them with git. A push origin refuses,
-    or a checkout without origin, leaves the evidence on this computer alone, with a note for the refusal."""
-    from colony import freeze
+    of `runs.json` and the file lists its runs name under `files/`, and push that ref to origin, unless `[journeys]
+    share = false` keeps the evidence on this computer. Each writer writes only its own ref, under an id no other
+    computer has, so two never conflict, and a person without Colony reads them with git. The push replaces the ref
+    only while origin still holds the commit this writer pushed last (a lease): a ref that holds another writer's runs,
+    such as a copied Colony folder's, is never overwritten, and the run says so. A push origin refuses, or a checkout
+    without origin, leaves the evidence on this computer alone, with a note for the refusal."""
+    from colony import checks, freeze, wait
+
+    if not read_settings(config).share:
+        return
 
     def blob(text: str) -> str:
         return freeze._git(root, "hash-object", "-w", "--stdin", text=text).stdout.strip()
@@ -817,6 +851,7 @@ def publish(config: dict, root: Path) -> None:
     counted = {by: runs for by, runs in counted.items() if runs}
     if not counted:
         return
+    ref = own_ref(config)
     keys = sorted({run[key] for runs in counted.values() for run in runs for key in ("files", "inputs")
                    if run.get(key)})
     rows = [f"100644 blob {blob(chr(10).join(files_of(config, key)) + chr(10))}\t{key}.txt" for key in keys]
@@ -825,28 +860,41 @@ def publish(config: dict, root: Path) -> None:
         folder = freeze._git(root, "mktree", text="\n".join(rows[:-1]) + "\n").stdout.strip()
         rows[:-1] = [f"040000 tree {folder}\tfiles"]
     tree = freeze._git(root, "mktree", text="\n".join(rows) + "\n").stdout.strip()
-    made = freeze._git(root, "commit-tree", tree, "-m", f"colony journeys evidence from {own_ref()[len(SHARED_REFS):]}")
+    made = freeze._git(root, "commit-tree", tree, "-m", f"colony journeys evidence from {ref[len(SHARED_REFS):]}")
     if made.returncode or not tree:
         print(f"journeys run: the shared copy of the evidence was not made: {made.stderr.strip()[:200]}", flush=True)
         return
     sha = made.stdout.strip()
-    freeze._git(root, "update-ref", own_ref(), sha)
+    freeze._git(root, "update-ref", ref, sha)
     if not has_origin(root):
         return
+    leases = runs_folder(config) / PUSHED
+    last = wait.read_json(leases, {})
+    expected = last.get(ref, "") if isinstance(last, dict) else ""
     try:
-        push = portable.run_within(["git", "push", "--porcelain", "--force", "origin", f"{sha}:{own_ref()}"],
-                                   PUSH_TIMEOUT, cwd=root, capture_output=True, text=True)
+        push = portable.run_within(["git", "push", "--porcelain", f"--force-with-lease={ref}:{expected}", "origin",
+                                    f"{sha}:{ref}"], PUSH_TIMEOUT, cwd=root, capture_output=True, text=True)
     except subprocess.TimeoutExpired:
         push = subprocess.CompletedProcess([], 1, "", f"git push ran past {PUSH_TIMEOUT} s")
-    if push.returncode:
+    if not push.returncode:
+        with checks._locked(runs_folder(config)):
+            kept = wait.read_json(leases, {})
+            wait.write_json(leases, {**(kept if isinstance(kept, dict) else {}), ref: sha})
+    elif "stale info" in push.stdout + push.stderr:
+        print(f"journeys run: origin's {ref} holds runs this computer did not write, so it was not overwritten and "
+              f"only this computer reads these runs. Another computer writes under this writer id, as a copied "
+              f"Colony folder does: delete {(runs_folder(config) / WRITER).as_posix()} here for a new one", flush=True)
+    else:
         print(f"journeys run: origin refused the shared copy of the evidence, so only this computer reads these runs: "
-              f"{freeze.refusal(push)}. Origin must let your login push {SHARED_REFS}*", flush=True)
+              f"{freeze.refusal(push)}. Origin must let your login push {SHARED_REFS}*, or set [journeys] "
+              f"share = false to keep the evidence on this computer", flush=True)
 
 
 def sync_shared(config: dict, root: Path) -> None:
-    """Fetch every computer's evidence ref from origin, when the checkout has one, and keep the other computers'
-    counted runs in `shared.json` and their file lists in `files/`, for read_runs. A fetch that fails keeps the copies
-    already here, with a note; this computer's own ref is never read back, since its runs.json holds more."""
+    """Fetch every writer's evidence ref from origin, when the checkout has one, and keep the other writers' counted
+    runs in `shared.json` and their file lists in `files/`, for read_runs, where they pass the same evidence rule as
+    this computer's own (evidence_rule). A fetch that fails keeps the copies already here, with a note; this
+    computer's own ref is never read back, since its runs.json holds more."""
     from colony import checks, wait
 
     if has_origin(root):
@@ -863,7 +911,7 @@ def sync_shared(config: dict, root: Path) -> None:
     refs = subprocess.run(["git", "for-each-ref", "--format=%(refname)", SHARED_REFS], cwd=root, capture_output=True,
                           text=True).stdout.split()
     shared, folder = {}, runs_folder(config)
-    for ref in (ref for ref in refs if ref != own_ref()):
+    for ref in (ref for ref in refs if ref != own_ref(config)):
         def show(path: str) -> str:
             return subprocess.run(["git", "show", f"{ref}:{path}"], cwd=root, capture_output=True, text=True).stdout
         try:
