@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Every batch stamps what ran it: a `colony: <version> gate <hash>` line ends `result.md` and is written once into `minutes.md`, the hash covering `[gate]`, `[checks]`, `[walk]`, the roles and whether the batch reviews or checks in full. The first line, the facts and the rounds stay as they were.
+
 ## 0.20.0, 2026-12-16
 
 A repair release. A batch's result tells the truth, a bug is reproduced before it is fixed, Journeys show what kind of proof stands behind a step, a preview says blocked instead of ready, hooks keep a time budget, and Colony reads GitHub far less and no longer refuses its own commands against a share it computed. Seven commands nobody ran are gone.

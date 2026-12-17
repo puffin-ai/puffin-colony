@@ -3538,6 +3538,26 @@ def result_summary(b: Batch, result: str) -> list[str]:
     return [f"- {line}" for line in lines + [PRODUCTION]]
 
 
+def stamp(b: Batch) -> str:
+    """The `colony: <version> gate <hash>` line, appended once to minutes.md and returned for result.md, so a later
+    `colony measure` can tell versions and gate settings apart without guessing from dates. The hash is of the
+    settings that shape the gate: [gate], [checks], [walk], the roles, and whether the batch reviews or checks in full.
+    No minutes line starts with a word, so the readers of minutes.md pass it by."""
+    import hashlib
+
+    from colony import __version__
+
+    shape = {**{key: b.config.get(key) for key in ("gate", "checks", "walk", "roles")}, "review": b.review,
+             "full": b.full}
+    digest = hashlib.sha256(json.dumps(shape, sort_keys=True, default=str).encode()).hexdigest()[:8]
+    line = f"colony: {__version__} gate {digest}"
+    minutes = b.reports / "minutes.md"
+    if line not in (minutes.read_text().splitlines() if minutes.exists() else []):
+        with b.lock, minutes.open("a", newline="\n") as out:
+            out.write(line + "\n")
+    return line
+
+
 def commit_reports(b: Batch, result: str) -> None:
     """Write result.md, its first line `result: <result>`, which other tools read, then its facts (result_summary)
     and each round, and commit the batch's Markdown reports to the batch branch, and push the screenshots its walks
@@ -3555,6 +3575,7 @@ def commit_reports(b: Batch, result: str) -> None:
     rounds += ["", "Fixers stopped as silent:", *stopped] if stopped else []
     held = held_lines(b)
     rounds += ["", "Fixes held back:", *held] if held else []
+    rounds += ["", stamp(b)]  # last, so the first line, the facts and the rounds stay where other tools read them
     (b.reports / "result.md").write_text("\n".join([f"result: {result}", "", *result_summary(b, result), "", *rounds])
                                          + "\n", newline="\n")
     b.git("add", "--", *sorted(str(p.relative_to(b.wt)) for p in b.reports.glob("*.md")))
