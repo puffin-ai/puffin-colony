@@ -2558,6 +2558,11 @@ def withdraw(config: dict, args, me: str) -> int:
     texts = {item.get("text") for item in starts if item["comment"] == number}
     copies = [item["comment"] for item in starts
               if item["comment"] != number and str(item.get("card")) == card and item.get("text") in texts]
+    if getattr(args, "dry_run", False):  # read, but nothing edited and no start dropped
+        for line in lines:
+            print(f"dry run, nothing withdrawn: #{card} {WITHDRAWN}{line}"
+                  + (f" (and its copies in comments {', '.join(map(str, copies))})" if copies else ""))
+        return 0
     gh("api", "-X", "PATCH", f"repos/{repo}/issues/comments/{number}", "-f", f"body={body}")
     for line in lines:
         print(f"#{card} {WITHDRAWN}{line}")

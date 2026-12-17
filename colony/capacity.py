@@ -1007,13 +1007,15 @@ def take_warm(config: dict, name: str) -> str:
     return ""
 
 
-def fill_warm(config: dict, lead: str, args=None, busy=(), alive: list | None = None) -> tuple[list[str], str]:
-    """Open warm helpers until the lead keeps as many as it wants (warm_wanted), as any wave opens helpers: each on an
-    account under its cap and while this computer or a host has room (open_wave), so a warm helper counts against its
-    account's cap like any other. Returns the names it opened, and why it opened fewer, or ""."""
+def fill_warm(config: dict, lead: str, args=None, busy=(), alive: list | None = None,
+              want: int | None = None) -> tuple[list[str], str]:
+    """Open warm helpers until the lead keeps as many as it wants (warm_wanted, or `want` when given, as a dry run's
+    count it never saved), as any wave opens helpers: each on an account under its cap and while this computer or a
+    host has room (open_wave), so a warm helper counts against its account's cap like any other. Returns the names it
+    opened, and why it opened fewer, or ""."""
     alive = live_statuses(config) if alive is None else alive
     have = warm_helpers(config, lead, alive, busy)
-    missing = warm_wanted(config, lead) - len(have)
+    missing = (warm_wanted(config, lead) if want is None else want) - len(have)
     if missing <= 0:
         return [], ""
     opening = argparse.Namespace(person=getattr(args, "person", None), account=getattr(args, "account", None),
@@ -1049,11 +1051,16 @@ def took_card(config: dict, helper: str, busy=()) -> str:
 
 def warm_command(config: dict, args, lead: str) -> int:
     """`colony helpers --warm [<n>]`: keep n warm helpers for this lead's session, [pool] warm when no n is given, and
-    open the ones missing now. A smaller n closes the newest idle warm helpers past it."""
-    if args.warm is not None and args.warm >= 0:
-        set_warm(config, lead, args.warm)
-    want, alive = warm_wanted(config, lead), live_statuses(config)
+    open the ones missing now. A smaller n closes the newest idle warm helpers past it. A dry run saves no count,
+    closes nothing and opens nothing, and says what it would do."""
+    asked = args.warm if args.warm is not None and args.warm >= 0 else None
+    if asked is not None and not args.dry_run:
+        set_warm(config, lead, asked)
+    want, alive = warm_wanted(config, lead) if asked is None else asked, live_statuses(config)
     have = warm_helpers(config, lead, alive)
+    if len(have) > want and args.dry_run:
+        print(f"dry run: would close {names_text(have[want:])}, past {want}.")
+        have = have[:want]
     if len(have) > want and not args.dry_run:
         from colony import stop
 
@@ -1065,11 +1072,11 @@ def warm_command(config: dict, args, lead: str) -> int:
         stopped, _ = stop.close(config, extra, missing_ok=True)
         print(f"Closed {len(stopped)} warm helper{'s' if len(stopped) != 1 else ''} past {want}.")
         have = have[:want]
-    new, why = fill_warm(config, lead, args, alive=alive)
+    new, why = fill_warm(config, lead, args, alive=alive, want=want)
     warm = have + new
     print(f"{lead} keeps {want} warm helper{'s' if want != 1 else ''}"
           + (f": {names_text(warm)}" if warm else "")
-          + (f"; opened {names_text(new)} now" if new else "")
+          + (f"; {'would open' if args.dry_run else 'opened'} {names_text(new)} now" if new else "")
           + (f"; {want - len(warm)} wait: {why}" if why and len(warm) < want else "") + ".")
     return 0
 
@@ -2829,8 +2836,8 @@ def wake_command(config: dict, args) -> int:
     """`colony wake [--after-sleep] [--follow] [--dry-run]`: wake the sessions on this computer whose usage limit reset,
     and the idle helpers whose wait stopped; --after-sleep also opens again the leads and background helpers that
     stopped running. --follow keeps doing it every FOLLOW_EVERY seconds, and after a sleep, until no session waits for
-    a reset; one runs per project on this computer."""
-    if not args.follow:
+    a reset; one runs per project on this computer. A dry run, --follow or not, prints one pass and changes nothing."""
+    if not args.follow or args.dry_run:
         prompt = SLEPT_PROMPT if args.after_sleep else STOPPED_PROMPT
         lines = wake_due(config, dry_run=args.dry_run) + restart(config, prompt, args.after_sleep, args.dry_run)
         print("\n".join(lines) or "Nothing to wake: every helper here runs its wait, and no limit waits to reset.")

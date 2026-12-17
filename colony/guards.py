@@ -595,6 +595,11 @@ def upgrade(config: dict, args) -> int:
     from colony import configs, repos
 
     root = cli.repo_root()
+    if args.refresh and args.dry_run:
+        install(config, argparse.Namespace(dry_run=True, local=False))  # prints the hooks plan, writes nothing
+        print(f"  the role skills in .claude/skills/ copied again from the package, and old settings in {cli.DIR}/ "
+              "migrated. Nothing ran.")
+        return 0
     if args.refresh:
         install(config, argparse.Namespace(dry_run=False, local=False))
         present = [name for name in cli.ROLE_SKILLS if (root / ".claude" / "skills" / name).is_dir()]

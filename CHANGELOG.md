@@ -30,6 +30,7 @@ A repair release. A batch's result tells the truth, a bug is reproduced before i
 - Counted runs are pushed to `refs/colony/journeys/<computer>` on origin, so another computer, a fresh clone and plain git can read them. Each computer writes only its own ref; a refused push leaves the evidence on that computer, with a note.
 - `colony journeys run --all` measures the failures a changed-files selection would have missed and the checks it would have run needlessly.
 - `fast-check` notes a step missing from the card's `Steps:` line instead of failing.
+- `colony journeys check` no longer says clean when its sign-in host check was skipped because the sign-in page did not answer: its last line says "not clean" and names the skipped check. It still ends with 0.
 
 ### Previews
 
@@ -72,6 +73,12 @@ A repair release. A batch's result tells the truth, a bug is reproduced before i
 - Windows: Journey evidence shared through `refs/colony/journeys/*` is readable by other computers. Before, its files were named with a trailing carriage return.
 - Linux: `colony try` says at once when its start command ended, instead of waiting out its ready time.
 - `colony check reproduce` ends when its command ends, even if the command left a process running.
+
+### Stopping and dry runs
+
+- `colony stop` stops a helper in a cmux workspace on cmux 0.65 again. That cmux refuses to close a workspace that runs a process and asks for `--force`; on that answer alone Colony closes the same workspace id once more with `--force`, and an older cmux, which has no such flag, is never sent it. A session whose workspace still does not close is named with cmux's reason, and the stop ends with 1.
+- `colony --dry-run <command>` runs nothing. A command's own `--dry-run`, not given, reset the one given before the command, so `colony --dry-run open` opened a real session and wrote its launch script and its `opened.json` entry. A command that has no dry run now refuses the flag, instead of running for real.
+- `--dry-run` also runs nothing on the paths that ignored it: `join` inside a session, `helpers` (the saved answer and the `--warm` count), `post --withdraw`, `fast-check` (its card's step checks), `upgrade --refresh`, `wake --follow` and `plan start --approved`. `watchdog start|stop|run`, `host --run|--stop` and `claim --add|--release` refuse it.
 
 ### Removed
 

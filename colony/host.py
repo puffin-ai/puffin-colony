@@ -381,6 +381,11 @@ def show_status(config: dict, args) -> int:
 
 
 def host_command(config: dict, args) -> int:
+    """`colony host [--stop|--status|--run]`: install the host, or stop, show or run it. --dry-run is for the install,
+    and is refused for --stop and --run, which it would not stop."""
+    if getattr(args, "dry_run", False) and (args.keep_running or args.stop):
+        raise cli.ColonyError(f"`{cli.NAME} host {'--run' if args.keep_running else '--stop'}` has no dry run, and "
+                              "would run for real: nothing ran")
     if args.keep_running:
         return run(config, args)
     if args.stop:

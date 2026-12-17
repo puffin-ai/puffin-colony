@@ -8,7 +8,12 @@ from pathlib import Path
 
 import pytest
 
+from conftest import stub_path
 from colony import cli, hosting, presence, stop, transport, wait, waits
+
+REAL_CLOSE_WORKSPACE = cli.close_workspace
+# cmux 0.65.2's answer to `cmux workspace close <id>` for a workspace that runs a process, as the 0.20.0 trial saw it
+CMUX_065_REFUSAL = "Error: confirmation_required: Workspace has a running process; retry with --force"
 
 CONFIG = {"project": {"name": "demo", "repo": "acme/demo", "base": "main", "mode": "hack"},
           "accounts": {"ana": {"config_dir": "~/.claude", "person": "ana"}}, "messages": {"board": 7},
@@ -47,7 +52,7 @@ def sessions(tmp_path, monkeypatch):
     monkeypatch.setattr(stop, "stop_background", lambda agent: stopped.append(agent["name"]))
     monkeypatch.setattr(stop, "stop_interactive", lambda agent: stopped.append(agent["name"]))
     monkeypatch.setattr(cli, "cmux_workspaces", lambda: [])  # no cmux here unless a test gives one
-    monkeypatch.setattr(cli, "close_workspace", lambda workspace: stopped.append(f"workspace {workspace}") or True)
+    monkeypatch.setattr(cli, "close_workspace", lambda workspace: stopped.append(f"workspace {workspace}") or "")
     monkeypatch.delenv(cli.CMUX_WORKSPACE_ENV, raising=False)
     monkeypatch.setattr(hosting, "cancel_open", lambda config, names, **kwargs: {})  # no open request to cancel
     return stopped
@@ -488,3 +493,56 @@ def test_open_work_lists_a_persons_unmerged_branches_and_the_unpushed_ones(tmp_p
     found = stop.open_work(clone, CONFIG, "ana")
     assert [line.split(" (", 1)[0] for line in found] == ["ana/ops", "ana/pdf"]
     assert "never pushed" in found[1] and "never pushed" not in found[0]
+
+
+def fake_cmux(tmp_path, monkeypatch, body: str) -> Path:
+    """A stand-in cmux on PATH, a shell script running `body`, that logs each call's arguments as one line."""
+    folder = tmp_path / "bin"
+    folder.mkdir(exist_ok=True)
+    log = folder / "cmux.log"
+    (folder / "cmux").write_text(f'#!/bin/sh\necho "$*" >> "{log}"\n{body}\n')
+    (folder / "cmux").chmod(0o755)
+    monkeypatch.setenv("PATH", stub_path(folder))
+    return log
+
+
+def test_a_workspace_cmux_065_refuses_for_its_running_process_closes_with_force(tmp_path, monkeypatch):
+    """Regression (the 0.20.0 trial): cmux 0.65.2 refuses to close a workspace that runs a process, which every
+    helper's does, so `colony stop` stopped no helper. On that answer alone, the close goes again with --force, by
+    the same id."""
+    log = fake_cmux(tmp_path, monkeypatch, f'[ "$3" = "--force" ] && exit 0\necho "{CMUX_065_REFUSAL}" >&2\nexit 1')
+    assert cli.close_workspace("W-1") == ""
+    assert log.read_text().splitlines() == ["workspace close W-1", "workspace close --force W-1"]
+
+
+def test_an_older_cmux_with_no_force_closes_at_the_first_try_and_never_sees_the_flag(tmp_path, monkeypatch):
+    log = fake_cmux(tmp_path, monkeypatch, 'case "$*" in *--force*) echo "unknown flag: --force" >&2; exit 2;; '
+                                           'esac\n[ "$3" = "W-9" ] && { echo "Error: not_found" >&2; exit 1; }\nexit 0')
+    assert cli.close_workspace("W-1") == ""
+    assert log.read_text().splitlines() == ["workspace close W-1"]
+    # Any other refusal is no ask for --force: it is said in cmux's words, with no second try.
+    assert cli.close_workspace("W-9") == "cmux didn't close workspace W-9: Error: not_found"
+    assert log.read_text().splitlines() == ["workspace close W-1", "workspace close W-9"]
+
+
+def test_a_workspace_that_does_not_close_even_with_force_keeps_its_session_and_names_it(sessions, board, tmp_path,
+                                                                                        monkeypatch, capsys):
+    """A session cmux alone shows, whose workspace will not close, is kept: its line names it and cmux's words, and
+    the stop ends with 1. An interactive one was asked to end already, so it counts as stopped, and its line says
+    its workspace stayed open."""
+    monkeypatch.setattr(cli, "close_workspace", REAL_CLOSE_WORKSPACE)
+    log = fake_cmux(tmp_path, monkeypatch, f'[ "$3" = "--force" ] && {{ echo "Error: internal: busy" >&2; exit 1; }}'
+                                           f'\necho "{CMUX_065_REFUSAL}" >&2\nexit 1')
+    monkeypatch.setattr(cli, "cmux_workspaces", lambda: [{"id": "W-1", "title": "demo-builder-1",
+                                                          "cwd": str(tmp_path / "clean")}])
+    assert stop.stop(CONFIG, Namespace(names=["builder-1"], force=False)) == 1
+    out = capsys.readouterr()
+    assert "kept demo-builder-1: it didn't stop: cmux didn't close workspace W-1: Error: internal: busy" in out.err
+    assert "stopped demo-builder-1" not in out.out
+    assert log.read_text().splitlines() == ["workspace close W-1", "workspace close --force W-1"]
+    listed = [{"kind": "interactive", "name": "demo-board", "pid": 22, "sessionId": "s2", "cwd": str(tmp_path / "clean"),
+               "cmux_workspace": "W-2"}]
+    monkeypatch.setattr(cli, "running_sessions", lambda config: listed)
+    assert stop.stop(CONFIG, Namespace(names=["board"], force=False)) == 0
+    assert "stopped demo-board, but its cmux workspace stayed open: cmux didn't close workspace W-2: Error: " \
+           "internal: busy" in capsys.readouterr().out

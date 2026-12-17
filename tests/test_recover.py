@@ -142,7 +142,7 @@ def test_a_long_command_marks_its_task_while_it_runs_and_drops_the_mark_when_it_
         raise cli.ColonyError("gh is not on PATH")
 
     args = argparse.Namespace(command="batch", name="2026-11-24", run=run, dry_run=False)
-    monkeypatch.setattr(cli, "build_parser", lambda: type("P", (), {"parse_args": lambda self, argv: args})())
+    monkeypatch.setattr(cli, "build_parser", lambda: type("P", (), {"parse_args": lambda self, argv, namespace=None: args})())
     assert cli.main(["batch"]) == 2  # the command's error ends it, and its mark goes with it
     [[task]] = seen
     assert (task["pid"], task["session"], task["claude"]) == (os.getpid(), "builder-2", "c-1")

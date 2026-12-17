@@ -673,6 +673,25 @@ def test_a_withdrawn_line_and_its_resent_copy_reach_no_wait_and_its_start_goes_a
         wait.withdraw(CONFIG, Namespace(withdraw=11, to=None), "lead")
 
 
+def test_a_dry_run_withdraw_edits_no_comment_and_keeps_its_start(gh, monkeypatch, capsys):
+    """`colony post --withdraw <comment> --dry-run` took the lines back for real: the flag was read nowhere on it."""
+    from colony import messages, transport
+
+    start = "for builder-2: start: card #41 (from lead)"
+    messages.record_start(CONFIG, transport.Sent(41, "u", 11), "builder-2", start)
+    calls = []
+
+    def fake_gh(*args):
+        calls.append(args)
+        return json.dumps({"body": start, "issue_url": "https://api.github.com/repos/acme/demo/issues/41"})
+
+    monkeypatch.setattr(wait, "gh", fake_gh)
+    assert wait.withdraw(CONFIG, Namespace(withdraw=11, to=None, dry_run=True), "lead") == 0
+    assert f"dry run, nothing withdrawn: #41 withdrawn: {start}" in capsys.readouterr().out
+    assert [call for call in calls if "-X" in call] == []
+    assert len(messages.read_starts("demo", "lead")) == 1
+
+
 def test_a_builders_wait_posts_the_outbox_at_each_poll(gh, capsys, monkeypatch):
     from colony import guards
 
