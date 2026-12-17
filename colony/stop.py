@@ -106,18 +106,19 @@ def workspace_sessions(config: dict, wanted: set[str], skip: str) -> list[dict]:
 
 def end(agent: dict) -> str:
     """End one session the way it runs, and say how: `claude stop` for a background one; for an interactive one a
-    terminate signal, then its cmux workspace closed when it runs in one; for one cmux alone shows, its workspace
-    closed."""
+    terminate signal, then its cmux workspace closed when it runs in one, or the words of why it stayed open; for one
+    cmux alone shows, its workspace closed, or raise why not, so the stop keeps it and names it."""
     if agent.get("kind") == "background":
         stop_background(agent)
         return ""
     if agent.get("kind") != "cmux":
         stop_interactive(agent)
     if agent.get("cmux_workspace"):
-        if cli.close_workspace(agent["cmux_workspace"]):
+        if not (why := cli.close_workspace(agent["cmux_workspace"])):
             return ", and closed its cmux workspace"
         if agent.get("kind") == "cmux":
-            raise OSError(f"cmux didn't close workspace {agent['cmux_workspace']}")
+            raise OSError(why)
+        return f", but its cmux workspace stayed open: {why}"
     return ""
 
 

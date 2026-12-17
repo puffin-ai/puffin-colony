@@ -2059,15 +2059,31 @@ def rename_workspace(workspace: str, name: str) -> bool:
         return False
 
 
-def close_workspace(workspace: str) -> bool:
-    """Close one cmux workspace by its id, which ends the session in it; whether cmux closed it."""
+CMUX_WANTS_FORCE = "retry with --force"  # cmux 0.65's answer to closing a workspace that runs a process
+
+
+def close_workspace(workspace: str) -> str:
+    """Close one cmux workspace by its id, which ends the session in it: "" when cmux closed it, else why not, in
+    cmux's own words. cmux 0.65 refuses to close a workspace that runs a process, which every session's does, with
+    `confirmation_required: Workspace has a running process; retry with --force`: on that answer alone the close is
+    tried once more with --force. An older cmux, which has no --force, closes such a workspace at the first try and
+    never sees it. Only the workspace of the id given is closed, never one found by its name."""
     cmux = cmux_command()
     if cmux is None or not workspace:
-        return False
-    try:
-        return subprocess.run([cmux, "workspace", "close", workspace], capture_output=True, timeout=10).returncode == 0
-    except (OSError, subprocess.SubprocessError):
-        return False
+        return "cmux is not found here" if workspace else "no workspace id"
+    why = ""
+    for force in ([], ["--force"]):
+        try:
+            run = subprocess.run([cmux, "workspace", "close", *force, workspace], capture_output=True, text=True,
+                                 timeout=10)
+        except (OSError, subprocess.SubprocessError) as e:
+            return f"cmux didn't close workspace {workspace}: {e}"
+        if run.returncode == 0:
+            return ""
+        why = (run.stderr or run.stdout or "").strip() or f"cmux ended with {run.returncode}"
+        if force or CMUX_WANTS_FORCE not in why:
+            break
+    return f"cmux didn't close workspace {workspace}: {why}"
 
 
 def blocked_sessions(config: dict) -> dict[str, dict]:

@@ -73,6 +73,10 @@ A repair release. A batch's result tells the truth, a bug is reproduced before i
 - Linux: `colony try` says at once when its start command ended, instead of waiting out its ready time.
 - `colony check reproduce` ends when its command ends, even if the command left a process running.
 
+### Stopping and dry runs
+
+- `colony stop` stops a helper in a cmux workspace on cmux 0.65 again. That cmux refuses to close a workspace that runs a process and asks for `--force`; on that answer alone Colony closes the same workspace id once more with `--force`, and an older cmux, which has no such flag, is never sent it. A session whose workspace still does not close is named with cmux's reason, and the stop ends with 1.
+
 ### Removed
 
 - `colony health`, `branches`, `freeze check`, `plain`, `findings`, `tester` and `step`, with the `[health]`, `[plain]`, `[steps]` and `[testers]` tables: none ran in six weeks of real use. `check-docs` runs only `[knowledge] plugins`; its 11 built-in checks are gone and their old keys are ignored.
