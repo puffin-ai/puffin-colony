@@ -781,7 +781,7 @@ def launch(config: dict, args, session: str, role: str, prompt: str, title: str 
     from colony import capacity, trust
 
     refused = trust.consent(config, person, root) if untrusted else ""  # only the person's own yes, never the repo's
-    answerable = trust.own_folder(config, root) if untrusted and not refused else None
+    answerable = trust.own_folder(root) if untrusted and not refused else None
     refused = refused or "the folder is not this repository's own checkout, worktree or clone"
     if answerable and (said_no := trust.declined(config_dir, [root, answerable[0]])):  # an explicit no stays no
         answerable, refused = None, trust.declined_line(said_no)

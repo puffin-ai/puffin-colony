@@ -11,7 +11,8 @@ Colony writes that one key only with the person's own yes, `colony trust on`, ke
 computer, outside every checkout, where no repository writes (consent). A repository can turn it off, with
 `[pool] answer_trust = false` in its colony.toml or `trust.answer = "off"` in its team profile, but never on. And only
 for a folder that is the person's own project: the top of a checkout that shares its git common dir with the checkout
-Colony runs in, or a clone whose origin is `[project] repo`, never a home folder or a folder above it (own_folder).
+Colony runs in, or a separate clone whose origin is the same repository as that checkout's origin, by host, owner
+and name, never a home folder or a folder above it (own_folder).
 Every other case keeps the line that asks the person to answer once (cli.trust_step).
 
 An entry that already says `"hasTrustDialogAccepted": false` stays false (declined). Claude Code 2.1.309 never writes
@@ -33,9 +34,11 @@ from __future__ import annotations
 import json
 import os
 import random
+import re
 import secrets
 import time
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from colony import cli, portable
 
@@ -50,13 +53,15 @@ LOCK_SECONDS = 5  # how long to wait for a live holder's lock before giving up
 TRIES = 3  # reads and writes before giving up, when the file changes under each one
 
 
-def own_folder(config: dict, root: str) -> tuple[str, str] | None:
+def own_folder(root: str) -> tuple[str, str] | None:
     """The folder whose project entry Colony may answer for a session in `root`, with why, or None when it may not.
 
     `root` must be the top of a git checkout whose clone has a main checkout (a `.git` folder), and that clone must
-    be the one Colony runs in (the same git common dir), or have `[project] repo` as its origin. The folder is the
-    clone's main checkout, the key Claude Code trusts a worktree by. A home folder, or a folder above it, never."""
-    from colony import cards, folders
+    be the one Colony runs in (the same git common dir), or a separate clone whose origin is the same repository as
+    the origin of the one Colony runs in: host, owner and name all equal (same_origin). Never a name from a config
+    file the repository controls, and never a match on the end of a URL. The folder is the clone's main checkout, the
+    key Claude Code trusts a worktree by. A home folder, or a folder above it, never. Anything uncertain is None."""
+    from colony import folders
 
     top, _ = cli.git_said(["git", "-C", root, "rev-parse", "--show-toplevel"])
     found, _ = cli.git_said(["git", "-C", root, "rev-parse", "--path-format=absolute", "--git-common-dir"])
@@ -72,17 +77,44 @@ def own_folder(config: dict, root: str) -> tuple[str, str] | None:
     try:
         here = folders.common_dir().resolve()
     except cli.ColonyError:
-        here = None
-    repo = config.get("project", {}).get("repo", "")
-    if common != here and not (repo and cards.same_repo(config, root)):
         return None
-    if common != here:
-        why = f"it is a clone of {repo}"
-    elif main == Path(root).resolve():
-        why = "it is this repository's checkout"
+    if common == here:
+        if main == Path(root).resolve():
+            return str(main), "it is this repository's checkout"
+        return str(main), f"it is a worktree of this repository's checkout {main}"
+    if here.name != ".git" or not (ours := origin(str(here))) or origin(str(main)) != ours:
+        return None
+    return str(main), f"it is a clone of {ours}, this repository's origin"
+
+
+def origin(folder: str) -> str:
+    """The origin of the clone `folder` is in, as host/owner/name (same_origin), or "" without one or when unsure."""
+    url, _ = cli.git_said(["git", "-C", folder, "remote", "get-url", "origin"])
+    return same_origin(url)
+
+
+def same_origin(url: str) -> str:
+    """A remote URL as `host/owner/name`, lowercase, with its scheme, user, port and `.git` dropped, so
+    https://GitHub.com/Acme/Demo.git and git@github.com:acme/demo name the same repository; "" for a URL that names no
+    host and path for certain, such as a folder, a file:// URL or one with an empty or `..` part."""
+    url = url.strip().lower()
+    if re.match(r"[a-z][a-z0-9+.-]*://", url):
+        parts = urlsplit(url)
+        if parts.scheme not in ("https", "http", "ssh", "git", "git+ssh"):
+            return ""
+        try:
+            host = parts.hostname or ""
+        except ValueError:
+            return ""
+        path = parts.path
+    elif match := re.fullmatch(r"(?:[^@/:]+@)?([^@/:]{2,}):(.+)", url):  # scp-like, never a drive letter C:
+        host, path = match[1], match[2]
     else:
-        why = f"it is a worktree of this repository's checkout {main}"
-    return str(main), why
+        return ""
+    names = path.strip("/").removesuffix(".git").split("/")
+    if not host or len(names) < 2 or any(name in ("", ".", "..") for name in names):
+        return ""
+    return "/".join([host, *names])
 
 
 def consent(config: dict, person: str, root: str) -> str:

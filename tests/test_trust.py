@@ -72,7 +72,7 @@ def account(home: Path, text: str) -> str:
 def test_a_worktree_of_the_project_answers_for_the_main_checkout_and_changes_nothing_else(home, repo):
     tree = repo / ".worktrees" / "card"
     git("worktree", "add", "-q", "-b", "card", str(tree), cwd=repo)
-    folder, why = trust.own_folder(CONFIG, str(tree))
+    folder, why = trust.own_folder(str(tree))
     assert folder == str(repo) and why == f"it is a worktree of this repository's checkout {repo}"
     key = trust.project_key(folder)  # the key Claude Code writes: C:/Users/... on Windows
     unasked = unflagged(mcpServers={"x": {"command": "y"}})  # an entry that holds no answer at all
@@ -90,7 +90,7 @@ def test_a_worktree_of_the_project_answers_for_the_main_checkout_and_changes_not
 def test_a_worktree_outside_the_checkout_counts_as_the_project_too(home, repo):
     tree = home / "trees" / "card"
     git("worktree", "add", "-q", "-b", "card", str(tree), cwd=repo)
-    assert trust.own_folder(CONFIG, str(tree))[0] == str(repo)
+    assert trust.own_folder(str(tree))[0] == str(repo)
     work = account(home, state_text({}))
     assert not cli.trusted(work, str(tree))
     assert trust.answer(work, str(repo))
@@ -205,33 +205,74 @@ def test_an_existing_false_stays_false(home, repo):
 
 
 def test_a_folder_outside_the_project_is_refused(home, repo):
-    assert trust.own_folder(CONFIG, str(repo)) == (str(repo), "it is this repository's checkout")
-    assert trust.own_folder(CONFIG, str(repo / "sub")) is None  # not a checkout's top
+    assert trust.own_folder(str(repo)) == (str(repo), "it is this repository's checkout")
+    assert trust.own_folder(str(repo / "sub")) is None  # not a checkout's top
     (repo / "apps").mkdir()
-    assert trust.own_folder(CONFIG, str(repo / "apps")) is None
-    assert trust.own_folder(CONFIG, str(home)) is None
-    assert trust.own_folder(CONFIG, str(home / "work")) is None  # a parent folder
+    assert trust.own_folder(str(repo / "apps")) is None
+    assert trust.own_folder(str(home)) is None
+    assert trust.own_folder(str(home / "work")) is None  # a parent folder
     plain = home / "tmp-folder"
     plain.mkdir()
-    assert trust.own_folder(CONFIG, str(plain)) is None  # no checkout at all
+    assert trust.own_folder(str(plain)) is None  # no checkout at all
     other = home / "other"
     other.mkdir()
     git("init", "-q", cwd=other)
-    assert trust.own_folder(CONFIG, str(other)) is None  # another repository
+    assert trust.own_folder(str(other)) is None  # another repository
     git("remote", "add", "origin", "https://github.com/acme/demo-fork.git", cwd=other)
-    assert trust.own_folder(CONFIG, str(other)) is None
+    assert trust.own_folder(str(other)) is None
     clone = home / "clone"
     git("clone", "-q", str(repo), str(clone), cwd=home)
-    assert trust.own_folder(CONFIG, str(clone)) is None  # origin is a folder, not acme/demo
-    git("remote", "set-url", "origin", "https://github.com/acme/demo.git", cwd=clone)
-    assert trust.own_folder(CONFIG, str(clone)) == (str(clone.resolve()), "it is a clone of acme/demo")
-    assert trust.own_folder({"project": {"name": "demo"}}, str(clone)) is None  # no repo named: no clone counts
+    assert trust.own_folder(str(clone)) is None  # origin is a folder, not acme/demo
+    git("remote", "set-url", "origin", "https://GitHub.com/Acme/Demo.git", cwd=clone)  # the same, by another way
+    assert trust.own_folder(str(clone)) == (str(clone.resolve()),
+                                            "it is a clone of github.com/acme/demo, this repository's origin")
+
+
+def test_a_clone_counts_only_with_the_same_host_owner_and_name(home, repo):
+    clone = home / "clone"
+    git("clone", "-q", str(repo), str(clone), cwd=home)
+    for url in ("git@github.com:someone/demo.git",  # another owner
+                "git@gitlab.com:acme/demo.git",  # another host
+                "https://github.com/evil/acme/demo.git",  # the same end only
+                "https://evilgithub.com/acme/demo", "file:///srv/github.com/acme/demo",
+                "https://github.com/acme/demo-fork"):
+        git("remote", "set-url", "origin", url, cwd=clone)
+        assert trust.own_folder(str(clone)) is None, url
+    git("remote", "set-url", "origin", "ssh://git@github.com:22/acme/demo/", cwd=clone)
+    assert trust.own_folder(str(clone))[0] == str(clone.resolve())
+    git("remote", "remove", "origin", cwd=repo)  # the checkout Colony runs in has no origin to match
+    assert trust.own_folder(str(clone)) is None
+    assert trust.own_folder(str(repo)) == (str(repo), "it is this repository's checkout")
+
+
+def test_a_worktree_of_another_repository_inside_this_one_is_refused(home, repo):
+    other = home / "other"
+    other.mkdir()
+    git("init", "-q", "-b", "main", cwd=other)
+    git("-c", "user.name=a", "-c", "user.email=a@b", "commit", "-q", "--allow-empty", "-m", "start", cwd=other)
+    git("remote", "add", "origin", "https://github.com/someone/other.git", cwd=other)
+    inner = repo / "vendor" / "other"
+    git("worktree", "add", "-q", "-b", "inner", str(inner), cwd=other)
+    assert trust.own_folder(str(inner)) is None
+    git("remote", "set-url", "origin", "https://github.com/acme/demo-tools.git", cwd=other)
+    assert trust.own_folder(str(inner)) is None
+
+
+@pytest.mark.parametrize("url, said", [
+    ("git@github.com:acme/demo.git", "github.com/acme/demo"), ("https://github.com/acme/demo", "github.com/acme/demo"),
+    ("HTTPS://user@GitHub.com:443/Acme/Demo.git/", "github.com/acme/demo"),
+    ("ssh://git@github.com/acme/demo.git", "github.com/acme/demo"),
+    ("https://gitlab.com/group/sub/demo.git", "gitlab.com/group/sub/demo"),
+    ("/srv/git/demo.git", ""), ("C:/repos/demo", ""), ("c:\\repos\\demo", ""), ("file:///srv/acme/demo", ""),
+    ("https://github.com/demo", ""), ("https://github.com/acme/../demo", ""), ("", ""), ("git@github.com:", "")])
+def test_an_origin_reads_as_host_owner_and_name(url, said):
+    assert trust.same_origin(url) == said
 
 
 def test_a_checkout_at_home_is_refused(home, monkeypatch):
     git("init", "-q", cwd=home)
     monkeypatch.chdir(home)
-    assert trust.own_folder(CONFIG, str(home)) is None
+    assert trust.own_folder(str(home)) is None
 
 
 def test_windows_keys_take_forward_slashes_and_an_old_entry_claude_code_no_reads_gets_a_twin(home):
