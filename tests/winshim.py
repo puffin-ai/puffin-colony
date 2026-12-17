@@ -7,6 +7,8 @@
 - Arguments reach Git's bash (a `#!/bin/sh` stub, or `sh`, `dash` or `bash` by name) through the environment, not
   the command line, because Git's bash rewrites a Windows command line: it globs `[`, `*` and `?`, and drops
   backslashes, as in a JSON argument.
+- A test's stand-in for subprocess.run, such as a fake gh, answers the calls Colony makes through
+  portable.run_within, which is run() itself on POSIX.
 
 conftest installs it for the suite's own process, and winsite/sitecustomize.py for every Python the suite starts, such
 as `python -m colony` or a race test's workers, so they run the stubs the same way."""
@@ -27,6 +29,8 @@ SESSION_HOME = os.environ.get(SESSION_HOME_ENV, os.environ.get("HOME", ""))
 REAL_EXPANDUSER = ntpath.expanduser
 REAL_WHICH = shutil.which
 REAL_POPEN = subprocess.Popen
+REAL_RUN = subprocess.run
+REAL_RUN_WITHIN = portable.run_within
 BASH = portable.git_bash()
 MSYS_SHELLS = {"sh", "bash", "dash"}
 # What a child needs to start on Windows, and what carries this shim into it.
@@ -138,8 +142,17 @@ def which(cmd, mode=os.F_OK | os.X_OK, path=None):
     return str(stub) if stub else REAL_WHICH(cmd, mode, path)
 
 
+def run_within(cmd, timeout, input=None, **kwargs):
+    """portable.run_within, or the stand-in for subprocess.run a test set, such as a fake gh: run_within is run() on
+    POSIX, so the stand-in answers there, and here it does too."""
+    if subprocess.run is not REAL_RUN:
+        return subprocess.run(cmd, input=input, timeout=timeout, **kwargs)
+    return REAL_RUN_WITHIN(cmd, timeout, input=input, **kwargs)
+
+
 def install(patch) -> None:
     """Install the shim with `patch(target, name, value)`: monkeypatch.setattr in a test, setattr in a child."""
     patch(ntpath, "expanduser", expanduser)
     patch(subprocess, "Popen", StubPopen)
     patch(shutil, "which", which)
+    patch(portable, "run_within", run_within)

@@ -44,7 +44,7 @@ from datetime import datetime, timezone
 from importlib import resources
 from pathlib import Path
 
-from colony import cli, profile, wait
+from colony import cli, portable, profile, wait
 
 DEADLINE = 12.0  # seconds the briefing's network parts get, together, so the SessionStart hook ends within its 20
 # What a session runs for a part of the briefing that wasn't read: the briefing says so rather than wait for it.
@@ -63,8 +63,8 @@ def _git(root, *args: str) -> str | None:
     import subprocess
 
     try:
-        run = subprocess.run(["git", "-C", str(root), "-c", "core.quotePath=false", *args], capture_output=True,
-                             text=True, timeout=wait.call_timeout(60, "git"))
+        run = portable.run_within(["git", "-C", str(root), "-c", "core.quotePath=false", *args],
+                                  wait.call_timeout(60, "git"), capture_output=True, text=True)
     except (OSError, subprocess.SubprocessError, wait.OutOfTime):
         return None
     return run.stdout.strip() if run.returncode == 0 else None

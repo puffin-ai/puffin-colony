@@ -692,8 +692,8 @@ def gh_get(path: str, etag: str | None) -> tuple[int, str | None, list]:
     if GH_SHARED:
         _, stamp = gh_gate(GITHUB["max_wait"] if HOOK.until is None else 0.0)  # a limit another session here met (gh)
     try:
-        run = subprocess.run(["gh", "api", "-i", *headers, path], capture_output=True, text=True,
-                             timeout=call_timeout(60))
+        run = portable.run_within(["gh", "api", "-i", *headers, path], call_timeout(60), capture_output=True,
+                                  text=True)
     except subprocess.TimeoutExpired:
         if HOOK.until is None:
             raise
@@ -959,7 +959,7 @@ def limit_reset() -> float | None:
     """The seconds until the login's spent primary limit resets, by `gh api rate_limit`, which GitHub doesn't count,
     or None when no limit is spent or it can't be read: then the limit was a secondary one."""
     try:
-        run = subprocess.run(["gh", "api", "rate_limit"], capture_output=True, text=True, timeout=30)
+        run = portable.run_within(["gh", "api", "rate_limit"], 30, capture_output=True, text=True)
         resources = json.loads(run.stdout).get("resources", {}) if run.returncode == 0 else {}
     except (OSError, subprocess.SubprocessError, ValueError, AttributeError):
         return None
@@ -1080,9 +1080,9 @@ def gh(*args: str, input_text: str | None = None, binary: bool = False, timeout:
         started, written = GH_CLOCK.now(), last_write() if key else 0.0
         argv, stdin = on_stdin(args, input_text)
         try:
-            run = subprocess.run(["gh", *argv], capture_output=True, text=not binary,
-                                 timeout=call_timeout(timeout, f"gh {' '.join(args[:2])}"),
-                                 input=stdin.encode() if binary and stdin is not None else stdin)
+            run = portable.run_within(["gh", *argv], call_timeout(timeout, f"gh {' '.join(args[:2])}"),
+                                      input=stdin.encode() if binary and stdin is not None else stdin,
+                                      capture_output=True, text=not binary)
         except (OSError, subprocess.SubprocessError) as e:
             if GH_SHARED:
                 log_call(args, "failed", stamp)

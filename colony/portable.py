@@ -275,11 +275,17 @@ def start_group(cmd, **kwargs) -> subprocess.Popen:
     this one ends, so a program started to outlive it does."""
     if not WINDOWS:
         return subprocess.Popen(cmd, **kwargs, start_new_session=True)
+    return in_job(subprocess.Popen(cmd, **kwargs, creationflags=subprocess.CREATE_NEW_PROCESS_GROUP))
+
+
+def in_job(proc: subprocess.Popen) -> subprocess.Popen:
+    """On Windows, put a process just started into a job object of its own, which every process it starts from then
+    on joins too, so end_job ends them all; the job is `proc.job`, and none is set when Windows refuses, as for a
+    process that already ended. Returns `proc`."""
     import ctypes
     import weakref
     from ctypes import wintypes
 
-    proc = subprocess.Popen(cmd, **kwargs, creationflags=subprocess.CREATE_NEW_PROCESS_GROUP)
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel32.CreateJobObjectW.restype = wintypes.HANDLE
     job = kernel32.CreateJobObjectW(None, None)
@@ -302,13 +308,8 @@ def stop_groups(procs: list[subprocess.Popen]) -> None:
     """End several programs started with start_group at once, as stop_group ends one: every group gets SIGTERM first,
     and SIGKILL goes to whatever is left 5 seconds later."""
     if WINDOWS:
-        import ctypes
-        from ctypes import wintypes
-
         for proc in procs:
-            job = getattr(proc, "job", None)
-            if not (job and ctypes.windll.kernel32.TerminateJobObject(wintypes.HANDLE(job), 1)):
-                subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True)
+            end_job(proc)
             proc.wait()
         return
     import signal
@@ -325,6 +326,88 @@ def stop_groups(procs: list[subprocess.Popen]) -> None:
                 proc.wait(timeout=None if deadline is None else max(0.0, deadline - time.monotonic()))
             except subprocess.TimeoutExpired:
                 pass
+
+
+def end_job(proc: subprocess.Popen) -> None:
+    """On Windows, end a process put in a job (in_job) and every process of its job at once, or its tree with
+    `taskkill /T /F` when it has no job. It doesn't wait for them."""
+    import ctypes
+    from ctypes import wintypes
+
+    job = getattr(proc, "job", None)
+    if not (job and ctypes.windll.kernel32.TerminateJobObject(wintypes.HANDLE(job), 1)):
+        subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True)
+
+
+DRAIN_SECONDS = 0.5  # how long run_within reads the pipes of a program it ended at its timeout, on Windows
+
+
+def run_within(cmd, timeout: float | None, input=None, **kwargs) -> subprocess.CompletedProcess:
+    """subprocess.run(cmd, input=input, timeout=timeout, **kwargs), with a timeout that holds on Windows whatever the
+    program starts. There run() kills only the program at the timeout and then reads its pipes to their end, so a
+    process the program started, such as the script a .cmd shim or a version manager runs, or the helper `git push`
+    starts, held run() until it ended: a hook's 3 s budget took the 30 s a hanging gh slept. Here the program runs in
+    a job (in_job), and at the timeout the whole job ends (end_job); its pipes are then read for DRAIN_SECONDS at
+    most, and a process outside the job that still holds one is left behind, never waited on. Text input goes in as
+    it is, since Windows' text mode would write each \\n of it as \\r\\n. macOS and Linux keep run(), which waits only
+    for the program itself, and so does a test there that sets WINDOWS, since that Python makes no job."""
+    if os.name != "nt":
+        return subprocess.run(cmd, input=input, timeout=timeout, **kwargs)
+    return run_as_job(cmd, timeout, input, in_job, end_job, **kwargs)
+
+
+def run_as_job(cmd, timeout: float | None, input, join: Callable, end: Callable,
+               **kwargs) -> subprocess.CompletedProcess:
+    """run_within's work on Windows, with the calls that put the program in its job, `join(proc)`, and end that job,
+    `end(proc)`, given, so a test on macOS and Linux runs the same steps with a process group in their place."""
+    if kwargs.pop("capture_output", False):
+        kwargs.update(stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if input is not None:
+        kwargs["stdin"] = subprocess.PIPE
+    proc = join(subprocess.Popen(cmd, **kwargs))
+    if input is not None:
+        feed(proc, input)
+    try:
+        out, err = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        end(proc)
+        try:
+            proc.communicate(timeout=DRAIN_SECONDS)
+        except subprocess.TimeoutExpired:
+            pass
+        raise subprocess.TimeoutExpired(proc.args, timeout) from None
+    except BaseException:
+        end(proc)
+        raise
+    return subprocess.CompletedProcess(proc.args, proc.returncode, out, err)
+
+
+def feed(proc: subprocess.Popen, data) -> None:
+    """Write `data` to a process's stdin and close it, on a thread of its own, so a program that never reads it holds
+    no caller past its timeout (run_within): Python's communicate() writes stdin before it waits on anything. Text
+    goes in encoded as the stream's own encoding, past its newline translation. proc.stdin is cleared, so
+    communicate() leaves it alone."""
+    import threading
+
+    stream, proc.stdin = proc.stdin, None
+    raw = getattr(stream, "buffer", stream)
+    if isinstance(data, str):
+        data = data.encode(stream.encoding, stream.errors)
+
+    def write() -> None:
+        try:
+            if data:
+                raw.write(data)
+                raw.flush()
+        except (OSError, ValueError):  # the program ended or closed its stdin first
+            pass
+        finally:
+            try:
+                stream.close()
+            except (OSError, ValueError):
+                pass
+
+    threading.Thread(target=write, daemon=True).start()
 
 
 CTRL_BREAKS: list = []  # the handlers on_ctrl_break set, kept alive while Windows may call them
