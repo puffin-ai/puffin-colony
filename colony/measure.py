@@ -13,7 +13,15 @@ step is reported instead of dropped, the dollars on each line are kept per role,
 written as text (`25.7 min`, `39 s`). The tracer's step names stay, and so does its rule that the person's wait sits
 beside the total and never in it.
 
-Every number says where it came from, and a number the records cannot give is unknown, never zero.
+A card's rework counts the same whoever does it: a fixer's `fix-r<round>-<card>` line and its own builder's
+`owner-r<round>-<card>` line (batch.owner_fix) are both rework, each request once per round and card, so changing who
+fixes a card never changes right first time or the gate's minutes. The owner path's wait, work, retries and hand-over
+to a fixer are read apart, inside that rework and never added to it. Summed step minutes and the elapsed minutes on
+the clock, where steps that ran side by side count once, are both shown under their own names.
+
+Every number says where it came from, and a number the records cannot give is unknown, never zero: the lead's and
+the builders' use is in no report, and a model step with no price is listed as unpriced. A number whose inputs could
+not all be read says which, and is never set beside the period before or ranked (gaps, not_compared).
 """
 from __future__ import annotations
 
@@ -30,15 +38,23 @@ from colony import cli
 # 1.6`, `09:10 fix-r2-2465-back 4.0`, `08:01 install web 0.4`, `09:00 guide-r1-retry 3.1 $0.40`
 MINUTES_LINE = re.compile(
     r"^(?P<clock>\d\d:\d\d) (?P<saved>saved )?(?P<step>[a-z]+(?:-[a-z]+)*?)(?:-r(?P<round>\d+))?(?:-(?P<card>\d+))?"
-    r"(?:-retry|-back)?(?: [\w./-]+)? (?P<minutes>\d+(?:\.\d+)?)(?: \$(?P<cost>\d+(?:\.\d+)?))?\s*$")
+    r"(?:-retry|-back|-restart)?(?: [\w./-]+)? (?P<minutes>\d+(?:\.\d+)?)(?: \$(?P<cost>\d+(?:\.\d+)?))?\s*$")
 STAMP = re.compile(r"^colony: (?P<version>\S+) gate (?P<gate>[0-9a-f]+)\s*$", re.M)  # batch.stamp's line
-# A report's step name, to the tracer's step it counts in (results.STEPS), and the steps the tracer left out.
+# A report's step name, to the tracer's step it counts in (results.STEPS), and the steps the tracer left out. A card's
+# rework is the same step whoever does it: a fixer's `fix-r1-12` or its own builder's `owner-r1-12` (batch.owner_fix).
 STEPS = {"checks-queue": "checks_queue", "checks": "checks", "review": "review", "walk": "walk", "guide": "guide",
-         "fix": "rework", "fix-check": "rework_checks", "install": "upkeep", "assemble": "upkeep",
+         "fix": "rework", "owner": "rework", "fix-check": "rework_checks", "install": "upkeep", "assemble": "upkeep",
          "resume": "upkeep", "start-checks": "upkeep", "regen": "upkeep"}
+# The owner path's lines inside its `owner-r<round>-<card>` interval (batch.OWNER_DETAIL), read apart and never added
+# to the steps: the builder's wait before its first new commit, its work from that commit, a done line that came with
+# no new commit, and the hand-over to a fixer.
+OWNER_DETAIL = {"owner-wait": "wait", "owner-work": "work", "owner-retry": "retries", "owner-fallback": "fallbacks"}
 ORDER = ("checks_queue", "checks", "review", "walk", "guide", "rework", "rework_checks", "upkeep")
-STEP_LABELS = {"checks_queue": "checks queue", "rework": "rework: fix", "rework_checks": "rework: fix-check"}
+STEP_LABELS = {"checks_queue": "checks queue", "rework": "rework: fixer or owner", "rework_checks": "rework: fix-check"}
 GATE = ORDER[:-1]  # the gate's own minutes: every step but upkeep
+# The steps a model session runs, whose minutes.md line carries its priced use; such a line with no $ is unpriced.
+MODEL_STEPS = ("review", "walk", "guide", "rework")
+DAY = 24 * 60
 KINDS = ("bugs", "security and privacy", "tests", "performance", "accessibility", "docs")  # review-N.md's categories
 STOP_KINDS = (("merge conflict", "conflicts outside"), ("fixer committed nothing", "committed nothing"),
               ("findings left", "still has"), ("checks still fail", "fails its checks"),
@@ -51,9 +67,12 @@ UNKNOWN = "unknown"
 
 
 def parse_minutes(text: str) -> dict:
-    """One minutes.md: minutes and dollars per step (STEPS, an unknown step as `other:<name>`), the cards a fixer ran
-    on, each card's own fix minutes, the lines it could not read, and the Colony stamp. A saved run took no time."""
-    found = {"minutes": {}, "dollars": {}, "fixed": set(), "card_minutes": {}, "lines": 0, "unparsed": []}
+    """One minutes.md: minutes and dollars per step (STEPS, an unknown step as `other:<name>`), the cards whose rework
+    was asked for, by a fixer or by their own builder, each card's own rework minutes, each request for rework once as
+    (round, card), the owner path's detail apart (OWNER_DETAIL), the steps a model ran with no price, the elapsed
+    minutes from the clocks (elapsed), the lines it could not read, and the Colony stamp. A saved run took no time."""
+    found = {"minutes": {}, "dollars": {}, "fixed": set(), "card_minutes": {}, "requests": set(), "owner": {},
+             "unpriced": {}, "spans": [], "lines": 0, "unparsed": []}
     for line in (x.strip() for x in text.splitlines()):
         if not line or STAMP.match(line):
             continue
@@ -62,17 +81,47 @@ def parse_minutes(text: str) -> dict:
             found["unparsed"].append(line)
             continue
         found["lines"] += 1
-        step = STEPS.get(m["step"], f"other:{m['step']}")
         minutes = 0.0 if m["saved"] else float(m["minutes"])
+        if m["step"] in OWNER_DETAIL:
+            part = OWNER_DETAIL[m["step"]]
+            found["owner"][part] = found["owner"].get(part, 0.0) + (1 if part in ("retries", "fallbacks") else minutes)
+            continue
+        step = STEPS.get(m["step"], f"other:{m['step']}")
         found["minutes"][step] = found["minutes"].get(step, 0.0) + minutes
+        if not m["saved"]:
+            found["spans"].append((int(m["clock"][:2]) * 60 + int(m["clock"][3:]), minutes))
         if m["cost"] and not m["saved"]:
             found["dollars"][step] = found["dollars"].get(step, 0.0) + float(m["cost"])
+        elif not m["saved"] and minutes and step in MODEL_STEPS:
+            role = "owner follow-up" if m["step"] == "owner" else step
+            found["unpriced"][role] = found["unpriced"].get(role, 0) + 1
         if m["card"] and step in ("rework", "rework_checks"):
             card = int(m["card"])
             found["card_minutes"][card] = found["card_minutes"].get(card, 0.0) + minutes
             if step == "rework":
                 found["fixed"].add(card)
+                found["requests"].add((int(m["round"] or 0), card))
+    found["elapsed"] = elapsed(found.pop("spans"))
     return found
+
+
+def elapsed(spans: list[tuple[int, float]]) -> float | None:
+    """The minutes a batch's steps took on the clock, each step's span counted once however many ran beside it: the
+    union of the spans `HH:MM` plus its minutes. Each clock is read within 12 hours of the first line's, so a batch
+    that runs past midnight still adds up; a resumed batch's idle time between runs is in no span. None with no
+    line. The clocks are to the minute, so it is within about a minute of the truth per step."""
+    if not spans:
+        return None
+    first = spans[0][0]
+    marks = sorted((start, start + minutes) for start, minutes in
+                   (((clock - first) % DAY - (DAY if (clock - first) % DAY > DAY / 2 else 0), m) for clock, m in spans))
+    total, end = 0.0, None
+    for start, stop in marks:
+        if end is None or start > end:
+            total, end = total + stop - start, stop
+        elif stop > end:
+            total, end = total + stop - end, stop
+    return round(total, 1)
 
 
 def stop_kind(reason: str) -> str:
@@ -242,19 +291,31 @@ def read_batches(root: Path, reports: str | None = None) -> list[dict]:
     return sorted(rows, key=lambda r: (r["date"], r["name"]))
 
 
-def measure(value, n: int | None = None, source: str = "", why: str = "") -> dict:
-    """One number with its sample count and where it came from; a None value is unknown, and says why."""
-    return {"value": value, "n": n, "from": source} if value is not None else \
+def measure(value, n: int | None = None, source: str = "", why: str = "", missing: list[str] | None = None) -> dict:
+    """One number with its sample count and where it came from; a None value is unknown, and says why. `missing`
+    names the inputs it could not read, such as a minutes.md line or a role's price: such a number is partial, and
+    the screen never compares or ranks it (screen)."""
+    found = {"value": value, "n": n, "from": source} if value is not None else \
         {"value": None, "n": n, "from": source, "unknown": why or "no record holds it"}
+    return {**found, "missing": missing} if missing else found
 
 
-def spread(values: list[float], source: str, digits: int = 1) -> dict:
+def spread(values: list[float], source: str, digits: int = 1, missing: list[str] | None = None) -> dict:
     """The median and p90 of the values, with their count, or unknown when there are none."""
     values = sorted(values)
     if not values:
         return measure(None, 0, source, "no batch in the period has it")
     return measure({"median": round(statistics.median(values), digits),
-                    "p90": round(values[int(0.9 * (len(values) - 1))], digits)}, len(values), source)
+                    "p90": round(values[int(0.9 * (len(values) - 1))], digits)}, len(values), source,
+                   missing=missing)
+
+
+def unpriced_runs(rows: list[dict]) -> Counter:
+    """The model runs per role with time and no price, over the rows."""
+    found = Counter()
+    for r in rows:
+        found.update(r["unpriced"])
+    return found
 
 
 def gate_minutes(row: dict) -> float:
@@ -262,9 +323,27 @@ def gate_minutes(row: dict) -> float:
     return sum(row["minutes"].get(step, 0.0) for step in GATE)
 
 
+def gaps(rows: list[dict]) -> dict[str, list[str]]:
+    """The inputs a period's numbers could not read, by what they feed: `time`, each batch with a minutes.md line no
+    rule reads or a step measure doesn't know; `cost`, each model step with time and no price (a fixer's or its own
+    builder's rework, a review, a walk); `cards`, each batch whose pr.md closes cards with no minutes.md to say which
+    needed rework."""
+    time_gaps = [f"{r['name']}: " + ", ".join(
+        ([f"{len(r['unparsed'])} lines not read"] if r["unparsed"] else [])
+        + [f"step {k.removeprefix('other:')} unknown" for k in r["minutes"] if k.startswith("other:")])
+        for r in rows if r["has_minutes"] and (r["unparsed"] or any(k.startswith("other:") for k in r["minutes"]))]
+    unpriced = unpriced_runs(rows)
+    return {"time": time_gaps,
+            "cost": [f"{role} unpriced in {n} run{'s' if n != 1 else ''}" for role, n in sorted(unpriced.items())],
+            "cards": [f"{r['name']}: pr.md with no minutes.md" for r in rows if r["has_pr"] and r["cards"]
+                      and not r["has_minutes"]]}
+
+
 def rollup(rows: list[dict]) -> dict:
     """The period's numbers from its batch folders: outcomes first (lead time, the person's wait, right first time,
-    cost per merged batch, escaped defects), then the process numbers beside them."""
+    cost per merged batch, escaped defects), then the process numbers beside them. A number whose inputs could not
+    all be read names them (gaps)."""
+    missing = gaps(rows)
     timed = [r for r in rows if r["has_minutes"]]
     costed = [r for r in rows if r["dollars"]]
     resulted = [r for r in rows if r["ended"]]
@@ -290,18 +369,28 @@ def rollup(rows: list[dict]) -> dict:
     checks = Counter(c for r in rows for c in r["checks"] if c in ("pass", "fail"))
     stats = [s for r in rows for s in r["stats"]]
     lead = [r["lead_hours"] for r in rows if "lead_hours" in r]
-    slow = sorted(timed, key=gate_minutes, reverse=True)[:3]
+    unread = {line.split(":", 1)[0] for line in missing["time"]}
+    slow = sorted((r for r in timed if r["name"] not in unread), key=gate_minutes, reverse=True)[:3]
+    owner = Counter()
+    for r in timed:
+        owner.update(r["owner"])
     return {
         "batches": measure(len(rows), len(rows), "the report folders"),
         "lead_hours": spread(lead, "git: first batch commit to its merge", 1),
         "wait_hours": spread([r["wait_hours"] for r in rows if "wait_hours" in r],
                              "git: last batch commit to its merge, the person's wait, outside Colony's time", 1),
         "right_first_time": measure(round((cards - fixed) / cards, 3) if cards else None, cards,
-                                    "pr.md Closes lines x minutes.md fix lines", "no pr.md closes a card"),
-        "fixed_after_done": measure(fixed if cards else None, cards, "pr.md Closes lines x minutes.md fix lines"),
+                                    "pr.md Closes lines x minutes.md rework lines, a fixer's or the owner's",
+                                    "no pr.md closes a card", missing["cards"]),
+        "fixed_after_done": measure(fixed if cards else None, cards,
+                                    "pr.md Closes lines x minutes.md rework lines, a fixer's or the owner's",
+                                    missing=missing["cards"]),
+        "rework_requests": measure(sum(len(r["requests"]) for r in timed) if timed else None, len(timed),
+                                   "minutes.md rework lines, once per round and card, whoever did it",
+                                   missing=missing["time"]),
         "cost_per_merged": measure(round(dollars / len(merged), 2) if merged and costed else None, len(merged),
-                                   "minutes.md $ of every batch, stopped ones too, / git merges",
-                                   "no batch in the period merged, or none priced its use"),
+                                   "minutes.md $ of every batch, stopped ones too, / git merges; no lead or builder",
+                                   "no batch in the period merged, or none priced its use", missing["cost"]),
         "reverted": measure(sum(r["reverted"] for r in merged) if merged else None, len(merged),
                             "git: Revert commits of a batch merge", "no batch in the period merged"),
         "reopened": measure(None, None, "", "needs each card's GitHub timeline (stage 2)"),
@@ -322,12 +411,25 @@ def rollup(rows: list[dict]) -> dict:
                                  sum(len(r["skipped"]) for r in rows), "result.md rounds, rule from 0.20 on"),
         "checks_failed": measure(round(checks["fail"] / sum(checks.values()), 3) if checks else None,
                                  sum(checks.values()), "checks-N.md"),
-        "step_minutes": measure(steps, len(timed), "minutes.md"),
-        "gate_minutes": spread([gate_minutes(r) for r in timed], "minutes.md, every step but upkeep"),
+        "step_minutes": measure(steps, len(timed), "minutes.md", missing=missing["time"]),
+        "gate_minutes": spread([gate_minutes(r) for r in timed], "minutes.md, every step but upkeep, summed",
+                               missing=missing["time"]),
+        "elapsed_minutes": spread([r["elapsed"] for r in timed if r["elapsed"] is not None],
+                                  "minutes.md clocks: each step's span once, however many ran beside it",
+                                  missing=missing["time"]),
+        "owner": measure({k: round(v, 1) for k, v in owner.items()} if owner else None,
+                         sum(1 for r in timed if r["owner"]),
+                         "minutes.md owner-wait, owner-work, owner-retry and owner-fallback lines, inside rework",
+                         "no card's findings went back to its builder"),
         "dollars": measure(dollars if costed else None, len(costed), "minutes.md $ per run",
-                           "no batch in the period priced its use"),
-        "dollars_by_role": measure({k: round(v, 2) for k, v in roles.items()}, len(costed), "minutes.md $ per run"),
-        "dollars_per_batch": spread([sum(r["dollars"].values()) for r in costed], "minutes.md $ per run", 2),
+                           "no batch in the period priced its use", missing["cost"]),
+        "dollars_by_role": measure({k: round(v, 2) for k, v in roles.items()}, len(costed), "minutes.md $ per run",
+                                   missing=missing["cost"]),
+        "unpriced": measure({"lead": UNKNOWN, "builder": UNKNOWN, **{role: f"{UNKNOWN} ({n} run{'s' if n != 1 else ''})" for role, n in
+                                                                     sorted(unpriced_runs(rows).items())}},
+                            len(rows), "no report prices them: unknown, never $0"),
+        "dollars_per_batch": spread([sum(r["dollars"].values()) for r in costed], "minutes.md $ per run", 2,
+                                    missing["cost"]),
         "builder_tokens": spread([s["tokens"] / 1e6 for s in stats if s["tokens"]],
                                  "pr.md card stats, M tokens per card, cache reads in", 1),
         "builder_minutes": spread([s["wall"] for s in stats if s["wall"] is not None], "pr.md card stats, wall"),
@@ -336,19 +438,19 @@ def rollup(rows: list[dict]) -> dict:
                             "the colony: line in minutes.md or result.md"),
         "slowest": measure([{"batch": r["name"], "minutes": round(gate_minutes(r), 1),
                              "most": max(GATE, key=lambda s: r["minutes"].get(s, 0.0))} for r in slow], len(timed),
-                           "minutes.md"),
+                           "minutes.md", missing=missing["time"]),
         "unparsed": measure(sum(len(r["unparsed"]) for r in rows), sum(r["lines"] for r in rows), "minutes.md"),
     }
 
 
 def card_view(rows: list[dict], card: int) -> dict:
-    """One card across the batches that carried it: its own fix minutes, whether a fixer ran on it after its done
-    line, and its builder's row from the card stats."""
+    """One card across the batches that carried it: its own rework minutes, whether a fixer or its own builder
+    reworked it after its done line, and its builder's row from the card stats."""
     stats = [s for r in rows for s in r["stats"] if s["card"] == card]
     return {"card": card, "batches": [r["name"] for r in rows],
             "fix_minutes": measure(round(sum(r["card_minutes"].get(card, 0.0) for r in rows), 1), len(rows),
-                                   "minutes.md fix lines naming the card"),
-            "fixed_after_done": measure(any(card in r["fixed"] for r in rows), len(rows), "minutes.md fix lines"),
+                                   "minutes.md rework lines naming the card"),
+            "fixed_after_done": measure(any(card in r["fixed"] for r in rows), len(rows), "minutes.md rework lines"),
             "builder": measure(stats[-1] if stats else None, len(stats), "pr.md card stats",
                                "no pr.md lists the card's stats")}
 
@@ -423,6 +525,17 @@ def show(m: dict, kind: str = "") -> str:
     return f"{v:g}" if isinstance(v, (int, float)) and not isinstance(v, bool) else str(v)
 
 
+def not_compared(cur: dict, prev: dict) -> str:
+    """Why a number of this period is not set beside the period before's, or "": either one has an input it could
+    not read (measure's `missing`). The first three are named, then how many more."""
+    said = [f"this period: {x}" for x in cur.get("missing") or []] + \
+        [f"the one before: {x}" for x in prev.get("missing") or []]
+    if not said:
+        return ""
+    return "not compared, inputs unread: " + "; ".join(said[:3]) + (f"; and {len(said) - 3} more" if len(said) > 3
+                                                                   else "")
+
+
 def screen(title: str, cur: dict, prev_title: str, prev: dict, folders: int, card: dict | None = None) -> str:
     """The one screen: outcomes, each beside its process twin, then time, cost and what went wrong, this period
     beside the one before, and where each number came from."""
@@ -446,16 +559,20 @@ def screen(title: str, cur: dict, prev_title: str, prev: dict, folders: int, car
             ("Rounds per batch, mean", "rounds", "", None),
             ("Done in one round", "done_first_round", "share", None),
             ("Cards fixed after done", "fixed_after_done", "", None),
+            ("Rework requests, round x card", "rework_requests", "", None),
+            ("Owner path, inside rework", "owner", "", None),
             ("Round-1 findings by kind", "findings", "", None),
             ("Walk runs failed", "walks_failed", "share", None),
             ("Walks skipped, by rule", "walks_skipped", "", None),
             ("Check runs failed", "checks_failed", "share", None),
             ("Time (minutes)", None, None, None),
-            ("Gate minutes per batch", "gate_minutes", "min", None),
+            ("Gate minutes per batch, summed", "gate_minutes", "min", None),
+            ("Elapsed minutes per batch, clock", "elapsed_minutes", "min", None),
             *[(f"  {STEP_LABELS.get(step, step)}", "step_minutes", step, None) for step in ORDER],
             ("Cost (priced use)", None, None, None),
             ("Total", "dollars", "", "$"),
             ("By role", "dollars_by_role", "", None),
+            ("Not priced", "unpriced", "", None),
             ("Per batch", "dollars_per_batch", "$", None),
             ("Builder tokens per card", "builder_tokens", "M", None),
             ("Builder wall minutes per card", "builder_minutes", "min", None),
@@ -478,12 +595,18 @@ def screen(title: str, cur: dict, prev_title: str, prev: dict, folders: int, car
         pair = [f"${p}" if money and p != UNKNOWN else p for p in pair]
         m = cur[key]
         source = m.get("unknown") if m["value"] is None and not prev[key]["value"] else m["from"]
+        gap = not_compared(m, prev[key])
+        if gap:  # an input of either period could not be read: the number is partial, never set beside the other
+            pair = [f"{pair[0]} (partial)" if m.get("missing") and pair[0] != UNKNOWN else pair[0], "not compared"]
+            source = gap
         if max(map(len, pair)) <= 34:
             out.append(f"  {label:<34} {pair[0]:<34} {pair[1]:<34} {source}")
         else:  # a long list of kinds: this period and the one before on lines of their own
             out += [f"  {label:<104} {source}", f"    this period:    {pair[0]}", f"    the one before: {pair[1]}"]
     slow = "; ".join(f"{s['batch']} {s['minutes']:g} min (most in {s['most']})" for s in cur["slowest"]["value"])
     out += ["", f"Slowest: {slow or 'none'}"]
+    if cur["slowest"].get("missing"):
+        out.append("Not ranked, a minutes.md input unread: " + "; ".join(cur["slowest"]["missing"]))
     if card:
         builder = card["builder"]["value"]
         out += [f"Card #{card['card']}: fix minutes {card['fix_minutes']['value']:g}, fixed after done "
