@@ -1150,6 +1150,30 @@ def test_the_owner_path_nudges_a_builder_whose_wait_stopped_and_looks_for_its_do
     assert looks.count("card") == 2  # once as the round starts (owners), once in the three looks for its done line
 
 
+@pytest.mark.parametrize("shared, write_at, slept", [(True, 3, 3), (True, None, 15), (False, 3, 15)])
+def test_a_round_looks_for_its_builders_done_line_as_soon_as_this_computer_writes_to_github(monkeypatch, shared,
+                                                                                           write_at, slept):
+    """Trial c-bunchb-1: the builder's done line came 49 s after the request, and the batch saw it 13 s later, at
+    its next 15-second look. A write from this computer, as the done line is, now ends the pause at the next second's
+    look; with no write, or without the computer's shared reads, the pause is OWNER_POLL as before, and the pause
+    itself asks GitHub nothing."""
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(wait, "GH_SHARED", shared)
+    clock = [1000.0]
+
+    def sleep(seconds):
+        clock[0] += seconds
+        if write_at is not None and clock[0] - 1000.0 == write_at:
+            wait.gh_wrote()
+
+    monkeypatch.setattr(batch.time, "time", lambda: clock[0])
+    monkeypatch.setattr(batch.time, "sleep", sleep)
+    monkeypatch.setattr(wait, "gh", lambda *args, **kwargs: pytest.fail("the pause reads nothing from GitHub"))
+    batch.owner_pause(SimpleNamespace(stopping=False))
+    assert clock[0] - 1000.0 == slept
+
+
 REPRO_FINDING = Finding("", 0, "#12 is a bug card and its reproduction says no reproduction recorded: no `colony "
                                 "check reproduce` run")
 

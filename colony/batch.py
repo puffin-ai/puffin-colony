@@ -3418,6 +3418,7 @@ OWNER_FIX_MINUTES = 45  # [gate] owner_fix_minutes: how long a round waits for a
 # wait.INTERVAL (15 s), and a look every 60 s left a done line unseen for up to a minute, 18 s on average in a trial.
 OWNER_POLL = 15
 OWNER_LOOK = 60  # seconds between looks at whether the builder still runs, which reads every session's status
+OWNER_TICK = 1  # seconds between looks at this computer's last GitHub write while a round waits (owner_pause)
 # A builder's done line for a request whose findings it finds already fixed, or not its card's: `done <id>, nothing to
 # fix: already fixed at <commit>` or `done <id>, nothing to fix: not this card's` (ask_owner, the builder's playbook).
 NOTHING_TO_FIX = re.compile(r"\bnothing to fix\b", re.I)
@@ -3524,6 +3525,22 @@ def ask_owner(b: Batch, r: int, card: str, items: list[Finding], owner: str, rid
         print(f"colony batch {b.name}: {owner}'s wait isn't running, so it was nudged: {what}" if done else
               f"colony batch {b.name}: {owner}'s wait isn't running, and no nudge reached it: {what}", flush=True)
     return asked
+
+
+def owner_pause(b: Batch) -> None:
+    """Wait for the next look at a builder's done line: OWNER_POLL seconds, or less once this computer wrote to
+    GitHub since the pause began (wait.last_write), as the builder's own done line does, so the look reads it at once
+    instead of up to OWNER_POLL later. Without a write a look reads the computer's copy (wait.cached_read), so the
+    early looks cost GitHub no more than the 15-second ones did; a builder on another computer is still looked for
+    every OWNER_POLL. In trial c-bunchb-1 the batch saw a done line 13 s after it was posted."""
+    from colony import wait
+
+    seen = wait.last_write() if wait.GH_SHARED else None
+    end = time.time() + OWNER_POLL
+    while (left := end - time.time()) > 0 and not b.stopping:
+        time.sleep(min(OWNER_TICK, left))
+        if seen is not None and wait.last_write() != seen:
+            return
 
 
 def owner_request(b, card: str) -> dict | None:
@@ -3662,7 +3679,7 @@ def owner_fix(b: Batch, r: int, card: str, items: list[Finding], head: str, owne
             while not why:
                 if b.stopping:
                     raise Stop("the batch was stopped")
-                time.sleep(OWNER_POLL)
+                owner_pause(b)
                 if said := owner_done(b, card, since):
                     ref, times = new_commits(b, card, tip)
                     if times:
