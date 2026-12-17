@@ -13,6 +13,7 @@ A repair release. A batch's result tells the truth, a bug is reproduced before i
 - Every skipped walk names the rule that skipped it in the tracked reports (`walk-paths`, `no-screen-file`, `walk-off`, `fast`, `tiny`, `later`, `once`). `checks-N.md` names the commit and tree, the computer, the minutes and the runner's count line.
 - Untrue docstrings and comments are docs notes outside `open: N`. They are fixed beside counted findings and listed in the pull request, and no longer drive a round on their own.
 - A `[gate] max_rounds` above Colony's cap of 3 is announced once instead of cut silently.
+- A failed walk stays open until a walk passes or `colony walked <batch> pass` passes it. Screen checks `once` limit how often the walker runs for screens that have not failed: a failed walk is walked again, and a round that cannot walk (`later`, `--fast`, `--tiny`, walk off) keeps the failure among its findings and stops the batch with the command that resolves it. Before, `once` skipped the recheck, the failure dropped out, and the batch said `result: done`, `open: none` and could merge.
 - `colony stats --batches` counts batches finished with findings open and walks failed or skipped by rule, from the tracked reports alone. The retro's brief carries the same counts.
 
 ### Bugs are reproduced first
