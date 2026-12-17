@@ -74,6 +74,7 @@ A repair release. A batch's result tells the truth, a bug is reproduced before i
 - A batch reads its cards' issues side by side, up to six at once, wherever it reads one per card: their done lines before it assembles, their steps, their reproduction verdicts each round and their stats for the pull request. One trial batch read the same six issues five times over, one after the other, about 12 seconds.
 - A round waiting on a builder's done line looks for it within a second of the next GitHub write from this computer, as the done line is, and still every 15 seconds otherwise. A look after no write reads the computer's copy, so it costs GitHub nothing. In a trial the batch saw a done line 13 seconds after it was posted.
 - `colony batch` starts the `colony tidy` it ends with in the background, writing to `tidy-<batch>.log` in the project's state folder, and returns once its result and pull request are out. In a trial tidy held the batch's command 13 seconds past its pull request.
+- A builder's done line that takes its next card reads that card once for who holds it and for the take's own checks, instead of twice. The claims after its `took:` line are still read from GitHub.
 
 ### What a session reads
 

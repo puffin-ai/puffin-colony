@@ -781,9 +781,11 @@ STOP_LINE = re.compile(r"\bfor\s+(\S+?):\s*stop:", re.I)
 def posted_since_start(config: dict, number: int, lead: str) -> list[str]:
     """The senders, oldest first, of the comments on card `number` since the lead's last line holding `start:`, each
     by its comment's sender's note (wait.note_of), leaving out a helper the lead stopped on the card since. A note can
-    be forged on a public repo, which at most holds a card back from the queue."""
+    be forged on a public repo, which at most holds a card back from the queue. It reads the card as `colony take`
+    does (cli.take), body and comments, so a take that follows at once, as a done line's does (take_next), gets the
+    computer's copy (wait.cached_read) unless a write came between."""
     found = json.loads(wait.gh("issue", "view", str(number), "--repo", config["project"]["repo"], "--json",
-                               "comments") or "{}")
+                               "body,comments") or "{}")
     since, stopped = [], set()
     for comment in found.get("comments") or []:
         body = comment.get("body") or ""

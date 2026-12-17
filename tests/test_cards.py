@@ -529,6 +529,20 @@ def test_a_card_whose_helper_stopped_is_handed_on_and_the_line_says_from_whom(gh
     assert cards.posted_since_start(CONFIG, 15, "ana-lead") == []
 
 
+def test_a_done_lines_take_reads_the_next_card_once_for_its_holder_and_its_take(gh, monkeypatch):  # noqa: F811
+    """Trial c-bunchb-1: a builder's done line read its next card three times in four seconds, for who posted on it
+    (holder), for the take's own checks (cli.take) and for the claims after its `took:` line. The first two are one
+    read now, the computer's copy; the claims after its own write are still read from GitHub."""
+    monkeypatch.setattr(wait, "GH_SHARED", True)
+    gh.answer("issue view 15", {"body": "Folders: src/", "comments": [sent("ana-lead", "for builder-6: start: this "
+                                                                           "card"), sent("builder-6", "took: it")]})
+    assert cards.posted_since_start(CONFIG, 15, "ana-lead") == ["builder-6"]
+    taken = json.loads(wait.gh("issue", "view", "15", "--repo", "acme/demo", "--json", "body,comments"))  # cli.take
+    assert taken["body"] == "Folders: src/" and len(gh.called("issue", "view")) == 1
+    wait.gh_wrote()  # its `took:` line
+    assert cards.claimants(CONFIG, 15, "ana-lead") == ["builder-6"] and len(gh.called("issue", "view")) == 2
+
+
 def test_tiny_reasons_name_what_keeps_a_card_off_the_tiny_path(monkeypatch):
     config = {"project": {"base": "main"}}
     verdicts = {"card/tiny": cycle.Verdict(cycle.TINY, [], []),
