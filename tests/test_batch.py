@@ -1886,7 +1886,7 @@ def test_colony_walked_walker_ends_the_wait_and_sends_the_walker_within_one_poll
     clock = Clock(lead_hands_it_over)
     monkeypatch.setattr(batch, "time", clock)
     assert batch.walk_round(b, 1, "abc", ["web/panel.tsx"]) == {"role": "walker"}
-    assert walkers == ["walker"] and clock.now <= asked[0] + batch.WALK_POLL
+    assert walkers == ["walker"] and clock.now <= asked[0] + batch.WALK_POLL == asked[0] + 1  # a look is a file's
     [(to, line)] = sent
     assert "or `walker` to send the walker now, else it walks in 30 min" in line
     assert not (b.reports / "walk-1.md").exists()  # the walker writes the round's report, not the person's answer

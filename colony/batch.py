@@ -105,7 +105,7 @@ WALK = re.compile(r"walk:\s*(pass|fail)\b", re.I)
 # `taste: <screen> <desktop|phone> — <item> — pass|miss — <reason> — <screenshot> — <likely file>`.
 TASTE = re.compile(r"^\W*taste:.*?\s[—–]\s+.*?\s[—–]\s+\W*(pass|miss)\b", re.I)
 WALK_AFTER = 30  # [gate] walk_after_minutes: how long the person has to walk a changed screen before the walker does
-WALK_POLL = 10  # seconds between looks for the person's answer (colony walked)
+WALK_POLL = 1  # seconds between looks for the person's answer, a file `colony walked` leaves here: a look is free
 WALKED = "walked.md"  # where `colony walked` leaves the person's answer for the round waiting on it (person_walk)
 GUIDE = re.compile(r"^\s*guide:\s*(ready|sign-in)\b[ \t]*(\S*)", re.I)  # a guide report's first line (parse_guide)
 GUIDE_STOP = re.compile(r"^\s*stop:\s*(.+?)\s*$", re.I | re.M)  # the command that stops the guide's stack
