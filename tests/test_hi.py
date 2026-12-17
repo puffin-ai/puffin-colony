@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 
 from conftest import stub_path
-from colony import cli, presence, wait
+from colony import capacity, cli, presence, wait
 from colony.trust import project_key
 
 PACKAGE = Path(str(resources.files("colony")))
@@ -1449,7 +1449,7 @@ def test_every_new_session_is_told_to_take_its_role_name_in_the_sidebar(home, co
     assert rename.format("ana-web-lead") in capsys.readouterr().out
 
 
-def test_inside_cmux_a_claim_and_an_orchestrator_rename_their_workspace_and_else_print_the_hint(
+def test_inside_a_cmux_workspace_colony_opened_a_claim_and_an_orchestrator_rename_it_and_else_print_the_hint(
         home, config, github, capsys, monkeypatch):
     rename = "Rename this session in the app's sidebar to {}, with the app's own rename tool when you have one"
     renamed, answer, real = [], {"code": 0}, cli.subprocess.run
@@ -1463,6 +1463,7 @@ def test_inside_cmux_a_claim_and_an_orchestrator_rename_their_workspace_and_else
     monkeypatch.setattr(cli, "cmux_command", lambda: "/bin/cmux")
     monkeypatch.setattr(cli.subprocess, "run", run)
     monkeypatch.setenv(cli.CMUX_WORKSPACE_ENV, "workspace:3")
+    monkeypatch.setenv(capacity.ACCOUNT_ENV, "one")  # the session Colony opened (cli.session_env)
     assert cli.main(["o"]) == 0
     out = capsys.readouterr().out
     assert "Renamed this cmux workspace to ana-orchestrator." in out and rename.format("ana-orchestrator") not in out
@@ -1476,6 +1477,12 @@ def test_inside_cmux_a_claim_and_an_orchestrator_rename_their_workspace_and_else
     calls = len(renamed)
     assert cli.main(["claim", "api", "apps/api/", "--person", "ana"]) == 0
     assert rename.format("ana-api-lead") in capsys.readouterr().out and len(renamed) == calls
+    # Trial 2026-12-17: a session Colony never opened, in a workspace of its own, keeps that workspace's name.
+    monkeypatch.setenv(cli.CMUX_WORKSPACE_ENV, "workspace:9")
+    monkeypatch.delenv(capacity.ACCOUNT_ENV)
+    answer["code"] = 0
+    assert cli.main(["claim", "docs", "docs/", "--person", "ana"]) == 0
+    assert rename.format("ana-docs-lead") in capsys.readouterr().out and len(renamed) == calls
 
 
 def test_the_account_label_follows_the_person_when_two_people_share_a_settings_folder(home, monkeypatch):

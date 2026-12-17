@@ -1047,9 +1047,12 @@ def rename_line(name: str) -> str:
 
 
 def take_name(name: str) -> str:
-    """Give this session its new name where it shows: inside cmux, rename the workspace it runs in, and say so; with
-    no cmux, or when cmux refuses, the line that tells the session to rename itself (rename_line)."""
-    if rename_workspace(os.environ.get(CMUX_WORKSPACE_ENV, ""), name):
+    """Give this session its new name where it shows: inside a cmux workspace Colony opened, rename it, and say so;
+    elsewhere, or when cmux refuses, the line that tells the session to rename itself (rename_line). Colony gives
+    each session it opens $COLONY_ACCOUNT (session_env), which no saved identity holds. A workspace the person or
+    another tool opened keeps its name: on 2026-12-17 a trial agent's `colony claim` renamed its own workspace to
+    the lead's name, which a later `colony stop` of that lead could match."""
+    if os.environ.get(f"{NAME.upper()}_ACCOUNT") and rename_workspace(os.environ.get(CMUX_WORKSPACE_ENV, ""), name):
         return f"Renamed this cmux workspace to {name}."
     return rename_line(name)
 
@@ -1077,7 +1080,8 @@ def claim(config: dict, args) -> int:
         return 0
     print(f"This session leads {name}, over {', '.join(presence.claimed(name)) or 'the rest of the repo'}.")
     print(take_name(name))
-    print(f"{identity_note(*lead_pairs(config, args, name, token)).capitalize()}, and start `{NAME} wait` in the "
+    note = identity_note(*lead_pairs(config, args, name, token))  # its env line stays as a shell needs it
+    print(f"{note[:1].upper()}{note[1:]}, and start `{NAME} wait` in the "
           "background within 2 minutes: it keeps the heartbeat and the status comment that hold the lead. The claim "
           "needs no commit: every worktree of this clone reads it, and every computer reads the status comment.")
     from colony import boot  # the startup routine, without being asked

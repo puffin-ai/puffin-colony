@@ -88,6 +88,8 @@ A repair release. A batch's result tells the truth, a bug is reproduced before i
 - `colony --dry-run <command>` runs nothing. A command's own `--dry-run`, not given, reset the one given before the command, so `colony --dry-run open` opened a real session and wrote its launch script and its `opened.json` entry. A command that has no dry run now refuses the flag, instead of running for real.
 - `--dry-run` also runs nothing on the paths that ignored it: `join` inside a session, `helpers` (the saved answer and the `--warm` count), `post --withdraw`, `fast-check` (its card's step checks), `upgrade --refresh`, `wake --follow` and `plan start --approved`. `watchdog start|stop|run`, `host --run|--stop` and `claim --add|--release` refuse it.
 - `--person`, `--account` and `--here` given before a command are kept, as `--dry-run` is. Before, a command with the same option of its own, such as `join`, `open`, `batch` or `plan`, reset them, so `colony --person ana join` lost ana.
+- `colony claim` prints its env line as a shell needs it, `COLONY_SESSION=lead COLONY_LEAD=…`. Before, the sentence was capitalized whole, which lowercased the variable names.
+- `colony claim`, `colony orchestrator` and `colony o` rename only a cmux workspace Colony opened. A session someone else opened keeps its workspace's name, so a later `colony stop` of the lead cannot match it, and gets the line to rename itself in the app's sidebar.
 
 ### Opening helpers
 
