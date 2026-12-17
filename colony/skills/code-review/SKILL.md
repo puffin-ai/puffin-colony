@@ -5,6 +5,8 @@ description: Review a diff against a fixed point on two separate axes, the repo'
 
 # Code review
 
+Its name and structure follow Matt Pocock's skill of the same name in https://github.com/mattpocock/skills, MIT licence, copyright (c) 2026 Matt Pocock. The full notice is in THIRD-PARTY-NOTICES, shipped with Puffin Colony.
+
 Two axes, kept apart:
 
 - **Standards**: does the diff follow this repo's written rules?

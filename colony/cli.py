@@ -40,28 +40,33 @@ CLAUDE_SESSION_ID = re.compile(r"[A-Za-z0-9-]{1,100}")
 LEAD = "lead"
 ORCHESTRATOR = "orchestrator"  # an orchestrator's name is <person>-<area>-orchestrator, and it runs as a lead
 LEAD_PROMPT = ("Run `colony` and do what it prints, then run `colony playbook lead`, your part of {dir}/playbook.md, "
-               "and start. Reproduce a bug report yourself, under the conditions the reporter had, before you make its "
-               "card.")
+               "and start. Reproduce a bug report yourself, under the conditions the reporter had, before you fix it "
+               "or make its card.")
 BUILDER_PROMPT = ("Run `colony playbook builder`, your part of {dir}/playbook.md. You are {builder}. Start the wait. "
                   "Before you change anything on a card, study its files and the pages that decide them. A bug card "
                   "starts with the diagnosing-bugs skill: reproduce the bug before you edit.")
 # The playbook sections each role reads at start (`colony playbook <role>`): its own, and the shared ones it needs.
 # The intro comes first; any other section prints by its name.
-PLAYBOOK_ROLES = {"lead": ("Lead", "Lines", "Stop list", "Talking with the person", "Recovery"),
+PLAYBOOK_ROLES = {"lead": ("Lead", "Lines", "Stop list", "Talking with the person", "The person's words", "Recovery"),
                   "builder": ("Builder", "Lines", "Stop list"),
                   "orchestrator": ("Orchestrator", "Requests", "Needs you", "Lines", "Stop list",
-                                   "Talking with the person", "Recovery"),
+                                   "Talking with the person", "The person's words", "Recovery"),
                   "hack": ("Hack", "Lines", "Stop list", "Talking with the person")}
+# The skills `colony playbook <name>` prints, which the prompt hook names when the person asks for one (boot.PHRASES):
+# a skill only the person may invoke can't be loaded by the model, so the hook's line runs this instead.
+PLAYBOOK_SKILLS = ("sharpen", "reframe", "stretch", "grill-me")
 # A builder's prompt when `colony open` continues its last conversation (recover.continuable): it knows the playbook.
 CONTINUE_PROMPT = ("You are {builder}, and `{name} open` continued your last conversation, which still has room. "
                    "Start the wait again and carry on from your last line.")
 # A small card's first prompt (cards.starts_lean): the card, its paths and their rule lines follow it, so the builder
 # starts with no reading call.
 LEAN_PROMPT = ("You are {builder}, on card #{card}, a small card. Start the wait, run `{name} take {card}` and make "
-               "the worktree it prints. Read only this card and the files it names: skip {dir}/playbook.md, the rules "
-               "and the repo map unless the card or a check sends you there. When it is done, run `{name} fast-check`, "
-               "commit, push as `git push -u origin HEAD:refs/heads/{builder}/{card}`, and post `{name} post {card} "
-               "lead \"done, {builder}/{card} pushed, <the fast check's last line>\"`.")
+               "the worktree it prints. Start from this card and the files it names, and read anywhere in the repo the "
+               "change needs; skip {dir}/playbook.md, the rules and the repo map unless the card or a check sends you "
+               "there. When it is done, run `{name} fast-check`, commit, push as `git push -u origin "
+               "HEAD:refs/heads/{builder}/{card}`, and post `{name} post {card} lead \"done, {builder}/{card} pushed, "
+               "<the fast check's last line>\"`. When a batch sends you this card's findings, fix them on this "
+               "branch, push, and post the done line again naming the request id it gives.")
 WARM_PROMPT = ("You open warm, with no card yet: read your role's skill and the project summary, `{name} summary`, "
                "now, then run `{name} intent holding \"warm\"` and wait for a start line. A card then starts in "
                "seconds.")
@@ -321,20 +326,26 @@ def mcp_step(unanswered: list[str], root: str, account: str, config_dir: str) ->
 
 
 def trusted(config_dir: str, root: str, windows: bool = portable.WINDOWS) -> bool:
-    """Whether the account has trusted `root`, or a folder above it, so a session there opens without Claude Code's
-    one-time trust question, which only the person answers: hasTrustDialogAccepted in the folder's project entry in
-    the account's state file. Nothing here changes a setting."""
+    """Whether the account has trusted `root`, a folder above it, or the main checkout of its clone, which Claude Code
+    trusts a worktree by, so a session there opens without Claude Code's one-time trust question:
+    hasTrustDialogAccepted in the folder's project entry in the account's state file. Nothing here changes a setting;
+    trust.answer does, for the person's own repository."""
+    from colony.folders import main_checkout
+
     projects = _state(config_dir).get("projects")
-    folders = [str(folder) for folder in [Path(root), *Path(root).parents]]
+    main = main_checkout(Path(root)) if Path(root).is_dir() else None
+    folders = [str(folder) for folder in [Path(root), *Path(root).parents, *([main] if main else [])]]
     return isinstance(projects, dict) and any(
         isinstance(entry, dict) and entry.get("hasTrustDialogAccepted") is True
         and any(portable.same_path(key, folder, windows) for folder in folders) for key, entry in projects.items())
 
 
-def trust_step(title: str, where: str, account: str) -> str:
-    """The one line that tells the lead which session waits on Claude Code's trust question, and what to answer."""
+def trust_step(title: str, where: str, account: str, why: str) -> str:
+    """The one line that tells the lead which session waits on Claude Code's trust question, what to answer, and why
+    Colony did not answer it (trust.answer)."""
     return (f"{title} waits on Claude Code's trust question in {where}, as account {account} has not trusted this "
-            f"folder yet: the person answers \"Yes, I trust this folder\" there once. Colony never answers it")
+            f"folder yet: the person answers \"Yes, I trust this folder\" there once. Colony did not answer it, as "
+            f"{why}")
 
 
 def signed_in(config_dir: str) -> bool:
@@ -772,6 +783,13 @@ def launch(config: dict, args, session: str, role: str, prompt: str, title: str 
              "background": f"a background session at {root}; follow it in the Claude app or with `claude attach`"}[mode]
     unanswered = unanswered_mcp(config_dir, root) if mode == "background" else []
     untrusted = mode != "terminal" and not trusted(config_dir, root)  # in this terminal the person sees the question
+    from colony import capacity, trust
+
+    refused = trust.consent(config, person, root) if untrusted else ""  # only the person's own yes, never the repo's
+    answerable = trust.own_folder(root) if untrusted and not refused else None
+    refused = refused or "the folder is not this repository's own checkout, worktree or clone"
+    if answerable and (said_no := trust.declined(config_dir, [root, answerable[0]])):  # an explicit no stays no
+        answerable, refused = None, trust.declined_line(said_no)
     if args.dry_run:
         print("command:", shlex.join(argv))
         print("env:", " ".join(env))
@@ -779,18 +797,21 @@ def launch(config: dict, args, session: str, role: str, prompt: str, title: str 
         print(f"why: {why}")
         if unanswered:
             print(f"would stop: {mcp_step(unanswered, root, account, config_dir)}")
-        if untrusted:
-            print(f"would wait: {trust_step(title, where, account)}")
+        if untrusted and answerable:
+            print(f"would answer: {trust.answered_line(answerable[0], account, answerable[1])}")
+        elif untrusted:
+            print(f"would wait: {trust_step(title, where, account, refused)}")
         return 0
     if unanswered:
         raise ColonyError(f"{opened_name(session, title)} not opened: {mcp_step(unanswered, root, account, config_dir)}")
     if shutil.which("claude") is None:
         raise ColonyError("claude is not on PATH")
     print(f"Opening {opened_name(session, title)} on account {account}, in {where}. Why: {why}.", flush=True)
-    if untrusted:
-        print(f"Tell the lead: {trust_step(title, where, account)}.", flush=True)
-    from colony import capacity
-
+    if untrusted and answerable and trust.answer(config_dir, answerable[0]):
+        print(f"{trust.answered_line(answerable[0], account, answerable[1])}.", flush=True)
+    elif untrusted:
+        why_not = refused if not answerable else "the account's Claude Code state file could not be changed safely"
+        print(f"Tell the lead: {trust_step(title, where, account, why_not)}.", flush=True)
     capacity.remember_opened(config, session, role, account, person, lead)
     # A set ANTHROPIC_API_KEY makes Claude Code bill that key instead of the account's
     # subscription, so a session drops it unless colony.toml says to use it.
@@ -1667,7 +1688,8 @@ def playbook(config: dict, args) -> int:
     """`colony playbook <role or section> ...`: print only the named parts of this repo's installed playbook, so a
     session reads its own part and not the whole file. A role, lead, builder, orchestrator or hack, prints the intro,
     its own section and the shared ones it needs (PLAYBOOK_ROLES), and in hack mode lead and builder mean hack. Any
-    other word names one section, such as tiers or capacity. With no playbook installed it reads the package's."""
+    other word names one section, such as tiers or capacity, and a skill the prompt hook names (PLAYBOOK_SKILLS), such
+    as sharpen, prints the package's copy of that skill. With no playbook installed it reads the package's."""
     path = repo_root() / DIR / "playbook.md"
     if path.is_file():
         text = path.read_text(encoding="utf-8")
@@ -1681,6 +1703,10 @@ def playbook(config: dict, args) -> int:
         if word in ("lead", "builder"):
             word = section(config, word.title()).lower()
         names = [name.lower() for name in PLAYBOOK_ROLES.get(word, (word,))]
+        if word.replace(" ", "-") in PLAYBOOK_SKILLS and word not in parts:  # a skill the prompt hook names
+            out.append(re.sub(r"\A---\n.*?\n---\n", "", package_file("skills", word.replace(" ", "-"), "SKILL.md"),
+                              flags=re.S).strip())
+            continue
         if names[0] not in parts:  # an older copy may lack a shared section, which a role then goes without
             known = ", ".join(dict.fromkeys([*PLAYBOOK_ROLES, *parts]))
             raise ColonyError(f"{path} has no {names[0]} section; name a role or a section: {known}")
@@ -3032,6 +3058,8 @@ def build_parser() -> argparse.ArgumentParser:
     improve.register(sub)
     from colony import preview  # a done screen card on the person's local stack: `colony preview-run`
     preview.register(sub)
+    from colony import measure  # the time, cost and outcomes from the batch reports: `colony measure`
+    measure.register(sub)
     mark_no_dry_run(parser)
     return parser
 
@@ -3102,7 +3130,7 @@ def main(argv=None) -> int:
             return setup(args)
         if args.command in ("tools", "setup", "skill-install", "fix-links"):  # each runs before colony.toml exists
             return args.run(args)
-        if args.command in ("profile", "prefer", "checks", "small", "repos", "gh-calls"):  # these work in any folder (profile.py, repos.py, wait.gh_calls_cmd)
+        if args.command in ("profile", "prefer", "checks", "small", "trust", "repos", "gh-calls"):  # these work in any folder (profile.py, repos.py, wait.gh_calls_cmd)
             return args.run(args)
         config = load_config()
         repos.remember()

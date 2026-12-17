@@ -261,9 +261,11 @@ def gather(config: dict, root, found: branches.Names, head: str, picked: set[str
 
 def full_tree(runs: dict[str, list[dict]], gating: list, sha: str) -> dict | None:
     """The full tree's run at `sha`: how many of the gate steps' test checks passed there and when the last one ran,
-    once each has a run at `sha`; None while one has none."""
+    once each has a run at `sha`; None while one has none. Its runs pass the same filter as the gate's verdicts
+    (journeys.applying): on a clean tree, here on `sha` itself, so a run on uncommitted changes is never counted."""
     tests = list(dict.fromkeys(check.by for step in gating for check in step.checks if check.test_path))
-    at_head = [next((run for run in reversed(runs.get(by, [])) if run.get("commit") == sha), None) for by in tests]
+    counted = {by: found for step in gating for by, found in journeys.applying(step, runs, sha.__eq__).items()}
+    at_head = [(counted.get(by) or [None])[-1] for by in tests]
     if None in at_head:
         return None
     return {"passed": sum(run.get("result") == "pass" for run in at_head), "of": len(tests),

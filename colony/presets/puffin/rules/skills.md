@@ -20,6 +20,7 @@ Applies to every session, at its start and with each new request, and to the rev
 | An approved spec to turn into cards | `implement-spec` |
 | A question about logic or a screen that a throwaway build answers | `prototype` |
 | A plan to stress-test before any card | `grill-me` |
+| The person asks to go deeper, for the expert words, or to push a task further | `sharpen`, `reframe`, `stretch`, each through `colony playbook <name>` |
 | A skill, a rule, the core, or a `CLAUDE.md` or `AGENTS.md` to write | `writing-for-agents` |
 | The person wants destructive git commands blocked | `git-guardrails` |
 | A new screen, or a redesign of one | `frontend-design`, when setup installed it, after the web app's essentials |

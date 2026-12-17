@@ -33,6 +33,7 @@ import hashlib
 import http.client
 import json
 import re
+import shlex
 import subprocess
 import tempfile
 import time
@@ -60,13 +61,14 @@ PROBE_TIMEOUT = 5  # seconds `journeys check` waits on the persona page
 
 @dataclass
 class Settings:
-    """`[journeys]`: the map's folder, the route command, the sign-in link pattern, the app's local address, and a
-    runner per test path glob."""
+    """`[journeys]`: the map's folder, the route command, the sign-in link pattern, the app's local address, a
+    runner per test path glob, and whether counted runs are shared through origin."""
     dir: str = DEFAULT_DIR
     routes: str = ""
     sign_in: str = ""
     app: str = ""
     runners: dict[str, str] = field(default_factory=dict)
+    share: bool = True  # push this computer's counted runs to origin (publish); false keeps them local
 
 
 @dataclass
@@ -202,23 +204,26 @@ def read_settings(config: dict) -> Settings:
     table = config.get("journeys", {})
     if not isinstance(table, dict):
         raise cli.ColonyError("[journeys] must be a table")
-    known = {"dir", "routes", "sign_in", "app", "runners"}
+    known = {"dir", "routes", "sign_in", "app", "runners", "share"}
     if unknown := sorted(set(table) - known):
         raise cli.ColonyError(f"[journeys] has no key {unknown[0]!r}: the keys are {', '.join(sorted(known))}")
     for key in ("dir", "routes", "sign_in", "app"):
         if not isinstance(table.get(key, ""), str):
             raise cli.ColonyError(f"[journeys] {key} must be a string")
+    if not isinstance(table.get("share", True), bool):
+        raise cli.ColonyError("[journeys] share must be true or false")
     runners = table.get("runners", {})
     if not isinstance(runners, dict) or not all(isinstance(v, str) for v in runners.values()):
         raise cli.ColonyError("[journeys.runners] maps a path glob to a command, such as "
-                              "\"apps/web/**/*.test.tsx\" = \"npx vitest run {path} -t {name}\"")
+                              "\"apps/web/**/*.test.tsx\" = \"npx vitest run {path} -t {name} --reporter=verbose\"")
     folder = table.get("dir", DEFAULT_DIR).strip().rstrip("/")
     if not folder:
         raise cli.ColonyError("[journeys] dir must name a folder, such as \"journeys\"")
     sign_in, app = table.get("sign_in", ""), table.get("app", "")
     if sign_in and app and (why := host_mismatch(sign_in, app, "app is at")):
         raise cli.ColonyError(f"[journeys] {why}")
-    return Settings(dir=folder, routes=table.get("routes", ""), sign_in=sign_in, app=app, runners=dict(runners))
+    return Settings(dir=folder, routes=table.get("routes", ""), sign_in=sign_in, app=app, runners=dict(runners),
+                    share=table.get("share", True))
 
 
 def host_of(link: str) -> str:
@@ -785,15 +790,39 @@ def record_runs(config: dict, results: dict[str, dict]) -> None:
         wait.write_json(folder / "runs.json", found)
 
 
-SHARED_REFS = "refs/colony/journeys/"  # one ref per computer, each holding that computer's counted runs
+SHARED_REFS = "refs/colony/journeys/"  # one ref per writer, each holding that writer's counted runs
 PUSH_TIMEOUT = 60  # seconds a push or fetch of the shared evidence may take
+WRITER = "writer.txt"  # this computer's writer id for the project, made once (writer_id)
+PUSHED = "pushed.json"  # the commit this writer last pushed to its ref, the lease of its next push (publish)
 
 
-def own_ref() -> str:
-    """This computer's evidence ref, `refs/colony/journeys/<computer>` (presence.computer), in letters git takes."""
+def writer_id(config: dict) -> str:
+    """This computer's stable, unique evidence writer id for the project, `<computer>-<12 random hex>`, made once and
+    kept in the runs folder. Two computers may share a name, so the name alone could make them write one ref."""
+    import uuid
+
+    path = runs_folder(config) / WRITER
+    try:
+        found = path.read_text(encoding="utf-8").strip()
+    except OSError:
+        found = ""
+    if found:
+        return found
     from colony import presence
 
-    return SHARED_REFS + (re.sub(r"[^A-Za-z0-9_-]+", "-", presence.computer()).strip("-") or "computer")
+    made = f"{re.sub(r'[^A-Za-z0-9_-]+', '-', presence.computer()).strip('-') or 'computer'}-{uuid.uuid4().hex[:12]}"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        with path.open("x", encoding="utf-8", newline="\n") as out:  # another process made it first: read theirs
+            out.write(made + "\n")
+    except FileExistsError:
+        return path.read_text(encoding="utf-8").strip() or made
+    return made
+
+
+def own_ref(config: dict) -> str:
+    """This computer's evidence ref, `refs/colony/journeys/<writer id>` (writer_id)."""
+    return SHARED_REFS + writer_id(config)
 
 
 def has_origin(root: Path) -> bool:
@@ -803,10 +832,16 @@ def has_origin(root: Path) -> bool:
 
 def publish(config: dict, root: Path) -> None:
     """Write this computer's counted runs, those on a committed, clean tree, to its own ref (own_ref) as one commit
-    of `runs.json` and the file lists its runs name under `files/`, and push that ref to origin. Each computer writes
-    only its own ref, so two never conflict, and a person without Colony reads them with git. A push origin refuses,
-    or a checkout without origin, leaves the evidence on this computer alone, with a note for the refusal."""
-    from colony import freeze
+    of `runs.json` and the file lists its runs name under `files/`, and push that ref to origin, unless `[journeys]
+    share = false` keeps the evidence on this computer. Each writer writes only its own ref, under an id no other
+    computer has, so two never conflict, and a person without Colony reads them with git. The push replaces the ref
+    only while origin still holds the commit this writer pushed last (a lease): a ref that holds another writer's runs,
+    such as a copied Colony folder's, is never overwritten, and the run says so. A push origin refuses, or a checkout
+    without origin, leaves the evidence on this computer alone, with a note for the refusal."""
+    from colony import checks, freeze, wait
+
+    if not read_settings(config).share:
+        return
 
     def blob(text: str) -> str:
         return freeze._git(root, "hash-object", "-w", "--stdin", text=text).stdout.strip()
@@ -816,6 +851,7 @@ def publish(config: dict, root: Path) -> None:
     counted = {by: runs for by, runs in counted.items() if runs}
     if not counted:
         return
+    ref = own_ref(config)
     keys = sorted({run[key] for runs in counted.values() for run in runs for key in ("files", "inputs")
                    if run.get(key)})
     rows = [f"100644 blob {blob(chr(10).join(files_of(config, key)) + chr(10))}\t{key}.txt" for key in keys]
@@ -824,28 +860,41 @@ def publish(config: dict, root: Path) -> None:
         folder = freeze._git(root, "mktree", text="\n".join(rows[:-1]) + "\n").stdout.strip()
         rows[:-1] = [f"040000 tree {folder}\tfiles"]
     tree = freeze._git(root, "mktree", text="\n".join(rows) + "\n").stdout.strip()
-    made = freeze._git(root, "commit-tree", tree, "-m", f"colony journeys evidence from {own_ref()[len(SHARED_REFS):]}")
+    made = freeze._git(root, "commit-tree", tree, "-m", f"colony journeys evidence from {ref[len(SHARED_REFS):]}")
     if made.returncode or not tree:
         print(f"journeys run: the shared copy of the evidence was not made: {made.stderr.strip()[:200]}", flush=True)
         return
     sha = made.stdout.strip()
-    freeze._git(root, "update-ref", own_ref(), sha)
+    freeze._git(root, "update-ref", ref, sha)
     if not has_origin(root):
         return
+    leases = runs_folder(config) / PUSHED
+    last = wait.read_json(leases, {})
+    expected = last.get(ref, "") if isinstance(last, dict) else ""
     try:
-        push = portable.run_within(["git", "push", "--porcelain", "--force", "origin", f"{sha}:{own_ref()}"],
-                                   PUSH_TIMEOUT, cwd=root, capture_output=True, text=True)
+        push = portable.run_within(["git", "push", "--porcelain", f"--force-with-lease={ref}:{expected}", "origin",
+                                    f"{sha}:{ref}"], PUSH_TIMEOUT, cwd=root, capture_output=True, text=True)
     except subprocess.TimeoutExpired:
         push = subprocess.CompletedProcess([], 1, "", f"git push ran past {PUSH_TIMEOUT} s")
-    if push.returncode:
+    if not push.returncode:
+        with checks._locked(runs_folder(config)):
+            kept = wait.read_json(leases, {})
+            wait.write_json(leases, {**(kept if isinstance(kept, dict) else {}), ref: sha})
+    elif "stale info" in push.stdout + push.stderr:
+        print(f"journeys run: origin's {ref} holds runs this computer did not write, so it was not overwritten and "
+              f"only this computer reads these runs. Another computer writes under this writer id, as a copied "
+              f"Colony folder does: delete {(runs_folder(config) / WRITER).as_posix()} here for a new one", flush=True)
+    else:
         print(f"journeys run: origin refused the shared copy of the evidence, so only this computer reads these runs: "
-              f"{freeze.refusal(push)}. Origin must let your login push {SHARED_REFS}*", flush=True)
+              f"{freeze.refusal(push)}. Origin must let your login push {SHARED_REFS}*, or set [journeys] "
+              f"share = false to keep the evidence on this computer", flush=True)
 
 
 def sync_shared(config: dict, root: Path) -> None:
-    """Fetch every computer's evidence ref from origin, when the checkout has one, and keep the other computers'
-    counted runs in `shared.json` and their file lists in `files/`, for read_runs. A fetch that fails keeps the copies
-    already here, with a note; this computer's own ref is never read back, since its runs.json holds more."""
+    """Fetch every writer's evidence ref from origin, when the checkout has one, and keep the other writers' counted
+    runs in `shared.json` and their file lists in `files/`, for read_runs, where they pass the same evidence rule as
+    this computer's own (evidence_rule). A fetch that fails keeps the copies already here, with a note; this
+    computer's own ref is never read back, since its runs.json holds more."""
     from colony import checks, wait
 
     if has_origin(root):
@@ -862,7 +911,7 @@ def sync_shared(config: dict, root: Path) -> None:
     refs = subprocess.run(["git", "for-each-ref", "--format=%(refname)", SHARED_REFS], cwd=root, capture_output=True,
                           text=True).stdout.split()
     shared, folder = {}, runs_folder(config)
-    for ref in (ref for ref in refs if ref != own_ref()):
+    for ref in (ref for ref in refs if ref != own_ref(config)):
         def show(path: str) -> str:
             return subprocess.run(["git", "show", f"{ref}:{path}"], cwd=root, capture_output=True, text=True).stdout
         try:
@@ -1068,13 +1117,91 @@ def commands(settings: Settings, steps: list[Step], skip: frozenset = frozenset(
     return found
 
 
+# A test's own result line in a runner's output (test_results): TAP's `ok 3 - name # SKIP`, from Node's test runner
+# and others, and a mark before the name, as Node's spec reporter, Vitest's and Jest's verbose reporters, Mocha and
+# Playwright's list reporter print it.
+TAP_LINE = re.compile(r"^\s*(not ok|ok)\b(?:\s+\d+)?(?:\s+-)?\s*(.*?)\s*(?:(?<!\\)#\s*(SKIP|TODO)\b.*)?$", re.I)
+MARK_LINE = re.compile(r"^\s*([✔✓√✖✗✘×﹣↓○])\s+(.*?)\s*(?:#\s*(SKIP|TODO)\b.*)?$", re.I)
+MARKS = {**dict.fromkeys("✔✓√", "pass"), **dict.fromkeys("✖✗✘×", "fail"), **dict.fromkeys("﹣↓○", "skip")}
+# A result line's trailing time, `(0.6ms)`, `2ms`, `(3 ms)` or Playwright's `(1.2m)` for a walk over a minute.
+DURATION_END = re.compile(r"\s*(?:\(\s*\d+(?:\.\d+)?\s*(?:ms|s|m|h)\s*\)|\d+(?:\.\d+)?\s*m?s|\[(?:skipped|todo)\])$",
+                          re.I)
+WORSE = ("pass", "skip", "fail")  # several lines for one name: the worst stands
+JUNIT_ENV = "PYTEST_ADDOPTS"  # pytest reads extra options here, so a pytest runner writes its JUnit file for Colony
+NO_RESULT = ("the runner's output names no result for {name}, so the command's exit says nothing of that test; give "
+             "[journeys.runners] a runner that prints each test's result, such as `node --test --test-reporter=tap "
+             "--test-name-pattern={{name}} {{path}}`, `npx vitest run {{path}} -t {{name}} --reporter=verbose` or "
+             "pytest, then `colony journeys run --steps <id>`")
+
+
+def test_results(output: str, junit: str = "") -> dict[str, str]:
+    """Each test the runner reported, by its title, as pass, fail or skip (todo counts as skip): from TAP and mark
+    lines in its output, and from the JUnit file pytest wrote (junit). A title holds its last segment after ` > ` or
+    ` › ` as well, as Vitest and Playwright prefix the file and suites, and a parametrised pytest test its name before
+    the `[`. A name reported more than once keeps its worst result, so a passing line never hides a skip or a failure."""
+    found: dict[str, str] = {}
+
+    def note(title: str, result: str) -> None:
+        title = DURATION_END.sub("", title.replace("\\#", "#")).strip()
+        names = {title, re.split(r"\s+[›>]\s+", title)[-1].strip()}
+        names |= {name.split("[", 1)[0] for name in names if "[" in name}
+        for name in names - {""}:
+            found[name] = max(found.get(name, result), result, key=WORSE.index)
+
+    for line in output.splitlines():
+        if tap := TAP_LINE.match(line):
+            note(tap[2], "skip" if tap[3] else "pass" if tap[1].lower() == "ok" else "fail")
+        elif mark := MARK_LINE.match(line):
+            note(mark[2], "skip" if mark[3] else MARKS[mark[1]])
+    if junit:
+        import xml.etree.ElementTree as ET
+
+        try:
+            cases = ET.fromstring(junit).iter("testcase")
+        except ET.ParseError:
+            cases = iter(())
+        for case in cases:
+            kinds = {child.tag for child in case}
+            result = "fail" if kinds & {"failure", "error"} else "skip" if "skipped" in kinds else "pass"
+            name, owner = case.get("name", ""), case.get("classname", "").rsplit(".", 1)[-1]
+            note(name, result)
+            if owner[:1].isupper():  # a test class, as `Class::test` names it
+                note(f"{owner}::{name}", result)
+    return found
+
+
+def test_result(check: Check, found: dict[str, str], code: int) -> tuple[str, str]:
+    """A check's result from its command's run, and why when it is not a pass: its named test's own result
+    (test_results), skipped or todo recorded blocked, since the test never ran. A name the output does not report is
+    blocked when the command passed, since a runner may pass with no test run, and failed when it failed. A check
+    that names a file alone passes when the command passed and reported a passing test and no failing one."""
+    if not check.test_name:
+        if code == 0 and "pass" in found.values() and "fail" not in found.values():
+            return "pass", ""
+        if code:
+            return "fail", ""
+        return "blocked", NO_RESULT.format(name=f"any test in {check.test_path}")
+    said = found.get(check.test_name)
+    if said == "pass":
+        return "pass", ""
+    if said == "skip":
+        return "blocked", f"the runner reported {check.test_name} as skipped or todo, so it never ran"
+    if said == "fail" or code:
+        return "fail", "" if said == "fail" else f"the command failed and its output names no result for " \
+                                                   f"{check.test_name}"
+    return "blocked", NO_RESULT.format(name=check.test_name)
+
+
 def run_checks(config: dict, root: Path, steps: list[Step]) -> dict[str, dict]:
     """Run the `by` tests of `steps` through `[journeys.runners]` in `root`, keep each run's output in a log, record
     each result with the code's commit, tree, time, whether the code held uncommitted changes (dirty_code), its kind
     of proof (proof_kind) and the repo files the command executed (traced_env, executed_files, kept by keep_files),
-    and return the results by `by`. A check whose test file is missing, or that no runner runs, is recorded blocked
-    without running, naming what is missing, since a runner may ignore its `{path}` and pass; one whose file does not
-    hold its test name (holds_name) is recorded failed without running, since its runner could pass it."""
+    and return the results by `by`. Each check's result is its own test's, as the runner reported it (test_result),
+    never the command's exit alone: one run of a command serves every check it stands for, and pytest also writes a
+    JUnit file through PYTEST_ADDOPTS for its per-test results. A check whose test file is missing, or that no
+    runner runs, is recorded blocked without running, naming what is missing, since a runner may ignore its `{path}`
+    and pass; one whose file does not hold its test name (holds_name) is recorded failed without running, since its
+    runner could pass it."""
     from colony import checks, portable
 
     settings, (commit, tree, _) = read_settings(config), checks.code_id(root)
@@ -1099,19 +1226,28 @@ def run_checks(config: dict, root: Path, steps: list[Step]) -> dict[str, dict]:
             print(f"journeys run: fail {check.by} (not run: {check.test_path} holds no test of that name)", flush=True)
             results[check.by] = {"result": "fail", "commit": commit, "tree": tree, "dirty": dirty, "at": time.time(),
                                  "log": "", "why": "its file holds no test of that name", "kind": kinds[check.by]}
+    by_name = {check.by: check for step in steps for check in step.checks}
     for command, named in commands(settings, steps, frozenset(results)).items():
         log = logs / f"{hashlib.sha256(command.encode()).hexdigest()[:16]}.log"
         with tempfile.TemporaryDirectory(prefix="colony-trace-") as trace:
-            args, shell, env = portable.shell(command, traced_env(Path(trace)))
+            junit = Path(trace) / "pytest.xml"
+            traced = traced_env(Path(trace))
+            traced[JUNIT_ENV] = " ".join(p for p in (traced.get(JUNIT_ENV, ""),
+                                                     f"--junitxml={shlex.quote(junit.as_posix())}") if p)
+            args, shell, env = portable.shell(command, traced)
             with log.open("wb") as out:
                 code = subprocess.run(args, shell=shell, cwd=root, env=env, stdout=out,
                                       stderr=subprocess.STDOUT).returncode
             executed = executed_files(config, root, Path(trace))
-        result = "pass" if code == 0 else "fail"
+            found = test_results(log.read_text(encoding="utf-8", errors="replace"),
+                                 junit.read_text(encoding="utf-8", errors="replace") if junit.is_file() else "")
         for by in named:
-            print(f"journeys run: {result} {by}" + ("" if code == 0 else f" (its output: {log})"), flush=True)
+            result, why = test_result(by_name[by], found, code)
+            print(f"journeys run: {result} {by}" + (f" ({why})" if why else "")
+                  + ("" if result == "pass" else f" (its output: {log})"), flush=True)
             results[by] = {"result": result, "commit": commit, "tree": tree, "dirty": dirty, "at": time.time(),
                            "log": str(log), "files": keep_files(config, executed), "kind": kinds[by],
+                           **({"why": why} if why else {}),
                            **inputs_of(config, root, [s for s in steps if any(c.by == by for c in s.checks)], by,
                                        executed)}
     record_runs(config, results)
@@ -1157,22 +1293,26 @@ def used_files(journeys: list[Journey], step: Step) -> list[str]:
     return specs
 
 
-def last_change(root: Path, journeys: list[Journey], step: Step) -> str:
-    """The newest commit that changed an input of the step or of a step it uses; "" when none did."""
+def evidence_rule(root: Path, journeys: list[Journey], step: Step, head: str = "HEAD"):
+    """Whether a run's commit is evidence for the step at `head`, the commit being judged, for verdict: a run on
+    `head` itself, or on an ancestor of it when no input of the step or of a step it uses (used_files) differs between
+    the run's commit and `head`. A run on a later commit, another branch or a commit this clone lacks never counts,
+    whatever it says: a pass on an unmerged fix verified the broken code it was never merged into. Each commit is
+    asked of git once."""
     specs = used_files(journeys, step)
-    if not specs:
-        return ""
-    return subprocess.run(["git", "log", "-1", "--format=%H", "--", *specs], cwd=root, capture_output=True,
-                          text=True).stdout.strip()
+    target = subprocess.run(["git", "rev-parse", "--verify", "-q", f"{head}^{{commit}}"], cwd=root,
+                            capture_output=True, text=True).stdout.strip()
+    seen: dict[str, bool] = {}
 
+    def git_says(*args: str) -> bool:
+        return subprocess.run(["git", *args], cwd=root, capture_output=True).returncode == 0
 
-def since(root: Path, commit: str):
-    """Whether a run's commit is `commit` or comes after it, for verdict; every run counts when `commit` is ""."""
     def counts(run_commit: str) -> bool:
-        if not commit:
-            return True
-        return bool(run_commit) and subprocess.run(["git", "merge-base", "--is-ancestor", commit, run_commit],
-                                                   cwd=root, capture_output=True).returncode == 0
+        if run_commit not in seen:
+            seen[run_commit] = bool(run_commit and target) and (run_commit == target or (
+                git_says("merge-base", "--is-ancestor", run_commit, target)
+                and (not specs or git_says("diff", "--quiet", run_commit, target, "--", *specs))))
+        return seen[run_commit]
     return counts
 
 
@@ -1187,9 +1327,11 @@ def unstable(runs: list[dict]) -> bool:
 def verdict(step: Step, runs: dict[str, list[dict]], counts) -> tuple[str, str]:
     """A step's state (STATES) from its checks' runs, as docs/journeys.md's table says, with why it is not verified,
     naming the check; "" when it is verified or planned. Only a run on a committed, clean tree counts (run_checks
-    records `dirty`): a test check with no such run leaves its step never observed (`unobserved`), and one whose
-    counted runs all came before the step last changed, as `counts(commit)` says (since), leaves it stale. A check
-    whose newest counted run could not run is blocked, before any other result is read."""
+    records `dirty`): a test check with no such run leaves its step never observed (`unobserved`), and one none of
+    whose counted runs applies to the commit judged, as `counts(commit)` says (evidence_rule), leaves it stale. Only
+    the runs that apply are read after that: a check whose newest one could not run is blocked, one whose newest one
+    failed is failing, even when it passed before on the same code (its reason then says intermittent), and one that
+    passed last after failing on the same code is intermittent."""
     if step.status == "planned":
         return "planned", ""
     tests = [check.by for check in step.checks if check.test_path]
@@ -1203,14 +1345,25 @@ def verdict(step: Step, runs: dict[str, list[dict]], counts) -> tuple[str, str]:
                               f"{never} has never run")
     fresh = {by: [run for run in clean[by] if counts(run.get("commit", ""))] for by in tests}
     if stale := next((by for by in tests if not fresh[by]), None):
-        return "stale", f"{stale} has not run since the step last changed"
+        return "stale", (f"{stale} has no run on this commit, or on an earlier one with the step's inputs unchanged "
+                         f"since (its runs are older, or on another branch); `{cli.NAME} journeys run --steps "
+                         f"{step.id}` runs it here")
     if blocked := next((by for by in tests if fresh[by][-1].get("result") == "blocked"), None):
         return "blocked", f"{blocked} could not run: {fresh[blocked][-1].get('why') or 'no reason recorded'}"
-    if shaky := next((by for by in tests if unstable(clean[by])), None):
-        return "intermittent", f"{shaky} passed and failed on the same code"
     if failed := next((by for by in tests if fresh[by][-1].get("result") != "pass"), None):
-        return "failing", f"{failed} failed"
+        return "failing", f"{failed} failed" + (" in its latest run, after passing on the same code: intermittent, "
+                                                "and failing until it passes" if unstable(fresh[failed]) else "")
+    if shaky := next((by for by in tests if unstable(fresh[by])), None):
+        return "intermittent", f"{shaky} passed and failed on the same code"
     return "verified", ""
+
+
+def applying(step: Step, runs: dict[str, list[dict]], counts) -> dict[str, list[dict]]:
+    """The runs of the step's checks that are evidence for it (verdict): on a clean tree, and on a commit
+    `counts` takes (evidence_rule). What the map shows beside a state, its commit, proof and each check's result,
+    comes from these, so it names the evidence that earned the state."""
+    return {check.by: [run for run in runs.get(check.by, []) if not run.get("dirty") and counts(run.get("commit", ""))]
+            for check in step.checks if check.by}
 
 
 def colour(step: Step, runs: dict[str, list[dict]], counts) -> str:
@@ -1219,24 +1372,27 @@ def colour(step: Step, runs: dict[str, list[dict]], counts) -> str:
 
 
 def row(step: Step, runs: dict[str, list[dict]], counts, walks: dict[str, dict] | None = None) -> dict:
-    """One step as the show and the dashboard draw it: its id, name, state (as `colour`), the newest run of its
-    checks' short commit and time, its count of checks, the level of proof behind its state (proof_words), whether
-    its inputs are declared only (Step.declared_only), and its last walk and look (record_walks), each None when it
-    has none."""
-    last = max((run for check in step.checks for run in runs.get(check.by, [])[-1:]), key=lambda run: run.get("at", 0),
-               default={})
+    """One step as the show and the dashboard draw it: its id, name, state (as `colour`), the short commit and time
+    of the newest run that is evidence for it (applying), its count of checks, the level of proof behind its state
+    (proof_words), whether its inputs are declared only (Step.declared_only), why it is not verified (verdict), and
+    its last walk and look (record_walks), each None when it has none, and `evidence`, those runs by check, for the
+    dashboard's panel. A run elsewhere never lends its commit."""
+    mine_runs = applying(step, runs, counts)
+    last = max((found[-1] for found in mine_runs.values() if found), key=lambda run: run.get("at", 0), default={})
     mine = (walks or {}).get(step.id) or {}
-    return {"id": step.id, "name": step.name, "colour": colour(step, runs, counts),
+    state, why = verdict(step, runs, counts)
+    return {"id": step.id, "name": step.name, "colour": state, "why": why,
             "commit": last.get("commit", "")[:9], "at": last.get("at"), "checks": len(step.checks),
-            "proof": proof_words(step, runs), "declared": step.declared_only,
+            "proof": proof_words(step, mine_runs), "declared": step.declared_only, "evidence": mine_runs,
             **{kind: mine.get(kind) for kind in WALK_KINDS}}
 
 
 def rows(config: dict, root: Path, journeys: list[Journey]) -> list[tuple[Journey, list[dict]]]:
-    """Each journey with the row of each of its steps but the retired ones, in the order a walk meets them."""
+    """Each journey with the row of each of its steps but the retired ones, in the order a walk meets them, judged
+    at the checkout's HEAD (evidence_rule)."""
     runs, walks = read_runs(config), read_walks(config)
     attach_recorded(config, journeys, runs)
-    return [(journey, [row(step, runs, since(root, last_change(root, journeys, step)), walks)
+    return [(journey, [row(step, runs, evidence_rule(root, journeys, step), walks)
                        for step in journey.order() if step.status != "retired"]) for journey in journeys]
 
 
@@ -1247,8 +1403,8 @@ def gate_rows(config: dict, root: Path, journeys: list[Journey]) -> list[dict]:
     attach_recorded(config, journeys, runs)
     for journey in journeys:
         for step in (step for step in journey.order() if step.status == "built"):
-            counts = since(root, last_change(root, journeys, step))
-            found.append({**row(step, runs, counts), "gate": journey.gate, "why": verdict(step, runs, counts)[1]})
+            shown = row(step, runs, evidence_rule(root, journeys, step))
+            found.append({**{k: v for k, v in shown.items() if k != "evidence"}, "gate": journey.gate})
     return found
 
 

@@ -5,6 +5,8 @@ description: Build throwaway code that answers one design question, as a clickab
 
 # Prototype
 
+Its name and structure follow Matt Pocock's skill of the same name in https://github.com/mattpocock/skills, MIT licence, copyright (c) 2026 Matt Pocock. The full notice is in THIRD-PARTY-NOTICES, shipped with Puffin Colony.
+
 A prototype is **throwaway code that answers a question**. The question decides its shape, so name it first:
 
 - **"Does this logic feel right?"**: a state model, a set of rules, a data shape. Build a logic demo.

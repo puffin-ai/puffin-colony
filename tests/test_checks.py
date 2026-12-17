@@ -216,7 +216,7 @@ def test_a_fast_check_notes_a_changed_step_its_cards_steps_line_does_not_name_an
     git(card, "checkout", "-q", "builder-1/7")
     git(card, "merge", "-q", "main")
     git(card, "push", "-q", "origin", "main")
-    config["journeys"] = {"dir": "journeys", "runners": {"tests/**": "true"}}
+    config["journeys"] = {"dir": "journeys", "runners": {"tests/**": "printf 'ok 1 - %s\\n' {name}"}}
     commit(card, {"src/board.py": "b2\n", "src/unmapped.py": "u\n"}, "the card")
     body = {"text": "Folders: src/\nSteps: board.view"}
     asked = []
@@ -246,7 +246,8 @@ def test_a_fast_check_runs_and_records_the_checks_of_the_steps_its_card_names(ca
     git(card, "push", "-q", "origin", "main")
     fail = tmp_path / "fail"
     config["journeys"] = {"dir": "journeys",
-                          "runners": {"tests/**": f"echo {{name}} >> ../journey.txt && test ! -e '{fail}'"}}
+                          "runners": {"tests/**": f"echo {{name}} >> ../journey.txt && test ! -e '{fail}' && "
+                                                       "printf 'ok 1 - %s\\n' {name}"}}
     monkeypatch.setattr(wait, "gh", lambda *args: "Folders: src/\nSteps: board.view, board.week")
     commit(card, {"src/board.py": "b2\n"}, "the card")
     fail.write_text("")
@@ -1065,14 +1066,44 @@ def test_a_reproduction_needs_a_card(repo, config, monkeypatch):
         ("pytest -k week", "origin/main", 9)
 
 
-def repro_run(tree, exit, command="pytest -k week", dirty=False, commit="", matches=True):
-    """One reproduction record, as the ledger keeps it."""
+def test_an_owner_reproduces_a_bug_with_no_card_on_its_own_branch_and_the_pull_request_lists_it(card, config,
+                                                                                                capsys, monkeypatch):
+    """The session that owns a bug needs no card to start, and still reproduces it first: the runs are kept under its
+    branch, and a batch of that cardless branch lists the verdict as it lists a bug card's."""
+    monkeypatch.setattr(wait, "gh", lambda *args, **kwargs: pytest.fail("no card to read"))
+    git(card, "checkout", "-q", "-b", "ana-main-lead/week", "main")
+    checks.check_reproduce(config, repro_args("test -f src/fixed.txt"))
+    assert "recorded for `ana-main-lead/week`; at this head: still failing" in capsys.readouterr().out
+    commit(card, {"src/fixed.txt": "x\n"}, "the fix")
+    checks.check_reproduce(config, repro_args("test -f src/fixed.txt"))
+    assert [run["exit"] for run in checks.reproductions(config, "ana-main-lead/week")] == [1, 0]
+    [line] = checks.reproduction_lines(config, card, {"ana-main-lead/week": "ana-main-lead/week"})
+    assert line.startswith("- `ana-main-lead/week`: reproduced and fixed: failed at ")
+    assert checks.reproduction_lines(config, card, {"builder-1/typo": "builder-1/typo"}) == []  # no runs, no line
+    # The verdict rules hold for cardless work too: a failure on a commit the fix no longer descends from proves nothing.
+    git(card, "checkout", "-q", "-b", "ana-main-lead/other", "main")
+    commit(card, {"src/other.txt": "x\n"}, "a first try, dropped later")
+    checks.check_reproduce(config, repro_args("test -f src/fixed.txt"))
+    git(card, "reset", "-q", "--hard", "main")
+    commit(card, {"src/fixed.txt": "x\n"}, "the fix, on a fresh start")
+    checks.check_reproduce(config, repro_args("test -f src/fixed.txt"))
+    [line] = checks.reproduction_lines(config, card, {"ana-main-lead/other": "ana-main-lead/other"})
+    assert line.startswith("- `ana-main-lead/other`: not reproduced: passes, never seen failing")
+    git(card, "checkout", "-q", "main")
+    with pytest.raises(cli.ColonyError, match="or on your own branch, never main"):
+        checks.check_reproduce(config, repro_args("true"))
+
+
+def repro_run(tree, exit, command="pytest -k week", dirty=False, commit="", matches=True, at=None):
+    """One reproduction record, as the ledger keeps it; `at` counts up from the order the records are made."""
+    repro_run.at = at if at is not None else getattr(repro_run, "at", 0) + 1
     return {"kind": "reproduce", "card": 7, "command": command, "tree": tree, "commit": commit or tree * 7,
-            "dirty": dirty, "exit": exit, "matches": matches}
+            "dirty": dirty, "exit": exit, "matches": matches, "at": repro_run.at}
 
 
 def test_the_verdict_counts_a_pass_at_the_head_only_after_a_recorded_failure():
-    verdict = lambda runs: checks.repro_verdict(runs, "h")[0]  # noqa: E731
+    before = lambda commit: commit == "bbbbbbb"  # noqa: E731 - b is an ancestor of the head h, o is not
+    verdict = lambda runs: checks.repro_verdict(runs, "h", before)[0]  # noqa: E731
     assert verdict([repro_run("b", 1), repro_run("h", 0)]) == checks.REPRODUCED == "reproduced and fixed"
     # A pass with no recorded fail before it is not reproduced, never fixed.
     assert verdict([repro_run("h", 0)]) == checks.NEVER_FAILED
@@ -1081,17 +1112,22 @@ def test_the_verdict_counts_a_pass_at_the_head_only_after_a_recorded_failure():
     assert verdict([]) == checks.UNRECORDED == "no reproduction recorded"
     # Dirty runs never count, either way.
     assert verdict([repro_run("b", 1, dirty=True), repro_run("h", 0)]) == checks.NEVER_FAILED
-    assert checks.repro_verdict([repro_run("h", 0, dirty=True)], "h")[:2] == \
+    assert checks.repro_verdict([repro_run("h", 0, dirty=True)], "h", before)[:2] == \
         (checks.UNRECORDED, "it ran only on uncommitted changes, which never count")
     # The failure is of the same command; a run on older code says what the head lacks.
     assert verdict([repro_run("b", 1, command="false"), repro_run("h", 0)]) == checks.NEVER_FAILED
-    assert checks.repro_verdict([repro_run("b", 1)], "h")[:2] == \
+    assert checks.repro_verdict([repro_run("b", 1)], "h", before)[:2] == \
         (checks.UNRECORDED, "its last run was on bbbbbbb, not the head's code")
-    # The newest run on the head's code decides, and the record says when it was not the card's command.
+    # The newest run on the head's code decides.
     assert verdict([repro_run("b", 1), repro_run("h", 0), repro_run("h", 1)]) == checks.STILL_FAILING
-    assert checks.repro_verdict([repro_run("b", 1), repro_run("h", 0, matches=False)], "h") == \
-        (checks.REPRODUCED, "failed at bbbbbbb, passes at hhhhhhh; it is not the card's Reproduce: command",
-         "pytest -k week")
+    # Review of 0.20.0: a failure after the pass, on another branch, or with no ancestry to place it, proves nothing.
+    assert verdict([repro_run("h", 0), repro_run("b", 1)]) == checks.NEVER_FAILED
+    assert verdict([repro_run("o", 1), repro_run("h", 0)]) == checks.NEVER_FAILED
+    assert checks.repro_verdict([repro_run("b", 1), repro_run("h", 0)], "h")[0] == checks.NEVER_FAILED
+    # A command that is not the card's Reproduce: line earns at most evidence incomplete, never the headline.
+    verdict_, why, command = checks.repro_verdict([repro_run("b", 1), repro_run("h", 0, matches=False)], "h", before)
+    assert (verdict_, command) == (checks.INCOMPLETE, "pytest -k week") and not verdict_.startswith(checks.REPRODUCED)
+    assert why.startswith("failed at bbbbbbb, passes at hhhhhhh, but `pytest -k week` is not the card's Reproduce:")
 
 
 def test_a_fail_before_the_fix_and_a_pass_after_read_as_reproduced_and_fixed(bug_card, config, capsys):

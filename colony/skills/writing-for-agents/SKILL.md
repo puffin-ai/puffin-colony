@@ -5,6 +5,8 @@ description: How to write a document an agent reads, so it takes the same path e
 
 # Writing for agents
 
+Its name and structure follow Matt Pocock's skill of the same name in https://github.com/mattpocock/skills, MIT licence, copyright (c) 2026 Matt Pocock. The full notice is in THIRD-PARTY-NOTICES, shipped with Puffin Colony.
+
 This is the reference for any document an agent consumes: a skill, a rule, the core, an `AGENTS.md` or `CLAUDE.md`, or a page reached by a pointer. The packaging differs; the writing doesn't. The aim is a predictable process: the agent takes the same path through the document every run.
 
 ## The two loads

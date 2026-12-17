@@ -163,6 +163,7 @@ def stubs(tmp_path, monkeypatch):
     monkeypatch.setenv("COLONY_GH_LOG", str(logs["gh"]))
     monkeypatch.setattr(batch, "tidy_at_end", lambda b: logs["tidy"].open("a").write(f"{b.name}\n"))
     monkeypatch.setattr(batch.remote_checks, "placed", lambda b, areas=None, r=None: ([], [], ""))
+    monkeypatch.setattr(batch, "owner_alive", lambda b, name: False)  # no card's builder is live: fixers fix
     return logs
 
 
@@ -335,6 +336,8 @@ def test_a_batch_loops_a_fix_to_its_card_and_opens_the_pr(repo, config, stubs, c
         "walk: skipped in round 2 by rule walk-paths: this change touches none of [gate] walk_paths (web/); no round "
         "walked", "open: none", "production: not verified by this batch"]) + "\n- Round 1: open 3, walk skipped, ")
     assert body.startswith(result.split("\n\n- Round 1")[0] + "\n\n## Cards\n")  # the same block tops the PR
+    stamp = re.search(r"\n\n(colony: (\S+) gate [0-9a-f]{8})\n$", result)  # what ran, last, and once in minutes.md
+    assert stamp and stamp[2] == cli.__version__ and (reports / "minutes.md").read_text().count(stamp[1]) == 1
     assert "## Open problems by round\n3 → 0\n" in body
     assert "| 1 | 3 | skipped (walk-paths) | pass |" in body and "| 2 | 0 | skipped (walk-paths) | pass |" in body
     assert "| review | 2 | 3.0 | $0.50 |" in body and "None." in body
@@ -883,6 +886,70 @@ def test_a_stopped_batch_goes_on_with_resume_in_its_worktree_keeping_its_rounds(
     assert stubs["claude"].read_text().count("You are the fresh batch reviewer") == 2  # round 1 never ran again
 
 
+def owned(monkeypatch, alive):
+    """A batch whose lead is pat-lead on a private repo, with each card's builder live while `alive` says; returns the
+    start lines the batch sends the builders."""
+    from colony import private, transport
+
+    monkeypatch.setattr(wait, "lead_name", lambda config, args=None: "pat-lead")
+    monkeypatch.setattr(private, "is_public", lambda config: False)
+    monkeypatch.setattr(batch, "owner_alive", lambda b, name: alive(name))
+    monkeypatch.setattr(batch, "OWNER_POLL", 0)
+    sent = []
+    monkeypatch.setattr(transport, "send", lambda config, to, line, card=None: sent.append((to, line, card)) or 9)
+    return sent
+
+
+def test_a_rounds_findings_go_back_to_the_cards_own_builder_and_no_fixer_starts(repo, config, stubs, capsys,
+                                                                                monkeypatch):
+    """colony.md section 4: 43% of closed cards needed a fixer after the builder's done, each a cold session that
+    read the card again, in 2.29 rounds on average. The builder that owns the card fixes its findings with its whole
+    context, and the round merges its pushed branch."""
+    sent = owned(monkeypatch, lambda name: True)
+
+    def done(b, card, since):  # the builder fixes the card on its branch, then posts done
+        git(repo, "checkout", "-q", "card/b")
+        commit(repo, {"b.txt": "b2\n"}, "fix the review's findings")
+        git(repo, "checkout", "-q", "main")
+        return "done, card/b pushed, fast check: passed"
+
+    monkeypatch.setattr(batch, "owner_done", done)
+    assert batch.run_batch(config, batch_args(repo, "12=card/b")) == 0
+    out = capsys.readouterr().out
+    assert "round 1's 3 findings for #12 went back to card, its builder" in out and "done in round 2" in out
+    assert "You are a fast builder" not in stubs["claude"].read_text()  # no fixer session
+    [(to, line, card)] = sent
+    assert (to, card) == ("card", 12) and line.startswith("for card: start: batch b1 round 1 left 3 findings on your "
+                                                          "branch: fix them with your whole context")
+    assert "(from pat-lead)" in line and "colony-attachment" in line and "`b.txt:1` line 1 is wrong" in line
+    wt = Path(config["project"]["worktrees"]) / "demo-batch-b1"
+    assert (wt / "b.txt").read_text() == "b2\n"
+    state = json.loads((wt / ".colony" / "reports" / "b1" / "state.json").read_text())
+    assert state["rounds"][0]["tries"]["12"]["commits"] == ["fix the review's findings"]
+
+
+def test_a_card_whose_builder_is_gone_gets_a_fixer_as_before(repo, config, stubs, capsys, monkeypatch):
+    looks = iter([True, False])  # live when the round starts, gone at its first look
+    owned(monkeypatch, lambda name: next(looks, False))
+    monkeypatch.setattr(batch, "owner_done", lambda b, card, since: "")
+    assert batch.run_batch(config, batch_args(repo, "12=card/b")) == 0
+    out = capsys.readouterr().out
+    assert "card is gone, so a fixer takes #12's findings" in out and "done in round 2" in out
+    assert stubs["claude"].read_text().count("You are a fast builder") == 1
+
+
+def test_fixes_fixers_keeps_a_fresh_fixer_per_card_and_a_wrong_value_is_refused(repo, config, stubs, capsys,
+                                                                               monkeypatch):
+    sent = owned(monkeypatch, lambda name: True)
+    config["gate"]["fixes"] = "fixers"
+    assert batch.run_batch(config, batch_args(repo, "12=card/b")) == 0
+    assert sent == [] and stubs["claude"].read_text().count("You are a fast builder") == 1
+    for key, value in (("fixes", "builders"), ("owner_fix_minutes", 0)):
+        with pytest.raises(SystemExit, match=f"\\[gate\\] {key} is"):
+            batch.check_settings({**config, "gate": {**config["gate"], key: value}})
+    assert batch.owner_name("origin/builder-2/41") == "builder-2" and batch.owner_name("main") == ""
+
+
 def test_resume_refuses_a_batch_that_is_not_there_or_already_ended(repo, config, stubs, capsys, monkeypatch):
     args = Namespace(**{**vars(batch_args(repo, "11=card/a")), "resume": True})
     assert batch.run_batch(config, args) == 1
@@ -1336,13 +1403,31 @@ def test_a_round_walks_when_its_change_touches_walk_paths_and_every_round_walks_
         assert batch.walk_skip(unset, [], ["api/app.py"]) == "" and batch.walk_skip(unset, [], ["README.md"]) == ""
 
 
-def test_once_walks_one_time_and_no_later_round_walks_even_after_a_failed_walk():
+def test_once_walks_one_time_after_a_pass_and_walks_again_while_a_failed_walk_is_open():
+    """Review of 0.20.0: `once` skipped the walk after a failed one, the failure fell out of the round's findings and
+    the batch merged. `once` limits how often the browser runs for screens that have not failed, nothing more."""
     settings = {"walk": True, "walk_paths": ["web/"]}
     assert batch.walk_skip(settings, [], ["web/panel.tsx"], "once") == ""
-    for walked in ("fail", "pass"):
-        assert batch.walk_skip(settings, [{"walk": walked}], ["web/panel.tsx"], "once") == \
-            "screen checks are once (`colony checks`), and an earlier round walked"
-    assert batch.walk_skip(settings, [{"walk": "skipped"}, {"walk": "fail"}], ["web/panel.tsx"], "once")
+    assert batch.walk_skip(settings, [{"walk": "pass"}], ["web/panel.tsx"], "once") == \
+        "screen checks are once (`colony checks`), and an earlier round's walk passed"
+    assert batch.walk_skip(settings, [{"walk": "fail"}], ["web/panel.tsx"], "once") == ""
+    assert batch.walk_skip(settings, [{"walk": "skipped"}, {"walk": "fail"}], ["web/panel.tsx"], "once") == ""
+    skipped = {"walk": "skipped", "walk_skip": batch.LATER_SKIP}
+    assert batch.walk_skip(settings, [{"walk": "fail"}, skipped], ["api/app.py"], "once") == ""  # still open
+    assert batch.walk_skip(settings, [{"walk": "fail", "walk_override": "pass, by the person"}], ["web/panel.tsx"],
+                           "once").startswith("screen checks are once")
+
+
+def test_a_skipped_round_resolves_no_failed_walk_under_any_rule():
+    """No skip rule clears a failure: after pass, fail, then a skipped round, a change with no screen file walks."""
+    settings = {"walk": True, "walk_paths": ["web/"]}
+    rounds = [{"walk": "pass"}, {"walk": "fail"}, {"walk": "skipped", "walk_skip": batch.LATER_SKIP}]
+    assert batch.open_walk_failure(rounds) is rounds[1]
+    for screens in ("here", "once", "loop"):
+        assert batch.walk_skip(settings, rounds, ["api/app.py"], screens) == ""
+    assert batch.walk_skip(settings, rounds, ["api/app.py"], "later") == batch.LATER_SKIP
+    assert batch.open_walk_failure([*rounds, {"walk": "pass"}]) is None
+    assert batch.open_walk_failure([*rounds[:2], {"walk": "skipped", "walk_override": "pass, by the person"}]) is None
 
 
 def test_each_walk_skip_reason_names_the_rule_that_gave_it():
@@ -1351,7 +1436,7 @@ def test_each_walk_skip_reason_names_the_rule_that_gave_it():
                "fast": batch.walk_skip({"walk": False, "walk_off": batch.FAST_WALK_OFF}, [], ["web/a.tsx"]),
                "tiny": batch.walk_skip({"walk": False, "walk_off": batch.TINY_WALK_OFF}, [], ["web/a.tsx"]),
                "later": batch.walk_skip(settings, [], ["web/a.tsx"], "later"),
-               "once": batch.walk_skip(settings, [{"walk": "fail"}], ["web/a.tsx"], "once"),
+               "once": batch.walk_skip(settings, [{"walk": "pass"}], ["web/a.tsx"], "once"),
                "no-screen-file": batch.walk_skip(settings, [{"walk": "pass"}], ["web/a.ts"]),
                "walk-paths": batch.walk_skip(settings, [], ["api/a.py"])}
     assert {rule: batch.skip_rule(reason) for rule, reason in reasons.items()} == {rule: rule for rule in reasons}
@@ -1544,7 +1629,8 @@ def test_away_once_and_loop_send_the_walker_at_once_and_ask_no_one(repo, config,
     assert batch.walk_round(b, 1, "abc", ["web/panel.tsx"]) == {"role": "walker"}
     assert sent == [] and walkers == ["walker"] and batch.round_screens(b) == walks
     settings = {"walk": True, "walk_paths": ["web/"]}
-    walked_again = batch.walk_skip(settings, [{"walk": "fail"}], ["web/panel.tsx"], batch.round_screens(b))
+    assert batch.walk_skip(settings, [{"walk": "fail"}], ["web/panel.tsx"], batch.round_screens(b)) == ""
+    walked_again = batch.walk_skip(settings, [{"walk": "pass"}], ["web/panel.tsx"], batch.round_screens(b))
     assert (walked_again == "") == (walks == "loop")
 
 
@@ -1681,8 +1767,9 @@ def test_here_with_no_answer_falls_back_to_once_one_walker_pass_and_no_later_wal
     assert "no walk from the person in 2 min, so the walker walks once" in capsys.readouterr().out
     assert batch.round_screens(b) == "once"
     settings = {"walk": True, "walk_paths": ["web/"]}
-    assert batch.walk_skip(settings, [{"walk": "fail"}], ["web/panel.tsx"], batch.round_screens(b)) == \
-        "screen checks are once (`colony checks`), and an earlier round walked"
+    assert batch.walk_skip(settings, [{"walk": "pass"}], ["web/panel.tsx"], batch.round_screens(b)) == \
+        "screen checks are once (`colony checks`), and an earlier round's walk passed"
+    assert batch.walk_skip(settings, [{"walk": "fail"}], ["web/panel.tsx"], batch.round_screens(b)) == ""
 
 
 def test_a_walk_line_that_cant_be_posted_walks_at_once(repo, config, monkeypatch, capsys):
@@ -2424,6 +2511,83 @@ def test_after_the_last_round_each_open_finding_becomes_a_card_and_the_pr_lists_
     carried = body.split("## Left open, now cards\n", 1)[1].split("\n\n", 1)[0]
     assert "- #101 review: `b.txt:1` — line 1 is wrong" in carried and "- #77, already open: review: `b.txt:2`" in carried
     assert "Closes #101" not in body and "## Open problems by round\n3 → 3 → 3\n" in body
+
+
+def test_a_walk_failure_stays_open_in_a_later_round_that_cannot_walk_until_the_person_passes_it(
+        repo, config, stubs, capsys, monkeypatch):
+    """Review of 0.20.0: a round that skipped the walk dropped the earlier failure, so the batch said `result: done`
+    with `open: none`. Round 1 walks away-once and fails; round 2's screen checks are later, so no walk can run."""
+    monkeypatch.setenv("COLONY_STUB_MODE", "clean")
+    config["safety"] = {"merge_into": ["main"]}
+    config["gate"].update(walk=True, walk_paths=[""])
+    guard_says(monkeypatch)
+    modes = iter([("away", "once", "test")])
+    monkeypatch.setattr(batch, "screen_mode", lambda b: next(modes, ("later", "once", "test")))
+
+    def walk_round(b, r, head, changed):
+        (b.reports / f"walk-{r}.md").write_text("walk: fail\nform: fail\nform — the save does nothing — "
+                                                "shots/form.png — b.txt:1\n")
+
+    monkeypatch.setattr(batch, "walk_round", walk_round)
+    assert batch.run_batch(config, batch_args(repo, "11=card/a", "12=card/b")) == 1
+    out = capsys.readouterr().out
+    assert "walk failing since round 1, and round 2 of 3 did not walk again (screen checks are later" in out
+    assert "run `colony walked b1 pass`, then `colony batch --resume --name b1` opens the pull request" in out
+    assert gh_beyond_done_lines(stubs) == ""  # no push, no pull request, no merge
+    reports = Path(config["project"]["worktrees"]) / "demo-batch-b1" / ".colony" / "reports" / "b1"
+    facts = (reports / "result.md").read_text().split("\n\n")[1].splitlines()
+    assert facts[3].startswith("- walk: skipped in round 2 by rule later: ") and \
+        facts[3].endswith("; failed in round 1 (screens a.txt, b.txt, gen/api.json; walk-1.md)")
+    assert facts[4] == "- open: round 1's failing walk from round 2, not made into cards, since the batch stopped"
+    monkeypatch.setattr(batch, "_find_reports", lambda config, name, args=None: reports)
+    assert batch.walked(config, Namespace(name="b1", result="pass", what=[], repo=str(repo))) == 0
+    capsys.readouterr()
+    assert batch.run_batch(config, Namespace(**{**vars(batch_args(repo, "11=card/a", "12=card/b")), "resume": True})) == 0
+    assert "done in round 2" in capsys.readouterr().out
+    facts = (reports / "result.md").read_text().split("\n\n")[1].splitlines()
+    assert facts[3].endswith("; failed in round 1, then passed by the person (`colony walked`) (screens a.txt, b.txt, "
+                             "gen/api.json; walk-1.md)")
+
+
+@pytest.mark.parametrize("later", [False, True])
+def test_a_failed_walk_whose_findings_went_back_to_the_builder_stays_open_until_a_walk_passes(
+        repo, config, stubs, capsys, monkeypatch, later):
+    """One owner per task meets the open walk failure: round 1's walk fails on #12's file and its findings go back
+    to #12's own builder, which pushes a fix. The builder's done line passes no walk: round 2 walks again under
+    `once`, and the batch lands only when that walk passes; under `later`, which cannot walk, it stops."""
+    monkeypatch.setenv("COLONY_STUB_MODE", "clean")
+    config["safety"] = {"merge_into": ["main"]}
+    config["gate"].update(walk=True, walk_paths=[""])
+    guard_says(monkeypatch)
+    sent = owned(monkeypatch, lambda name: True)
+    modes = iter([("away", "once", "test")])
+    monkeypatch.setattr(batch, "screen_mode", lambda b: next(modes, ("later" if later else "away", "once", "test")))
+
+    def walk_round(b, r, head, changed):
+        (b.reports / f"walk-{r}.md").write_text("walk: fail\nform: fail\nform — the save does nothing — "
+                                                "shots/form.png — b.txt:1\n" if r == 1 else "walk: pass\n")
+
+    def done(b, card, since):
+        git(repo, "checkout", "-q", "card/b")
+        commit(repo, {"b.txt": "b2\n"}, "fix the save")
+        git(repo, "checkout", "-q", "main")
+        return "done, card/b pushed, fast check: passed"
+
+    monkeypatch.setattr(batch, "walk_round", walk_round)
+    monkeypatch.setattr(batch, "owner_done", done)
+    code = batch.run_batch(config, batch_args(repo, "11=card/a", "12=card/b"))
+    reports = Path(config["project"]["worktrees"]) / "demo-batch-b1" / ".colony" / "reports" / "b1"
+    state = json.loads((reports / "state.json").read_text())
+    assert any("the save does nothing" in line for _, line, _ in sent)  # the walk finding went to the builder
+    assert "You are a fast builder" not in stubs["claude"].read_text()  # no fixer started
+    assert state["rounds"][0]["walk"] == "fail"
+    if later:
+        assert code == 1 and state["rounds"][1]["walk_open"] == 1
+        assert "walk failing since round 1, and round 2 of 3 did not walk again" in capsys.readouterr().out
+        assert "pr\nmerge" not in stubs["gh"].read_text()
+    else:
+        assert code == 0 and state["rounds"][1]["walk"] == "pass"  # walked again despite once, and passed
+        assert "pr\ncreate" in stubs["gh"].read_text()
 
 
 def test_a_check_that_still_fails_in_the_last_round_stops_the_batch(repo, config, stubs, capsys):
@@ -3182,12 +3346,12 @@ def test_a_round_merges_the_base_first_when_the_base_holds_newer_check_scripts(r
 def test_a_batch_with_a_fix_round_and_a_failed_walk_records_each_cards_quality(repo, config, stubs, monkeypatch):
     """Regression (builder-6's review of #3761): nothing checked that a real batch writes each round's `fixed` and
     `by_card` and calls record_quality, so dropping any of them failed no test."""
-    monkeypatch.setattr(batch, "walk_skip", lambda settings, rounds, changed, screens=None: "" if not rounds else
-                        "round 1 walked")
+    monkeypatch.setattr(batch, "walk_skip", lambda settings, rounds, changed, screens=None: "" if not rounds or
+                        batch.open_walk_failure(rounds) else "round 1 walked")
 
-    def walk_round(b, r, head, changed):  # round 1's walker fails on #12's file
+    def walk_round(b, r, head, changed):  # round 1's walker fails on #12's file; round 2 walks the fix and passes
         (b.reports / f"walk-{r}.md").write_text("walk: fail\nform: fail\nform — the line is wrong — shots/form.png — "
-                                                "b.txt:1\n")
+                                                "b.txt:1\n" if r == 1 else "walk: pass\n")
 
     monkeypatch.setattr(batch, "walk_round", walk_round)
     assert batch.run_batch(config, batch_args(repo, "11=card/a", "12=card/b")) == 0
@@ -3214,14 +3378,15 @@ def taste_batch(repo, config, monkeypatch, report: str, rubric: str | None = TAS
     if rubric is not None:
         (repo.parent / "taste.md").write_text(rubric)
         config["gate"]["taste"] = str(repo.parent / "taste.md")
-    monkeypatch.setattr(batch, "walk_skip", lambda settings, rounds, changed, screens=None: "" if not rounds else
-                        "round 1 walked")
+    monkeypatch.setattr(batch, "walk_skip", lambda settings, rounds, changed, screens=None: "" if not rounds or
+                        batch.open_walk_failure(rounds) else "round 1 walked")
+    passing = "walk: pass\nform: pass\n" + (TASTE_PASS + TASTE_RAW_DESKTOP + TASTE_RAW_PHONE if rubric else "")
 
-    def walk_round(b, r, head, changed):
+    def walk_round(b, r, head, changed):  # a failed round 1 walk is walked again, and passes, in round 2
         for shot in shots:
             (b.reports / shot).parent.mkdir(parents=True, exist_ok=True)
             (b.reports / shot).write_bytes(b"PNG " + shot.encode())
-        (b.reports / f"walk-{r}.md").write_text(report)
+        (b.reports / f"walk-{r}.md").write_text(report if r == 1 else passing)
 
     monkeypatch.setattr(batch, "walk_round", walk_round)
     fixed, real_fix_round = [], batch.fix_round

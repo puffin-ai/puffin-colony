@@ -1,0 +1,167 @@
+THIRD-PARTY NOTICES for Puffin Colony
+
+Puffin Colony is MIT-licensed (see LICENSE). It ships files adapted from the
+works below, each under its own licence, reproduced here in full. Each
+adapted skill also names its source in its own first lines.
+
+======================================================================
+1. pstack, by Lauren Tan
+   https://github.com/cursor/plugins/tree/main/pstack
+
+   colony/skills/sharpen/SKILL.md
+     from pstack/skills/sharpen/SKILL.md at commit
+     bf0c7cd80abdbf7fe47b634978a7d1b4071f71a7, text kept word for word.
+     The prompt in it is Felix Rieseberg's, from "How to be more
+     ambitious" (2026-10-13),
+     https://felixrieseberg.com/how-to-be-more-ambitious-a-tutorial-for-humans-with-models
+   colony/skills/reframe/SKILL.md
+     from pstack/skills/reframe/SKILL.md at commit
+     9e278fe4d4ecd8bfe98b1b79bf4be662efb338cc, text kept word for word.
+
+   Licence (pstack/LICENSE, commit 24bd6eb895d63a6e76fabfea2cb344384d177d79):
+
+MIT License
+
+Copyright (c) 2026 Lauren Tan
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+======================================================================
+2. be-delusional, by Dan McAteer
+   https://github.com/DannyMac180/skills/tree/main/be-delusional
+
+   colony/skills/stretch/SKILL.md
+     from be-delusional/SKILL.md at commit
+     6ac2463d48e83bc68310cb305c3c3e7f59d80b0e, body kept word for word,
+     with a Colony section added. The idea is Lauren Tan's post of
+     2026-11-28, https://x.com/poteto/status/2126754224843473374, quoted
+     in the skill as the original quotes it.
+
+   Licence (LICENSE, commit 699ba356ba33d543084bbb015e54dc1824ef1c19):
+
+MIT License
+
+Copyright (c) 2026 Dan McAteer
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+======================================================================
+3. skills, by Matt Pocock
+   https://github.com/mattpocock/skills
+
+   colony/skills/grill-me/SKILL.md
+     a rewrite of skills/productivity/grilling/SKILL.md (read at commit
+     1fffdf0c54d934d4cde43044cdf7477ec5284dfd): the design tree, the
+     frontier asked in rounds, a recommended answer per question, and
+     facts looked up while decisions go to the person.
+   colony/skills/diagnosing-bugs/SKILL.md, colony/skills/tdd/SKILL.md,
+   colony/skills/prototype/SKILL.md, colony/skills/retro/SKILL.md,
+   colony/skills/implement-spec/SKILL.md,
+   colony/skills/writing-for-agents/SKILL.md,
+   colony/skills/code-review/SKILL.md, colony/skills/git-guardrails/SKILL.md
+     rewritten in Colony's words; their names and structure follow the
+     skills of the same names in that repository.
+
+   Licence (LICENSE, commit 2817544484ea89558aabd8a0360e042888fad713):
+
+MIT License
+
+Copyright (c) 2026 Matt Pocock
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+======================================================================
+4. Spec Kit, by GitHub
+   https://github.com/github/spec-kit
+
+   colony/prompts/spec.md
+     its `[NEEDS CLARIFICATION: <the question>]` marker for an open
+     question follows templates/commands/specify.md (read at commit
+     a283c9d469b3152e07d653e94ea82c6a466f5ae0). No text is copied.
+
+   Licence (LICENSE, commit c8ce4880734b56623258981712077a77d0ee1c6a):
+
+MIT License
+
+Copyright GitHub, Inc.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+======================================================================
+Techniques only, no file copied
+
+Request intake (colony/asked.py, `colony plan clarify`, the playbook's
+The person's words section) also follows rules found in: Anthropic's
+prompting guides (ask only when two readings lead to materially different
+work); superpowers by Jesse Vincent, https://github.com/obra/superpowers
+(MIT; "skip the questions or just build it" as an opt-out); spec-kit's
+/clarify (one question at a time, a recommended answer, `Q -> A` record);
+and OpenSpec by Fission AI, https://github.com/Fission-AI/OpenSpec (MIT).
+
+Downloaded at a pinned commit when a person asks, never shipped:
+anthropics/skills frontend-design and obra/superpowers
+test-driven-development (see OUTSIDE_SKILLS in colony/cli.py).

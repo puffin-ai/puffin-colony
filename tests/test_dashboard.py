@@ -1236,7 +1236,8 @@ def test_a_steps_panel_shows_its_failing_output_its_checks_and_its_open_cards(ho
 def test_the_output_control_reads_no_file_outside_colonys_runs(home, tracked):
     step = test_journeys.berkeley(tracked)
     (tracked / "secret.txt").write_text("not for the page")
-    journeys.record_runs(MAPPED, {step.checks[0].by: {"result": "fail", "commit": "c1", "at": noon(),
+    head = test_journeys.git(tracked, "rev-parse", "HEAD")  # a run on a commit the clone lacks shows no output
+    journeys.record_runs(MAPPED, {step.checks[0].by: {"result": "fail", "commit": head, "at": noon(),
                                                      "log": str(tracked / "secret.txt")}})
     shown = dashboard.Reader(MAPPED).output(step.id)
     assert "not for the page" not in shown and shown.endswith("Colony kept no output for this run")

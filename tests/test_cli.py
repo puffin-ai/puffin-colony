@@ -43,7 +43,7 @@ ENV_NAMES = ("COLONY_SESSION COLONY_PERSON COLONY_ACCOUNT CLAUDE_CONFIG_DIR CLAU
              "CLAUDE_CODE_RETRY_WATCHDOG_MAX_WAIT_MS CLAUDE_CODE_AUTO_COMPACT_WINDOW")
 LEAD_PROMPT = ("'Run `colony` and do what it prints, then run `colony playbook lead`, your part of "
                ".colony/playbook.md, and start. Reproduce a bug report yourself, under the conditions the reporter "
-               "had, before you make its card.'")
+               "had, before you fix it or make its card.'")
 
 
 SETTINGS_FLAG = re.compile(r" --settings '[^']*'")
@@ -663,12 +663,12 @@ def test_lead_keeps_the_api_key_only_when_the_config_says_so(home, host, config,
 
 COMMANDS = ("join", "open", "helpers", "view", "claim", "orchestrator", "o", "image", "take", "research", "spec", "wait", "gh-calls", "say", "private", "post", "batch", "walked", "status", "fast-check", "check", "ci", "merge", "land", "share", "need", "stop", "handoff", "live", "gate", "sync", "try", "tier",
             "needs", "handover", "stats", "retro", "board", "check-docs", "suppressions", "hooks", "upgrade", "safety", "who", "whoami",
-            "tidy", "idea", "card", "release", "freeze", "profile", "checks", "small", "away", "back", "prefer", "capacity", "services", "lock", "wake", "open-later", "waves", "accounts",
+            "tidy", "idea", "card", "release", "freeze", "profile", "checks", "small", "away", "back", "trust", "prefer", "capacity", "services", "lock", "wake", "open-later", "waves", "accounts",
             "crash-report", "resume",
             "boot", "summary", "mode", "plan", "orders", "session-hook", "ask", "decisions", "answer", "never-raise",
             "spend", "approve", "merges", "intent", "report", "watch", "progress", "watchdog", "dashboard",
             "leads", "lend", "borrow", "worktree", "host", "host-session", "config", "journeys", "setup", "fix-links", "skill-install", "tools", "playbook", "ack", "redeliver", "waits", "nudge",
-            "fixtures", "repos", "improve", "preview", "preview-run")
+            "fixtures", "repos", "improve", "preview", "preview-run", "measure")
 
 
 def test_the_command_line_holds_every_tracks_commands(capsys):

@@ -140,13 +140,13 @@ A card that adds a screen adds its step to the map in the same branch, and names
 - `--changed <ref>` runs the checks of the steps changed since the ref, its commits and the uncommitted files, and of each step that `uses` one;
 - `--all` runs every built step's checks.
 
-Each `by` test's file picks its runner, the first glob that matches. Colony fills the runner's `{path}` and `{name}` in, each quoted as one word for the shell that runs it, so `-t {name}` takes a test name with spaces, commas and quotes whole. A runner with `{name}` runs one test per command. A runner without it runs a test file once, and its result stands for every check that names a test in that file. A `walk` or `look` check runs no command here. A check whose test file is missing, or that no runner matches, runs no command: it is recorded as `blocked`, and the run prints what is missing, such as `journeys run: blocked web/a.test.tsx::signs up (not run: the test file web/a.test.tsx is missing)`. A check whose test file does not hold its test name, as `colony journeys check` fails it, runs no command either: it is recorded as failed, so its step is failing.
+Each `by` test's file picks its runner, the first glob that matches. Colony fills the runner's `{path}` and `{name}` in, each quoted as one word for the shell that runs it, so `-t {name}` takes a test name with spaces, commas and quotes whole. A runner with `{name}` runs one test per command. A runner without it runs a test file once for every check that names a test in that file. Either way a check's result is its own test's, as the runner reported it, never the command's exit alone: Colony reads TAP lines (`ok 1 - shows the title`, as Node's test runner prints them), the marks of Node's spec reporter, of Vitest's and Jest's verbose reporters and of Playwright's list reporter (`✔ shows the title`), and, for pytest, the JUnit file it has pytest write through `PYTEST_ADDOPTS`. A test reported skipped or todo, or a check whose test the output names nowhere while the command passed, such as a `--test-name-pattern` no test matches, is recorded as `blocked` with why, since the test never ran; a runner that prints no per-test results needs a reporter that does, such as `--reporter=verbose` for Vitest. A `walk` or `look` check runs no command here. A check whose test file is missing, or that no runner matches, runs no command: it is recorded as `blocked`, and the run prints what is missing, such as `journeys run: blocked web/a.test.tsx::signs up (not run: the test file web/a.test.tsx is missing)`. A check whose test file does not hold its test name, as `colony journeys check` fails it, runs no command either: it is recorded as failed, so its step is failing.
 
 Colony records each check's result, pass, fail or blocked, with its level of proof (see [A step's state](#a-steps-state)), the commit, the git tree of the files as they were, uncommitted changes included, whether there were uncommitted changes, and the time, in `journeys/runs.json` beside the checks ledger under `~/.colony/<project>/`. It keeps the last 10 runs of each check, and each command's last output in `journeys/logs/`. Each run also names its inputs: `inputs`, the list of files its steps' `files` match, its test file and the files it executed, and `inputs_tree`, a digest of each one's path and content as the commit held them.
 
 ### Evidence every computer reads
 
-After each run Colony also writes this computer's counted runs, those on a committed, clean tree, to a ref of its own on origin, `refs/colony/journeys/<computer>`: one commit of `runs.json` and, under `files/`, the file lists its runs name. A run's log stays on the computer that ran it. Each computer writes only its own ref, so two computers writing at once never conflict, and nothing lands on a branch or in a pull request. `colony journeys show`, `colony journeys run` and `colony release` first fetch every computer's ref and read the other computers' runs beside this computer's own, so a fresh clone, another computer or CI sees the same states.
+After each run Colony also writes this computer's counted runs, those on a committed, clean tree, to a ref of its own on origin, `refs/colony/journeys/<writer>`: one commit of `runs.json` and, under `files/`, the file lists its runs name. The writer id is the computer's name and a random part, made once per project and kept in `journeys/writer.txt`, since two computers can share a name. A run's log stays on the computer that ran it. Each writer writes only its own ref, so two computers writing at once never conflict, and nothing lands on a branch or in a pull request. A push replaces the ref only while origin still holds the commit this writer pushed last: a ref holding runs this computer did not write, such as one a copied Colony folder writes under the same id, is never overwritten, and the run says so. `[journeys] share = false` keeps the evidence on this computer: nothing is pushed, and other computers' refs are still read. Sharing is on by default, as Colony already pushes its batch branches, reports and screenshots to the same origin. `colony journeys show`, `colony journeys run` and `colony release` first fetch every computer's ref and read the other computers' runs beside this computer's own, so a fresh clone, another computer or CI sees the same states.
 
 A ref under `refs/colony/` is the shared copy rather than a tracked file, because a run that writes a tracked file leaves the checkout dirty, so its own runs would count for nothing, and two computers committing one file would conflict in every merge. `colony freeze` keeps its holds the same way, in `refs/colony/holds`.
 
@@ -180,16 +180,16 @@ The checks also run at three other times:
 
 ## A step's state
 
-`colony journeys show` prints each journey's steps, in the order a walk meets them, with their state, their last run's short commit and date, and their count of checks. A step's state comes from the runs of its test checks. Only a run on a committed, clean tree counts as evidence: a run on uncommitted changes is recorded and never counted, and the run says so. Changes inside a batch's own reports folder do not count as uncommitted. A run counts for the step when it ran at the commit that last changed the step's files or its checks' test files, or a step it uses, or later:
+`colony journeys show` prints each journey's steps, in the order a walk meets them, with their state, the short commit and date of the newest run that is evidence for that state, and their count of checks. A step's state comes from the runs of its test checks. Only a run on a committed, clean tree counts as evidence: a run on uncommitted changes is recorded and never counted, and the run says so. Changes inside a batch's own reports folder do not count as uncommitted. A run counts for the step only when it ran on the commit being judged (the checkout's HEAD, or the release's head), or on an ancestor of it with none of the step's files, its checks' test files, the files its runs executed, or those of a step it uses, changed since. A run on a later commit, on another branch not merged in, or on a commit this clone lacks never counts, whatever it says, on this computer's runs and on the runs shared from other computers alike. The other rows read only the runs that count:
 
 | State | When |
 | --- | --- |
 | `planned` | The step's `status` is `planned`. |
 | `never observed` | A check has no `by` yet, the step has no test check, or a test check has never run on a committed, clean tree. |
-| `stale` | A test check has run, but not since the step last changed. |
-| `blocked` | A test check's last counted run could not run: its test file is missing, or no runner matches it. |
-| `intermittent` | A test check passed and failed on the same code, one tree, within its last 10 runs. |
-| `failing` | A test check's last counted run failed. |
+| `stale` | A test check has run, but no run counts here: each is from before the step last changed, or from another branch. `colony journeys run --steps <id>` runs it on this commit. |
+| `blocked` | A test check's last counted run could not run: its test file is missing, no runner matches it, or the runner reported its test skipped, todo or not at all. |
+| `failing` | A test check's last counted run failed, even when it passed before on the same code; the reason then says intermittent. |
+| `intermittent` | A test check's last counted run passed, after it failed on the same code, one tree, within its last 10 runs. |
 | `verified` | Every test check's last counted run passed. |
 
 The first row that applies gives the state, and the map draws each state in its own colour. A `walk` or a `look` never verifies a step, because only the tests prove it works. A retired step is left out.
@@ -212,12 +212,12 @@ Every built step is a gate step, unless its journey says `gate = "warn"`. A plan
 Before `colony release` opens the release pull request, it puts Colony's merge worktree at the release's head and runs the checks of the built steps changed since the release branch, and of each step that uses one, as `colony journeys run --changed` does. With `[project] install` set, it installs there first. Every other step keeps the state of its last runs. Then:
 
 - A failing, blocked, stale or never observed gate step stops the release before anything freezes, and the error names each one with why, such as `a.sign-up is failing: web/a.test.tsx::signs up failed`.
-- An intermittent gate step does not stop it, and the description names it, since its card must be open.
+- An intermittent gate step, one whose latest counted run passed after a failure on the same code, does not stop it, and the description names it, since its card must be open. When the latest counted run failed, the step is failing and stops the release, whatever passed before.
 - A step of a `warn` journey that is not verified does not stop it either, and the description names it.
 
-The release's description has a **Journeys gate** section. It lists each built step with its state, the short commit of its last check, and why it is not verified, with `(warn)` on a `warn` journey's step. `colony release --refresh` rewrites the list.
+The release's description has a **Journeys gate** section. It lists each built step with its state, the short commit of the run that earned it, and why it is not verified, with `(warn)` on a `warn` journey's step. `colony release --refresh` rewrites the list.
 
-The whole tree runs once before production: every gate step's checks at the release's head. `colony release --full-tree` runs it before the release opens, which also clears a step that is stale or never observed only because its checks have not run. On an open release, `colony release --refresh` runs it by itself when it has not run at the release's head yet, and `--full-tree` runs it again. The section says the full tree's result and when it ran, or that it has not run yet. A partial release, `--only` or `--lead`, gates the branch it cuts, and a stopped one deletes that branch again.
+The whole tree runs once before production: every gate step's checks at the release's head. Its count reads the same runs as the states: on a clean tree, at the head itself. `colony release --full-tree` runs it before the release opens, which also clears a step that is stale or never observed only because its checks have not run. On an open release, `colony release --refresh` runs it by itself when it has not run at the release's head yet, and `--full-tree` runs it again. The section says the full tree's result and when it ran, or that it has not run yet. A partial release, `--only` or `--lead`, gates the branch it cuts, and a stopped one deletes that branch again.
 
 ## Walks and looks
 
@@ -255,6 +255,7 @@ The view reads the map and Colony's own run records, and makes no model call.
 | `sign_in` | none | A link pattern with `{persona}` and `{route}`, which turns a step's persona and route into one sign-in link. It must use the app's own host, as the sign-in host check below says. |
 | `app` | none | The app's local address, such as `http://127.0.0.1:4160`. Colony refuses a `sign_in` on another host. |
 | `runners` | none | A table of test path glob to the command that runs one test, with `{path}` and `{name}`. Every test a `by` names must match one glob. |
+| `share` | `true` | Push this computer's counted runs to its own ref on origin after each run. `false` keeps them on this computer. |
 
 The sign-in link must use the app's own host. The persona page sets the session cookie on the host the link opens, and a browser sends a cookie only to that host, whatever its port. `localhost` and `127.0.0.1` count as two hosts. A link on `localhost` that redirects to an app on `127.0.0.1` lands signed out, on the app's sign-in screen instead of the step. Colony checks this in two places:
 
@@ -269,7 +270,7 @@ sign_in = "http://localhost:3000/as/{persona}?to={route}"
 app = "http://localhost:3000"
 
 [journeys.runners]
-"apps/web/**/*.test.tsx" = "npx vitest run {path} -t {name}"
+"apps/web/**/*.test.tsx" = "npx vitest run {path} -t {name} --reporter=verbose"
 "apps/backend/**/test_*.py" = "uv run pytest {path} -k {name}"
 ```
 

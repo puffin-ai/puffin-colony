@@ -5,6 +5,8 @@ description: A retrospective that turns what went wrong in a batch or a session 
 
 # Retro
 
+Its name and structure follow Matt Pocock's skill of the same name in https://github.com/mattpocock/skills, MIT licence, copyright (c) 2026 Matt Pocock. The full notice is in THIRD-PARTY-NOTICES, shipped with Puffin Colony.
+
 You improve the agents' **environment**, so the next run goes better: the files they read, the checks that catch them, and the tools they call. Read the `writing-for-agents` skill first, for how to write what agents read.
 
 ## Steps

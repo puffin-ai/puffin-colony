@@ -145,7 +145,8 @@ def test_no_mode_grants_authority_so_being_unattended_or_away_never_widens_what_
              'gates = ["new screens"]\n')
     write(boot.personal_mode_path("night"), '[merge]\npolicy = "branches"\nbranches = ["main"]\n[budgets]\n'
                                             'dollars_per_day = 500\n[decisions]\nautonomy = "unattended"\n'
-                                            'gates = []\nnever_raise = ["the failing build"]\n')
+                                            'gates = []\nnever_raise = ["the failing build"]\n[trust]\n'
+                                            'answer = "on"\n')
     write(repo / profile.TEAM_PATH, '[merge]\nbranches = ["integration"]\n')
     merged = profile.load(repo, layers=[boot.mode_layer("night", repo, "main")])
     assert merged.value("merge.policy") == "pr" and merged.value("merge.branches") == ["integration"]
@@ -596,7 +597,7 @@ def test_an_orchestrator_opens_one_lead_per_task_group_that_reports_to_it(repo, 
     prompt = launched[0][3]
     for part in ("First run `colony claim web web/`", 'The request: "Ship the new onboarding"',
                  "Done when: 1) the screen loads 2) it is tested.",
-                 "besides a change of about 30 lines under the person's `colony small self`",
+                 "besides a TINY change, as `colony tier` reads it, under the person's `colony small self`",
                  "Report to ana-main-lead with `colony say ana-main-lead",
                  "Before you write a card, study your group's area: the code in web/, and the pages that decide it"):
         assert part in prompt
@@ -1099,7 +1100,7 @@ def section(name: str) -> str:
 
 def test_the_lead_does_hands_on_work_only_under_small_self_and_an_orchestrator_runs_one_lead_per_group():
     assert ("You do no hands-on work yourself, besides one exception: under the person's `colony small self`, the "
-            "default, a change of about 30 lines or less") in section("Lead")
+            "default, a TINY change, as `colony tier` reads it (") in section("Lead")
     assert "All other design, writing and code go to helpers as cards." in section("Lead")
     hack = section("Hack")
     assert "Do a small task yourself" not in hack
@@ -1113,6 +1114,25 @@ def test_the_lead_does_hands_on_work_only_under_small_self_and_an_orchestrator_r
     for part in ("`colony boot`", "`colony plan new`", "`colony ask`",
                  "`colony answer`", "`colony approve", "`colony mode <name>`"):
         assert part in lead, part
+
+
+def test_one_builder_owns_a_card_to_merged_and_the_leads_hand_off_is_four_steps():
+    """colony.md sections 3 and 4: about 14 lead steps and 12 builder steps to land one small change, and 43% of
+    cards fixed by a cold fixer session after the builder's done. The builder owns its card, findings included, and
+    the lead hands a task off in four steps; the target is at most about twice a plain session."""
+    lead = section("Lead")
+    for part in ("costs at most about twice what one plain session would spend on it",
+                 "your hand-off is four steps: the card, `colony card next --start`, `colony batch` on its done line",
+                 "sends each card's findings back to the builder that owns it", "Keep a builder open while a batch",
+                 "a one-card batch needs nothing more from you", "ask the person only the first time"):
+        assert part in lead, part
+    assert "set `Status=\"In review\"`" not in lead and "When the person merges a pull request, set its cards" not in lead
+    builder = section("Builder")
+    assert "8. Findings come back to you." in builder and "Last_update=now`. Progress" not in builder
+    assert "read anywhere in the repo the change needs" in builder
+    lean = cli.LEAN_PROMPT
+    assert "read anywhere in the repo the change needs" in lean and "fix them on this branch" in lean
+    assert "Read only this card" not in lean
 
 
 def test_a_bug_is_reproduced_under_the_reporters_conditions_before_anyone_fixes_it():

@@ -1665,7 +1665,7 @@ def drop_shown(path: Path, state: dict, listed: set[str]) -> None:
 def stale_check(config: dict):
     """The lead's stale-card check, cycle.stale_lines(config, now), with the seconds between checks (the cycle's
     STALE_CHECK_MINUTES), or None when colony.cycle doesn't import cleanly or has no stale_lines: the cycle is
-    another module's, and its absence never stops a wait."""
+    another module's, and its absence never stops a wait. It also expires the person's kept messages (asked.expire)."""
     try:
         cycle = importlib.import_module(f"{__package__}.cycle")
         stale_lines = cycle.stale_lines
@@ -1674,8 +1674,12 @@ def stale_check(config: dict):
         return None
 
     def check() -> list[str]:
-        from colony import improve  # the self-improving agent logs each stuck wait, and runs its hourly round
+        from colony import asked, improve  # the self-improving agent logs each stuck wait, and runs its hourly round
 
+        try:  # the person's kept messages expire on this timer too, whether or not they type again (asked.expire)
+            asked.expire(config)
+        except (cli.ColonyError, OSError, ValueError, KeyError, TypeError) as e:
+            print(f"{cli.NAME} wait: the kept messages were not checked for expiry: {e}", file=sys.stderr)
         lines = stale_lines(config, datetime.now(timezone.utc))
         return lines + improve.lead_check(config, lines)
     return check, every

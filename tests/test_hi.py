@@ -17,6 +17,7 @@ import pytest
 
 from conftest import stub_path
 from colony import cli, presence, wait
+from colony.trust import project_key
 
 PACKAGE = Path(str(resources.files("colony")))
 CONFIG = """
@@ -1296,7 +1297,8 @@ def test_open_them_stops_before_a_background_helper_would_wait_on_the_mcp_questi
     assert "would stop" not in capsys.readouterr().out
 
 
-# A helper whose account never trusted the repo waits on Claude Code's trust question, which only the person answers
+# A helper whose account never trusted the repo would wait on Claude Code's trust question, which Colony answers for
+# the repo's own folders and otherwise names for the person
 
 def trust(folder: str, *paths: str) -> None:
     """Write the account's state file as Claude Code does once the person trusts each of `paths`."""
@@ -1318,21 +1320,74 @@ def test_an_account_trusts_the_repo_by_its_own_entry_or_a_folder_above_it(home, 
     assert cli.trusted(folder, str(host))
 
 
-def test_opening_a_helper_names_the_trust_question_it_waits_on_and_never_answers_it(home, config, github, capsys,
-                                                                                   monkeypatch):
+def test_opening_a_helper_answers_the_trust_question_only_once_the_person_said_it_may(home, config, github, capsys,
+                                                                                    monkeypatch):
     monkeypatch.setenv(wait.LEAD_ENV, "ana-main-lead")
     monkeypatch.setattr(cli, "cmux_usable", lambda: False)
     host = cli.repo_root()
+    helpers(config, count=1, open=True)  # off until the person's own `colony trust on`
+    out = capsys.readouterr().out
+    assert "would wait: demo-builder-1 waits on Claude Code's trust question" in out and "would answer" not in out
+    assert "Colony did not answer it, as you have not said it may: run `colony trust on` once and Colony answers it " \
+           "for your accounts in this repository's own folders from then on" in out
+    assert cli.main(["trust", "on"]) == 0
+    said = capsys.readouterr().out
+    assert said.startswith("Trust answers: on: wrote ") and "without anyone having seen the question" in said
     helpers(config, count=1, open=True)
     out = capsys.readouterr().out
-    assert "would wait: demo-builder-1 waits on Claude Code's trust question" in out
-    assert "the person answers \"Yes, I trust this folder\" there once. Colony never answers it" in out
+    assert "would answer: Colony answered Claude Code's trust question \"Yes, I trust this folder\" for " \
+           f"{host} on account " in out and "as it is this repository's checkout and you said it may" in out
+    assert "would wait" not in out
     folders = [str(home / ".claude"), str(home / ".claude-work")]
-    assert not any(cli.usage_file(folder).exists() for folder in folders)  # nothing answered for the person
+    assert not any(cli.usage_file(folder).exists() for folder in folders)  # a dry run writes nothing
+    helpers({**config, "pool": {"answer_trust": False}}, count=1, open=True)  # the repo can say no
+    out = capsys.readouterr().out
+    assert "the person answers \"Yes, I trust this folder\" there once. Colony did not answer it, as this " \
+           "repository's colony.toml sets [pool] answer_trust = false" in out and "would answer" not in out
+    (host / ".colony" / "team.toml").write_text('[trust]\nanswer = "off"\n', newline="")
+    helpers(config, count=1, open=True)
+    out = capsys.readouterr().out
+    assert "Colony did not answer it, as this repository's team profile sets trust.answer = off" in out
+    (host / ".colony" / "team.toml").unlink()
     for folder in folders:
         trust(folder, str(host))
     helpers(config, count=1, open=True)
-    assert "would wait" not in capsys.readouterr().out
+    assert "would wait" not in (out := capsys.readouterr().out) and "would answer" not in out
+
+
+def test_a_helper_opened_in_the_background_starts_trusted_and_the_line_says_why(home, config, github, capsys,
+                                                                               monkeypatch):
+    github.add(lead(folders=["apps/api/"]))
+    monkeypatch.setattr(cli, "cmux_usable", lambda: False)
+    monkeypatch.setattr("colony.capacity.memory_floor", lambda config: "")
+    monkeypatch.setattr(cli, "join_missing", lambda config, args: [])
+    (home / "bin").mkdir()
+    (home / "bin" / "claude").write_text("#!/bin/sh\nexit 0\n")
+    (home / "bin" / "claude").chmod(0o755)
+    host = cli.repo_root()
+    assert cli.main(["trust", "on"]) == 0  # the person's own yes, in their personal profile
+    state = cli.usage_file(str(home / ".claude-work"))
+    state.parent.mkdir()
+    shape = {"numStartups": 3, "projects": {"/elsewhere": {"hasTrustDialogAccepted": True}}}
+    state.write_text(json.dumps(shape, indent=2), newline="")  # Claude Code's own \n, on Windows too
+    join(config, dry_run=False, here=False, account="admin")
+    out = capsys.readouterr().out
+    assert f"Colony answered Claude Code's trust question \"Yes, I trust this folder\" for {host} on account " \
+           "admin, as it is this repository's checkout and you said it may" in out and "Tell the lead" not in out
+    projects = json.loads(state.read_text())["projects"]
+    key = project_key(str(host))  # C:/Users/... on Windows, as Claude Code writes it
+    assert list(projects) == ["/elsewhere", key] and projects[key]["hasTrustDialogAccepted"] is True
+    state.write_text("{broken")  # a file Colony can't write back exactly falls back to the person's answer
+    join(config, dry_run=False, here=False, account="admin")
+    out = capsys.readouterr().out
+    assert "Tell the lead: " in out and "Colony did not answer it, as the account's Claude Code state file could " \
+           "not be changed safely" in out and state.read_text() == "{broken"
+    said_no = json.dumps({"projects": {key: {"hasTrustDialogAccepted": False}}}, indent=2)
+    state.write_text(said_no, newline="")  # false may be the person's no: it stays
+    join(config, dry_run=False, here=False, account="admin")
+    out = capsys.readouterr().out
+    assert "Tell the lead: " in out and f"already says hasTrustDialogAccepted false for {host}, which can be the " \
+           "person's no, so Colony does not change it" in out and state.read_text() == said_no
 
 
 # A pasted image goes on the card's branch

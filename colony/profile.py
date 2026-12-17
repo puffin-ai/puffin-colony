@@ -75,7 +75,7 @@ LEAD_ROLES, ALL_ROLES = ("lead",), ("lead", "helper")
 SPECIAL = ("rules", "answers", "imported")  # the top-level tables that hold no setting
 META = ("person.name", "person.setup")  # a personal profile's own facts, not orders
 TEXT_MAX, ITEM_MAX, RULE_MAX = 500, 200, 600
-COMMANDS = ("profile", "prefer", "checks", "small")
+COMMANDS = ("profile", "prefer", "checks", "small", "trust")
 PROFILE_EVERY = 60  # seconds: a running wait reads the profiles again at most this often (watcher)
 
 
@@ -204,6 +204,16 @@ KEYS = (
          "start": "Start each request at once, without showing the plan first, unless the person asks to see it; "
                   "post the plan for the record."},
         "start", choices=("show", "start"), roles=LEAD_ROLES),
+    # Whether the prompt hook keeps the person's typed messages on this computer for 48 hours, to check a plan's or a
+    # card's `Asked:` line against them (asked.py). Off unless the person turns it on.
+    Key("intake.keep_words", "choice", "stricter", "Whether Colony keeps your last 20 typed messages to a lead, on "
+        "this computer only and for 48 hours, to check that a plan's or a card's `Asked:` line is your own words: "
+        "`off`, the default, keeps nothing, deletes what it kept, and shows such a line as unverified; `on` keeps "
+        "them.",
+        {"off": "Colony keeps no copy of what the person types, so an `Asked:` line is shown as unverified.",
+         "on": "Colony keeps the person's last 20 typed messages on this computer for 48 hours, to check `Asked:` "
+               "lines."},
+        "off", choices=("off", "on"), roles=LEAD_ROLES),
     # The person's screen checks, which `colony checks` sets and colony batch reads each round (screen_checks): who
     # looks at a batch's changed screens, and how hard the walker looks when it walks.
     Key("checks.screens", "choice", "ask", "Who looks at a batch's changed screens: `here` has a guide open them in a "
@@ -216,13 +226,13 @@ KEYS = (
                  "instead and ask no one.",
          "later": "Walk no batch's changed screens and ask no one: each waits in the later list for the person.",
          "away": "Have the walker look at a batch's changed screens, and ask no one.",
-         "once": "Have the walker look at a batch's changed screens one time, and ask no one.",
+         "once": "Have the walker look at a batch's changed screens until a walk passes, and ask no one.",
          "loop": "Have the walker look at a batch's changed screens until they pass, and ask no one."},
         "here", choices=(*WHO, *WALKS), roles=LEAD_ROLES, team=False),
-    Key("checks.walks", "choice", "ask", "How hard the walker looks at changed screens: `once` walks one time and no "
-        "fix round again, `loop` walks, fixes and walks again until the walk passes. Unset, `here`'s walker looks "
-        "once and `away`'s loops.",
-        {"once": "When the walker looks at changed screens, have it walk one time and no fix round again.",
+    Key("checks.walks", "choice", "ask", "How hard the walker looks at changed screens: `once` walks until a walk "
+        "passes and no fix round again, `loop` also walks again when a fix changes a screen file; a failed walk is "
+        "walked again under both. Unset, `here`'s walker looks once and `away`'s loops.",
+        {"once": "When the walker looks at changed screens, have it walk until a walk passes, and no fix round again.",
          "loop": "When the walker looks at changed screens, walk, fix and walk again until the walk passes."},
         "loop", choices=WALKS, roles=LEAD_ROLES, team=False),
     # What `here` becomes while the person is away (batch.screen_mode), which `colony checks away-mode` sets.
@@ -240,10 +250,10 @@ KEYS = (
         "{value}.", "23:00-08:00", roles=LEAD_ROLES, team=False),
     # The person's small-change switch, which `colony small` sets (switch).
     Key("changes.small", "choice", "ask", "Who writes a small change: `self` lets the lead or orchestrator the person "
-        "talks with write a change of about 30 lines or less itself, run the fast check and land it, with no card or "
-        "helper; `helper` hands every change to a helper.",
-        {"self": "Write a change of about 30 lines or less yourself, with no card or helper: run the fast check and "
-                 "land it. Hand anything larger to a helper.",
+        "talks with write a TINY change itself, as `colony tier` reads it, run the fast check and land it, with no "
+        "card or helper; `helper` hands every change to a helper.",
+        {"self": "Write a TINY change yourself, as `colony tier` reads it, with no card or helper: run the fast check "
+                 "and land it. Hand anything larger to a helper.",
          "helper": "Hand every change to a helper as a card, even a small one."},
         "self", choices=("self", "helper"), roles=LEAD_ROLES, team=False),
     Key("decisions.gates", "names", "both", "Kinds of work drafted first and built only after the person's yes on "
@@ -259,12 +269,21 @@ KEYS = (
                "filing issues only after the person's yes.",
          "off": "Don't log tasks or Colony bugs for self-improvement."},
         "on", choices=("on", "off"), roles=LEAD_ROLES),
+    # The person's own yes for Colony to answer Claude Code's folder-trust question, which `colony trust on` writes
+    # in their personal profile on this computer (trust.consent). A team profile can only turn it off.
+    Key("trust.answer", "choice", "stricter", "Whether Colony answers Claude Code's \"Do you trust this folder?\" "
+        "question for the accounts it opens helpers on, in this repository's own folders: `on` only from the "
+        "person's own `colony trust on`; a team profile's `off` turns it off for the repository.",
+        {"off": "Leave Claude Code's folder-trust question to the person.",
+         "on": "Colony answers Claude Code's folder-trust question for this repository's own folders."},
+        "off", choices=("off", "on"), roles=LEAD_ROLES),
 )
 BY_NAME = {key.name: key for key in KEYS}
 # The keys that grant authority: who may merge and where, what may be spent, what waits for the person's yes and what
 # is never raised. No mode sets them, so a mode such as unattended, or being away, changes when Colony asks, never
 # what an agent may do (layer_from, boot.define_mode).
-AUTHORITY = ("merge.policy", "merge.branches", "budgets.dollars_per_day", "decisions.gates", "decisions.never_raise")
+AUTHORITY = ("merge.policy", "merge.branches", "budgets.dollars_per_day", "decisions.gates", "decisions.never_raise",
+             "trust.answer")
 COMBINE_TEXT = {"stricter": "the stricter wins", "smaller": "the smaller wins", "both": "both apply",
                 "common": "only what both name applies", "ask": "the person is asked once"}
 
@@ -1551,10 +1570,28 @@ def set_cmd(args) -> int:
         raise cli.ColonyError(f"{args.key!r} is not a profile key: `{cli.NAME} profile keys` lists them")
     if level_of(args) == "team" and not key.team:
         raise cli.ColonyError(f"{key.name} is a person's own setting, which a team profile can't set")
+    if key.name == "trust.answer" and level_of(args) != "team":
+        raise cli.ColonyError(f"{key.name} is the person's own yes: `{cli.NAME} trust on|off` sets it, and says "
+                              "what it allows")
     value = parse_value(key, args.value)
     path, level, _ = change(args, lambda data, level: set_value(data, key.name, value))
     print(f"{key.name} = {shown(value)}: {written(path, level)}")
+    if key.name == "intake.keep_words":  # say plainly what it keeps, where and for how long (asked.py)
+        from colony import asked
+
+        print(asked.statement(asked_where()))
     return 0
+
+
+def asked_where() -> str:
+    """Where this repo's kept messages would be, for the statement setup and `profile set` print; the general path
+    outside a set-up repo."""
+    from colony import asked
+
+    try:
+        return display(asked.folder(cli.load_config()))
+    except (cli.ColonyError, OSError, ValueError, KeyError, SystemExit):
+        return "~/.colony/<project>/asked"
 
 
 def unset_cmd(args) -> int:
@@ -1617,6 +1654,30 @@ def switch_cmd(args) -> int:
         return 0
     path, level, _ = change(args, lambda data, level: set_value(data, name, args.mode))
     print(f"{label}: {args.mode}: {written(path, level)}")
+    return 0
+
+
+TRUST_ALLOWS = ("Colony now answers Claude Code's \"Do you trust this folder?\" question itself, for every account "
+                "it opens a helper on from this computer, in the checkout you run Colony in, its git worktrees and "
+                "clones with the same origin. Each such account then runs that repository's own hooks, allow rules, "
+                "MCP servers and tool settings in that folder without anyone having seen the question for it. A "
+                "repository's colony.toml ([pool] answer_trust = false) or team profile (trust.answer = off) can "
+                f"still turn it off there. `{cli.NAME} trust off` stops it.")
+
+
+def trust_cmd(args) -> int:
+    """`colony trust [on|off]`: the person's own yes, or no, for Colony to answer Claude Code's folder-trust question
+    (trust.consent), kept as trust.answer in their personal profile on this computer, outside every checkout, where
+    no repository writes. `on` says plainly what it allows. Alone, it prints the person's answer."""
+    person = person_of(args) or None
+    if args.mode is None:
+        layer, _ = personal_layer(person)
+        print(f"Trust answers: {(layer.settings.get('trust.answer') if layer else None) or 'off'}")
+        return 0
+    args.team = args.session = False
+    path, level, _ = change(args, lambda data, level: set_value(data, "trust.answer", args.mode))
+    said = TRUST_ALLOWS if args.mode == "on" else "Colony leaves Claude Code's folder-trust question to you."
+    print(f"Trust answers: {args.mode}: {written(path, level)}. {said}")
     return 0
 
 
@@ -1702,6 +1763,10 @@ def setup_cmd(args) -> int:
     branches = answers.get("merge.branches") if answers.get("merge.policy") == "branches" else None
     if branches:
         print(merge_change(branches))
+    from colony import asked
+
+    print(f"Your typed messages: {asked.statement(asked_where())} Turn it on with `{cli.NAME} profile set "
+          f"{asked.SETTING} on`.")
     print(f"Next: `{cli.NAME} profile import` finds preferences in your agent tool's memory and instruction files, "
           "and adds each one only after your yes.")
     return 0
@@ -1894,7 +1959,8 @@ def prefer_remove(args) -> int:
 
 
 def register(sub) -> None:
-    """cli.py's route to this module: `colony profile …`, `colony prefer …`, `checks`, `small`, `away` and `back`."""
+    """cli.py's route to this module: `colony profile …`, `colony prefer …`, `checks`, `small`, `away`, `back` and
+    `trust`."""
     def person(p) -> None:
         p.add_argument("--person", help="whose profile, when $COLONY_PERSON is not set")
 
@@ -1968,7 +2034,8 @@ def register(sub) -> None:
     p = sub.add_parser("small", help="set who writes a small change, self or helper, in your own profile; with no "
                                      "value, print the one in force")
     p.add_argument("mode", nargs="?", choices=BY_NAME["changes.small"].choices,
-                   help="self: the lead or orchestrator writes a change of about 30 lines itself and lands it; "
+                   help="self: the lead or orchestrator writes a TINY change itself, as `colony tier` reads it, and "
+                        "lands it; "
                         "helper: every change goes to a helper")
     person(p)
     p.set_defaults(run=switch_cmd)
@@ -1981,6 +2048,15 @@ def register(sub) -> None:
     p = sub.add_parser("back", help="say you are back, so `colony away` no longer counts")
     person(p)
     p.set_defaults(run=back_cmd)
+
+    p = sub.add_parser("trust", help="say whether Colony may answer Claude Code's \"Do you trust this folder?\" "
+                                     "question for your accounts in this repository's own folders, in your personal "
+                                     "profile on this computer; with no value, print your answer")
+    p.add_argument("mode", nargs="?", choices=BY_NAME["trust.answer"].choices,
+                   help="on: Colony answers it, so the repository's hooks and settings run for an account that never "
+                        "saw the question; off: the person answers it")
+    person(p)
+    p.set_defaults(run=trust_cmd)
 
     p = sub.add_parser("prefer", help="add, list or remove standing-order rules")
     rules = p.add_subparsers(dest="action", metavar="action", required=True)
