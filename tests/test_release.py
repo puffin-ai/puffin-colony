@@ -932,7 +932,7 @@ def test_full_tree_runs_every_gate_step_and_an_intermittent_or_warn_step_is_name
     head = world.on_main(commit(world.clone, {"web/w.tsx": "changed\n", "web/w.test.tsx.fail": ""}, "batch 12"))
     config = gated(world)
     # The week's check failed once before on this same code, so its pass makes it intermittent.
-    journeys.record_runs(config, {WEEK: {"result": "fail", "commit": "0" * 40, "at": 1.0,
+    journeys.record_runs(config, {WEEK: {"result": "fail", "commit": head, "at": 1.0,
                                          "tree": git(world.clone, "rev-parse", "HEAD^{tree}")}})
     assert run(config, full_tree=True) == 0
     assert sorted(ran(world)) == ["shows the extra", "shows the week", "signs up"]

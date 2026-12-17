@@ -1326,7 +1326,7 @@ def trails(config: dict, cards: dict) -> tuple[list[Trail], str]:
         found = journeys.load(config, root)
         if found is None:
             return [], ""
-        settings, runs = journeys.read_settings(config), journeys.read_runs(config)
+        settings = journeys.read_settings(config)
         shown = journeys.rows(config, root, found)
     except (cli.ColonyError, OSError, ValueError):
         return [], "The journey map was not read: run colony journeys check"  # its error text can hold output
@@ -1340,12 +1340,13 @@ def trails(config: dict, cards: dict) -> tuple[list[Trail], str]:
     def spot(found_row: dict) -> Spot:
         step = by_id[found_row["id"]]
         link, why = step_link(settings, step)
+        evidence = found_row["evidence"]  # only the runs that apply to this checkout's commit (journeys.applying)
         output = ("/journeys/output?" + urllib.parse.urlencode({"step": step.id})
-                  if journeys.failing_run(step, runs) else "")
+                  if journeys.failing_run(step, evidence) else "")
         return Spot(step.id, found_row["name"], found_row["colour"], found_row["checks"], found_row["commit"],
                     found_row["at"], journeys.seen_text(found_row.get("walk")), journeys.seen_text(found_row.get("look")),
                     link=link, why=why, output=output, does=step.user_does, shows=step.screen_shows,
-                    proofs=journeys.check_rows(step, runs, walks), proof=found_row["proof"],
+                    proofs=journeys.check_rows(step, evidence, walks), proof=found_row["proof"],
                     declared=found_row["declared"], cards=open_cards.get(step.id, []),
                     shots=[path.name for path in journeys.kept_shots(config, step.id)])
 
@@ -1528,13 +1529,15 @@ class Reader:
         reads, so no address opens any other file."""
         from colony import journeys
 
-        found = journeys.load(self.config) or []
+        root = cli.repo_root()
+        found = journeys.load(self.config, root) or []
         step = next((s for journey in found for s in journey.steps if s.id == step_id), None)
         if step is None:
             raise cli.ColonyError(f"the journey map has no step {step_id!r}")
-        run = journeys.failing_run(step, journeys.read_runs(self.config))
+        counts = journeys.evidence_rule(root, found, step)
+        run = journeys.failing_run(step, journeys.applying(step, journeys.read_runs(self.config), counts))
         if not run:
-            raise cli.ColonyError(f"no check of {step_id} failed on its newest run")
+            raise cli.ColonyError(f"no check of {step_id} failed on its newest run on this commit")
         head = f"{run['by']} failed at {clock(run.get('at') or 0)} on {str(run.get('commit') or '')[:9]}\n\n"
         log, logs = Path(str(run.get("log") or "")), journeys.runs_folder(self.config) / "logs"
         if not run.get("log") or log.resolve().parent != logs.resolve() or not log.is_file():

@@ -1157,22 +1157,26 @@ def used_files(journeys: list[Journey], step: Step) -> list[str]:
     return specs
 
 
-def last_change(root: Path, journeys: list[Journey], step: Step) -> str:
-    """The newest commit that changed an input of the step or of a step it uses; "" when none did."""
+def evidence_rule(root: Path, journeys: list[Journey], step: Step, head: str = "HEAD"):
+    """Whether a run's commit is evidence for the step at `head`, the commit being judged, for verdict: a run on
+    `head` itself, or on an ancestor of it when no input of the step or of a step it uses (used_files) differs between
+    the run's commit and `head`. A run on a later commit, another branch or a commit this clone lacks never counts,
+    whatever it says: a pass on an unmerged fix verified the broken code it was never merged into. Each commit is
+    asked of git once."""
     specs = used_files(journeys, step)
-    if not specs:
-        return ""
-    return subprocess.run(["git", "log", "-1", "--format=%H", "--", *specs], cwd=root, capture_output=True,
-                          text=True).stdout.strip()
+    target = subprocess.run(["git", "rev-parse", "--verify", "-q", f"{head}^{{commit}}"], cwd=root,
+                            capture_output=True, text=True).stdout.strip()
+    seen: dict[str, bool] = {}
 
+    def git_says(*args: str) -> bool:
+        return subprocess.run(["git", *args], cwd=root, capture_output=True).returncode == 0
 
-def since(root: Path, commit: str):
-    """Whether a run's commit is `commit` or comes after it, for verdict; every run counts when `commit` is ""."""
     def counts(run_commit: str) -> bool:
-        if not commit:
-            return True
-        return bool(run_commit) and subprocess.run(["git", "merge-base", "--is-ancestor", commit, run_commit],
-                                                   cwd=root, capture_output=True).returncode == 0
+        if run_commit not in seen:
+            seen[run_commit] = bool(run_commit and target) and (run_commit == target or (
+                git_says("merge-base", "--is-ancestor", run_commit, target)
+                and (not specs or git_says("diff", "--quiet", run_commit, target, "--", *specs))))
+        return seen[run_commit]
     return counts
 
 
@@ -1187,9 +1191,10 @@ def unstable(runs: list[dict]) -> bool:
 def verdict(step: Step, runs: dict[str, list[dict]], counts) -> tuple[str, str]:
     """A step's state (STATES) from its checks' runs, as docs/journeys.md's table says, with why it is not verified,
     naming the check; "" when it is verified or planned. Only a run on a committed, clean tree counts (run_checks
-    records `dirty`): a test check with no such run leaves its step never observed (`unobserved`), and one whose
-    counted runs all came before the step last changed, as `counts(commit)` says (since), leaves it stale. A check
-    whose newest counted run could not run is blocked, before any other result is read."""
+    records `dirty`): a test check with no such run leaves its step never observed (`unobserved`), and one none of
+    whose counted runs applies to the commit judged, as `counts(commit)` says (evidence_rule), leaves it stale. Only
+    the runs that apply are read after that: a check whose newest one could not run is blocked, before any other
+    result is read."""
     if step.status == "planned":
         return "planned", ""
     tests = [check.by for check in step.checks if check.test_path]
@@ -1203,14 +1208,24 @@ def verdict(step: Step, runs: dict[str, list[dict]], counts) -> tuple[str, str]:
                               f"{never} has never run")
     fresh = {by: [run for run in clean[by] if counts(run.get("commit", ""))] for by in tests}
     if stale := next((by for by in tests if not fresh[by]), None):
-        return "stale", f"{stale} has not run since the step last changed"
+        return "stale", (f"{stale} has no run on this commit, or on an earlier one with the step's inputs unchanged "
+                         f"since (its runs are older, or on another branch); `{cli.NAME} journeys run --steps "
+                         f"{step.id}` runs it here")
     if blocked := next((by for by in tests if fresh[by][-1].get("result") == "blocked"), None):
         return "blocked", f"{blocked} could not run: {fresh[blocked][-1].get('why') or 'no reason recorded'}"
-    if shaky := next((by for by in tests if unstable(clean[by])), None):
+    if shaky := next((by for by in tests if unstable(fresh[by])), None):
         return "intermittent", f"{shaky} passed and failed on the same code"
     if failed := next((by for by in tests if fresh[by][-1].get("result") != "pass"), None):
         return "failing", f"{failed} failed"
     return "verified", ""
+
+
+def applying(step: Step, runs: dict[str, list[dict]], counts) -> dict[str, list[dict]]:
+    """The runs of the step's checks that are evidence for it (verdict): on a clean tree, and on a commit
+    `counts` takes (evidence_rule). What the map shows beside a state, its commit, proof and each check's result,
+    comes from these, so it names the evidence that earned the state."""
+    return {check.by: [run for run in runs.get(check.by, []) if not run.get("dirty") and counts(run.get("commit", ""))]
+            for check in step.checks if check.by}
 
 
 def colour(step: Step, runs: dict[str, list[dict]], counts) -> str:
@@ -1219,24 +1234,27 @@ def colour(step: Step, runs: dict[str, list[dict]], counts) -> str:
 
 
 def row(step: Step, runs: dict[str, list[dict]], counts, walks: dict[str, dict] | None = None) -> dict:
-    """One step as the show and the dashboard draw it: its id, name, state (as `colour`), the newest run of its
-    checks' short commit and time, its count of checks, the level of proof behind its state (proof_words), whether
-    its inputs are declared only (Step.declared_only), and its last walk and look (record_walks), each None when it
-    has none."""
-    last = max((run for check in step.checks for run in runs.get(check.by, [])[-1:]), key=lambda run: run.get("at", 0),
-               default={})
+    """One step as the show and the dashboard draw it: its id, name, state (as `colour`), the short commit and time
+    of the newest run that is evidence for it (applying), its count of checks, the level of proof behind its state
+    (proof_words), whether its inputs are declared only (Step.declared_only), why it is not verified (verdict), and
+    its last walk and look (record_walks), each None when it has none, and `evidence`, those runs by check, for the
+    dashboard's panel. A run elsewhere never lends its commit."""
+    mine_runs = applying(step, runs, counts)
+    last = max((found[-1] for found in mine_runs.values() if found), key=lambda run: run.get("at", 0), default={})
     mine = (walks or {}).get(step.id) or {}
-    return {"id": step.id, "name": step.name, "colour": colour(step, runs, counts),
+    state, why = verdict(step, runs, counts)
+    return {"id": step.id, "name": step.name, "colour": state, "why": why,
             "commit": last.get("commit", "")[:9], "at": last.get("at"), "checks": len(step.checks),
-            "proof": proof_words(step, runs), "declared": step.declared_only,
+            "proof": proof_words(step, mine_runs), "declared": step.declared_only, "evidence": mine_runs,
             **{kind: mine.get(kind) for kind in WALK_KINDS}}
 
 
 def rows(config: dict, root: Path, journeys: list[Journey]) -> list[tuple[Journey, list[dict]]]:
-    """Each journey with the row of each of its steps but the retired ones, in the order a walk meets them."""
+    """Each journey with the row of each of its steps but the retired ones, in the order a walk meets them, judged
+    at the checkout's HEAD (evidence_rule)."""
     runs, walks = read_runs(config), read_walks(config)
     attach_recorded(config, journeys, runs)
-    return [(journey, [row(step, runs, since(root, last_change(root, journeys, step)), walks)
+    return [(journey, [row(step, runs, evidence_rule(root, journeys, step), walks)
                        for step in journey.order() if step.status != "retired"]) for journey in journeys]
 
 
@@ -1247,8 +1265,8 @@ def gate_rows(config: dict, root: Path, journeys: list[Journey]) -> list[dict]:
     attach_recorded(config, journeys, runs)
     for journey in journeys:
         for step in (step for step in journey.order() if step.status == "built"):
-            counts = since(root, last_change(root, journeys, step))
-            found.append({**row(step, runs, counts), "gate": journey.gate, "why": verdict(step, runs, counts)[1]})
+            shown = row(step, runs, evidence_rule(root, journeys, step))
+            found.append({**{k: v for k, v in shown.items() if k != "evidence"}, "gate": journey.gate})
     return found
 
 

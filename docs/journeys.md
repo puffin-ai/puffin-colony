@@ -180,15 +180,15 @@ The checks also run at three other times:
 
 ## A step's state
 
-`colony journeys show` prints each journey's steps, in the order a walk meets them, with their state, their last run's short commit and date, and their count of checks. A step's state comes from the runs of its test checks. Only a run on a committed, clean tree counts as evidence: a run on uncommitted changes is recorded and never counted, and the run says so. Changes inside a batch's own reports folder do not count as uncommitted. A run counts for the step when it ran at the commit that last changed the step's files or its checks' test files, or a step it uses, or later:
+`colony journeys show` prints each journey's steps, in the order a walk meets them, with their state, the short commit and date of the newest run that is evidence for that state, and their count of checks. A step's state comes from the runs of its test checks. Only a run on a committed, clean tree counts as evidence: a run on uncommitted changes is recorded and never counted, and the run says so. Changes inside a batch's own reports folder do not count as uncommitted. A run counts for the step only when it ran on the commit being judged (the checkout's HEAD, or the release's head), or on an ancestor of it with none of the step's files, its checks' test files, the files its runs executed, or those of a step it uses, changed since. A run on a later commit, on another branch not merged in, or on a commit this clone lacks never counts, whatever it says, on this computer's runs and on the runs shared from other computers alike. The other rows read only the runs that count:
 
 | State | When |
 | --- | --- |
 | `planned` | The step's `status` is `planned`. |
 | `never observed` | A check has no `by` yet, the step has no test check, or a test check has never run on a committed, clean tree. |
-| `stale` | A test check has run, but not since the step last changed. |
+| `stale` | A test check has run, but no run counts here: each is from before the step last changed, or from another branch. `colony journeys run --steps <id>` runs it on this commit. |
 | `blocked` | A test check's last counted run could not run: its test file is missing, or no runner matches it. |
-| `intermittent` | A test check passed and failed on the same code, one tree, within its last 10 runs. |
+| `intermittent` | A test check passed and failed on the same code, one tree, within its last 10 counted runs. |
 | `failing` | A test check's last counted run failed. |
 | `verified` | Every test check's last counted run passed. |
 
@@ -215,7 +215,7 @@ Before `colony release` opens the release pull request, it puts Colony's merge w
 - An intermittent gate step does not stop it, and the description names it, since its card must be open.
 - A step of a `warn` journey that is not verified does not stop it either, and the description names it.
 
-The release's description has a **Journeys gate** section. It lists each built step with its state, the short commit of its last check, and why it is not verified, with `(warn)` on a `warn` journey's step. `colony release --refresh` rewrites the list.
+The release's description has a **Journeys gate** section. It lists each built step with its state, the short commit of the run that earned it, and why it is not verified, with `(warn)` on a `warn` journey's step. `colony release --refresh` rewrites the list.
 
 The whole tree runs once before production: every gate step's checks at the release's head. `colony release --full-tree` runs it before the release opens, which also clears a step that is stale or never observed only because its checks have not run. On an open release, `colony release --refresh` runs it by itself when it has not run at the release's head yet, and `--full-tree` runs it again. The section says the full tree's result and when it ran, or that it has not run yet. A partial release, `--only` or `--lead`, gates the branch it cuts, and a stopped one deletes that branch again.
 

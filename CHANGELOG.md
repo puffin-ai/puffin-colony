@@ -25,6 +25,7 @@ A repair release. A batch's result tells the truth, a bug is reproduced before i
 ### Journeys
 
 - A step is verified, failing, blocked, intermittent, stale, never observed or planned. Only a run on a committed, clean tree counts. A missing test file or runner is recorded as blocked. Editing a check's test makes the step's old pass stale. The release gate reads the new states; before, it compared colour names.
+- A run counts for a step only when it ran on the commit being judged, or on an ancestor with none of the step's inputs changed since. A pass on a later commit, an unmerged branch or a commit this clone lacks, this computer's or another's, leaves the step stale, with the `colony journeys run --steps <id>` that runs it here. `journeys show`, the map, the dashboard and the release gate name the commit of the run that earned the state. Before, a pass on an unmerged feature branch showed the broken main as verified.
 - A step's inputs include the repository files its checks' runs executed, recorded from Node through `NODE_V8_COVERAGE` and from Python through a small built-in tracer. A step with no record shows `declared inputs only`.
 - A changed source file that no step covers is named by `fast-check`, each batch round and `journeys run --changed`, as a note. `colony journeys check` prints the share of product source the steps cover.
 - Every result shows its level of proof: unit or render test, browser run on a local stack, an agent's walk, or a person's look.

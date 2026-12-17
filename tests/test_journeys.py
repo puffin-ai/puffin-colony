@@ -541,6 +541,32 @@ def test_a_step_turns_stale_once_its_files_change_after_its_checks_last_run(trac
     assert colour() == "verified"
 
 
+def test_only_a_run_on_the_judged_commit_or_an_unchanged_ancestor_counts_and_the_row_names_it(tracked):
+    """Review of 0.20.0: a pass on a later or unmerged commit verified the code it was never merged into."""
+    def shown() -> dict:
+        rows = journeys.rows(RUN_CONFIG, tracked, journeys.load(RUN_CONFIG, tracked))
+        return next(r for _, found in rows for r in found if r["id"] == "student.berkeley.sources")
+
+    first = git(tracked, "rev-parse", "HEAD")
+    commit(tracked, {"README.md": "unrelated\n"}, "no input of the step")
+    second = git(tracked, "rev-parse", "HEAD")
+    journeys.run_checks(RUN_CONFIG, tracked, [berkeley(tracked)])
+    assert (shown()["colour"], shown()["commit"]) == ("verified", second[:9])
+    git(tracked, "checkout", "-q", first)  # the run is on a later commit now
+    assert shown()["colour"] == "stale" and shown()["commit"] == ""
+    assert "journeys run --steps student.berkeley.sources" in shown()["why"]
+    journeys.run_checks(RUN_CONFIG, tracked, [berkeley(tracked)])
+    git(tracked, "checkout", "-q", "main")
+    commit(tracked, {"docs.md": "still unrelated\n"}, "another")
+    assert (shown()["colour"], shown()["commit"]) == ("verified", first[:9])  # the newest run that applies
+    folder = journeys.runs_folder(RUN_CONFIG)  # another computer's pass on a commit this clone lacks counts for nothing
+    by = berkeley(tracked).checks[0].by
+    (folder / "runs.json").write_text("{}")
+    (folder / "shared.json").write_text(json.dumps({"pc-9": {by: [
+        {"result": "pass", "commit": "f" * 40, "tree": "t", "dirty": False, "at": 9e9}]}}))
+    assert shown()["colour"] == "stale"
+
+
 def test_a_batchs_own_reports_leave_its_worktree_clean_for_the_evidence(tracked):
     """A batch writes its round reports into the worktree whose journey checks it runs, so they must not make every
     batch run count as one on uncommitted changes."""
@@ -558,8 +584,7 @@ def test_changing_the_test_itself_selects_the_step_and_expires_the_old_pass(trac
     journeys.run_checks(RUN_CONFIG, tracked, [step])
     commit(tracked, {TEST: 'test("shows the title", () => checkTitle())\n'}, "check the real title")
     assert [s.id for s in journeys.changed_steps(found, [TEST])] == [step.id]
-    assert journeys.colour(step, journeys.read_runs(RUN_CONFIG),
-                           journeys.since(tracked, journeys.last_change(tracked, found, step))) == "stale"
+    assert journeys.colour(step, journeys.read_runs(RUN_CONFIG), journeys.evidence_rule(tracked, found, step)) == "stale"
 
 
 def test_a_missing_test_file_or_runner_is_blocked_even_if_the_runner_would_pass(tracked, capsys):
@@ -797,10 +822,10 @@ def test_a_python_check_records_the_repo_files_it_executed_and_they_become_the_s
     assert [s.id for s in journeys.changed_steps(journeys.load(TRACED_CONFIG, traced), ["app/draft.py"])] == [step.id]
     found = journeys.load(TRACED_CONFIG, traced)
     assert journeys.colour(step, journeys.read_runs(TRACED_CONFIG),
-                           journeys.since(traced, journeys.last_change(traced, found, step))) == "verified"
+                           journeys.evidence_rule(traced, found, step)) == "verified"
     commit(traced, {"app/draft.py": "from app import gen_api\ndef read():\n    return 'draft'  # edited\n"}, "draft")
     assert journeys.colour(step, journeys.read_runs(TRACED_CONFIG),
-                           journeys.since(traced, journeys.last_change(traced, found, step))) == "stale"
+                           journeys.evidence_rule(traced, found, step)) == "stale"
 
 
 def test_a_check_that_records_nothing_keeps_its_declared_inputs_and_says_so(tracked, capsys):
