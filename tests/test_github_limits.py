@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from colony import board, cli, wait
+from colony import board, checks, cli, wait
 
 
 class Clock:
@@ -251,9 +251,13 @@ def test_the_call_log_names_the_function_that_asked_for_each_call(shared, monkey
     presence.issue_comments("acme/demo", 7)
     wait.shared_comments("acme/demo", "2026-01-01T00:00:00Z")
     wait.gh("issue", "view", "5", "--repo", "acme/demo")
+    # A thin wrapper, such as board._gh, names the function that called it, never itself.
+    board.archive({"project": {"repo": "acme/demo"}}, {"number": 3}, "I40")
+    checks._gh_json("api", "repos/acme/demo/commits/abc/check-runs")
     logged = [json.loads(line) for line in (wait.gh_home() / "calls.jsonl").read_text().splitlines()]
-    assert [call["from"] for call in logged] == ["presence.issue_comments", "wait.shared_comments",
-                                                 f"{__name__}.test_the_call_log_names_the_function_that_asked_for_each_call"]
+    here = f"{__name__}.test_the_call_log_names_the_function_that_asked_for_each_call"
+    assert [call["from"] for call in logged] == ["presence.issue_comments", "wait.shared_comments", here,
+                                                 "board.archive", here]
 
 
 @pytest.mark.parametrize("error, hint", [

@@ -788,6 +788,31 @@ def test_tidy_archives_done_items_after_7_days(gh, repo, capsys):  # noqa: F811
     assert "board items archived: 1" in capsys.readouterr().out
 
 
+def test_one_run_makes_at_most_tidy_writes_github_changes_the_finished_cards_and_the_oldest_first(gh, repo,  # noqa: F811
+                                                                                                capsys):
+    """On 2026-12-17 one trial batch's tidy archived 230 board items in five minutes. A run makes at most [limits]
+    tidy_writes GitHub changes: a finished card's close before any archive, the item done longest first, and it says
+    what waits for a later run."""
+    done = [card(n, "Done", "2026-10-01 10:00 UTC", state="CLOSED", closed=f"2026-10-{day:02d}T00:00:00Z")
+            for n, day in ((50, 9), (51, 3), (52, 7), (53, 1), (54, 5))]
+    quiet(gh, items=[*done, card(55, "Done", "2026-11-04 10:00 UTC")])
+    assert tidy.run_tidy({**CONFIG, "limits": {"tidy_writes": 3}}, repo) == 0
+    assert [call[:3] for call in changes(gh)] == [["issue", "close", "55"]] + [["project", "item-archive", "3"]] * 2
+    assert [call[-1] for call in gh.called("project", "item-archive")] == ["I53", "I51"]
+    out = capsys.readouterr().out
+    assert "board items archived: 2" in out
+    assert "left for later runs, past this run's [limits] tidy_writes: 3 board items to archive" in out
+
+
+def test_a_card_whose_close_waits_for_a_later_run_keeps_its_worktree_and_branch(gh, repo, monkeypatch):  # noqa: F811
+    quiet(gh, items=[card(60, "Done", "2026-11-04 10:00 UTC"), card(61, "Done", "2026-11-04 10:00 UTC")])
+    seen = {}
+    monkeypatch.setattr(tidy, "worktree_steps", lambda *args: seen.setdefault("worktrees", set(args[3])) and [])
+    monkeypatch.setattr(tidy, "branch_steps", lambda *args: seen.setdefault("branches", set(args[3])) and [])
+    tidy.plan({**CONFIG, "limits": {"tidy_writes": 1}}, repo, tidy.board.utcnow())
+    assert seen == {"worktrees": {60}, "branches": {60}}
+
+
 def test_tidy_leaves_delete_branch_on_merge_off_and_says_so(gh, repo, capsys):  # noqa: F811
     quiet(gh, info={"delete_branch_on_merge": False})
     assert tidy.run_tidy(CONFIG, repo) == 0

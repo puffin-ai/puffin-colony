@@ -148,6 +148,7 @@ open_cards_per_lead = 10           # `colony card new` refuses a lead past this 
 stale_days = 7                     # `colony tidy` closes, or moves to future-work, a card with no update this long
 issue_comments = 200               # the coordination and Needs issues rotate at this many comments
 archive_days = 7                   # `colony tidy` archives a board item Done this long
+# tidy_writes = 20                 # the most GitHub changes one `colony tidy` makes; the rest wait for later runs
 
 # [tidy]
 # delete_branches = true           # `colony tidy` deletes each branch whose work is on the integration branch or base

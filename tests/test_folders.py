@@ -76,6 +76,15 @@ def test_a_claim_in_the_main_checkout_is_what_every_worktree_reads_with_no_commi
     assert status.stdout == ""  # neither the registry nor the worktree is an uncommitted change
 
 
+def test_a_claim_outside_claude_code_prints_its_env_line_as_a_shell_needs_it(home, host, config, github, capsys):
+    """Trial 2026-12-17: the claim's sentence went through str.capitalize(), which lowercased the variable names, so
+    `colony_session=lead colony_lead=…` set nothing a later command reads."""
+    assert cli.claim(config, argparse.Namespace(stream="web", folders=["apps/web"], person=None)) == 0
+    out = capsys.readouterr().out
+    assert f"Start every colony command with `{cli.SESSION_ENV}=lead {wait.LEAD_ENV}=ana-web-lead {cli.PERSON_ENV}=ana " \
+           f"{wait.TOKEN_ENV}=" in out
+
+
 def test_the_registry_from_before_is_read_once_from_the_main_checkout(home, host, config):
     (host / ".colony" / "leads.toml").write_text('[leads."ana-api-lead"]\nperson = "ana"\nfolders = ["api/"]\n')
     assert presence.registry() == {"ana-api-lead": {"person": "ana", "folders": ["api/"]}}

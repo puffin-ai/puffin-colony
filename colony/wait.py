@@ -849,17 +849,21 @@ def caller(args: tuple[str, ...] = ()) -> str:
 
 
 GH_MACHINERY = frozenset({"gh", "gh_get", "log_call", "called_from"})  # wait.py's own steps of one gh call
+# Other modules' thin wrappers around wait.gh, which every call of theirs passes through: the trial of 2026-12-17
+# logged all 351 board calls as `board._gh`, which says nothing of the step that drove them.
+GH_WRAPPERS = frozenset({"board._gh", "board.graphql", "checks._gh", "checks._gh_json", "cli._gh_api"})
 
 
 def called_from() -> str:
     """The colony function that asked for a gh call, as module.function, such as `presence.issue_comments`: the
-    first frame outside the call's own steps (GH_MACHINERY), so a day of the call log says which code spends the
-    login's calls."""
+    first frame outside the call's own steps (GH_MACHINERY) and the thin wrappers (GH_WRAPPERS), so a day of the
+    call log says which code spends the login's calls."""
     frame = sys._getframe(1)
     while frame is not None:
         module, name = frame.f_globals.get("__name__", "?"), frame.f_code.co_name
-        if not (module == __name__ and name in GH_MACHINERY):
-            return f"{module.removeprefix(cli.NAME + '.')}.{name}"
+        where = f"{module.removeprefix(cli.NAME + '.')}.{name}"
+        if not (module == __name__ and name in GH_MACHINERY) and where not in GH_WRAPPERS:
+            return where
         frame = frame.f_back
     return "?"
 

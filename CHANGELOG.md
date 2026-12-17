@@ -22,6 +22,7 @@ A repair release. A batch's result tells the truth, a bug is reproduced before i
 - `colony check reproduce` reads "reproduced and fixed" only when the same command failed earlier in time on an ancestor of the head, before the fix, and then passed at the head. A failure after the pass, or on another branch, leaves it "not reproduced". A command that is not the card's `Reproduce:` line earns at most "evidence incomplete: the command differs". Before, both read as reproduced and fixed.
 - A bug card never starts its builder lean, and carries the reporter's own words as `Report:`, which the reviewer reads before the diff. The walker walks the card's `Reproduce:` conditions before any fresh account.
 - New `colony check reproduce "<command>" [--at REF] [--card N]` runs the reproduction as the builder typed it, never from the card's text, and records it in the checks ledger, here or on the commit before the fix. The done line, the review and the pull request show the verdict: reproduced and fixed, not reproduced (passes, never seen failing), still failing, or no reproduction recorded.
+- `colony check reproduce --card N` with no command shows the card's verdict inside a Claude Code session too. Before, the left-out command cleared the subcommand's name, and the session got the startup briefing instead.
 
 ### Journeys
 
@@ -57,7 +58,7 @@ A repair release. A batch's result tells the truth, a bug is reproduced before i
 
 - Statuses, the coordination issue's comments and start acknowledgements are read from the computer's shared copy of the comment feed while it is complete. `[github] read_ttl` defaults to 60 seconds, and a status edit no longer drops every cached read.
 - Colony refuses none of its own calls below GitHub's limits: the per-computer and per-session shares, the write split and `[github] calls_per_minute` are gone. A real rate limit is still waited out by every session. A config that still sets the old key loads with a note.
-- The call log names the Colony function behind each call.
+- The call log names the Colony function behind each call, past thin wrappers such as `board._gh`, which named all 351 board calls of one trial batch.
 - Every hook keeps a time budget of a few seconds, 8 for session start. It never waits on GitHub, a rate limit or a lock past it, and says in one line when what it shows is over a minute old.
 - The watchdog no longer keeps the pinned `Colony: status` issue; `colony watch --page` and `[watch] page` are gone.
 
@@ -71,6 +72,7 @@ A repair release. A batch's result tells the truth, a bug is reproduced before i
 - The guard no longer follows script files a line runs. That check made 1,262 of 2,811 measured blocks.
 - A refused command is always logged, and counts as a Colony bug only when one session meets it 3 times in an hour. A self-improve round proposes its causes as one decision and files issues only after the person's yes.
 - `colony tidy` removes clean, merged worktrees that another clone left in this repository's worktrees folder, and the state files of helpers gone longer than `[limits] stale_days`. `colony take` puts a card of another repository (a `Repo:` line) in that repository's own clone, or says to. Colony no longer remembers repositories in temp folders.
+- One `colony tidy`, the one each batch ends with too, makes at most `[limits] tidy_writes` (20) GitHub changes: finished cards' closes first, then stale cards', archives and branch deletes on origin, the oldest first, and says how many wait for a later run. One trial batch archived 230 board items in five minutes.
 - The hook commands never wait on the daily update notice.
 
 ### Windows and Linux
@@ -85,6 +87,9 @@ A repair release. A batch's result tells the truth, a bug is reproduced before i
 - `colony stop` stops a helper in a cmux workspace on cmux 0.65 again. That cmux refuses to close a workspace that runs a process and asks for `--force`; on that answer alone Colony closes the same workspace id once more with `--force`, and an older cmux, which has no such flag, is never sent it. A session whose workspace still does not close is named with cmux's reason, and the stop ends with 1.
 - `colony --dry-run <command>` runs nothing. A command's own `--dry-run`, not given, reset the one given before the command, so `colony --dry-run open` opened a real session and wrote its launch script and its `opened.json` entry. A command that has no dry run now refuses the flag, instead of running for real.
 - `--dry-run` also runs nothing on the paths that ignored it: `join` inside a session, `helpers` (the saved answer and the `--warm` count), `post --withdraw`, `fast-check` (its card's step checks), `upgrade --refresh`, `wake --follow` and `plan start --approved`. `watchdog start|stop|run`, `host --run|--stop` and `claim --add|--release` refuse it.
+- `--person`, `--account` and `--here` given before a command are kept, as `--dry-run` is. Before, a command with the same option of its own, such as `join`, `open`, `batch` or `plan`, reset them, so `colony --person ana join` lost ana.
+- `colony claim` prints its env line as a shell needs it, `COLONY_SESSION=lead COLONY_LEAD=…`. Before, the sentence was capitalized whole, which lowercased the variable names.
+- `colony claim`, `colony orchestrator` and `colony o` rename only a cmux workspace Colony opened. A session someone else opened keeps its workspace's name, so a later `colony stop` of the lead cannot match it, and gets the line to rename itself in the app's sidebar.
 
 ### Opening helpers
 

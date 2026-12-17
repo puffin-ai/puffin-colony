@@ -908,3 +908,43 @@ def test_the_packaged_playbook_holds_every_section_a_role_reads():
     for role, names in cli.PLAYBOOK_ROLES.items():
         for name in names:
             assert name.lower() in parts, (role, name)
+
+
+# A command's own argument whose name is one the top parses, or one cli.main reads, overwrites it: `colony check
+# reproduce --card N`, its command left out, set `command` to None and printed the briefing inside Claude Code.
+SHARED_NAMES = {
+    "help": "every parser's own -h",
+    **dict.fromkeys(cli.REPEATED_OPTIONS, "the top's option repeated with the same meaning; Options keeps the top's"),
+}
+
+
+def test_no_command_argument_takes_a_name_the_top_or_main_reads():
+    parser = cli.build_parser()
+    reserved = {action.dest for action in parser._actions} | {"run", "no_dry_run"}
+    clashes = []
+
+    def walk(sub: argparse.ArgumentParser, path: str) -> None:
+        for action in sub._actions:
+            if isinstance(action, argparse._SubParsersAction):
+                if path and action.dest in reserved:
+                    clashes.append(f"{path} <subcommand>: {action.dest}")
+                for name, child in action.choices.items():
+                    walk(child, f"{path} {name}".strip())
+            elif path and action.dest in reserved and action.dest not in SHARED_NAMES:
+                clashes.append(f"{path} {'/'.join(action.option_strings) or action.dest}: {action.dest}")
+        for key, value in sub._defaults.items():
+            if path and key in reserved - {"run"} and value and key != "no_dry_run":
+                clashes.append(f"{path} default {key}={value!r}")
+
+    walk(parser, "")
+    assert clashes == []
+
+
+@pytest.mark.parametrize("argv, key, value", [
+    (["--person", "ana", "join"], "person", "ana"), (["--here", "join"], "here", True),
+    (["--account", "two", "open", "builder-2"], "account", "two"), (["--dry-run", "open", "builder-2"], "dry_run", True),
+    (["--person", "ana", "plan", "new", "x"], "person", "ana"), (["join", "--person", "bo"], "person", "bo"),
+    (["check", "reproduce", "--card", "7"], "command", "check"),
+])
+def test_an_option_given_before_the_command_survives_the_commands_own_default(argv, key, value):
+    assert getattr(cli.build_parser().parse_args(argv, namespace=cli.Options()), key) == value
