@@ -4513,13 +4513,28 @@ def drop_old_fixes(b: Batch) -> None:
           f"{', '.join(old)}", flush=True)
 
 
-def tidy_at_end(b: Batch) -> None:
-    """Run `colony tidy` once the batch has run. Tidy never changes the batch's result: a failure prints and goes on."""
-    from colony import improve, tidy
+def tidy_log(b: Batch) -> Path:
+    """Where the `colony tidy` a batch ends with writes its report: tidy-<batch>.log in the project's state folder."""
+    from colony import wait
 
+    return wait.state_path(b.project["name"], f"tidy-{b.name}").with_suffix(".log")
+
+
+def tidy_at_end(b: Batch) -> None:
+    """Start `colony tidy` on the repo once the batch has run, in the background, writing to tidy_log, so the batch's
+    result and pull request reach the lead without waiting on it: in a trial tidy's closes, board reads and branch
+    deletes held the batch's command 13 s past its pull request. Tidy never changes the batch's result: one that can't
+    start prints and goes on."""
+    from colony import improve
+
+    log = tidy_log(b)
     try:
-        tidy.run_tidy(b.config, b.root)
-    except (cli.ColonyError, OSError, ValueError, KeyError, subprocess.SubprocessError) as e:
+        log.parent.mkdir(parents=True, exist_ok=True)
+        with open(log, "a") as out:
+            portable.start_group([sys.executable, "-m", cli.NAME, "tidy"], cwd=str(b.root), stdin=subprocess.DEVNULL,
+                                 stdout=out, stderr=out)
+        print(f"colony batch {b.name}: colony tidy runs in the background; its report goes to {log}", flush=True)
+    except (OSError, subprocess.SubprocessError) as e:
         print(f"colony batch {b.name}: tidy did not run: {e}")
     for line in improve.after_batch(b.config, b.name):  # the self-improving agent's round for the batch's bugs
         print(f"colony batch {b.name}: {line}")
@@ -4548,13 +4563,14 @@ def finish(b: Batch, r: int, rounds: int, findings: list[Finding]) -> int:
     url = open_pr(b)
     record_quality(b)
     if not findings:
-        print(f"colony batch {b.name}: done in round {r}. {url} {land(b, url, later_opened(b, url))}".rstrip())
+        print(f"colony batch {b.name}: done in round {r}. {url} {land(b, url, later_opened(b, url))}".rstrip(),
+              flush=True)
         return 0
     waiting = later_opened(b, url)
     left = land(b, url, f"round {r} left {len(findings)} findings open, now cards"
                 + (f", and {waiting}" if waiting else ""))
     print(f"colony batch {b.name}: round {r} of {rounds} left {len(findings)} findings open, now cards "
-          f"the pull request lists. {url} {left}".rstrip())
+          f"the pull request lists. {url} {left}".rstrip(), flush=True)
     return 0
 
 
