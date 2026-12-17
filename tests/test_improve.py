@@ -97,6 +97,17 @@ def kinds(kind: str) -> list[dict]:
     return [r for r in improve.read() if r["kind"] == kind]
 
 
+def say_yes(config: dict, words: str = "yes") -> list[str]:
+    """The person's answer to the round's pending proposal, as the lead records it with `colony answer`, then the
+    filing the next round or wait makes of it (improve.file_approved)."""
+    from colony import decisions
+
+    [item] = [i for i in decisions.read_ledger(config)["items"]
+              if i.get(improve.PROPOSAL) and i["status"] == decisions.PENDING]
+    decisions.answer(config, item["id"], words)
+    return improve.file_approved(config)
+
+
 # Setup asks once, on by default
 
 
@@ -322,6 +333,7 @@ def test_a_rounds_issue_names_the_tokens_of_each_task_its_cause_came_from(repo, 
     finish(config, 7, 30)  # past 1.5 times its expected time: a slow task bug
     improve.bug(config, "slow task: edit", "another", 8, "edit")
     assert improve.run_round(config, "now")
+    assert say_yes(config)
     created = [c for c in github if c[:2] == ("issue", "create")]
     body = created[0][created[0].index("--body") + 1]
     assert "Tokens per task: none recorded." in body  # #7's task; #8 has no finished task to name
@@ -1211,19 +1223,50 @@ def test_a_round_files_one_issue_per_top_cause_and_sends_the_orchestrator_one_li
     improve.bug(config, "refused: colony take", "`colony take` refused", 5, reason="not-your-card")
     improve.bug(config, "check rerun", "a fast check ran again", 6)
     assert improve.run_round(config, "this hour") == []
+    assert github == []  # proposed to the person, and nothing filed before their yes
+    assert told == [("serdar-orchestrator", "6 Colony bugs this hour: top cause slow task: tests (3); then refused: "
+                                            "colony take (2); D1 asks the person to file them in "
+                                            "puffin-ai/puffin-colony: `colony answer D1 yes` files them, a yes that "
+                                            "says card adds a Colony fix card")]
+    assert improve.run_round(config, "this hour") == []  # every bug went into the last round, and no yes yet
+    assert github == []
+    from colony import decisions
+    [item] = decisions.read_ledger(config)["items"]
+    assert item["kind"] == "gate" and item["question"] == (
+        "Self-improve: file 2 causes of Colony's own bugs as issues in puffin-ai/puffin-colony: slow task: tests (3), "
+        "refused: colony take (2)?")
+    assert improve.run_round(config, "this hour") == []
+    assert decisions.answer(config, "D1", "yes")["yes"] is True
+    assert improve.run_round(config, "this hour") == []  # the next round files it, and says so
+    assert told[-1] == ("serdar-orchestrator", "D1, the person's yes: filed slow task: tests as #40, refused: colony "
+                                               "take as #41 in puffin-ai/puffin-colony")
     commented = [c for c in github if c[:2] == ("issue", "comment")]
     created = [c for c in github if c[:2] == ("issue", "create")]
     assert [c[2] for c in commented] == ["40"]  # the open issue for the cause gets the bugs as a comment
     assert [c[c.index("--title") + 1] for c in created] == ["improve: refused: colony take"]
     assert all(c[c.index("--repo") + 1] == "puffin-ai/puffin-colony" for c in commented + created)
-    assert told == [("serdar-orchestrator", "6 Colony bugs this hour: top cause slow task: tests (3), fix #40 for a "
-                                            "lead's helper, no card: no lead to make it for; then refused: colony "
-                                            "take (2), #41")]
     body = created[0][created[0].index("--body") + 1]
     assert "2 bugs with the cause `refused: colony take` this hour" in body and "demo" not in body
     assert "Refused because: not-your-card (2)." in body
-    assert improve.run_round(config, "this hour") == []  # every bug went into the last round
+    assert improve.file_approved(config) == []  # filed once
     assert len([c for c in github if c[:2] == ("issue", "create")]) == 1
+
+
+def test_a_round_files_nothing_on_a_no_and_adds_its_causes_to_the_one_pending_proposal(repo, github, monkeypatch):
+    config = config_with(repo)
+    monkeypatch.setattr(improve, "orchestrator", lambda config: "")
+    improve.bug(config, "stuck wait", "no update", 6)
+    [line] = improve.run_round(config, "this hour")
+    assert "D1 asks the person" in line
+    improve.bug(config, "stuck wait", "no update", 7)
+    improve.bug(config, "check rerun", "a fast check ran again", 8)
+    [line] = improve.run_round(config, "this hour")
+    assert "D1 asks the person" in line  # the same proposal, not a second one
+    from colony import decisions
+    [item] = decisions.read_ledger(config)["items"]
+    assert item["question"].endswith(": stuck wait (2), check rerun (1)?")
+    assert say_yes(config, "no, not now") == []
+    assert github == [] and improve.run_round(config, "this hour") == []
 
 
 def test_a_round_files_refusals_by_command_and_reason_with_a_count_and_never_the_text_tried(repo, github, capsys,
@@ -1240,6 +1283,7 @@ def test_a_round_files_refusals_by_command_and_reason_with_a_count_and_never_the
         [("refused: colony report: local-path", "local-path"), ("refused: colony report: empty", "empty")]
     assert "calendar keeps" not in improve.history_path().read_text(encoding="utf-8")
     improve.run_round(config, "this hour")
+    say_yes(config)
     created = {c[c.index("--title") + 1]: c[c.index("--body") + 1] for c in github if c[:2] == ("issue", "create")}
     assert sorted(created) == ["improve: refused: colony report: empty", "improve: refused: colony report: local-path"]
     assert "Refused because: local-path (1)." in created["improve: refused: colony report: local-path"]
@@ -1325,6 +1369,7 @@ def test_a_round_lists_the_open_issues_once_whatever_its_number_of_causes(repo, 
     for cause in ["stuck wait", "stuck wait", "refused: colony post: too-long", "slow task: edit"]:
         improve.bug(config, cause, "seen", 4)
     improve.run_round(config, "this hour")
+    say_yes(config)
     ours = [c for c in calls if "--repo" in c and c[c.index("--repo") + 1] == "puffin-ai/puffin-colony"]
     assert len([c for c in ours if c[:2] == ("issue", "list")]) == 1
     assert [c[2] for c in ours if c[:2] == ("issue", "comment")] == ["7"]
@@ -1339,7 +1384,8 @@ def test_a_round_groups_a_slow_task_stuck_on_a_refusal_with_that_refusal(repo, m
     improve.bug(config, "slow task, running: refused command: colony report: too-long", "stuck", 5)
     improve.bug(config, "stuck wait", "no update", 6)
     [line] = improve.run_round(config, "this hour")
-    assert line.startswith("3 Colony bugs this hour: top cause refused: colony report: too-long (2), fix #400")
+    assert line.startswith("3 Colony bugs this hour: top cause refused: colony report: too-long (2); D1 asks")
+    say_yes(config)
     created = [c for c in calls if c[:2] == ("issue", "create") and c[c.index("--repo") + 1] == "puffin-ai/puffin-colony"]
     assert [c[c.index("--title") + 1] for c in created] == ["improve: refused: colony report: too-long"]
     [shown] = improve.rounds_of(improve.read(), 1, time.time())  # the page shows the round as the round grouped it
@@ -1374,8 +1420,13 @@ def test_with_no_orchestrator_alive_the_round_line_comes_back(repo, github, monk
     config = config_with(repo)
     monkeypatch.setattr(improve, "orchestrator", lambda config: "")
     improve.bug(config, "check rerun", "a fast check ran again", 6)
-    assert improve.run_round(config, "in batch b1") == ["1 Colony bug in batch b1: top cause check rerun (1), fix "
-                                                        "#41 for a lead's helper, no card: no lead to make it for"]
+    assert improve.run_round(config, "in batch b1") == [
+        "1 Colony bug in batch b1: top cause check rerun (1); D1 asks the person to file them in "
+        "puffin-ai/puffin-colony: `colony answer D1 yes` files them, a yes that says card adds a Colony fix card"]
+    from colony import decisions
+    decisions.answer(config, "D1", "yes, with a card")
+    assert improve.run_round(config, "in batch b1") == [
+        "D1, the person's yes: filed check rerun as #41 in puffin-ai/puffin-colony; no card: no lead to make it for"]
 
 
 def test_the_hourly_round_waits_an_hour_from_the_first_bug(repo, github, monkeypatch):
@@ -1388,8 +1439,19 @@ def test_the_hourly_round_waits_an_hour_from_the_first_bug(repo, github, monkeyp
     improve.bug(config, "stuck wait", "", 8, now=T0 + 62 * 60)
     assert improve.hourly(config, T0 + 100 * 60) == []  # an hour from the last round
     assert improve.run_round(config, "now", dry_run=True) == [
-        "This would file 1 issue in puffin-ai/puffin-colony, for stuck wait (1), and a card for stuck wait. Nothing "
-        "ran."]
+        "This would propose filing 1 cause in puffin-ai/puffin-colony to the person, for stuck wait (1). Nothing ran."]
+
+
+def test_the_lead_s_wait_files_a_yes_with_no_new_bug_and_reads_nothing_on_github_without_one(repo, github, monkeypatch):
+    config = config_with(repo)
+    monkeypatch.setattr(improve, "orchestrator", lambda config: "")
+    improve.bug(config, "stuck wait", "", 7, now=T0)
+    assert improve.hourly(config, T0 + 61 * 60)[0].startswith("1 Colony bug this hour")
+    assert improve.hourly(config, T0 + 62 * 60) == [] and github == []
+    from colony import decisions
+    decisions.answer(config, "D1", "yes")
+    assert improve.hourly(config, T0 + 63 * 60) == [
+        "D1, the person's yes: filed stuck wait as #41 in puffin-ai/puffin-colony"]
 
 
 def test_the_history_stays_out_of_commits(repo, own_improve_history):
@@ -1434,7 +1496,9 @@ def card_round(repo, monkeypatch, issues=(), limit: int = 10):
     for card in (1, 2, 3):
         improve.bug(config, "stuck wait", "a card in progress showed no update", card)
     improve.bug(config, "check rerun", "a fast check ran again", 4)
-    return improve.run_round(config, "this hour"), calls
+    improve.run_round(config, "this hour")
+    assert calls == []  # nothing on GitHub before the person's yes
+    return say_yes(config, "yes, and the card"), calls
 
 
 def made_in(calls, repo: str) -> list[tuple]:
@@ -1451,8 +1515,8 @@ def test_a_round_makes_a_card_for_its_top_cause_for_the_colony_lead_by_card_news
     assert "found `stuck wait` 3 times, its top cause" in body
     assert "Issue: https://github.com/puffin-ai/puffin-colony/issues/41" in body
     assert "\npredicted: S, " in body  # card new's prediction from its size
-    assert line == ("4 Colony bugs this hour: top cause stuck wait (3), fix #41 for a lead's helper, card #80 for "
-                    "ana-colony-lead; then check rerun (1), #42")
+    assert line == ("D1, the person's yes: filed stuck wait as #41, check rerun as #42 in puffin-ai/puffin-colony; "
+                    "card #80 for ana-colony-lead")
     [record] = kinds("round")
     from colony import __version__
     assert record["version"] == __version__
@@ -1466,15 +1530,14 @@ def test_a_round_adds_to_the_open_card_for_its_cause_and_never_makes_a_second(re
     assert made_in(calls, "ana/demo") == []
     [added] = [c for c in calls if c[:2] == ("issue", "comment") and c[c.index("--repo") + 1] == "ana/demo"]
     assert added[2] == "72" and "found `stuck wait` 3 times" in added[added.index("--body") + 1]
-    assert "fix #41 for a lead's helper, added to card #72;" in line
+    assert line.endswith("; added to card #72")
 
 
 def test_a_round_makes_no_card_past_the_leads_open_card_limit_and_says_so(repo, monkeypatch):
     full = [{"number": n, "title": f"builder-1: card {n}", "body": "Folders: src/"} for n in (60, 61)]
     [line], calls = card_round(repo, monkeypatch, full, limit=2)
     assert made_in(calls, "ana/demo") == []
-    assert "fix #41 for a lead's helper, no card: ana-colony-lead has 2 open cards, and [limits] open_cards_per_lead" \
-        in line
+    assert "; no card: ana-colony-lead has 2 open cards, and [limits] open_cards_per_lead" in line
     assert made_in(calls, "puffin-ai/puffin-colony")  # the issues are still filed
 
 
