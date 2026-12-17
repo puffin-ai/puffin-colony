@@ -231,7 +231,8 @@ def test_a_lock_taken_over_twice_is_left_to_its_new_holder(home, repo, monkeypat
     monkeypatch.setattr(trust, "write_once", real_write)
     assert trust.answer(work, str(repo)) and not lock.exists()  # its own lock, it removes
     token = trust.take(lock)
-    os.utime(lock, ns=(token[1] + 1, token[1] + 1))  # the new holder's refresh: no longer Colony's token
+    later = token[1] + 10 ** 9  # a whole second on: NTFS keeps 100 ns ticks, so a 1 ns step would not show
+    os.utime(lock, ns=(later, later))  # the new holder's refresh: no longer Colony's token
     trust.release(lock, token)
     assert lock.is_dir()
     trust.release(lock, (lock.stat().st_ino, lock.stat().st_mtime_ns))
