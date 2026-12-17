@@ -3453,10 +3453,94 @@ def carry_over(b: Batch, r: int, findings: list[Finding]) -> list[str]:
     return lines
 
 
+PRODUCTION = "production: not verified by this batch"  # no check, review or walk of a batch reaches production
+RESULT_WORDS = {"pass": "passed", "fail": "failed"}  # a round's checks or walk as a summary line says it
+
+
+def walk_summary(b: Batch, rounds: list[dict]) -> str:
+    """The summary's walk line (result_summary): the last round's walk, passed, failed, failed then passed by the
+    person, or skipped with the rule and reason that skipped it, then the screens and the journey steps it covered
+    (from its report's `step <id>:` lines), and, after a skip, the last round that walked and its result."""
+    from colony import journeys
+
+    if not rounds:
+        return "walk: not run, since no round ran"
+    last = rounds[-1]
+    walked = [x for x in rounds if x["walk"] in ("pass", "fail")]
+    if last["walk"] == "skipped":
+        line = (f"walk: skipped in round {last['round']} by rule {skip_rule(last['walk_skip'])}: {last['walk_skip']}"
+                if last.get("walk_skip") else f"walk: skipped in round {last['round']}")
+        if not walked:
+            return line + ("" if len(rounds) == 1 else "; no round walked")
+        last, line = walked[-1], line + "; "
+    else:
+        line = "walk: "
+    line += f"{RESULT_WORDS.get(last['walk'], last['walk'])} in round {last['round']}"
+    line += ", then passed by the person (`colony walked`)" if last.get("walk_override") else ""
+    report = b.reports / f"walk-{last['round']}.md"
+    steps = journeys.parse_step_walks(report.read_text(errors="replace")) if report.exists() else {}
+    covered = ([f"screens {', '.join(last['screens'])}"] if last.get("screens") else []) + \
+        ([f"steps {', '.join(f'{step} {said}' for step, said in steps.items())}"] if steps else []) + \
+        ([report.name] if report.exists() else [])
+    return line + (f" ({'; '.join(covered)})" if covered else "")
+
+
+def result_summary(b: Batch, result: str) -> list[str]:
+    """The short block of facts under result.md's first line, and at the top of the pull request body, one bullet
+    each, so no single word stands for them all: whether the batch finished or stopped and why, the last checks that
+    ran with their command and commit, the review and what it left open, the walk (walk_summary), what is still open
+    and the cards it became, and that nothing here verified production. A reader needs only the tracked reports."""
+    rounds = b.state["rounds"]
+    n = len(rounds)
+    if result.startswith("stopped:"):
+        lines = [f"batch: stopped {f'after round {n}' if n else 'before round 1'}: {result.removeprefix('stopped:').strip()}"]
+    elif result == "done" or result.endswith(("finding open", "findings open")):
+        lines = [f"batch: finished after round {n}, with a pull request into {b.project['base']}"]
+    else:
+        lines = [f"batch: {result}"]
+    ran = [x for x in rounds if x["checks"] != "skipped"]
+    if not ran:
+        lines.append(f"checks: not run{f' in any of the {n} rounds' if n > 1 else ''}"
+                     + (f": {rounds[-1]['checks_line'].removeprefix('skipped: ')}" if rounds else ""))
+    else:
+        x = ran[-1]
+        said = RESULT_WORDS.get(x["checks"], x["checks"])
+        lines.append(f"checks: {said} in round {x['round']}" + (f", `{x['checks_cmd']}`" if x["checks_cmd"] else "")
+                     + f", on commit {x['head'][:12]} (checks-{x['round']}.md)"
+                     + (f"; round {rounds[-1]['round']} skipped them" if x is not rounds[-1] else ""))
+    reviewed = [x for x in rounds if x["open"] != "skipped"]
+    notes = round_notes(b) if rounds else []
+    if not reviewed:
+        lines.append("review: not run" + (f", since `{cli.NAME} batch --fast` runs none" if b.checks_only else ""))
+    else:
+        x = reviewed[-1]
+        lines.append(f"review: ran in {len(reviewed)} round{'s' if len(reviewed) != 1 else ''}; round {x['round']} "
+                     f"counted {x['open']} open" + (f", and {len(notes)} docs note{'s' if len(notes) != 1 else ''} "
+                                                     "outside that count" if notes else ""))
+    lines.append(walk_summary(b, rounds))
+    carried = b.state.get("carried") or []
+    if carried:
+        cards = re.findall(r"^- #(\d+)", "\n".join(carried), re.M)
+        lines.append(f"open: {len(carried)} finding{'s' if len(carried) != 1 else ''}"
+                     + (f", now cards {', '.join(f'#{c}' for c in cards)}" if cards else "")
+                     + (f"; {len(carried) - len(cards)} without a card, listed below" if len(cards) < len(carried) else ""))
+    elif result.startswith("stopped:") and rounds:
+        x = rounds[-1]
+        left = ([f"{x['open']} review finding{'s' if x['open'] != 1 else ''}"] if isinstance(x["open"], int) and x["open"]
+                else []) + (["failing checks"] if x["checks"] == "fail" else []) + \
+            (["a failing walk"] if x["walk"] == "fail" and not x.get("walk_override") else [])
+        lines.append(f"open: {' and '.join(left)} from round {x['round']}, not made into cards, since the batch stopped"
+                     if left else f"open: none counted in round {x['round']}")
+    else:
+        lines.append("open: none")
+    return [f"- {line}" for line in lines + [PRODUCTION]]
+
+
 def commit_reports(b: Batch, result: str) -> None:
-    """Write result.md and commit the batch's Markdown reports to the batch branch, and push the screenshots its
-    walks scored against the taste rubric to their own branch (save_shots), never the batch branch, so no image
-    reaches the base's history."""
+    """Write result.md, its first line `result: <result>`, which other tools read, then its facts (result_summary)
+    and each round, and commit the batch's Markdown reports to the batch branch, and push the screenshots its walks
+    scored against the taste rubric to their own branch (save_shots), never the batch branch, so no image reaches the
+    base's history."""
     if not b.reports.is_dir():
         return
     b.state["result"] = result
@@ -3469,7 +3553,8 @@ def commit_reports(b: Batch, result: str) -> None:
     rounds += ["", "Fixers stopped as silent:", *stopped] if stopped else []
     held = held_lines(b)
     rounds += ["", "Fixes held back:", *held] if held else []
-    (b.reports / "result.md").write_text("\n".join([f"result: {result}", "", *rounds]) + "\n", newline="\n")
+    (b.reports / "result.md").write_text("\n".join([f"result: {result}", "", *result_summary(b, result), "", *rounds])
+                                         + "\n", newline="\n")
     b.git("add", "--", *sorted(str(p.relative_to(b.wt)) for p in b.reports.glob("*.md")))
     if _run(["git", "diff", "--cached", "--quiet"], b.wt, check=False).returncode:
         b.git("commit", "-m", f"docs(colony): batch {b.name} reports\n\n{b.trailer}")
@@ -3557,15 +3642,17 @@ def pr_card_lines(b: Batch) -> list[str]:
 
 
 def pr_body(b: Batch) -> str:
-    """The pull request body: the cards (pr_card_lines), each as `Closes #N` so the merge closes it, or `Refs #N` for a
-    card `--keep-open` names, the findings the last round left open as cards of their own (carry_over), the last
-    review's docs notes (round_notes), the open problems by round, the check results, the account switches, the
-    removed and weakened tests, the minutes, and the card stats."""
+    """The pull request body: result.md's first line and facts (result_summary), the cards (pr_card_lines), each as
+    `Closes #N` so the merge closes it, or `Refs #N` for a card `--keep-open` names, the findings the last round left
+    open as cards of their own (carry_over), the last review's docs notes (round_notes), the open problems by round,
+    the check results, the account switches, the removed and weakened tests, the minutes, and the card stats."""
     rounds, carried, switches = b.state["rounds"], b.state.get("carried", []), b.state.get("switches", [])
     minutes = (b.reports / "minutes.md").read_text().splitlines() if (b.reports / "minutes.md").exists() else []
+    result = result_line(len(carried))
     return "\n".join([
         *(["gate: fast", ""] if b.checks_only else []),
         *(["gate: tiny", ""] if b.tiny else []),
+        f"result: {result}", "", *result_summary(b, result), "",
         "## Cards", *pr_card_lines(b), "",
         *(["## Left open, now cards", f"Round {len(rounds)}, the last, left these open; the merge leaves them open.",
            *carried, ""] if carried else []),

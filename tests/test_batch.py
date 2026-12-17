@@ -326,6 +326,15 @@ def test_a_batch_loops_a_fix_to_its_card_and_opens_the_pr(repo, config, stubs, c
     assert "demo/fix-b1-12-r1" in git(repo, "branch", "--list", "demo/fix-*")
     reports = Path(config["project"]["worktrees"]) / "demo-batch-b1" / ".colony" / "reports" / "b1"
     body = (reports / "pr.md").read_text()
+    result = (reports / "result.md").read_text()
+    head = json.loads((reports / "state.json").read_text())["rounds"][-1]["head"]
+    assert result.startswith("result: done\n\n" + "".join(f"- {line}\n" for line in [
+        "batch: finished after round 2, with a pull request into main",
+        f"checks: passed in round 2, `true`, on commit {head[:12]} (checks-2.md)",
+        "review: ran in 2 rounds; round 2 counted 0 open",
+        "walk: skipped in round 2 by rule walk-paths: this change touches none of [gate] walk_paths (web/); no round "
+        "walked", "open: none", "production: not verified by this batch"]) + "\n- Round 1: open 3, walk skipped, ")
+    assert body.startswith(result.split("\n\n- Round 1")[0] + "\n\n## Cards\n")  # the same block tops the PR
     assert "## Open problems by round\n3 → 0\n" in body
     assert "| 1 | 3 | skipped (walk-paths) | pass |" in body and "| 2 | 0 | skipped (walk-paths) | pass |" in body
     assert "| review | 2 | 3.0 | $0.50 |" in body and "None." in body
@@ -1156,7 +1165,7 @@ def test_every_batch_that_runs_ends_with_tidy_whether_it_opens_its_pr_or_stops(r
     assert batch.run_batch(config, batch_args(repo, "11=card/a", dry_run=True)) == 0
     assert stubs["tidy"].read_text() == "b1\nb2\n"  # a dry run runs nothing, tidy included
     body = (Path(config["project"]["worktrees"]) / "demo-batch-b1" / ".colony" / "reports" / "b1" / "pr.md").read_text()
-    assert body.startswith("## Cards\n- Closes #11, from `card/a`\n- Closes #12, from `card/b`\n")
+    assert body.startswith("result: done\n") and "\n\n## Cards\n- Closes #11, from `card/a`\n- Closes #12, from `card/b`\n" in body
 
 
 def test_the_pr_lists_tests_a_commit_names_as_removed_or_weakened_and_added_skip_marks(repo, config, stubs):
@@ -1190,8 +1199,8 @@ def test_a_card_named_by_keep_open_is_referenced_not_closed_and_a_stray_one_is_r
     args.keep_open = ["#12"]
     assert batch.run_batch(config, args) == 0
     body = (Path(config["project"]["worktrees"]) / "demo-batch-b1" / ".colony" / "reports" / "b1" / "pr.md").read_text()
-    assert body.startswith("## Cards\n- Closes #11, from `card/a`\n- Refs #12, from `card/b`: it stays open, since "
-                           "a run after the merge decides it\n")
+    assert ("\n\n## Cards\n- Closes #11, from `card/a`\n- Refs #12, from `card/b`: it stays open, since "
+            "a run after the merge decides it\n") in body
     assert cards.finishing([{"body": body, "state": "MERGED"}]).keys() == {11}  # tidy closes #11 alone
     args = batch_args(repo, "11=card/a")
     args.keep_open = ["13"]
@@ -2395,6 +2404,9 @@ def test_after_the_last_round_each_open_finding_becomes_a_card_and_the_pr_lists_
     assert made[0] == ("Batch b1 left open: line 1 is wrong — tests — change it", "S", "pat-lead", False)
     body = (Path(config["project"]["worktrees"]) / "demo-batch-b1" / ".colony" / "reports" / "b1" / "pr.md").read_text()
     report = Path(config["project"]["worktrees"]) / "demo-batch-b1" / ".colony" / "reports" / "b1" / "result.md"
+    facts = report.read_text().split("\n\n")[1]
+    assert "- open: 3 findings, now cards #101, #77, #103\n" in facts and "- production: not verified by this batch" in facts
+    assert "- walk: skipped in round 3 by rule walk-paths: " in facts and facts in body
     assert report.read_text().splitlines()[0] == "result: 3 findings open"  # never `done` with findings carried
     assert improve.batch_step(config, 11) == "waiting for the person's merge"
     carried = body.split("## Left open, now cards\n", 1)[1].split("\n\n", 1)[0]
@@ -2432,6 +2444,11 @@ def test_a_walk_that_still_fails_in_the_last_round_stops_the_batch_until_the_per
     assert gh_beyond_done_lines(stubs) == ""  # no push, no pull request
     reports = Path(config["project"]["worktrees"]) / "demo-batch-b1" / ".colony" / "reports" / "b1"
     assert (reports / "result.md").read_text().startswith("result: stopped: walk failing in round 3 of 3")
+    facts = (reports / "result.md").read_text().split("\n\n")[1].splitlines()
+    assert facts[0].startswith("- batch: stopped after round 3: walk failing in round 3 of 3 (form")
+    assert facts[3:] == ["- walk: failed in round 3 (walk-3.md)",
+                         "- open: a failing walk from round 3, not made into cards, since the batch stopped",
+                         "- production: not verified by this batch"]
     reviews = stubs["claude"].read_text().count("You are the fresh batch reviewer")
     monkeypatch.setattr(batch, "_find_reports", lambda config, name, args=None: reports)
     assert batch.walked(config, Namespace(name="b1", result="pass", what=[], repo=str(repo))) == 0
