@@ -1045,6 +1045,8 @@ def claim(config: dict, args) -> int:
     which no other live lead holds. No folders: the rest of the repo."""
     from colony import presence
 
+    if (getattr(args, "add", False) or getattr(args, "release", False)) and getattr(args, "dry_run", False):
+        raise ColonyError("claim --add and --release have no dry run, and would change the claim for real: nothing ran")
     if getattr(args, "add", False) or getattr(args, "release", False):
         return change_claim(config, args, [args.stream, *args.folders])
     name, token = claim_lead(config, args, args.stream, args.folders)
@@ -1896,7 +1898,8 @@ def helpers(config: dict, args) -> int:
               f"[{first}] [{second}]. Then run `{NAME} helpers {args.count} --{'open' if first == 'Open them' else 'paste'}`"
               f", or the other answer. ({why})")
         return 0
-    write_local({**read_local(), "helpers_answer": answer})
+    if not args.dry_run:  # a dry run keeps the last answer as the default
+        write_local({**read_local(), "helpers_answer": answer})
     if answer == PASTE:
         print(f"Paste this on any computer, in a cmux terminal or typed into an app session there; each connects to "
               f"{lead} by itself:")
@@ -2357,6 +2360,10 @@ def join(config: dict, args) -> int:
     from colony import cards
 
     name = free_helper(config, alive, gone=gone, held=cards.reserved_now(config, args.lead_name, alive))
+    if (getattr(args, "in_session", False) or in_claude_code()) and args.dry_run:
+        print(f"dry run: this session would become {name}, a helper of {args.lead_name}, on account "
+              f"{current_account(config)}, and claim the name with its status comment")
+        return 0
     if getattr(args, "in_session", False) or in_claude_code():
         claim_name(config, args, name)
         how = identity_note((SESSION_ENV, name), (wait.LEAD_ENV, args.lead_name), (PERSON_ENV, person_of(config, args)))
@@ -3025,7 +3032,39 @@ def build_parser() -> argparse.ArgumentParser:
     improve.register(sub)
     from colony import preview  # a done screen card on the person's local stack: `colony preview-run`
     preview.register(sub)
+    mark_no_dry_run(parser)
     return parser
+
+
+# The commands without a --dry-run of their own that still honour `colony --dry-run <command>`.
+GLOBAL_DRY_RUN = ("claim",)
+
+
+def mark_no_dry_run(parser: argparse.ArgumentParser, path: tuple[str, ...] = ()) -> None:
+    """Mark each command that has no dry run, its words under `no_dry_run`, so main refuses `colony --dry-run
+    <command>` for it instead of running it for real: the top's --dry-run is accepted before every command, and
+    `colony --dry-run stop` stopped sessions."""
+    for action in parser._actions:
+        if not isinstance(action, argparse._SubParsersAction):
+            continue
+        for name, child in action.choices.items():
+            words = (*path, name)
+            if any(isinstance(one, argparse._SubParsersAction) for one in child._actions):
+                mark_no_dry_run(child, words)
+            elif " ".join(words) not in GLOBAL_DRY_RUN and \
+                    not any("--dry-run" in one.option_strings for one in child._actions):
+                child.set_defaults(no_dry_run=" ".join(words))
+
+
+class Options(argparse.Namespace):
+    """The parsed command line. argparse copies each default of a command's own parser over the top's options, so a
+    command's own --dry-run, not given, set back to False the `colony --dry-run <command>` given before it, and
+    `colony --dry-run open` opened a real session. Once a --dry-run sets it, dry_run stays set."""
+
+    def __setattr__(self, key: str, value) -> None:
+        if key == "dry_run" and not value and getattr(self, "dry_run", False):
+            return
+        super().__setattr__(key, value)
 
 
 def main(argv=None) -> int:
@@ -3042,7 +3081,10 @@ def main(argv=None) -> int:
         return handed
     if words[:1] == ["help"]:  # `colony help [command]` reads as `colony [command] --help`
         argv = [*words[1:2], "--help"]
-    args = build_parser().parse_args(argv)
+    args = build_parser().parse_args(argv, namespace=Options())
+    if args.dry_run and (command := getattr(args, "no_dry_run", "")):
+        print(f"{NAME}: `{NAME} {command}` has no dry run, and would run for real: nothing ran", file=sys.stderr)
+        return 2
     load_identity()
     if not getattr(args, "dry_run", False):
         first_run()

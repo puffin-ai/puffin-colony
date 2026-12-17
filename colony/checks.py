@@ -1263,7 +1263,7 @@ def run_fast_check(config: dict, args) -> int:
 
     if unnamed := journeys.unnamed_lines(config, root):
         print("\n".join(f"note: {line}" for line in unnamed))
-    ran = journeys.card_runs(config, root)  # then the checks of the steps the card names, each recorded
+    ran = journeys.card_runs(config, root, bool(getattr(args, "dry_run", False)))  # then its steps' checks, recorded
     if failed := [by for by, entry in ran.items() if entry["result"] != "pass"]:
         print(f"fast check: failed, {len(failed)} of {len(ran)} check(s) of the card's steps failed: {failed[0]}")
         return 1

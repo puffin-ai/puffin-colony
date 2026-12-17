@@ -76,6 +76,8 @@ A repair release. A batch's result tells the truth, a bug is reproduced before i
 ### Stopping and dry runs
 
 - `colony stop` stops a helper in a cmux workspace on cmux 0.65 again. That cmux refuses to close a workspace that runs a process and asks for `--force`; on that answer alone Colony closes the same workspace id once more with `--force`, and an older cmux, which has no such flag, is never sent it. A session whose workspace still does not close is named with cmux's reason, and the stop ends with 1.
+- `colony --dry-run <command>` runs nothing. A command's own `--dry-run`, not given, reset the one given before the command, so `colony --dry-run open` opened a real session and wrote its launch script and its `opened.json` entry. A command that has no dry run now refuses the flag, instead of running for real.
+- `--dry-run` also runs nothing on the paths that ignored it: `join` inside a session, `helpers` (the saved answer and the `--warm` count), `post --withdraw`, `fast-check` (its card's step checks), `upgrade --refresh`, `wake --follow` and `plan start --approved`. `watchdog start|stop|run`, `host --run|--stop` and `claim --add|--release` refuse it.
 
 ### Removed
 

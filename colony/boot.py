@@ -937,10 +937,11 @@ def plan_start(config: dict, args, lead: str) -> int:
         return 0
     if args.approved and not held.get("approved"):
         held["approved"] = {"words": args.approved, "at": time.time()}
-        from colony import decisions
+        if not args.dry_run:  # a dry run records no decision
+            from colony import decisions
 
-        decisions.record(config, kind="plan", question=f"start the plan for \"{held['request']}\"", default="start",
-                         status="answered", answer=args.approved, lead=lead)
+            decisions.record(config, kind="plan", question=f"start the plan for \"{held['request']}\"",
+                             default="start", status="answered", answer=args.approved, lead=lead)
     waiting = [g for g in held["groups"] if not g.get("started") and not g.get("done_at")]
     if held["shape"] == "orchestrator":
         reopened = reopen_groups(config, args, held, lead)  # a started group whose lead never claimed, or died

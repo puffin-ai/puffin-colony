@@ -586,7 +586,7 @@ def join(config, lead=None, **flags):
 def test_join_with_one_lead_joins_it_under_the_next_free_name(home, config, github, capsys):
     github.add(lead(folders=["apps/api/"]))
     github.add(presence.Status("builder-1", "helper", person="ana", lead="ana-engine-lead", at=time.time()))
-    join(config, in_session=True)
+    join(config, in_session=True, dry_run=False)
     out = capsys.readouterr().out
     assert "This session is builder-2, a helper of ana-engine-lead" in out
     assert presence.parse(github.comments[-1]["body"]).name == "builder-2"  # it claimed the name at once
@@ -596,7 +596,7 @@ def test_join_with_one_lead_joins_it_under_the_next_free_name(home, config, gith
 
 def test_join_tells_its_lead_with_a_joined_line_the_leads_wait_wakes_on(home, config, github):
     github.add(lead(folders=["apps/api/"]))
-    join(config, in_session=True)
+    join(config, in_session=True, dry_run=False)
     line = "for ana-engine-lead: joined: builder-1 (from builder-1)"
     assert ("issue", "comment", "5", "--repo", config["project"]["repo"], "--body", line) in github.calls
     assert wait.taken(line, wait.lead_session(config, "ana-engine-lead"), "5") == [(line, True)]
@@ -1171,7 +1171,7 @@ def test_the_lead_asks_open_or_paste_every_time_with_the_last_answer_as_the_defa
     helpers(config)
     out = capsys.readouterr().out
     assert '"I need 2 helpers. Open them myself on main, or you paste?" [Open them] [I\'ll paste]' in out
-    helpers(config, paste=True)
+    helpers(config, paste=True, dry_run=False)
     out = capsys.readouterr().out
     assert out.count("  colony join ana-main-lead\n") == 2
     assert "helpers_answer" in (config_path := cli.local_path()).read_text() and config_path.exists()
@@ -1187,7 +1187,7 @@ def test_open_them_opens_each_helper_for_this_lead_under_free_names(home, config
     out = capsys.readouterr().out
     assert "demo-builder-1" in out and "demo-builder-2" in out
     assert "paste this into any cmux terminal: colony view" in out
-    assert 'helpers_answer = "open"' in cli.local_path().read_text()
+    assert not cli.local_path().exists()  # a dry run keeps the last answer as it was
 
 
 def test_colony_view_builds_one_cmux_command_per_running_session(home, config, capsys, monkeypatch):

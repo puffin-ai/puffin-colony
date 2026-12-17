@@ -1309,9 +1309,10 @@ def card_text(config: dict, card: int) -> str:
                    ".body") or ""
 
 
-def card_runs(config: dict, root: Path) -> dict[str, dict]:
+def card_runs(config: dict, root: Path, dry_run: bool = False) -> dict[str, dict]:
     """For `colony fast-check`: run and record the checks of the steps the branch's card names on its `Steps:` line.
-    Nothing when the project has no map, the branch names no card, or its card names no step or does not read."""
+    Nothing when the project has no map, the branch names no card, or its card names no step or does not read. A dry
+    run names the steps whose checks would run, and runs and records nothing."""
     if (journeys := load(config, root)) is None or (card := branch_card(root)) is None:
         return {}
     try:
@@ -1320,6 +1321,9 @@ def card_runs(config: dict, root: Path) -> dict[str, dict]:
         print(f"note: #{card} did not read, so the checks of its steps did not run: {e}")
         return {}
     steps = steps_by_id(journeys, ids)
+    if steps and dry_run:
+        print(f"dry run: would run the checks of #{card}'s steps {', '.join(step.id for step in steps)}")
+        return {}
     return run_checks(config, root, steps) if steps else {}
 
 

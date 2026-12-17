@@ -494,8 +494,11 @@ def status(config: dict) -> int:
 
 
 def watchdog_command(config: dict, args) -> int:
-    """`colony watchdog [start|stop|status|run|install|uninstall]`."""
+    """`colony watchdog [start|stop|status|run|install|uninstall]`. --dry-run is for install and uninstall, and is
+    refused for start, stop and run, which it would not stop."""
     action = args.action or "status"
+    if getattr(args, "dry_run", False) and action in ("start", "stop", "run"):
+        raise cli.ColonyError(f"`{cli.NAME} watchdog {action}` has no dry run, and would run for real: nothing ran")
     if action == "start":
         started = start(config, stay=args.stay)
         print(f"Started the watchdog; its log is {log_path(config['project']['name'])}." if started else
