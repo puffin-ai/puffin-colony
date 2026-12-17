@@ -2585,7 +2585,7 @@ def take(config: dict, args) -> int:
         try:
             board.set_fields(config, args.card, mark)
             print(f"#{args.card} is yours, {me}: In progress.")
-        except wait.RateLimited as e:  # its checks passed: only the write budget holds the mark back (board.owe)
+        except wait.RateLimited as e:  # its checks passed: only the rate limit holds the mark back (board.owe)
             board.owe(config, args.card, mark)
             print(f"#{args.card} is yours, {me}: In progress once your wait sends its board mark, as {e}.")
     else:  # a mode with the board off, such as solo, has no board to mark: the claim is the start line's ack

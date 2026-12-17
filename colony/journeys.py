@@ -1654,7 +1654,8 @@ def check(config: dict, args) -> int:
 def register(sub) -> None:
     """cli.py's route to this module: `colony journeys check`, `run` and `show`."""
     p = sub.add_parser("journeys", help="the project's journey map: `journeys check` reads it and checks its ids, "
-                                        "branches and checks, `run` runs its steps' checks, and `show` colours them")
+                                        "branches and checks, `run` runs its steps' checks, and `show` prints their "
+                                        "states")
     inner = p.add_subparsers(dest="journeys_command", metavar="command", required=True)
     q = inner.add_parser("check", help="fail, naming the file and step, on a duplicate or missing id, a reused "
                                        "retired id, a check's `by` that is no file or that no runner runs, and, "
@@ -1666,5 +1667,5 @@ def register(sub) -> None:
     which.add_argument("--changed", metavar="REF", help="the steps changed since REF, the steps that use them too")
     which.add_argument("--all", action="store_true", help="every built step")
     q.set_defaults(run=run)
-    q = inner.add_parser("show", help="each journey's steps with their colour, last run and count of checks")
+    q = inner.add_parser("show", help="each journey's steps with their state, last run and count of checks")
     q.set_defaults(run=show)

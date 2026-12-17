@@ -305,7 +305,7 @@ def test_install_says_what_to_do_on_a_system_it_does_not_know(home, monkeypatch)
         watchdog.install(CONFIG, Namespace(dry_run=False), system="win32")
 
 
-# The status page
+# What colony watch shows
 
 
 def team_and_cards():
@@ -318,14 +318,6 @@ def team_and_cards():
     cards = [progress.Card(41, "dark mode switch", "In progress", "builder-3", "ana-main-lead", "S", 20.0,
                            now - 30 * 60)]
     return team, cards, now
-
-
-
-
-
-
-
-
 
 
 def test_a_lead_whose_own_wait_saw_a_busy_helper_on_another_computer_is_not_idle(woken, posted):

@@ -904,7 +904,7 @@ def test_an_overrun_is_a_colony_bug_with_its_cause_and_the_panel_shows_the_one_t
     assert "<h3 class=\"sub\">Trend by cause</h3>" in panel
     assert "<tr><td>slow task: edit</td><td>2 bugs, 12 min a task</td><td>worse: 1 bug</td></tr>" in panel
     assert "<tr><td>slow task: lock waits</td><td>1 bug</td><td>new</td></tr>" in panel
-    page = "\n".join(improve.page_lines(CONFIG, noon()))  # the same table on the status page and in colony improve
+    page = "\n".join(improve.page_lines(CONFIG, noon()))  # the same table in colony improve
     assert "| slow task: edit | 2 bugs, 12 min a task | worse: 1 bug |" in page and page.count("Trend by cause") == 1
 
 

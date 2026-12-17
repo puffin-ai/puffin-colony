@@ -342,7 +342,7 @@ def limit_line(refusals: list[str]) -> list[str]:
 YES_LOG = "yes-log.json"  # what the person's merge yes did, in a project's state folder (log_yes)
 YES_LOG_KEPT = 200  # the entries it keeps, the newest
 DEPLOYMENTS = re.compile(r"^repos/([^/]+/[^/]+)/actions/runs/(\d+)/pending_deployments$")
-HOLDS_REF = "refs/colony/holds"  # origin's merge freeze and red holds, which `colony freeze` and `colony health` keep
+HOLDS_REF = "refs/colony/holds"  # origin's merge freeze and an older Colony's red holds (colony freeze)
 ADMIN = "--admin"  # gh pr merge's flag that merges past the branch's protection
 APPROVALS = "approvals.json"  # the person's approvals in a project's state folder, as decisions keeps them
 MERGES = "merges.json"  # each lead's lasting merge mode per branch, beside it, as decisions.merges_path keeps them
@@ -2143,7 +2143,7 @@ def yes_log(cwd: str) -> list[dict]:
 def log_yes(cwd: str, entry: dict, yes: dict) -> None:
     """Log one thing the guard let through under the person's yes, a merge or a deployment approval, with the
     session, person and yes it was, in ~/.colony/<project>/yes-log.json, which the file guard keeps every session's
-    file tools out of. A deployment approval reads it back (deployment_refusal) and the status page shows the
+    file tools out of. A deployment approval reads it back (deployment_refusal) and the dashboard shows the
     approvals (decisions.approved_lines). It keeps the last YES_LOG_KEPT entries; a write that fails is let go."""
     folder = state_folder(cwd)
     if folder is None:

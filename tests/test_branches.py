@@ -1,6 +1,6 @@
-"""Tests for the project's long-lived branches and `colony branches`: real git repositories (a bare origin with an
-integration branch, main, and a release branch, prod, and the lead's clone) and a stand-in `gh` that answers from
-files and logs its calls, so nothing reaches GitHub."""
+"""Tests for the project's long-lived branches and keeping them in step after a release: real git repositories (a
+bare origin with an integration branch, main, and a release branch, prod, and the lead's clone) and a stand-in `gh`
+that answers from files and logs its calls, so nothing reaches GitHub."""
 import json
 import os
 import subprocess

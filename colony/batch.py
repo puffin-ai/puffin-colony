@@ -30,10 +30,10 @@ default, has the person walk first: a guide agent opens the changed screen in a 
 signed in with a test account and never a real one (guide_round), then the round asks the lead and waits
 `[gate] walk_after_minutes` for `colony walked`, whose answer stands in for the walker's (person_walk);
 `colony walked <name> walker` ends the wait at once and sends the walker. With no answer in time the walker walks
-from then on. A round that changes no screen asks no one. While the person is away, by their quiet hours or by no
-prompt typed in a lead or orchestrator session on this computer for walk_after_minutes (person_away), `here` becomes
-their away mode, `colony checks away-mode`, and asks no one. `away` has the walker walk and asks no one; `later`
-walks nothing and puts each changed screen on the later list the person walks when back (later_add), and
+from then on. A round that changes no screen asks no one. While the person is away, by `colony away`, by their quiet
+hours or by no prompt typed in a lead or orchestrator session on this computer for walk_after_minutes (person_away),
+`here` becomes their away mode, `colony checks away-mode`, and asks no one. `away` has the walker walk and asks no
+one; `later` walks nothing and puts each changed screen on the later list the person walks when back (later_add), and
 `colony walked` takes a batch's screens off it. The walker's `once` walks one time, and no later round walks again,
 even after a failed walk; `loop` walks again after a failed walk until one passes (walk_skip).
 A batch runs at most MAX_ROUNDS rounds: after the last, each finding still open becomes a card the pull request lists, while failing checks or a failing walk still stop it (carry_over, walk_overridden). An agent that hits its account's rate limit, a 429 that lasts
@@ -2069,8 +2069,8 @@ def later_clear(config: dict, name: str) -> int:
 
 
 def later_lines(config: dict) -> list[str]:
-    """The later list as lines for `colony checks` and the status page: each screen with its batch, its pull request
-    or branch, and how to walk it. It names no path on a computer, so the status page can show it."""
+    """The later list as lines for `colony checks`: each screen with its batch, its pull request or branch, and how to
+    walk it."""
     found = later_entries(config)
     if not found:
         return ["Screens waiting for you: none"]

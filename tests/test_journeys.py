@@ -407,7 +407,7 @@ def test_card_new_runs_the_steps_checks(repo, monkeypatch):
     assert number == 21 and any("its paths draw these steps: student.berkeley.sources" in line for line in lines)
 
 
-# Running the checks and colouring the steps
+# Running the checks and the steps' states
 
 NAME = "card 3137 each card shows its setup state, \"Incomplete\" when it's half done"
 LOGGED = {"web/**/*.test.tsx": "printf '%s\\n' {name} >> ran.txt && test ! -e {path}.fail"}
@@ -580,7 +580,7 @@ def test_a_missing_test_file_or_runner_is_blocked_even_if_the_runner_would_pass(
     assert next(r["colour"] for _, found in rows for r in found if r["id"] == step.id) == "blocked"
 
 
-def test_journeys_run_and_show_run_chosen_steps_and_print_their_colours(tracked, capsys):
+def test_journeys_run_and_show_run_chosen_steps_and_print_their_states(tracked, capsys):
     parse = cli.build_parser().parse_args
     assert journeys.run(RUN_CONFIG, parse(["journeys", "run", "--steps", "student.berkeley.sources"])) == 0
     assert capsys.readouterr().out.splitlines()[-1] == "journeys run: 1 check(s) of 1 step(s) passed"

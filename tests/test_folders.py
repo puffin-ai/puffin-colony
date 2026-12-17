@@ -119,7 +119,7 @@ def test_take_in_solo_mode_takes_the_card_with_no_board(home, host, github, monk
     assert looked == [] and "board init" not in out
 
 
-def test_take_with_the_write_share_spent_saves_its_board_mark_and_the_wait_sends_it(home, config, github,
+def test_take_under_a_rate_limit_saves_its_board_mark_and_the_wait_sends_it(home, config, github,
                                                                                    monkeypatch, capsys):
     from colony import board
 
@@ -127,7 +127,7 @@ def test_take_with_the_write_share_spent_saves_its_board_mark_and_the_wait_sends
 
     def set_fields(config, card, pairs):
         if spent[0]:
-            raise wait.RateLimited("this computer's share of the login's comment writes is spent: retry after 77 s", 77)
+            raise wait.RateLimited("rate-limited, retry after 77 s", 77)
         marked.append((card, list(pairs)))
     monkeypatch.setattr(board, "set_fields", set_fields)
     github.add(lead(name="ana-main-lead", folders=["apps/"]))

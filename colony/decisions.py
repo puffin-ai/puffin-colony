@@ -649,7 +649,7 @@ def approval_lines(items: list[dict]) -> list[str]:
 
 
 def until_text(until: float, now: float | None = None) -> str:
-    """When a yes ends, as the status page says it: `09:00 UTC` on the same UTC day, else with its date. The merge
+    """When a yes ends, as the dashboard says it: `09:00 UTC` on the same UTC day, else with its date. The merge
     guard writes the same on the pull request (wait_guard.until_text), since it imports nothing of Colony's."""
     end = datetime.fromtimestamp(until, timezone.utc)
     today = datetime.fromtimestamp(time.time() if now is None else now, timezone.utc).date()
@@ -662,7 +662,7 @@ def merge_whom(item: dict) -> str:
 
 
 def merge_yes_lines(config: dict, now: float) -> list[str]:
-    """Each person's merge yes in force on this computer as one line, for the status page and the dashboard, such as
+    """Each person's merge yes in force on this computer as one line, for the dashboard, such as
     `Serdar lets serdar-orchestrator merge into main until 09:00 UTC`."""
     return [f"{cli_title(str(item.get('person') or ''))} lets {merge_whom(item)} merge into {item['merge']} until "
             f"{until_text(float(item['until']), now)}"
@@ -676,8 +676,8 @@ def yes_log_path(config: dict) -> Path:
 
 
 def approved_lines(config: dict, now: float) -> list[str]:
-    """Each deployment a lead approved under a merge yes still in force, as one line for the status page and the
-    dashboard, such as `ana-main-lead approved production for #5 under Ana's yes (A1) at 09:00 UTC`."""
+    """Each deployment a lead approved under a merge yes still in force, as one line for the dashboard, such
+    as `ana-main-lead approved production for #5 under Ana's yes (A1) at 09:00 UTC`."""
     live = {(str(item.get("id")), str(item.get("person") or "").lower()) for item in read_approvals(config)
             if item.get("merge") and is_live(item, now)}
     held = wait.read_json(yes_log_path(config), [])
@@ -964,7 +964,7 @@ def read_merges(config: dict) -> list[dict]:
 
 
 def merge_mode_lines(config: dict) -> list[str]:
-    """Each lead's merge mode as one line, for `colony merges`, the status page and the dashboard, such as
+    """Each lead's merge mode as one line, for `colony merges` and the dashboard, such as
     `Serdar lets serdar-colony-lead merge into main: ask, after their yes on the pull request`."""
     how = {"auto": "auto, once its checks passed", "ask": "ask, after their yes on the pull request",
            "off": "off, never"}

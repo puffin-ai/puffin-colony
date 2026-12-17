@@ -1,5 +1,6 @@
-"""The self-improving agent: Colony logs each finished task's steps and each of its own bugs, and files issues in its own
-repo for the top causes, so a slow or refused path gets fixed instead of repeated.
+"""The self-improving agent: Colony logs each finished task's steps and each of its own bugs, and proposes the top
+causes, filing issues in its own repo only after the person's yes, so a slow or refused path gets fixed instead of
+repeated.
 
 - **On or off.** The person's profile key `improve.enabled`, asked once at setup with `on` as the default (profile.py).
   With it off, nothing here writes or files anything.

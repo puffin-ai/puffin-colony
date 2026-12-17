@@ -38,7 +38,7 @@ Its description is drafted from the merged work, in these sections:
 - **Migrations.** Each migration a piece of work adds, changes or removes. A file is a migration when its path looks like one, such as `migrations/0002.sql` or `schema.prisma`, or when it matches `[release] migrations`, such as `["db/changes/*"]`.
 - **Tests removed or changed.** Each test file a piece of work removed or changed, and how many it added.
 - **Checks on the release's head.** The code host's checks on the head commit, from any CI, with each failure named and linked. Then the results this computer's ledger keeps for the same commit or the same code. With no result yet, it names the commands that start one.
-- **Journeys gate.** With a journey map, each built step with its colour and the short commit of its last check, and the full tree's result and when it ran. See [journeys.md](journeys.md#the-release-gate).
+- **Journeys gate.** With a journey map, each built step with its state and the short commit of its last check, and the full tree's result and when it ran. See [journeys.md](journeys.md#the-release-gate).
 - **Left for a later release.** For a partial release, the work that stays behind.
 - **Other leads' work.** Each piece of work another lead made.
 - **After the merge.** What `colony release --after` does next.
@@ -53,7 +53,7 @@ Before it opens the pull request, `colony release` posts one `@all` line that na
 
 ### The journeys gate
 
-With a journey map at the release's head, `colony release` first runs the checks of the journey steps changed since the release branch, in Colony's merge worktree at that head, and stops on a red or grey gate step, naming each with its failing check. Nothing is frozen or opened then. An unstable gate step, or a red or grey step of a `gate = "warn"` journey, is named in the description and does not stop it. `colony release --full-tree` runs every gate step's checks, and `colony release --refresh` runs them by itself once the release is open, so the whole tree runs once at the release's head before production. [journeys.md](journeys.md#the-release-gate) says the rules.
+With a journey map at the release's head, `colony release` first runs the checks of the journey steps changed since the release branch, in Colony's merge worktree at that head, and stops on a failing, blocked, stale or never observed gate step, naming each with why. Nothing is frozen or opened then. An intermittent gate step, or a step of a `gate = "warn"` journey that is not verified, is named in the description and does not stop it. `colony release --full-tree` runs every gate step's checks, and `colony release --refresh` runs them by itself once the release is open, so the whole tree runs once at the release's head before production. [journeys.md](journeys.md#the-release-gate) says the rules.
 
 ### The screens it ships
 

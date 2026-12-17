@@ -360,7 +360,7 @@ def test_a_sized_card_with_no_prediction_gets_one_from_its_size_naming_where_it_
     cards.refuse_unsized(CONFIG, 14, "Folders: src/\n")
     assert calls == [["issue", "edit", "14", "--repo", "acme/demo", "--body", f"Folders: src/\n\n{line}"]]
     assert capsys.readouterr().out.strip() == f"#14 {line}"
-    # Its minutes and tokens now show wherever "-" showed: stats, progress and the status page read this line.
+    # Its minutes and tokens now show wherever "-" showed: stats and progress read this line.
     guess = cycle.prediction_of(line)
     assert (guess.size, guess.minutes, guess.tokens) == ("M", 52.4 if medians else 3.0, 8_000_000)
     # A card that predicts its own time keeps its line.
@@ -678,7 +678,7 @@ def test_card_next_start_skips_a_card_another_live_helper_holds(gh, lead_env, ca
 def test_card_next_leaves_out_a_card_a_take_owes_its_board_mark(gh, lead_env, capsys):  # noqa: F811
     gh.answer("project list", LISTED)
     gh.answer("items(first", items_answer(node(14, "To do", "the login form"), node(15, "To do", "the export button")))
-    board.owe(CONFIG, 14, [("Status", "In progress"), ("Helper", "builder-2")])  # its take met a spent write share
+    board.owe(CONFIG, 14, [("Status", "In progress"), ("Helper", "builder-2")])  # its take met GitHub's rate limit
     args = parse("card", "next")
     assert args.run(CONFIG, args) == 0
     assert capsys.readouterr().out.splitlines() == ["ready: #15 the export button"]

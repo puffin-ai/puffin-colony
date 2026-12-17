@@ -1604,8 +1604,8 @@ def test_screen_checks_other_than_here_stay_as_the_person_set_them_while_away(re
 def test_later_walks_nothing_and_keeps_each_screen_until_colony_walked_even_after_the_batch(repo, config, monkeypatch,
                                                                                            capsys):
     """Card 4031: with screen checks `later`, a round that would walk walks nothing and asks no one: each changed
-    screen waits in one later list, with its batch, its pull request and how to walk it, which `colony checks` and
-    the status page show, until `colony walked <batch> pass|fail` takes the batch's screens off it."""
+    screen waits in one later list, with its batch, its pull request and how to walk it, which `colony checks`
+    shows, until `colony walked <batch> pass|fail` takes the batch's screens off it."""
     config["gate"].update(walk=True, walk_paths=["web/"])
     config["walk"] = {"screens": {"/calendar": ["web/calendar/"], "/settings": ["web/settings/"]}}
     settings = config["gate"]
