@@ -1050,6 +1050,29 @@ def test_an_owner_that_answers_with_the_reproduction_asked_for_ends_the_wait_wit
     assert request["status"] == "answered"
 
 
+def test_a_builder_that_finds_nothing_to_fix_ends_the_wait_at_once(repo, config, monkeypatch, capsys):
+    """c-bunchb-1: a builder asked about a finding already fixed found nothing to do and could only ask its lead,
+    while the round waited 45 minutes for a new commit. Its done line naming the request with `nothing to fix: already
+    fixed at <commit>` now ends the wait, and the next round's review judges the finding again; the request tells
+    the builder that form."""
+    b = batch.Batch.from_args(config, batch_args(repo, "12=card/b"))
+    batch.assemble(b)
+    b.state["rounds"] = [{"round": 1}]
+    head = git(b.wt, "rev-parse", "HEAD")
+    sent = owned(monkeypatch, lambda name: True)
+    b.lead = "pat-lead"
+    monkeypatch.setattr(batch, "owner_done", lambda b, card, since: "done fix-…, nothing to fix: already fixed at 8c06eed")
+    started = time.time()
+    ref, path, failing = batch.owner_fix(b, 1, "12", [Finding("b.txt", 1, "line 1 is wrong")], head, "card")
+    assert time.time() - started < 30 and failing == ""
+    assert git(path, "rev-parse", "HEAD") == git(repo, "rev-parse", "card/b")  # nothing new to merge
+    assert "with nothing to fix and no new commit, so the round ends its wait: the next round's review judges" in \
+        capsys.readouterr().out
+    assert "nothing to fix: already fixed at <commit>" in sent[0][1]
+    request = next(iter(b.state["owner_requests"].values()))
+    assert request["status"] == "answered" and request["said"] == "nothing to fix"
+
+
 def test_a_card_whose_builder_is_gone_gets_a_fixer_as_before(repo, config, stubs, capsys, monkeypatch):
     looks = iter([True, False])  # live when the round starts, gone at its first look
     owned(monkeypatch, lambda name: next(looks, False))

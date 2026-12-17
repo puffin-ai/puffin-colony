@@ -3308,6 +3308,9 @@ OWNER_FIX_MINUTES = 45  # [gate] owner_fix_minutes: how long a round waits for a
 # wait.INTERVAL (15 s), and a look every 60 s left a done line unseen for up to a minute, 18 s on average in a trial.
 OWNER_POLL = 15
 OWNER_LOOK = 60  # seconds between looks at whether the builder still runs, which reads every session's status
+# A builder's done line for a request whose findings it finds already fixed, or not its card's: `done <id>, nothing to
+# fix: already fixed at <commit>` or `done <id>, nothing to fix: not this card's` (ask_owner, the builder's playbook).
+NOTHING_TO_FIX = re.compile(r"\bnothing to fix\b", re.I)
 
 
 def fixes_by_owner(config: dict) -> bool:
@@ -3394,7 +3397,9 @@ def ask_owner(b: Batch, r: int, card: str, items: list[Finding], owner: str, rid
     where = "" if card_lines.is_cardless(card) else f"{card} "
     notes += (f"\n\nWhen they are fixed and pushed, post `{cli.NAME} post {where}{b.lead} \"done {rid}, <your branch> "
               "pushed, <the fast check's last line>\"`. A done line without this id, or with no new commit on your "
-              "branch, does not end the round's wait.")
+              f"branch, does not end the round's wait. When nothing is left to fix, post `{cli.NAME} post {where}"
+              f"{b.lead} \"done {rid}, nothing to fix: already fixed at <commit>\"`, or `nothing to fix: not this "
+              "card's`, and the round judges them again at once.")
     try:
         body = (wait.checked(wait.compose(owner, sentence, b.lead), sentence) + "\n\n"
                 + transport.attachment(f"findings-r{r}-{card}.md", notes + "\n"))
@@ -3516,8 +3521,9 @@ def owner_fix(b: Batch, r: int, card: str, items: list[Finding], head: str, owne
     `[gate] owner_fix_minutes`. The request has an id (request_id) kept in state.json with its batch, round, card,
     builder and the commit of the card's branch it was raised on; the wait ends only on a done line from that builder
     naming that id, followed by a new commit on that card's branch. A matching done line with no new commit is
-    counted as a retry (an `owner-retry` minutes line) and the wait goes on, unless every finding asked for evidence
-    the records now show (settled_by_evidence), which ends the wait with nothing new to merge. Returns what fix_card returns: the
+    counted as a retry (an `owner-retry` minutes line) and the wait goes on, unless it says `nothing to fix`
+    (NOTHING_TO_FIX), or every finding asked for evidence the records now show (settled_by_evidence): either ends the
+    wait with nothing new to merge, and the next round judges the findings again. Returns what fix_card returns: the
     builder's pushed branch to merge, a detached worktree of it, which hold_to_stop_cases reads, and "" for its check,
     which the builder ran and the next round runs again. A builder that is gone, a line that can't be posted, or no
     answer in time leaves the card to a fixer (hand_to_fixer, then fix_card), and says why."""
@@ -3547,10 +3553,18 @@ def owner_fix(b: Batch, r: int, card: str, items: list[Finding], head: str, owne
                 if b.stopping:
                     raise Stop("the batch was stopped")
                 time.sleep(OWNER_POLL)
-                if owner_done(b, card, since):
+                if said := owner_done(b, card, since):
                     ref, times = new_commits(b, card, tip)
                     if times:
                         first = times[0]
+                        break
+                    if NOTHING_TO_FIX.search(said):  # the builder found nothing open: the round judges it again now
+                        settled = settled_by_evidence(b, card, items)
+                        request["said"] = "nothing to fix"
+                        print(f"colony batch {b.name}: {owner} answered {rid} with nothing to fix and no new commit, so "
+                              "the round ends its wait: " + ("the records show the reproduction asked for" if settled
+                                                             else "the next round's review judges its findings again"),
+                              flush=True)
                         break
                     if settled_by_evidence(b, card, items):  # it recorded the reproduction asked for: no commit due
                         print(f"colony batch {b.name}: {owner} answered {rid} with the reproduction its findings asked "
