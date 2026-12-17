@@ -5,6 +5,7 @@
 ### Fixes from trial 2
 
 - Colony takes an account's trust of a folder from the closest folder whose entry holds an answer, as Claude Code asks: a trusted `/` no longer counts under a home folder marked not trusted, so `colony open` answers the trust question or tells the lead, instead of leaving a helper waiting on it.
+- A helper Colony opened here holds its slot from the moment it opens, for up to 15 minutes before `claude agents` lists it, so opens in a row can no longer pass the helper cap while their helpers wait on Claude Code's trust question. Every helper opened here checks the cap, `colony join`, a researcher and a spec agent included, and `colony stop` frees a slot at once.
 
 ## 0.20.0, 2026-12-16
 
