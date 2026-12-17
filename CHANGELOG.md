@@ -23,6 +23,7 @@ A repair release. A batch's result tells the truth, a bug is reproduced before i
 - A bug card never starts its builder lean, and carries the reporter's own words as `Report:`, which the reviewer reads before the diff. The walker walks the card's `Reproduce:` conditions before any fresh account.
 - New `colony check reproduce "<command>" [--at REF] [--card N]` runs the reproduction as the builder typed it, never from the card's text, and records it in the checks ledger, here or on the commit before the fix. The done line, the review and the pull request show the verdict: reproduced and fixed, not reproduced (passes, never seen failing), still failing, or no reproduction recorded.
 - `colony check reproduce --card N` with no command shows the card's verdict inside a Claude Code session too. Before, the left-out command cleared the subcommand's name, and the session got the startup briefing instead.
+- Colony alone decides which cards are bug cards. The batch's reviewer gets each card marked by Colony's rule, a bug card with its reproduction's verdict, checks a verdict only on the cards so marked, and asks no other card for one; a card that merely reads like a bug earns at most a line in its reply, outside the count. In a trial the reviewer judged four of six ordinary cards bug cards by itself, which cost a whole second round.
 
 ### Journeys
 

@@ -1443,6 +1443,19 @@ def _cards_text(b: Batch) -> str:
     return ", ".join(f"{card_lines.label(n)} (`{ref}`)" for n, ref in b.cards.items())
 
 
+def review_cards_text(b: Batch) -> str:
+    """The reviewer's list of the cards, each with its branch, and each bug card by Colony's rule marked with its
+    reproduction's verdict (checks.card_reproduction), so Colony alone says which cards owe a reproduction: in a
+    trial the reviewer judged four ordinary cards bug cards by itself and asked each for a verdict its builder was
+    never told to record, which cost a whole round."""
+    from colony import checks
+
+    def one(n: str, ref: str) -> str:
+        said = checks.card_reproduction(b.config, b.root, n, ref)
+        return f"{card_lines.label(n)} (`{ref}`" + (f"; bug card, reproduction: {said})" if said else ")")
+    return ", ".join(one(n, ref) for n, ref in b.cards.items())
+
+
 def risk_list(b: Batch, head: str) -> str:
     """The batch's risk list from the base to `head`, the reviewer's attention list (cycle.risk_text), or a line that
     says why it couldn't be read: the list guides the review and never stops a batch."""
@@ -1481,7 +1494,7 @@ def reviewer_prompt(b: Batch, r: int, head: str, prev: dict | None, risks: str, 
                                                    "as it stands: put what would break the demo first")
     else:
         diff_range = f"origin/{b.project['base']}...HEAD" if prev is None else f"{prev['head']}..{upto}"
-        cards = _cards_text(b)
+        cards = review_cards_text(b)
     return fill(cli.package_file("prompts", "reviewer.md"), project=b.tag, checkout=b.wt, branch=b.branch, head=head,
                 diff_range=diff_range,
                 generated=", ".join(f"`{g}`" for g in b.project.get("generated", [])), cards=cards,

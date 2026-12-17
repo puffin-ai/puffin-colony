@@ -89,6 +89,14 @@ def commit(repo, files, message, date=None):
     git(repo, "commit", "-qm", message, date=date)
 
 
+@pytest.fixture(autouse=True)
+def plain_cards(monkeypatch):
+    """Every card the batch reads for its bug-card marks and its pull request's bug section (checks.card_issue) is
+    the plain card the gh stub answers, so a test that runs no gh stub never reaches the real gh."""
+    monkeypatch.setattr(checks, "card_issue", lambda config, card: {"title": "builder-1: the card",
+                                                                    "body": "predicted: S, 20 min"})
+
+
 @pytest.fixture
 def repo(tmp_path, monkeypatch):
     """A clone of a bare origin with main and the card branches card/a, card/b and card/c."""
@@ -631,16 +639,28 @@ def test_the_reviewer_leaves_the_checks_running_beside_it_to_colony(repo, config
     assert "- No section on the round's checks: Colony appends their result." in prompt
 
 
-def test_the_reviewer_reads_a_bug_cards_report_first_and_counts_a_fix_never_seen_failing(repo, config):
+def test_the_reviewer_reads_a_bug_cards_report_first_and_counts_a_fix_never_seen_failing(repo, config, monkeypatch):
     """A bug card's fix went through seven attempts, each declared done without the bug seen failing first: the
-    reviewer reads the reporter's words before the diff, and counts a card whose reproduction verdict is not
-    `reproduced and fixed` as an open problem."""
-    b = batch.Batch.from_args(config, batch_args(repo, "11=card/a"))
+    reviewer reads the reporter's words before the diff, and counts a bug card whose reproduction verdict is not
+    `reproduced and fixed` as an open problem. Trial c-bunch-1: the reviewer judged four ordinary cards bug cards by
+    itself and asked each for a verdict its builder was never told to record, a whole extra round. Colony is the one
+    judge now (cards.is_bug): the card list marks the bug card with its verdict, and the card whose title merely holds
+    the word "fix" carries no mark, so the reviewer asks it for none."""
+    from colony import checks
+
+    issues = {11: {"title": "builder-1: fix: the week never drafts", "body": "Reproduce: pytest -k week: fails"},
+              12: {"title": "builder-2: the notice needs a fix for its missing word", "body": "Folders: docs/"}}
+    monkeypatch.setattr(checks, "card_issue", lambda config, card: issues[card])
+    b = batch.Batch.from_args(config, batch_args(repo, "11=card/a", "12=card/b"))
     prompt = batch.reviewer_prompt(b, 1, "card/a", None, "- none found")
-    assert "On a bug card, read its `Report:` line, the reporter's own words, before the diff and the done-when " \
-           "list, and check the fix against what the reporter saw." in prompt
-    assert "`colony check reproduce --card <n> --at <its branch>`" in prompt
-    assert "unless it says `reproduced and fixed`" in prompt and "count the card as one open problem" in prompt
+    assert "#11 (`card/a`; bug card, reproduction: no reproduction recorded: no `colony check reproduce` run), " \
+           "#12 (`card/b`)" in prompt
+    assert "Colony alone marks the bug cards above with their reproduction verdicts. On a bug card, read its " \
+           "`Report:` line, the reporter's own words, before the diff and the done-when list" in prompt
+    assert "unless its verdict says `reproduced and fixed`, count one open problem naming that verdict" in prompt
+    assert "Ask no other card for a reproduction; a bug-like one earns at most a line in your final reply, outside " \
+           "N." in prompt
+    assert len(cli.package_file("prompts", "reviewer.md").split()) <= 645  # no longer than in 0.20.0
 
 
 @pytest.mark.parametrize("table, related, says", [
