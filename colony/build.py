@@ -66,7 +66,13 @@ MAX_ROUNDS = 2  # review rounds: a full review, then one read of the fix; a thir
 # `lines` changed lines of code (cycle.counts: tests, lockfiles and generated files left out). `[build] risk` names
 # others. The 200-line threshold is compound-engineering's review-depth rule.
 RISK = {"kinds": ["migrations", "auth", "payments", "deletion"], "lines": 200}
-DEFAULTS = {"builders": "panes", "review": "session", "slim": True, "walk": True, "risk": RISK}
+# Large separable work, as data: at least `cards` cards, each with its own files that no other card's files share and
+# its own checks, whose predicted `minutes` add up to at least `minutes`. Its builder keeps the sub-agent tool and may
+# fan out by file ownership; everything else gets the slim profile, with no sub-agent tool. 15 minutes: trial 4's six
+# large modules held about 17 minutes of one agent's module work (the plain session's sub-agents took 1.7 to 5.9
+# minutes each) and gained from fanning out, while the medium six took one plain session 1.5 minutes in all.
+LARGE = {"cards": 3, "minutes": 15}
+DEFAULTS = {"builders": "panes", "review": "session", "slim": True, "walk": True, "risk": RISK, "large": LARGE}
 BUILDERS = ("panes", "headless")
 PLACEMENTS = ("session", "subagent")
 # The context cuts measured in trial 3's preflight: a first turn of 9,180 tokens against 31,135 without them, with
@@ -112,6 +118,12 @@ def settings(config: dict) -> dict:
     """`[build]` over DEFAULTS, checked: builders, review placement, the context cuts, the walk and the risk rule."""
     found = {**DEFAULTS, **(config.get("build") or {})}
     found["risk"] = {**RISK, **(found.get("risk") or {})}
+    found["large"] = {**LARGE, **(found.get("large") or {})}
+    large = found["large"]
+    if any(isinstance(large.get(k), bool) or not isinstance(large.get(k), (int, float)) or large[k] < 1
+           for k in ("cards", "minutes")):
+        raise cli.ColonyError("[build] large is { cards = <at least this many cards>, minutes = <predicted minutes "
+                              "they add up to> }")
     if found["builders"] not in BUILDERS:
         raise cli.ColonyError(f'[build] builders is "panes" or "headless", not {found["builders"]!r}')
     if found["review"] not in PLACEMENTS:
@@ -147,6 +159,7 @@ class Card:
     files: list[str] = field(default_factory=list)
     steps: list[str] = field(default_factory=list)
     issue: int | None = None
+    minutes: float = 0.0  # the lead's prediction of one agent's minutes for it, which the sizing rule reads
 
 
 @dataclass
@@ -161,8 +174,9 @@ class Plan:
 
 def read_plan(path: Path) -> Plan:
     """Read a plan file: `request`, the person's words word for word, an optional `constraints` list, and one
-    `[[cards]]` table per card with `title`, and optionally `task`, `done_when`, `checks`, `files`, `steps` and
-    `issue`. A plan's checks are local commands the lead wrote, which code runs: never a line read from an issue."""
+    `[[cards]]` table per card with `title`, and optionally `task`, `done_when`, `checks`, `files`, `steps`, `issue`
+    and `minutes`, the predicted minutes the sizing rule reads (sizing). A plan's checks are local commands the lead
+    wrote, which code runs: never a line read from an issue."""
     try:
         data = tomllib.loads(Path(path).read_text())
     except (OSError, tomllib.TOMLDecodeError) as e:
@@ -178,7 +192,11 @@ def read_plan(path: Path) -> Plan:
         issue = raw.get("issue")
         if issue is not None and (isinstance(issue, bool) or not isinstance(issue, int)):
             raise cli.ColonyError(f"the plan {path}: card {i}'s `issue` is an issue number")
-        cards.append(Card(str(raw["title"]).strip(), str(raw.get("task") or "").strip(), issue=issue, **lists))
+        minutes = raw.get("minutes", 0)
+        if isinstance(minutes, bool) or not isinstance(minutes, (int, float)) or minutes < 0:
+            raise cli.ColonyError(f"the plan {path}: card {i}'s `minutes` is the minutes one agent would take on it")
+        cards.append(Card(str(raw["title"]).strip(), str(raw.get("task") or "").strip(), issue=issue,
+                          minutes=float(minutes), **lists))
     if not cards:
         raise cli.ColonyError(f"the plan {path} has no `[[cards]]`: one table per card, each with its title")
     return Plan(request, [str(c) for c in data.get("constraints") or []], cards, Path(path))
@@ -191,6 +209,33 @@ def split(plan: Plan) -> list[Plan]:
     return [plan]
 
 
+def overlaps(a: str, b: str) -> bool:
+    """Whether two planned paths touch the same file: the same path, or one a folder the other sits in."""
+    a, b = a.rstrip("/"), b.rstrip("/")
+    return a == b or a.startswith(b + "/") or b.startswith(a + "/")
+
+
+def sizing(config: dict, plan: Plan) -> tuple[str, str]:
+    """The plan's size by the rule `[build] large` holds (LARGE), and why: "large" when enough cards each own files
+    no other card's touch and carry their own checks, with enough predicted minutes between them; else "medium",
+    which covers small. A card with no files, a shared file or no check keeps the plan medium."""
+    rule = settings(config)["large"]
+    cards = plan.cards
+    minutes = sum(card.minutes for card in cards)
+    if len(cards) < rule["cards"]:
+        return "medium", f"{len(cards)} card(s), under the {rule['cards']} large work needs"
+    if lone := [card.title for card in cards if not card.files or not card.checks]:
+        return "medium", f"card {lone[0]!r} names no files of its own or no check, so the work does not split cleanly"
+    for n, card in enumerate(cards):
+        for other in cards[n + 1:]:
+            if any(overlaps(a, b) for a in card.files for b in other.files):
+                return "medium", f"cards {card.title!r} and {other.title!r} share files"
+    if minutes < rule["minutes"]:
+        return "medium", f"{minutes:g} predicted minutes, under the {rule['minutes']:g} large work needs"
+    return "large", (f"{len(cards)} cards on separate files, each with its own checks, {minutes:g} predicted minutes "
+                     f"(at least {rule['cards']} cards and {rule['minutes']:g} minutes, `[build] large`)")
+
+
 def cards_text(plan: Plan) -> str:
     """The plan's cards for a brief, each with its task, done-when results, checks, files and steps."""
     out = []
@@ -199,7 +244,7 @@ def cards_text(plan: Plan) -> str:
         lines += [card.task] if card.task else []
         lines += ["Done when:", *[f"- {item}" for item in card.done_when]] if card.done_when else []
         lines += ["Checks, each must pass:", *[f"- `{cmd}`" for cmd in card.checks]] if card.checks else []
-        lines += [f"Files: {', '.join(card.files)}"] if card.files else []
+        lines += [f"Files it owns: {', '.join(card.files)}"] if card.files else []
         lines += [f"Journey steps: {', '.join(card.steps)}"] if card.steps else []
         out.append("\n".join(lines))
     return "\n\n".join(out)
@@ -338,16 +383,64 @@ def usage_of(used) -> dict:
     return {name: int(used.get(key) or 0) for name, key in USAGE_KEYS.items()}
 
 
-def subagent_usage(events: list[dict]) -> dict[str, dict]:
+def stream_times(path: Path) -> list[float | None]:
+    """The seconds into its run at which each line of a stream log came, from the `.at` file beside it
+    (batch.watch_agent), one per line; None for a line it has no time for."""
+    try:
+        said = path.with_suffix(".at").read_text().split()
+        count = len(path.read_text(errors="replace").splitlines())
+    except OSError:
+        return []
+    found = []
+    for n in range(count):
+        try:
+            found.append(float(said[n]))
+        except (IndexError, ValueError):
+            found.append(None)
+    return found
+
+
+def timed_stream(path: Path) -> list[tuple[float | None, dict]]:
+    """A stream log's JSON events, each with the seconds into its run when it came (stream_times)."""
+    times = stream_times(path)
+    try:
+        lines = path.read_text(errors="replace").splitlines()
+    except OSError:
+        return []
+    found = []
+    for n, line in enumerate(lines):
+        with contextlib.suppress(ValueError):
+            data = json.loads(line)
+            if isinstance(data, dict):
+                found.append((times[n] if n < len(times) else None, data))
+    return found
+
+
+def subagent_usage(events: list[dict], times: list[float | None] | None = None) -> dict[str, dict]:
     """Each sub-agent's tokens in a stream, by the tool call that started it: the usage of every assistant message
-    its `parent_tool_use_id` names, each message counted once, and its tool calls."""
-    seen, found = set(), {}
-    for data in events:
+    its `parent_tool_use_id` names, each message counted once, and its tool calls; with `times`, one per event, its
+    seconds from the call that started it to the result that came back. Sub-agents' messages reach the stream when
+    the session runs with `--forward-subagent-text`, as a large or sub-agent-review builder does (session_flags)."""
+    seen, found, started = set(), {}, {}
+    times = times or [None] * len(events)
+    for at, data in zip(times, events):
         parent = data.get("parent_tool_use_id")
         message = data.get("message") or {}
+        for part in message.get("content") or []:
+            if not isinstance(part, dict) or parent:
+                continue
+            kind = (data.get("type"), part.get("type"))
+            if kind == ("assistant", "tool_use") and part.get("name") in SUBAGENT_TOOLS:
+                started[part.get("id")] = at
+                found.setdefault(part.get("id"), {"tokens": usage_of({}), "messages": 0, "tool_calls": 0,
+                                                  "seconds": None})
+            elif kind == ("user", "tool_result") and part.get("tool_use_id") in started:
+                begun = started[part["tool_use_id"]]
+                if at is not None and begun is not None:
+                    found[part["tool_use_id"]]["seconds"] = round(at - begun, 1)
         if data.get("type") != "assistant" or not parent:
             continue
-        entry = found.setdefault(parent, {"tokens": usage_of({}), "messages": 0, "tool_calls": 0})
+        entry = found.setdefault(parent, {"tokens": usage_of({}), "messages": 0, "tool_calls": 0, "seconds": None})
         entry["tool_calls"] += sum(1 for part in message.get("content") or []
                                    if isinstance(part, dict) and part.get("type") == "tool_use")
         mid = message.get("id")
@@ -360,16 +453,35 @@ def subagent_usage(events: list[dict]) -> dict[str, dict]:
     return found
 
 
+MODEL_KEYS = {"input": "inputTokens", "output": "outputTokens", "cache_read": "cacheReadInputTokens",
+              "cache_write": "cacheCreationInputTokens"}
+
+
+def session_usage(result: dict) -> dict | None:
+    """A result's `modelUsage` summed over its models: the whole session's tokens so far, its sub-agents' and every
+    earlier run of it, as Claude Code reports them; None when the result names none."""
+    models = result.get("modelUsage")
+    if not isinstance(models, dict) or not models:
+        return None
+    return {name: sum(int((m or {}).get(key) or 0) for m in models.values() if isinstance(m, dict))
+            for name, key in MODEL_KEYS.items()}
+
+
 def session_entry(path: Path, role: str, kind: str) -> dict:
     """One session run's line in the record, from its stream log: its label, role, new or resume, session id, model,
-    turns, seconds, reported dollars, tokens, sub-agents and whether it ended in error."""
-    events = read_stream(path)
+    turns, seconds, the dollars and session tokens Claude Code reported (a whole session's so far, since a resumed
+    session reports its totals, not the run's), the run's own main-loop tokens (`usage`), its sub-agents, and whether
+    it ended in error."""
+    timed = timed_stream(path)
+    events = [data for _, data in timed]
     result = batch._result("\n".join(json.dumps(d) for d in events))
     model = next((str(d.get("model")) for d in events if d.get("type") == "system" and d.get("subtype") == "init"), "")
     return {"label": path.stem, "role": role, "kind": kind, "session_id": session_id(events), "model": model,
             "turns": result.get("num_turns"), "seconds": round(float(result.get("duration_ms") or 0) / 1000, 1),
-            "dollars": result.get("total_cost_usd"), "tokens": usage_of(result.get("usage")),
-            "subagents": subagent_usage(events), "error": bool(result.get("is_error")) or not result,
+            "dollars": result.get("total_cost_usd"), "session_tokens": session_usage(result),
+            "tokens": usage_of(result.get("usage")),
+            "subagents": subagent_usage(events, [at for at, _ in timed]),
+            "error": bool(result.get("is_error")) or not result,
             "retry": "-retry" in path.stem}
 
 
@@ -385,6 +497,7 @@ class Build(batch.Batch):
 
     plan: Plan | None = None
     placement: str = "session"
+    size: str = "medium"  # the sizing rule's answer (sizing): a large plan's builder keeps the sub-agent tool
     started: float = 0.0  # the monotonic clock at the request, which every step's seconds count from
     base_sha: str = ""
     sessions_seen: set = field(default_factory=set)
@@ -464,7 +577,7 @@ class Build(batch.Batch):
         """Run one builder or reviewer session (batch.run_agent) with its flags (session_flags), and add each run it
         made, a retry or a run moved to another account among them, to the record's sessions. Returns the result line
         and the last run's record entry."""
-        subagent = role == "builder" and self.placement == "subagent"
+        subagent = role == "builder" and (self.placement == "subagent" or self.size == "large")
         data = batch.run_agent(self, role, prompt, cwd or self.wt, step, add_dirs=[self.reports],
                                extra=session_flags(self.config, role, schema, resume, subagent))
         runs = []
@@ -505,6 +618,8 @@ def make(config: dict, args) -> Build:
               bool(getattr(args, "dry_run", False)), True, person=batch._person(config, args, account[0]),
               plan=plan, placement=placement)
     b.cards = dict.fromkeys(labels, b.branch)
+    b.size, why = sizing(config, plan)
+    b.record.update(size=b.size, size_why=why)
     b.screens, b.walks = "away", "once"  # the walker walks: no line asks the person, and nothing waits on GitHub
     return b
 
@@ -543,7 +658,8 @@ def write_brief(b: Build) -> Path:
     if b.placement == "subagent":
         sub = b.reports / "review-subagent.md"
         sub.write_text(review_brief(b, subagent=True), newline="\n")
-        rule = (f"Once the code is committed, start exactly one sub-agent with the Task tool, with the prompt `Read the "
+        rule = (f"Once the code is committed, start exactly one sub-agent with the Task tool, with the prompt `Read "
+                f"the "
                 f"review brief at {sub} and follow it.` Its reply is a JSON object of findings: fix each or decline it "
                 "with your reason, then commit. When you changed code after its review, start one more sub-agent "
                 "with the same prompt, to read only the fix. Two reviews at most. Never write or edit a reviewer's "
@@ -556,8 +672,19 @@ def write_brief(b: Build) -> Path:
     path.write_text(batch.fill(cli.package_file("prompts", "build-brief.md"), project=b.tag, checkout=b.wt,
                                branch=b.branch, base_sha=b.base_sha, base=b.start, request=b.plan.request,
                                constraints=constraints_text(b.plan), cards=cards_text(b.plan), trailer=b.trailer,
-                               review_rule=rule), newline="\n")
+                               review_rule=rule, fan_out=fan_out_rule(b)), newline="\n")
     return path
+
+
+def fan_out_rule(b: Build) -> str:
+    """The brief's line on sub-agents for building: a large plan's builder may start one at once per card, each on
+    the files that card owns; any other builder works alone."""
+    if b.size != "large":
+        return "Do all the work yourself, in this one session."
+    return ("This plan is large and splits by file ownership: you may start sub-agents with the Task tool, several at "
+            "once, one per card, each told its card's task, the files it owns and may change, the constraints and its "
+            "checks, and told to change no other file and not to commit. Do a card yourself when that is quicker. "
+            "Once they are done, read their changes, run every card's checks yourself, and commit.")
 
 
 def reply_of(data: dict) -> dict:
@@ -881,7 +1008,9 @@ def subagent_reviews(b: Build, events: list[dict], final: str) -> tuple[list[dic
     `final`, "" when they do: each reply matches the schema and names commits of the branch, its sub-agent made tool
     calls of its own, and the reviews chain from the base to the final head with no gap (covered)."""
     entries, why = [], ""
-    for n, proof in enumerate(subagent_proofs(events), 1):
+    proofs = [proof for proof in subagent_proofs(events)  # a large plan's builder also fans out to build: not reviews
+              if isinstance(proof["reply"], dict) and ("reviewed_head" in proof["reply"] or "findings" in proof["reply"])]
+    for n, proof in enumerate(proofs, 1):
         reply = proof["reply"]
         base = reply.get("reviewed_base", "") if isinstance(reply, dict) else ""
         head = reply.get("reviewed_head", "") if isinstance(reply, dict) else ""
@@ -1200,12 +1329,15 @@ def evidence(b: Build, status: str, why: str, answers: dict[str, dict], flags: l
     ready = f"{rec['ready_seconds']} s" if rec["ready_seconds"] is not None else "empty, since it is not ready"
     lines += ["", "## Measurement", "", f"- seconds from the request: draft {rec['draft_seconds']}, ready {ready}",
               *[f"- {s['label']} ({s['role']}, {s['kind']}): {s['turns']} turns, {s['seconds']} s reported, "
-                f"{dollars(s['dollars'])}, tokens {tokens_text(s['tokens'])}"
-                + "".join(f"; sub-agent {tokens_text(x['tokens'])}, {x['tool_calls']} tool calls"
+                f"this run's own tokens {tokens_text(s['tokens'])}; the session so far {dollars(s['dollars'])}"
+                + "".join(f"; sub-agent {x['seconds']} s, {x['tool_calls']} tool calls, {tokens_text(x['tokens'])}"
                           for x in s["subagents"].values()) for s in rec["sessions"]],
-              f"- all sessions: {dollars(totals['dollars'])} reported, tokens {tokens_text(totals['tokens'])}"
-              + ("; whether a session's reported tokens hold its sub-agents', listed apart above, is not verified"
-                 if any(s["subagents"] for s in rec["sessions"]) else ""),
+              f"- the build: {totals['sessions']} session(s), {dollars(totals['dollars'])} and tokens "
+              f"{tokens_text(totals['tokens'])}, each session's last reported totals, resumes not added again"
+              + (" (partial: a session reported no totals)" if totals["partial"] else "")
+              + (f"; within it {totals['subagents']['count']} sub-agent(s), {totals['subagents']['seconds']} s of "
+                 f"their time, longest {totals['subagents']['longest_seconds']} s, tokens "
+                 f"{tokens_text(totals['subagents']['tokens'])}" if totals["subagents"]["count"] else ""),
               f"- GitHub, before this record: {len(rec['github'])} calls, {sum(c['write'] for c in rec['github'])} "
               f"writes, {sum(issue_comment(c['call']) for c in rec['github'])} issue comments; this record and, when "
               f"ready, the ready mark follow; pushes {rec['pushes']}; retries {rec['retries']}; interventions "
@@ -1215,12 +1347,33 @@ def evidence(b: Build, status: str, why: str, answers: dict[str, dict], flags: l
 
 
 def session_totals(sessions: list[dict]) -> dict:
-    """Every session's tokens and reported dollars summed, a resume and a retry each counted as its own run. A run
-    that reported no dollars leaves the total marked partial."""
-    tokens = {name: sum(s["tokens"][name] for s in sessions) for name in USAGE_KEYS}
-    known = [s["dollars"] for s in sessions if isinstance(s.get("dollars"), (int, float))]
-    return {"tokens": tokens, "dollars": round(sum(known), 4) if known else None,
-            "partial": len(known) < len(sessions)}
+    """The build's dollars and tokens: per session, the last figures Claude Code reported for it, since a resumed
+    session reports the whole session's cost and `modelUsage` so far, never a build and its resume added together;
+    then summed over the sessions, a retry being a session of its own. A session whose last run reported no
+    `modelUsage` counts its runs' own tokens instead, and one with no dollars, and that fallback, mark it partial.
+    Its sub-agents' count, tokens and seconds are listed too, already inside their session's reported totals."""
+    last: dict[str, dict] = {}
+    for n, s in enumerate(sessions):
+        last[s.get("session_id") or f"run-{n}"] = s
+    tokens, dollars, partial = usage_of({}), 0.0, False
+    for key, s in last.items():
+        runs = [r for n, r in enumerate(sessions) if (r.get("session_id") or f"run-{n}") == key]
+        used = s.get("session_tokens") or None
+        if used is None:
+            partial = True
+            used = {name: sum(r["tokens"][name] for r in runs) for name in USAGE_KEYS}
+        for name in USAGE_KEYS:
+            tokens[name] += used[name]
+        if isinstance(s.get("dollars"), (int, float)):
+            dollars += s["dollars"]
+        else:
+            partial = True
+    subs = [x for s in sessions for x in s.get("subagents", {}).values()]
+    return {"tokens": tokens, "dollars": round(dollars, 4), "sessions": len(last), "partial": partial,
+            "subagents": {"count": len(subs),
+                          "tokens": {name: sum(x["tokens"][name] for x in subs) for name in USAGE_KEYS},
+                          "seconds": round(sum(x["seconds"] or 0 for x in subs), 1),
+                          "longest_seconds": max((x["seconds"] or 0 for x in subs), default=0)}}
 
 
 def tokens_text(tokens: dict) -> str:
@@ -1464,6 +1617,7 @@ def plan_text(b: Build) -> str:
     builder_cmd = batch.claude_cmd(b.config, "builder", "<read the brief>", [b.reports], "", flags)
     lines = [f"colony build {b.name}: dry run, nothing runs. Sessions run as {b.account[0]}.", "",
              f"  branch   {b.branch} from {b.start}, in {b.wt}",
+             f"  size     {b.size}: {b.record.get('size_why', '')}",
              f"  reports  {b.reports} (record.json, every session's live log)",
              f"  builder  $ {show_cmd(builder_cmd)}",
              "  checks   the scoped check for the change ([checks] scope), then each card's checks, through the "
@@ -1482,7 +1636,7 @@ def plan_text(b: Build) -> str:
              batch.fill(cli.package_file("prompts", "build-brief.md"), project=b.tag, checkout=b.wt, branch=b.branch,
                         base_sha=f"<{base} at the start>", base=b.start, request=b.plan.request,
                         constraints=constraints_text(b.plan), cards=cards_text(b.plan), trailer=b.trailer,
-                        review_rule="<the review rule for the placement>")]
+                        review_rule="<the review rule for the placement>", fan_out=fan_out_rule(b))]
     return "\n".join(lines)
 
 

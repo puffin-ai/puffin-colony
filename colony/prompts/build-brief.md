@@ -19,6 +19,7 @@ Work only in {checkout}, on its branch `{branch}`, which starts at {base_sha} (`
 ## How to work
 
 1. Read the files the plan names and the code around them first, in as few turns as you can, then make the changes, several edits a turn where they are independent.
+   {fan_out}
 2. Run each card's checks until they pass. Write a test for each done-when result the repo's tests can show, and no more.
 3. Commit on `{branch}`, each message ending with the line `{trailer}`. Leave nothing uncommitted. Do not push and open no pull request: code pushes the branch, runs the checks again on it and opens the pull request.
 4. {review_rule}

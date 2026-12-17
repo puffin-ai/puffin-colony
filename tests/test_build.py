@@ -68,6 +68,15 @@ if prompt.startswith("Read your brief at"):
     if "nothing" not in build_mode:
         path = os.environ.get("STUB_FILE", "feature.txt")
         write_commit(checkout, path, os.environ.get("STUB_TEXT", "built\n"), "build: the feature")
+    if "you may start sub-agents with the Task tool" in brief and "fan-out" in build_mode:
+        for n in (1, 2):  # two builders at once, one per card, then their results
+            turn([{"type": "tool_use", "id": f"fan-{n}", "name": "Task", "input": {"prompt": f"card {n}"}}])
+        for n in (1, 2):
+            turn([{"type": "tool_use", "id": f"fan-{n}-x", "name": "Edit", "input": {"file_path": f"m{n}.py"}}],
+                 parent=f"fan-{n}", tokens=500)
+        for n in (1, 2):
+            out({"type": "user", "parent_tool_use_id": None, "message": {"content": [
+                {"type": "tool_result", "tool_use_id": f"fan-{n}", "content": "card done"}]}})
     if "start exactly one sub-agent" in brief and "skip-review" not in build_mode:
         first = git(checkout, "rev-parse", "HEAD")
         subagent_review(checkout, base, first, "task-1")
@@ -120,6 +129,12 @@ else:
     sid = "sess-walk"
     report = re.search(r"Write your report to (\S+):", prompt)[1]
     Path(report).write_text(os.environ.get("STUB_WALK", "walk: pass\n"))
+# Claude Code reports a session's cost and modelUsage as its totals so far, across its resumes.
+ledger = Path(os.environ["STUB_LOG"] + ".sessions.json")
+spent = json.loads(ledger.read_text()) if ledger.exists() else {}
+spent[sid] = spent.get(sid, 0) + 1
+ledger.write_text(json.dumps(spent))
+runs = spent[sid]
 with open(os.environ["STUB_LOG"], "a") as log:
     log.write(json.dumps({"role": role, "argv": argv, "resume": resume, "prompt": prompt,
                           "config_dir": os.environ.get("CLAUDE_CONFIG_DIR", ""),
@@ -128,7 +143,10 @@ print(json.dumps({"type": "system", "subtype": "init", "session_id": sid, "model
 for data in events:
     print(json.dumps({**data, "session_id": sid}))
 print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "session_id": sid, "num_turns": 3,
-                  "duration_ms": 1500, "total_cost_usd": 0.25, "result": "done", "structured_output": reply,
+                  "duration_ms": 1500, "total_cost_usd": 0.25 * runs, "result": "done", "structured_output": reply,
+                  "modelUsage": {"m-stub": {"inputTokens": 10 * runs, "outputTokens": 1000 * runs,
+                                            "cacheReadInputTokens": 9000 * runs,
+                                            "cacheCreationInputTokens": 2000 * runs}},
                   "usage": {"input_tokens": 10, "output_tokens": 300, "cache_read_input_tokens": 9000,
                             "cache_creation_input_tokens": 2000}}))
 '''
@@ -676,10 +694,93 @@ def test_the_record_counts_subagent_tokens_once_per_message():
                                                                             "usage": {"output_tokens": 9}}}]
     found = build.subagent_usage(events)
     assert found == {"t1": {"tokens": {"input": 0, "output": 5, "cache_read": 0, "cache_write": 0}, "messages": 1,
-                            "tool_calls": 1}}
+                            "tool_calls": 1, "seconds": None}}
 
 
 def test_issue_comment_names_every_comment_write():
     assert build.issue_comment("issue comment") and build.issue_comment("pr comment")
     assert build.issue_comment("api repos/a/b/issues/N/comments")
     assert not build.issue_comment("api repos/a/b/pulls") and not build.issue_comment("pr ready")
+
+
+# Sizing and measurement
+
+
+def test_a_resumed_sessions_cost_is_its_whole_sessions_so_a_build_and_its_resume_are_never_added(
+        tmp_path, repo, config, stubs, monkeypatch):
+    monkeypatch.setenv("STUB_REVIEW", "blocking")  # build, review, the builder resumed, review again
+    code, record = run(config, tmp_path, repo)
+    builder = [s for s in record["sessions"] if s["role"] == "builder"]
+    assert [s["dollars"] for s in builder] == [0.25, 0.5]  # the resume reports the session's whole cost so far
+    totals = record["totals"]
+    assert totals["sessions"] == 3 and totals["dollars"] == 1.0  # 0.50 + 0.25 + 0.25, never 0.25 + 0.50 + ...
+    assert totals["tokens"]["output"] == 2000 + 1000 + 1000 and not totals["partial"]
+    sessions = [{"session_id": "s", "dollars": 0.4, "session_tokens": {"input": 1, "output": 10, "cache_read": 0,
+                                                                       "cache_write": 0}, "tokens": {}, "subagents": {}},
+                {"session_id": "s", "dollars": 0.6, "session_tokens": {"input": 2, "output": 15, "cache_read": 0,
+                                                                       "cache_write": 0}, "tokens": {}, "subagents": {}}]
+    assert build.session_totals(sessions)["dollars"] == 0.6
+    assert build.session_totals(sessions)["tokens"]["output"] == 15
+
+
+LARGE_PLAN = """request = "six modules on separate files, one fixed interface"
+
+[[cards]]
+title = "Module one"
+files = ["m1.py"]
+checks = ["test -f feature.txt"]
+minutes = 8
+
+[[cards]]
+title = "Module two"
+files = ["m2.py"]
+checks = ["test -f feature.txt"]
+minutes = 8
+
+[[cards]]
+title = "Module three"
+files = ["pkg/"]
+checks = ["test -f feature.txt"]
+minutes = 8
+"""
+
+
+def test_the_sizing_rule_is_data_and_only_large_separable_work_keeps_the_subagent_tool(tmp_path):
+    config = make_config(tmp_path)
+    path = tmp_path / "large.toml"
+    path.write_text(LARGE_PLAN)
+    plan = build.read_plan(path)
+    assert build.sizing(config, plan)[0] == "large"
+    assert build.sizing(make_config(tmp_path, "large = { minutes = 30 }"), plan)[0] == "medium"
+    plan.cards[2].files = ["m1.py"]
+    assert "share files" in build.sizing(config, plan)[1]
+    plan.cards[2].files = []
+    assert "names no files" in build.sizing(config, plan)[1]
+    assert build.sizing(config, build.read_plan(write_plan(tmp_path)))[0] == "medium"  # one card
+    with pytest.raises(cli.ColonyError, match="large is"):
+        build.settings({"build": {"large": {"cards": 0}}})
+
+
+def test_a_large_builder_may_fan_out_and_its_subagents_count_in_the_record(tmp_path, repo, config, stubs, monkeypatch):
+    monkeypatch.setenv("STUB_BUILD", "fan-out")
+    path = tmp_path / "large.toml"
+    path.write_text(LARGE_PLAN)
+    code, record = run(config, tmp_path, repo, plan=path, name="large")
+    assert record["status"] == build.READY and record["size"] == "large", record["why"]
+    builder, reviewer = claude_calls(stubs)[:2]
+    argv = builder["argv"]
+    assert argv[argv.index("--tools") + 1] == "Bash,Read,Edit,Write,Task" and "--forward-subagent-text" in argv
+    assert "Task" not in argv[argv.index("--disallowedTools"):]
+    assert "Task" in reviewer["argv"][reviewer["argv"].index("--disallowedTools"):]  # the reviewer stays slim
+    brief = Path(builder["prompt"].split(" at ", 1)[1].split(" and follow")[0]).read_text()
+    assert "you may start sub-agents with the Task tool" in brief and "Files it owns: m1.py" in brief
+    subs = record["totals"]["subagents"]
+    assert subs["count"] == 2 and subs["tokens"]["output"] == 1000
+    assert all(x["seconds"] is not None for x in record["sessions"][0]["subagents"].values())
+
+
+def test_a_medium_builder_keeps_the_slim_profile(tmp_path, repo, config, stubs):
+    code, record = run(config, tmp_path, repo)
+    assert record["size"] == "medium"
+    argv = claude_calls(stubs)[0]["argv"]
+    assert argv[argv.index("--tools") + 1] == "Bash,Read,Edit,Write" and "--forward-subagent-text" not in argv

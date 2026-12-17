@@ -196,8 +196,8 @@ With `[build] builders = "headless"` in `.colony/colony.toml`, the pilot of the 
 1. **Sharpen the request** with the person, under The person's words: ask only when two readings lead to different work, and keep their words exactly.
 2. **Write the plan**, one file, such as `.colony/plans/<name>.toml`, never committed:
    - `request = """<the person's words, word for word>"""`, and `constraints = ["…"]` for what must hold that the words leave out, such as an interface that may not change. The builder and the reviewer both read them.
-   - One `[[cards]]` table per part of the work: `title`, `task`, `done_when = ["…"]` with up to 3 results, `checks = ["<command>"]` that pass only when the card is done, `files = ["…"]` when you know them, `steps = ["<journey step id>"]` for the Journey steps it changes, and `issue = <n>` when a GitHub issue tracks it, which the pull request then closes.
-   - All the cards go to one builder. Leave your own theory of the cause out of the task: the builder reads the code.
+   - One `[[cards]]` table per part of the work: `title`, `task`, `done_when = ["…"]` with up to 3 results, `checks = ["<command>"]` that pass only when the card is done, `files = ["…"]` when you know them, `steps = ["<journey step id>"]` for the Journey steps it changes, and `issue = <n>` when a GitHub issue tracks it, which the pull request then closes, and `minutes = <n>`, your prediction of one agent's minutes on it.
+   - All the cards go to one builder. When the cards own separate files, each has its own checks and their minutes add up to `[build] large` (15 by default), code lets that builder fan out to sub-agents, one per card; otherwise it builds alone. Leave your own theory of the cause out of the task: the builder reads the code.
 3. **Run it once, as a background command:** `colony build <plan>`. Run no other command for its cards, and poll nothing: it ends with one line, `colony build <name>: ready|blocked|needs the person: <why>. <pull request>`, and its exit code says the same (0, 1 or 3).
 4. **Act on the status:**
    - `ready`: give the person the pull request link and its evidence record's first line. The merge is theirs.

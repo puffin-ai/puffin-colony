@@ -1712,7 +1712,9 @@ def watch_agent(proc: subprocess.Popen, log: Path, stall: float | None = None, m
     default, with no line at all and, when `moved` is given, no other sign of work: moved() says whether the run made
     progress some other way, such as a new commit. A command the run started and still waits on (track_commands),
     such as its own check in the foreground or the background, counts as work until STALL_SECONDS. A limited or
-    stalled run is stopped with every process it started. Returns (the stream, how it ended)."""
+    stalled run is stopped with every process it started. Beside the log, `<log>.at` gets the seconds since the run
+    started at which each line came, one a line, so a reader can time what happened inside it, such as a sub-agent.
+    Returns (the stream, how it ended)."""
     stall = STALL_SECONDS if stall is None else stall
     lines: queue.Queue = queue.Queue()
     running: set[str] = set()
@@ -1725,8 +1727,8 @@ def watch_agent(proc: subprocess.Popen, log: Path, stall: float | None = None, m
     threading.Thread(target=read, daemon=True).start()
     kept: list[str] = []
     waiting = None  # when the run began waiting on the rate limit
-    heard = time.monotonic()
-    with log.open("w") as out:
+    heard = began = time.monotonic()
+    with log.open("w") as out, log.with_suffix(".at").open("w") as stamps:
         while True:
             try:
                 line = lines.get(timeout=0.2)
@@ -1740,6 +1742,8 @@ def watch_agent(proc: subprocess.Popen, log: Path, stall: float | None = None, m
             if line:
                 out.write(line)
                 out.flush()
+                stamps.write(f"{now - began:.1f}\n")
+                stamps.flush()
                 kept.append(line)
                 heard = now
                 track_commands(line, running)
