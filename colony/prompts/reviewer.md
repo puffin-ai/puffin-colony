@@ -25,8 +25,7 @@ Read every changed hand-written file in full. Before you report a finding, try t
 Write your report to {report}:
 - The first line is exactly `open: N`, where N counts the confirmed problems still open: the earlier report's findings that stay open, and the new ones. Docs notes are not counted. `open: 0` means nothing is left to fix but wording.
 - Then one line per checklist item, with how many open problems it holds.
-- Then, for an earlier report, each of its findings in its own form, ending `fixed` or `open`.
-- Then each new confirmed finding on its own line, as `path/to/file:line — what is wrong — the rule it breaks — the smallest fix`, most severe first.
+- Then one line per finding, starting `open:` or `fixed:`: the earlier report's findings, then the new confirmed ones, most severe first, as `open: path/to/file:line — what is wrong — the rule it breaks — the smallest fix`, or `open: #<card> — …` with no file.
 - Last, under the heading `## Docs notes`, each untrue docstring, comment or living-spec line still open, as `path/to/file:line — what it says that is untrue — the fix`. Leave the heading out when there are none.
 - No section on the round's checks: Colony appends their result.
 

@@ -264,6 +264,133 @@ apps/web/src/b.tsx:30 — the same finding again — data loading — read it on
     ]
 
 
+# Real finding lines from review reports, each with the state it states: tonight's round 2 (c-bunchb-1) and the
+# product's batches, one of each form reviewers used before the prompt asked for a leading `open:` or `fixed:`.
+TONIGHT_ICS = ("tools/bench/bunch_b/ics_events/ics.py:49 — the parser lets a component nested inside a VEVENT overwrite "
+               "the event's own properties, so a VEVENT holding `SUMMARY:Standup` and then an email VALARM with "
+               "`SUMMARY:Alarm notification` comes out as Event(\"Alarm notification\", …) — bugs — count nesting depth "
+               "in parse_events and store a property only at depth 0, with a check case for an email VALARM that "
+               "carries a SUMMARY — fixed. 8c06eedbdc adds `depth` to parse_events (ics.py:42-56): once a VEVENT is "
+               "open, every BEGIN raises the depth, an END at depth > 0 lowers it, END:VEVENT closes the event only at "
+               "depth 0, and a property is stored only at depth 0. The new case "
+               "`test_nested_alarm_keeps_the_events_own_properties` (check_ics.py:77-81) puts the VALARM's SUMMARY "
+               "after the event's, so it fails on the old code and passes on the new. Lines outside a VEVENT are still "
+               "ignored, and the existing cases are unchanged.")
+TONIGHT_4651 = ("#4651 (bunch3-12171022/4651, bug card) — its reproduction verdict is \"no reproduction recorded: no "
+                "`colony check reproduce` run\", so nobody recorded that check_planner fails before the fix and passes "
+                "after it — tests: a bug fix carries a verified regression test under the software-development-life-"
+                "cycle rule — run `colony check reproduce --card 4651` at the fix's parent and at its commit, so the "
+                "verdict reads \"reproduced and fixed\" — open. This round did not touch #4651, and its verdict is "
+                "unchanged. The code fix still looks right: Gap.length answers minutes through units.minutes_between.")
+REAL_STATES = [
+    (TONIGHT_ICS, "fixed"),  # `— fixed.` mid-line, then the evidence
+    (TONIGHT_4651, "open"),  # `— open.` mid-line, on a card with no file
+    (".github/workflows/images.yml:3 — the header left out the sign-in browser's image — docs — fixed: line 4 names "
+     "it.", "fixed"),  # `— fixed:`
+    ("apps/web/src/features/onboarding/_styles/finish.css:31 — the comment named \"Plan my week\" — fixed.", "fixed"),
+    ("knowledge/wiki/product/onboarding/onboarding-requirements.md:177 — ONB-102 named \"Plan my week\" — fixed (it "
+     "now says \"Go to my week\").", "fixed"),  # `— fixed (…)`
+    ("tools/jev-trial/README.md:62 — the H2O download has no `--revision` — security and privacy, card #3112 "
+     "done-when 1 — add `--revision <the commit downloaded>`. fixed", "fixed"),  # alone after the last sentence
+    ("knowledge/specs/plans/evidence-card-page/evidence-card-page-spec.md:41 — \"The build writes them to a file "
+     "packaged beside the cards\" is still untrue. A person runs `python -m puffin.learning.evidence_cards.sources` by "
+     "hand — the docs item — reword it to say so. — open", "open"),  # `— open` at the end
+    ("apps/backend/src/puffin/domain/connection_surface.py:219 — The Microsoft \"uses\" consent line is not the card's "
+     "text from done-when 3 of #2437, and nobody recorded the person's approval of the new wording. — AGENTS.md \"The "
+     "person decides and approves\". — open. Lines 219 to 224 still hold \"Puffin proposes a task when the flag has a "
+     "due date and a to-do when it has none\". No comment on #2437 records an approval or a chosen wording. The "
+     "builder's handover still asks the question.", "open"),  # `— open.` then the evidence
+    ("knowledge/research/open-jev-alternatives-research-2026-12.md:22 — \"Six of the Haiku calls write free text and "
+     "stay on an LLM\" is false: the call-site table (lines 181-192) lists nine Haiku calls, and seven of them (small "
+     "turn, proposal inference, study material, user summary, chat summary, memory reading, onboarding sort) are "
+     "marked \"stays on an LLM\" whole — docs, core.md honesty — change \"Six\" to \"Seven\". open", "open"),
+    ("- apps/web/src/b.tsx:30-34 — reads the list twice — data loading — read it once", None),  # a new finding
+    ("open: apps/web/src/b.tsx:30 — reads the list twice — data loading — read it once", "open"),  # the prompt's form
+    ("fixed: #4651 — no reproduction recorded — tests — run `colony check reproduce --card 4651`", "fixed"),
+]
+
+
+@pytest.mark.parametrize("line, state", REAL_STATES)
+def test_a_findings_state_is_read_from_its_marked_token_and_the_forms_reviewers_wrote(line, state):
+    """c-bunchb-1, round 2: `FIXED` read "fixed" only at a line's very start or end, so the reviewer's `— fixed.
+    8c06eedbdc adds …` read as open and went back to a builder with nothing to do. The prompt now asks for a leading
+    `open:` or `fixed:`, and the reader still takes every form these real reports used."""
+    assert batch.finding_state(line) == state
+
+
+def test_tonights_round_two_review_asks_the_bug_cards_builder_and_not_the_fixed_cards(repo, config, monkeypatch,
+                                                                                     capsys):
+    """c-bunchb-1, replayed: round 2 counted 1 open. The batch read the closed #4646 finding as open and asked its
+    builder, which found nothing to do and asked its lead, and dropped the open #4651 finding, which names a card and
+    no file, so its builder was never asked and the batch sat 45 minutes. Now #4651's builder is asked, #4646's is
+    not, and a done line saying there is nothing to fix ends the wait at once."""
+    for card, src in (("bunch1-12171022/4646", "card/a"), ("bunch3-12171022/4651", "card/b")):
+        git(repo, "branch", card, src)
+        git(repo, "push", "-q", "origin", card)
+    b = batch.Batch.from_args(config, batch_args(repo, "4646=bunch1-12171022/4646", "4651=bunch3-12171022/4651"))
+    batch.assemble(b)
+    ics = "review:tools/bench/bunch_b/ics_events/ics.py"
+    b.state["rounds"] = [{"round": 1, "tries": {"4646": {"keys": [ics]}}}, {"round": 2}]
+    report = b.reports / "review-2.md"
+    text = ("open: 1\n1. bugs: 0\n2. security and privacy: 0\n3. tests: 1\n4. performance: 0\n5. accessibility: 0\n\n"
+            f"{TONIGHT_ICS}\n{TONIGHT_4651}\n")
+    findings = batch.review_findings(b, 2, text, 1, report)
+    assert [(f.card, f.path) for f in findings] == [("4651", "")]
+    assert "review_count" not in b.state["rounds"][-1]  # the count agrees: nothing lost
+    sent = owned(monkeypatch, lambda name: True)
+    b.lead = "pat-lead"
+    monkeypatch.setattr(batch, "owner_done", lambda b, card, since: "done fix-…, nothing to fix: already fixed at abc")
+    started = time.time()
+    batch.fix_round(b, 2, findings)
+    assert time.time() - started < 30  # no 45-minute wait
+    assert [(to, card) for to, _, card in sent] == [("bunch3-12171022", 4651)]
+    assert "no reproduction recorded" in sent[0][1]
+    assert "answered fix-b1-r2-4651-bunch3-12171022-" in capsys.readouterr().out
+    request = next(iter(b.state["owner_requests"].values()))
+    assert request["status"] == "answered" and request["said"] == "nothing to fix"
+
+
+def test_a_reviewer_count_the_batch_cannot_place_goes_to_the_lead_and_is_recorded(repo, config, monkeypatch, capsys):
+    """Nothing the reviewer counts is lost: findings that fall short of `open: N` keep every other line, placed by the
+    card it names or sent to the lead, and the mismatch is printed and recorded. Under `open: 0`, a note with no
+    state drives nothing, while a line marked open still counts."""
+    from colony import transport
+
+    sent = []
+    monkeypatch.setattr(transport, "send", lambda config, to, body, card=None: sent.append((to, body)) or 1)
+    b = batch.Batch.from_args(config, batch_args(repo, "11=card/a", "12=card/b"))
+    b.lead = "pat-lead"
+    b.state["rounds"] = [{"round": 1}]
+    text = ("open: 3\nbugs: 2\n\nopen: a.txt:1 — wrong — bugs — fix it\nThe export drops the last row on card/b too.\n"
+            "The header overlaps the menu on phones.\n")
+    findings = batch.review_findings(b, 1, text, 3, b.reports / "review-1.md")
+    assert [(f.path, f.card) for f in findings] == [("a.txt", ""), ("", "12"), ("", batch.UNPLACED)]
+    assert b.state["rounds"][-1]["review_count"] == {"reviewer": 3, "read": 1}
+    assert "round 1's review counts 3 open, and the batch read 1 findings in it; it acts on 3" in \
+        capsys.readouterr().out
+    batch.tell_unplaced(b, 1, [f for f in findings if f.card == batch.UNPLACED])
+    assert b.state["rounds"][-1]["unplaced"] == ["The header overlaps the menu on phones."]
+    [(to, body)] = sent
+    assert to == "pat-lead" and "could not place 1 findings on a card" in body and "overlaps the menu" in body
+    monkeypatch.setattr(batch, "_resolve", lambda b, path: path)
+    monkeypatch.setattr(batch, "owner_of", lambda path, cards, wt, start: "11")
+    groups = batch.route(b, findings)
+    assert sorted(groups) == ["11", "12"]  # the unplaced one goes to no card
+    quiet = "open: 0\nbugs: 0\n\na.txt:1 — a note on naming — style — rename it\nopen: b.txt:2 — still wrong — bugs\n"
+    assert [f.path for f in batch.review_findings(b, 1, quiet, 0, b.reports / "review-1.md")] == ["b.txt"]
+
+
+def test_a_carried_finding_goes_back_to_the_card_asked_about_it(repo, config, monkeypatch):
+    """A finding carried from an earlier round goes back to the card that round sent it to, never to another card's
+    builder, even when another card's branch touched its file last."""
+    b = batch.Batch.from_args(config, batch_args(repo, "11=card/a", "12=card/c"))  # card/c changes a.txt last
+    monkeypatch.setattr(batch, "_resolve", lambda b, path: path)
+    assert batch.owner_of("a.txt", b.cards, repo) == "12"
+    b.state["rounds"] = [{"round": 1, "tries": {"11": {"keys": ["review:a.txt"]}}}, {"round": 2}]
+    groups = batch.route(b, [Finding("a.txt", 1, "still wrong", "review")])
+    assert list(groups) == ["11"]
+
+
 def test_walk_failures_and_check_failures_become_findings():
     walk = "walk: fail\nlogin: fail, 900ms\nlogin — the button does nothing — shots/login.png — apps/web/src/login.tsx:40\n"
     assert batch.parse_walk_failures(walk) == [Finding("apps/web/src/login.tsx", 40, walk.splitlines()[2])]
