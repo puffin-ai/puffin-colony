@@ -348,17 +348,22 @@ def test_a_rounds_issue_names_the_tokens_of_each_task_its_cause_came_from(repo, 
 REOPEN = "2026-12-06T13:47:00Z"
 
 
+def newest_quality(card: int) -> dict:
+    """The quality of the card's newest finished task in the history."""
+    records = improve.read()
+    return improve.quality_of(records, [r for r in records if r["kind"] == "task" and r.get("card") == card][-1])
+
+
 def test_each_quality_field_joins_the_finished_task_it_follows_and_shows_beside_its_time(repo, capsys):
     config = config_with(repo)
     finish(config, 7, 3)
     improve.quality(config, 7, review_open=2, fix_rounds=1, walk_failed=True, now=T0 + 400)
     task = improve.tasks_of(improve.read())[-1]
     assert improve.quality_of(improve.read(), task) == {"review_open": 2, "fix_rounds": 1, "walk_failed": True}
-    assert improve.quality_words(improve.card_quality(improve.read(), 7)) == \
+    assert improve.quality_words(newest_quality(7)) == \
         "2 open in review, 1 fix round, walk failed"
     assert improve.quality_words({"review_open": 0, "fix_rounds": 0, "walk_failed": False}) == \
         "0 open in review, no fix round"
-    assert improve.card_quality(improve.read(), 8) is None
     assert improve.quality(config, 7, speed=1) is None  # no such field: it says so on stderr, and logs nothing
     assert len(kinds("quality")) == 1
     out = run(capsys, "improve")[1]
@@ -451,13 +456,13 @@ def test_a_reopen_after_merge_is_added_later_to_the_same_cards_record_once(repo)
     improve.quality(config, 7, review_open=0, fix_rounds=0, walk_failed=False, now=T0 + 400)
     improve.quality(config, 7, reopened_at=REOPEN, now=T0 + 9000)
     assert improve.quality(config, 7, reopened_at=REOPEN, now=T0 + 9600) is None  # the same reopen, seen again
-    assert improve.card_quality(improve.read(), 7) == {"review_open": 0, "fix_rounds": 0, "walk_failed": False,
+    assert newest_quality(7) == {"review_open": 0, "fix_rounds": 0, "walk_failed": False,
                                                        "reopened": 1}
     improve.quality(config, 7, reopened_at="2026-12-07T09:00:00Z", now=T0 + 20000)
-    assert improve.quality_words(improve.card_quality(improve.read(), 7)) == \
+    assert improve.quality_words(newest_quality(7)) == \
         "0 open in review, no fix round, reopened 2 times"
     finish(config, 7, 2, start=T0 + 30000)  # the card's next part: its own record starts clean
-    assert improve.card_quality(improve.read(), 7) == {}
+    assert newest_quality(7) == {}
     assert improve.quality_of(improve.read(), improve.tasks_of(improve.read())[0])["reopened"] == 2
 
 
@@ -480,7 +485,7 @@ def test_tidy_adds_a_reopen_after_merge_to_the_cards_quality_once(repo, monkeypa
     assert closing == set() and [s.says for s in steps] == [
         f"#30: reopened at {REOPEN} after #95 merged: added to its quality"]
     steps[0].do()
-    assert improve.card_quality(improve.read(), 30) == {"reopened": 1}
+    assert newest_quality(30) == {"reopened": 1}
     assert tidy.finished_steps(config, items, lambda: [pull])[0] == []  # recorded already: no step again
 
 
@@ -521,8 +526,8 @@ def test_tidy_adds_a_merged_revert_of_a_cards_pull_request_to_its_quality_once(r
     assert [s.says for s in steps] == [
         "#32: #96 was reverted by #97, merged at 2026-12-06T14:00:00Z: added to its quality"]
     steps[0].do()
-    assert improve.card_quality(improve.read(), 32) == {"reverted": 1}
-    assert improve.quality_words(improve.card_quality(improve.read(), 32)) == "reverted"
+    assert newest_quality(32) == {"reverted": 1}
+    assert improve.quality_words(newest_quality(32)) == "reverted"
     assert [r["at"] for r in kinds("quality")] == [at("2026-12-06T12:30:00Z")]  # at the time #96 merged
     assert tidy.revert_steps(config, pulls) == []  # recorded already: no step again
     again = dict(revert, number=101, body="", mergedAt="2026-12-06T15:00:00Z")  # GitHub's branch alone names it too
@@ -568,7 +573,7 @@ def test_a_batch_records_each_cards_review_open_count_fix_rounds_and_failed_walk
     finish(config, 12, 3, start=time.time() - 600)  # done before the batch, which records at the real time
     batch.record_quality(SimpleNamespace(config=config, name="b1", cards={"12": "builder-1/12", "demo": "x"}, state=one))
     # two cards in the batch: #12's open count is the review findings routed to it
-    assert improve.card_quality(improve.read(), 12) == {"review_open": 2, "fix_rounds": 1, "walk_failed": True}
+    assert newest_quality(12) == {"review_open": 2, "fix_rounds": 1, "walk_failed": True}
     assert all(r.get("card") != "demo" for r in improve.read())
 
 

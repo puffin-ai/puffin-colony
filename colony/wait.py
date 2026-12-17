@@ -2307,11 +2307,6 @@ def checked(line: str, sentence: str) -> str:
     return line
 
 
-def person_warning(config: dict, to: str, said: list[str], code: int = 0) -> int:
-    """After a line went out, `code`, the post's own exit code."""
-    return code
-
-
 def keep_for_later(config: dict, to: str, body: str, card: int | None, lines: list[str], error: RateLimited) -> bool:
     """A comment GitHub's rate limit held up, kept in the outbox for issue `card`, or the coordination issue or board
     when None (guards.keep_in_outbox), instead of refused: the next wait poll or hook run on this computer posts it,
@@ -2357,12 +2352,12 @@ def say(config: dict, args) -> int:
     lines = [compose(to, sentence, me) for sentence in said]
     if getattr(args, "dry_run", False):
         code = dry_post(lines, f"#{board_number(config)}" if hack(config) else "the coordination issue")
-        return person_warning(config, to, said, code)
+        return code
     if getattr(args, "private", False):
         from colony import private
 
         code = private.send(config, to, lines, me, attached=messages.attached(config, args))
-        return person_warning(config, to, said, code)
+        return code
     body = messages.body(config, args, "\n".join(lines), me, starts=False)
     try:
         if not hack(config):
@@ -2370,11 +2365,11 @@ def say(config: dict, args) -> int:
         number = transport.send(config, to, body)  # one comment: every line goes out, or none does
     except RateLimited as e:
         keep_for_later(config, to, body, None, lines, e)
-        return person_warning(config, to, said)
+        return 0
     for line in lines:
         print(f"#{number} {line}")
     messages.after_post(config, args, number, to, "the board" if hack(config) else "the coordination issue")
-    return person_warning(config, to, said)
+    return 0
 
 
 def post(config: dict, args) -> int:
@@ -2468,7 +2463,7 @@ def post(config: dict, args) -> int:
              for sentence in said]
     if getattr(args, "dry_run", False):
         where = f"#{board_number(config)}" if on_board else "the coordination issue" if cardless else f"#{card}"
-        return person_warning(config, to, said, dry_post(lines, where))
+        return dry_post(lines, where)
     starts = me == cli.LEAD and not to.startswith("@") and any(START.match(sentence) for sentence in said)
     if starts and card is not None and not on_board:
         # a start hands the card out: one with no size, or one still waiting, is refused, before anything is sent
@@ -2521,7 +2516,7 @@ def post(config: dict, args) -> int:
                 print(f"no next card taken: {e}; your lead hands you one", file=sys.stderr)
             if took is not None:
                 print(took or "Nothing of your lead's is ready: wait for its next start line.")
-    return person_warning(config, to, said)
+    return 0
 
 
 def withdrawn(body: str, sender: str) -> tuple[str, list[str]]:

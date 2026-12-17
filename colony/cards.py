@@ -635,7 +635,7 @@ def board_size(config: dict, number: int) -> str:
 def refuse_unsized(config: dict, number: int, body: str) -> None:
     """Refuse to hand out card `number`, by a start line or `colony take`, when it has no size: no prediction line
     and no Size on the board. A card with a Size and no line gets its line now (cycle.derived_prediction), so its
-    predicted minutes and tokens show in `colony stats`, `colony progress` and the status page."""
+    predicted minutes and tokens show in `colony stats` and `colony progress`."""
     from colony import cycle
 
     if cycle.prediction_of(body or ""):
@@ -838,7 +838,7 @@ class Queue:
 
 def queue_of(config: dict, items: list[dict], lead: str) -> Queue:
     """The lead's queue: its open To do cards on the board, split into the ready and the waiting. A card a helper
-    took while the write budget held its mark back (board.owe) reads To do until a wait sends it, so it is left out."""
+    took while a rate limit held its mark back (board.owe) reads To do until a wait sends it, so it is left out."""
     queue = Queue(view=Landing(config, items))
     taken = board.owed(config)
     todo = sorted((item for item in items if board.is_open_card(item) and item.get("number")

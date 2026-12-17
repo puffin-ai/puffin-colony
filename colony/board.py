@@ -37,7 +37,7 @@ DONE = "Done"
 # and Size, and every `colony board set` stamps Last update, so a helper's progress is a stamp that wakes no one.
 FIELDS = {"Status": STATUS, "Lead": None, "Helper": None, "Size": SIZES, "Last update": None}
 LAST_UPDATE = "Last update"
-OWED = "owed-marks"  # the board marks a spent write share held back from `colony take` (owe)
+OWED = "owed-marks"  # the board marks GitHub's rate limit held back from `colony take` (owe)
 UPDATE_FORMAT = "%Y-%m-%d %H:%M UTC"
 READ_FORMATS = (UPDATE_FORMAT, "%Y-%m-%d %H:%M", "%Y-%m-%dT%H:%M:%SZ", "%Y-%m-%dT%H:%MZ")
 COLORS = ("GRAY", "BLUE", "YELLOW", "GREEN", "ORANGE", "RED", "PINK", "PURPLE")
@@ -103,9 +103,9 @@ def owner(config: dict) -> str:
 
 
 def scope_hint(error: str) -> str:
-    """SCOPE_HINT, unless the error is a rate limit, GitHub's or a spent share of this computer's (wait.gh_gate): the
-    hint on one sent a lead whose token already had the project scope to refresh it (#505)."""
-    return "" if re.search(r"rate.?limit|share of the login's .* is spent", error, re.I) else SCOPE_HINT
+    """SCOPE_HINT, unless the error is GitHub's rate limit (wait.gh_gate): the hint on one sent a lead whose token
+    already had the project scope to refresh it (#505)."""
+    return "" if re.search(r"rate.?limit", error, re.I) else SCOPE_HINT
 
 
 def _gh(*args: str) -> str:
@@ -329,16 +329,16 @@ def owed_lock(config: dict):
 
 
 def owed(config: dict) -> dict[int, list[list[str]]]:
-    """The board marks this computer owes, {card: [[field, value], ...]}: each one `colony take` saved when the
-    computer's write share was spent (owe), until a wait sends it (send_owed)."""
+    """The board marks this computer owes, {card: [[field, value], ...]}: each one `colony take` saved while
+    GitHub's rate limit held (owe), until a wait sends it (send_owed)."""
     held = wait.read_json(wait.state_path(config["project"]["name"], OWED), {})
     return {int(card): pairs for card, pairs in held.items() if card.isdigit() and isinstance(pairs, list)} \
         if isinstance(held, dict) else {}
 
 
 def owe(config: dict, card: int, pairs: list[tuple[str, str]]) -> None:
-    """Save card `card`'s mark for the next wait to send: `colony take` was refused 16 times in one batch while the
-    hour's comment writes were spent, though its checks had passed (puffin-colony #507)."""
+    """Save card `card`'s mark for the next wait to send: `colony take` was refused 16 times in one batch while a
+    rate limit held its writes back, though its checks had passed (puffin-colony #507)."""
     with owed_lock(config):
         held = owed(config) | {int(card): [list(pair) for pair in pairs]}
         wait.write_json(wait.state_path(config["project"]["name"], OWED), {str(n): p for n, p in held.items()})
@@ -370,7 +370,7 @@ def card_item(config: dict, board: dict, card: int) -> tuple[str, dict[str, str]
     """The card's item on the board, by one read, and the value each of its fields holds by field id: a text, or a
     single select's option id. ("", None) when the card is not on the board, or only in its archive. Each board write
     used to add the card first, a write even when it was there, and with the field writes that changed nothing these
-    spent the computer's write share until `colony card` and `colony take` were refused (puffin-colony #272)."""
+    spent the login's writes until `colony card` and `colony take` were refused (puffin-colony #272)."""
     repo_owner, name = config["project"]["repo"].split("/", 1)
     answer = json.loads(_gh("api", "graphql", "-f", f"query={CARD_ITEM_QUERY}", "-f", f"owner={repo_owner}",
                             "-f", f"name={name}", "-F", f"number={card}") or "{}")

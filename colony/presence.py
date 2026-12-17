@@ -561,13 +561,6 @@ def everyone(config: dict, now: float | None = None) -> tuple[list[Status], list
 # The lead registry, which every worktree of the clone shares (folders.py)
 
 
-def leads_path() -> Path:
-    """The clone's lead registry, <git common dir>/colony/leads.json, which every worktree of it shares."""
-    from colony import folders
-
-    return folders.store_path()
-
-
 def registry() -> dict[str, dict]:
     """Each lead in the clone's registry with its person and folders, or {} when there is none or no clone."""
     from colony import folders

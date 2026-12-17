@@ -250,13 +250,13 @@ KEYS = (
         "the draft, such as new screens or schema changes.",
         "Draft these first, and build them only after the person's yes on the draft: {value}.", ["new screens"],
         roles=LEAD_ROLES),
-    # The self-improving agent (improve.py): it logs each task's steps and Colony's own bugs, and files issues for the
-    # top causes.
+    # The self-improving agent (improve.py): it logs each task's steps and Colony's own bugs, and proposes the top
+    # causes, filing issues for them only after the person's yes.
     Key("improve.enabled", "choice", "ask", "Whether Colony improves itself: `on` logs each finished task's steps and "
-        "each Colony bug, such as a slow task, a refused command or a check rerun, and files issues in Colony's own "
-        "repo for the top causes; `off` logs nothing.",
-        {"on": "Self-improve Colony: log each finished task's steps and Colony's bugs, and file issues for the top "
-               "causes.",
+        "each Colony bug, such as a slow task, a refused command or a check rerun, and proposes the top causes, "
+        "filing issues in Colony's own repo only after the person's yes; `off` logs nothing.",
+        {"on": "Self-improve Colony: log each finished task's steps and Colony's bugs, and propose the top causes, "
+               "filing issues only after the person's yes.",
          "off": "Don't log tasks or Colony bugs for self-improvement."},
         "on", choices=("on", "off"), roles=LEAD_ROLES),
 )
@@ -1149,7 +1149,8 @@ QUESTIONS = (
     Question("budgets.dollars_per_day", "The most a session may spend a day on paid services and model calls "
              "without asking you, in dollars?"),
     Question("improve.enabled", "Self-improve Colony: on or off? On logs each finished task's steps and Colony's own "
-             "bugs, such as slow tasks and refused commands, and files issues in Colony's repo for the top causes."),
+             "bugs, such as slow tasks and refused commands, and proposes the top causes, filing issues in Colony's "
+             "repo only after your yes."),
 )
 DEFAULTS = {"decisions.autonomy": "routine", "decisions.answer_wait_minutes": 30, "decisions.without_answer": "hold",
             "monitoring.report": "progress", "tests.full_suite": "release", "merge.policy": "pr",

@@ -742,8 +742,8 @@ def crash_report(config: dict, args) -> int:
 
 
 def role_of(session: str) -> str:
-    """The [roles] entry a session opens with: lead, researcher, spec or tester by its name, else builder."""
-    return session if session in (cli.LEAD, cli.RESEARCHER, cli.SPEC, cli.TESTER) else "builder"
+    """The [roles] entry a session opens with: lead, researcher or spec by its name, else builder."""
+    return session if session in (cli.LEAD, cli.RESEARCHER, cli.SPEC) else "builder"
 
 
 def account_of(config: dict, entry: dict) -> str:

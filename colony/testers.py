@@ -1,9 +1,9 @@
-"""The registry of the test accounts and fixtures a person prepared, which testers and leads reuse.
+"""The registry of the test accounts and fixtures a person prepared, which leads reuse.
 
 `.colony/fixtures.toml` lists the test accounts and the fixtures, such as seeded data or a sandbox, that a person
 prepared, by reference only: what each one is, where it lives, its login name, and where its secret is kept, never the
 secret itself (looks_secret refuses one). `colony fixtures` lists them, `colony fixtures add` records one, and `colony
-fixtures remove` drops one. Testers and leads read it before they ask for anything, and `colony needs` refuses to ask
+fixtures remove` drops one. Leads read it before they ask for anything, and `colony needs` refuses to ask
 the person for a test account or test data while the registry holds some (check_question), unless `--new-fixture`
 says the registry lacks what is needed.
 """
@@ -21,7 +21,7 @@ TABLES = {"account": "accounts", "fixture": "fixtures"}
 KEYS = ("what", "where", "login", "secret_at", "how", "note", "by", "added")
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
 HEADER = """\
-# The test accounts and fixtures a person prepared, which testers and leads reuse before they ask for new ones.
+# The test accounts and fixtures a person prepared, which leads reuse before they ask for new ones.
 # References only: what each one is, where it lives, its login name, and where its secret is kept, such as a
 # password manager's entry. Never a password, a token or any other secret. `colony fixtures add` writes this file.
 """

@@ -1669,10 +1669,9 @@ def executable(path: Path, text: str) -> Path:
     "rm -rf coverage && ./node_modules/.bin/vitest run",  # a launcher after a command that writes no file
 ])
 def test_ordinary_build_and_test_lines_run(command, on_feature):
-    """Regression (audit, Job B finding 1): the script check read node files, tool launchers and programs not yet
-    built as shell scripts, and refused everyday lines with a merge-guard message. A file run by its path is a shell
-    script only when its #! names a shell or it has none; a program built earlier on the line, a script after a plain
-    cd, and Colony's own launcher run."""
+    """Regression (audit, Job B finding 1): the guard read node files, tool launchers and programs not yet built as
+    shell scripts, and refused everyday lines with a merge-guard message. It reads the line alone now, so a launcher,
+    a program built earlier on the line, a script after a plain cd, and Colony's own launcher all run."""
     modules = on_feature / "node_modules"
     executable(modules / "typescript" / "bin" / "tsc", "#!/usr/bin/env node\nrequire('../lib/tsc.js')\n")
     executable(modules / "playwright" / "cli.js", "#!/usr/bin/env node\n/**\n * Copyright\n */\nrequire('./x')\n")

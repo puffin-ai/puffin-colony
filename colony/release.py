@@ -272,7 +272,7 @@ def full_tree(runs: dict[str, list[dict]], gating: list, sha: str) -> dict | Non
 
 def gate(config: dict, root, found: branches.Names, head: str, run: str) -> dict | None:
     """The journeys gate at `head`, an `origin/<branch>`, read in Colony's merge worktree under the merge lock: each
-    built step's colour, with its journey's `gate`, and the full tree's run there. `run` says which checks run first:
+    built step's state, with its journey's `gate`, and the full tree's run there. `run` says which checks run first:
     "changed" the built steps changed since the release branch and each that uses one, "full" those and every gate
     step's, "missing" the full tree when it has not run at head yet, and "" none. None when head holds no map."""
     settings = journeys.read_settings(config)

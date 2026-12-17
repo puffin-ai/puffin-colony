@@ -1004,12 +1004,12 @@ def test_the_wait_loop_beats_and_keeps_the_status_at_each_poll(home, monkeypatch
 
 
 def test_a_lead_keeps_its_heartbeat_while_a_poll_waits_on_github(home, monkeypatch):
-    """#552: a poll waiting on this computer's GitHub share outlasted HEARTBEAT_FRESH, and the loop beats only between
+    """#552: a poll waiting out a GitHub rate limit outlasted HEARTBEAT_FRESH, and the loop beats only between
     polls, so a live lead read as `no lead alive`. The heartbeat now runs on its own while the poll waits."""
     beats = []
 
     def slow_poll(repo, state, me, *_):
-        time.sleep(0.5)  # stands in for gh_gate's sleep on a spent share
+        time.sleep(0.5)  # stands in for gh_gate's sleep on a rate limit
         state["pending"].append(["for lead: hi", True])
     monkeypatch.setattr(wait, "BEAT_EVERY", 0.05, raising=False)
     monkeypatch.setattr(wait, "poll", slow_poll)

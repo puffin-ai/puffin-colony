@@ -68,11 +68,10 @@ WARM_PROMPT = ("You open warm, with no card yet: read your role's skill and the 
 RENAME = ("Rename this session in the app's sidebar to {name}, with the app's own rename tool when you have one; "
           "when you have none, skip this quietly.")
 SESSION_NAME = re.compile(r"[a-z0-9][a-z0-9.-]*")
-RESEARCHER, SPEC, TESTER = "researcher", "spec", "tester"  # the sessions `colony research`, `spec` and `tester` open
+RESEARCHER, SPEC = "researcher", "spec"  # the sessions `colony research` and `colony spec` open
 ROLES = ("lead", "builder", "reviewer", "walker", "fixer")
 # Roles a colony.toml may leave out: each one missing takes the builder's settings.
-BUILDER_LIKE = (RESEARCHER, SPEC, TESTER)
-FULL = 90.0  # an account at or past this percent of a window has no room, for has_room
+BUILDER_LIKE = (RESEARCHER, SPEC)
 REQUIRED = {
     "project": ("name", "repo", "base", "checks"),
     "gate": ("rubric", "max_rounds", "walk"),
@@ -430,24 +429,6 @@ def read_windows(saved, now: datetime) -> dict[str, tuple[float, datetime | None
     return found
 
 
-def five_hour_usage(config_dir: str) -> float | None:
-    """The account's saved 5-hour usage in percent, 0 once that window has reset, or None when none is saved."""
-    window = usage(config_dir).get("five_hour")
-    return None if window is None else window[0]
-
-
-def fullest(config_dir: str) -> float | None:
-    """The account's binding usage: its fuller window's percent, or None when it has no reading."""
-    windows = usage(config_dir)
-    return max(used for used, _ in windows.values()) if windows else None
-
-
-def has_room(config_dir: str) -> bool:
-    """Whether an account's folder is on this computer and every saved window, if any, is under FULL percent."""
-    used = fullest(config_dir)
-    return Path(config_dir).is_dir() and (used is None or used < FULL)
-
-
 def room_text(name: str, config_dir: str) -> str:
     """One account's room for a status, such as `admin: 5h 40% (resets 23:50 UTC), week 63% (resets Sat 10:00 UTC),
     read 3 min ago`, or `admin: no reading`. The reading's age shows whenever Claude Code saved its time, so an old
@@ -532,12 +513,6 @@ def pick_with_room(config: dict, person: str, now: datetime | None = None, skip=
                 _, _, name, why = ranked[0]
                 return name, config["accounts"][name]["config_dir"], why + (" (last resort)" if names is last else "")
     return None
-
-
-def pick_account(config: dict, person: str) -> tuple[str, str]:
-    """The person's account for a new session, as (name, config_dir) (pick)."""
-    name, folder, _ = pick(config, person)
-    return name, folder
 
 
 def choose_account(config: dict, args) -> tuple[str, str]:
@@ -753,7 +728,7 @@ def launch_path(config: dict, title: str, suffix: str) -> Path:
 
 
 def launch(config: dict, args, session: str, role: str, prompt: str, title: str = "") -> int:
-    """Open one session on --account, else the person's account (pick_account): in cmux, in this terminal, or in the
+    """Open one session on --account, else the person's account (pick): in cmux, in this terminal, or in the
     background.
 
     A background session runs under Remote Control, so the person follows it in the Claude app, or with
@@ -1063,11 +1038,6 @@ def lead_pairs(config: dict, args, name: str, token: str) -> list[tuple[str, str
     from colony import wait
 
     return [(SESSION_ENV, LEAD), (wait.LEAD_ENV, name), (PERSON_ENV, person_of(config, args)), (wait.TOKEN_ENV, token)]
-
-
-def lead_env(config: dict, args, name: str, token: str) -> str:
-    """The env line a claimed lead starts every colony command with."""
-    return env_line(*lead_pairs(config, args, name, token))
 
 
 def claim(config: dict, args) -> int:
@@ -2158,7 +2128,7 @@ def brief(name: str) -> tuple[str, str]:
 
 
 def open_brief(config: dict, args, role: str, **values: str) -> int:
-    """Open a researcher, the spec agent or a tester on this computer, whose first prompt is its brief filled in:
+    """Open a researcher or the spec agent on this computer, whose first prompt is its brief filled in:
     `{project}`, `{knowledge}` (the vault folder, `[knowledge] vault`) and the request (`{question}`, `{feature}` or
     `{release}`)."""
     from colony import batch, vault
@@ -2173,7 +2143,7 @@ def open_brief(config: dict, args, role: str, **values: str) -> int:
                             **values)
     except KeyError as e:
         raise ColonyError(f"{source}: {e.args[0]}") from None
-    from colony import boot, capacity  # a lead's researcher, spec agent or tester is its helper: placed as one,
+    from colony import boot, capacity  # a lead's researcher or spec agent is its helper: placed as one,
 
     capacity.choose_helper_account(config, args)  # off a live lead's own account, and started with its orders
     return launch(config, args, role, role, with_orders(prompt, boot.helper_brief(config)))
@@ -2585,7 +2555,7 @@ def take(config: dict, args) -> int:
         try:
             board.set_fields(config, args.card, mark)
             print(f"#{args.card} is yours, {me}: In progress.")
-        except wait.RateLimited as e:  # its checks passed: only the write budget holds the mark back (board.owe)
+        except wait.RateLimited as e:  # its checks passed: only the rate limit holds the mark back (board.owe)
             board.owe(config, args.card, mark)
             print(f"#{args.card} is yours, {me}: In progress once your wait sends its board mark, as {e}.")
     else:  # a mode with the board off, such as solo, has no board to mark: the claim is the start line's ack
@@ -2597,6 +2567,9 @@ def take(config: dict, args) -> int:
     from colony import improve
 
     improve.task_open(config, args.card, card.get("body") or "")  # the self-improving agent times the task from here
+    if other := cards.elsewhere(config, card.get("body") or ""):  # a Colony fix's work lives in its own repo
+        print(other_worktree(config, me, args.card, other))
+        return 0
     start = f"origin/{config['project']['base']}"
     if subprocess.run(["git", "rev-parse", "--verify", "--quiet", f"origin/{card_branch(args.card)}"],
                       capture_output=True).returncode == 0:
@@ -2604,6 +2577,25 @@ def take(config: dict, args) -> int:
         print(f"Its images are on {start}, so your branch starts there, not from the base.")
     print("Make its worktree with:\n  " + worktree_command(config, me, args.card, start))
     return 0
+
+
+def other_worktree(config: dict, me: str, card: int, repo: str) -> str:
+    """Where a card whose `Repo:` line names another repo gets its worktree: in that repo's own clone on this
+    computer (repos.clone_of), in the clone's worktrees folder, from its origin's default branch, so its own
+    `colony tidy` and git see it; or, with no clone known here, the words that say to make it in that clone."""
+    from colony import repos
+
+    name = f"{config['project']['name']}-{me}-{card}"
+    clone = repos.clone_of(repo, repo_root())
+    if clone is None:
+        return (f"Its work lives in {repo}, and no clone of it is known on this computer: make its worktree in your "
+                f"own clone of {repo}, in that clone's worktrees folder, such as `git worktree add .worktrees/{name} "
+                f"-b {me}/{card} origin/HEAD` run inside it, never in this repo's worktrees folder.")
+    git = f"git -C {shlex.quote(clone.as_posix())}"
+    start = _out(["git", "-C", str(clone), "symbolic-ref", "--short", "refs/remotes/origin/HEAD"]) or "origin/HEAD"
+    folder = repos.worktrees_of(clone) / name
+    return (f"Its work lives in {repo}, so its worktree goes in that repo's clone, {clone.as_posix()}. Make it with:\n"
+            f"  {git} fetch origin && {git} worktree add {shlex.quote(folder.as_posix())} -b {me}/{card} {start}")
 
 
 def worktree_command(config: dict, me: str, card: int, start: str) -> str:
@@ -3026,9 +3018,9 @@ def main(argv=None) -> int:
     if portable.needs_utf8():
         return portable.relaunch_in_utf8(sys.argv[1:] if argv is None else list(argv))
     from colony import repos  # the repo's pin decides the version, before parsing, and an old install says so
-    if note := repos.update_notice():
-        print(note, file=sys.stderr)
     words = sys.argv[1:] if argv is None else list(argv)
+    if words[:1] not in (["session-hook"], ["hooks"]) and (note := repos.update_notice()):  # a hook keeps its budget
+        print(note, file=sys.stderr)
     handed = repos.hand_off(words)
     if handed is not None:
         return handed
