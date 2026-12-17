@@ -12,10 +12,13 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import hashlib
 import json
 import re
 import sys
+import time
 from datetime import datetime, timezone
+from pathlib import Path
 
 from colony import cli, portable, wait
 
@@ -128,18 +131,66 @@ def graphql(query: str, **variables: str) -> dict:
     return answer["data"]
 
 
+# What every board command read first, again and again: which project the board is and which fields it has. Neither
+# changes when a card does, so this computer keeps each for KEEP_BOARD seconds (kept), past the writes that drop the
+# read copies (wait.cached_read). In the trial of 2026-12-17 the two were 73 of a batch's 614 calls.
+KEEP_BOARD = 3600
+KEPT = "board"  # the folder under wait.gh_home() that holds them
+
+
+def kept_path(key: str) -> Path:
+    """The file that keeps one board read, by its key."""
+    return wait.gh_home() / KEPT / f"{hashlib.sha1(key.encode()).hexdigest()}.json"
+
+
+def kept(key: str):
+    """A board read this computer kept under KEEP_BOARD seconds ago (keep), else None. Only with wait.GH_SHARED, as
+    the read copies."""
+    if not wait.GH_SHARED:
+        return None
+    entry = wait.read_json(kept_path(key), None)
+    if not isinstance(entry, dict) or not isinstance(entry.get("at"), (int, float)) or "value" not in entry:
+        return None
+    return entry["value"] if time.time() - entry["at"] < KEEP_BOARD else None
+
+
+def keep(key: str, value) -> None:
+    """Keep a board read for the other commands on this computer (kept)."""
+    if wait.GH_SHARED:
+        wait.note_json(kept_path(key), {"at": time.time(), "value": value})
+
+
+def forget(*keys: str) -> None:
+    """Drop kept board reads, so the next command reads them from GitHub: after `board init` changed the fields, or a
+    write that failed, which may have used a field or a board that is gone."""
+    for key in keys:
+        with contextlib.suppress(OSError):
+            kept_path(key).unlink()
+
+
+def board_key(config: dict) -> str:
+    """The key the board's own identity is kept under (find_board): its owner and number, else its title."""
+    return f"board {owner(config)} {config.get('board', {}).get('number') or title(config)}"
+
+
 def find_board(config: dict) -> dict | None:
     """The board as {number, id, url}: the project `[board] number` names, else the owner's open project with the
-    board's title, else None."""
+    board's title, else None. A board found is kept for the other commands here (kept)."""
+    if found := kept(board_key(config)):
+        return found
     login, number = owner(config), config.get("board", {}).get("number")
+    board = None
     if number:
         found = json.loads(_gh("project", "view", str(number), "--owner", login, "--format", "json"))
-        return {"number": found["number"], "id": found["id"], "url": found.get("url", "")}
-    listed = json.loads(_gh("project", "list", "--owner", login, "--format", "json", "--limit", "200") or "{}")
-    for project in listed.get("projects", []):
-        if project.get("title") == title(config) and not project.get("closed"):
-            return {"number": project["number"], "id": project["id"], "url": project.get("url", "")}
-    return None
+        board = {"number": found["number"], "id": found["id"], "url": found.get("url", "")}
+    else:
+        listed = json.loads(_gh("project", "list", "--owner", login, "--format", "json", "--limit", "200") or "{}")
+        board = next(({"number": project["number"], "id": project["id"], "url": project.get("url", "")}
+                      for project in listed.get("projects", [])
+                      if project.get("title") == title(config) and not project.get("closed")), None)
+    if board is not None:
+        keep(board_key(config), board)
+    return board
 
 
 def need_board(config: dict) -> dict:
@@ -150,10 +201,16 @@ def need_board(config: dict) -> dict:
     return board
 
 
-def fields(board: dict) -> dict[str, dict]:
-    """The board's fields by squashed name, each with its id, name, dataType and, for a single select, its options."""
+def fields(board: dict, fresh: bool = False) -> dict[str, dict]:
+    """The board's fields by squashed name, each with its id, name, dataType and, for a single select, its options:
+    the copy this computer kept (kept), unless `fresh`, else one read, which is kept."""
+    key = f"fields {board['id']}"
+    if not fresh and isinstance(found := kept(key), dict):
+        return found
     nodes = graphql(FIELDS_QUERY, id=board["id"])["node"]["fields"]["nodes"]
-    return {squash(node["name"]): node for node in nodes if node and node.get("name")}
+    found = {squash(node["name"]): node for node in nodes if node and node.get("name")}
+    keep(key, found)
+    return found
 
 
 def _option(opt: dict) -> str:
@@ -211,13 +268,14 @@ def items(board: dict) -> list[dict]:
 def init(config: dict, args) -> int:
     """`colony board init`: make the board, or find it, and give it every field with its options."""
     login, name, repo = owner(config), title(config), config["project"]["repo"]
+    forget(board_key(config))  # init reads the board as GitHub has it now, never a kept copy
     board = find_board(config)
     made = board is None
     if made:
         created = json.loads(_gh("project", "create", "--owner", login, "--title", name, "--format", "json"))
         board = {"number": created["number"], "id": created["id"], "url": created.get("url", "")}
         _gh("project", "link", str(board["number"]), "--owner", login, "--repo", repo.split("/", 1)[-1])
-    have, added, changed = fields(board), [], []
+    have, added, changed = fields(board, fresh=True), [], []
     for field, options in FIELDS.items():
         found = have.get(squash(field))
         if found is None:
@@ -227,6 +285,7 @@ def init(config: dict, args) -> int:
             added.append(field)
         elif options and found.get("dataType") == "SINGLE_SELECT" and ensure_options(found, options):
             changed.append(field)
+    forget(f"fields {board['id']}")  # init may have changed them, so every command reads them again
     print(f"{'made' if made else 'found'} the board {name}: {board['url']}")
     print(f"fields added: {', '.join(added) or 'none'}; options added: {', '.join(changed) or 'none'}")
     return 0
@@ -319,27 +378,43 @@ def set_fields(config: dict, card: int, pairs: list[tuple[str, str]], found: dic
     if unknown:
         raise cli.ColonyError(f"the board has no field {unknown[0]!r}: choose from {', '.join(FIELDS)}")
     board = found or need_board(config)
-    have = fields(board)
-    missing = [field for field, _ in pairs if squash(field) not in have]
-    if missing:
-        raise cli.ColonyError(f"the board lacks the field {missing[0]!r}: run `{cli.NAME} board init`")
+    copy = kept(f"fields {board['id']}")
+    try:
+        checked = checked_fields(board, pairs, copy if isinstance(copy, dict) else fields(board))
+    except cli.ColonyError:  # a kept copy may be older than an option or field `board init` added since
+        if not isinstance(copy, dict):
+            raise
+        checked = checked_fields(board, pairs, fields(board, fresh=True))
     url = f"https://github.com/{config['project']['repo']}/issues/{card}"
-    checked = [(have[squash(field)], value) for field, value in pairs]
-    for field, value in checked:
-        edit_args(board, "", field, value)
-    item, held = ("", None) if new else card_item(config, board, card)
-    if not item:  # an added item may be one the archive gives back with its old values, so each field is written
-        item = json.loads(_gh("project", "item-add", str(board["number"]), "--owner", owner(config), "--url", url,
-                              "--format", "json"))["id"]
-    writes = [(field, value) for field, value in checked if held is None
-              or held.get(field["id"], "") != (edit_args(board, item, field, value)[-1] if value else "")]
-    if len(writes) == 1:
-        _gh(*edit_args(board, item, *writes[0]))
-    elif writes:
-        graphql(edits_mutation(board, item, writes))
+    try:
+        item, held = ("", None) if new else card_item(config, board, card)
+        if not item:  # an added item may be one the archive gives back with its old values, so each field is written
+            item = json.loads(_gh("project", "item-add", str(board["number"]), "--owner", owner(config), "--url",
+                                  url, "--format", "json"))["id"]
+        writes = [(field, value) for field, value in checked if held is None
+                  or held.get(field["id"], "") != (edit_args(board, item, field, value)[-1] if value else "")]
+        if len(writes) == 1:
+            _gh(*edit_args(board, item, *writes[0]))
+        elif writes:
+            graphql(edits_mutation(board, item, writes))
+    except cli.ColonyError:  # the kept board or fields may be gone: the next command reads them again
+        forget(board_key(config), f"fields {board['id']}")
+        raise
     for note in notes:  # only once every write went through, so a refused call never claims to have set a Status
         print(f"{cli.NAME}: {note}", file=sys.stderr)
     return [(field["name"], value) for field, value in checked]
+
+
+def checked_fields(board: dict, pairs: list[tuple[str, str]], have: dict[str, dict]) -> list[tuple[dict, str]]:
+    """Each (field, value) pair with the board's field for it, every name and value checked before any write, so a
+    typo changes nothing; raises on a field the board lacks or a value it has no option for."""
+    missing = [field for field, _ in pairs if squash(field) not in have]
+    if missing:
+        raise cli.ColonyError(f"the board lacks the field {missing[0]!r}: run `{cli.NAME} board init`")
+    checked = [(have[squash(field)], value) for field, value in pairs]
+    for field, value in checked:
+        edit_args(board, "", field, value)
+    return checked
 
 
 @contextlib.contextmanager

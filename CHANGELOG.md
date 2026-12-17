@@ -67,6 +67,10 @@ A repair release. A batch's result tells the truth, a bug is reproduced before i
 - The watchdog no longer keeps the pinned `Colony: status` issue; `colony watch --page` and `[watch] page` are gone.
 - `colony card new` makes a card in 7 GitHub calls instead of about 15: it finds the board once, reads no board item for an issue it just made, writes Status, Lead, Size and Last update in one GraphQL mutation instead of four `item-edit` calls, and reads the closed cards' medians for its calibration line once an hour on this computer. Every board write of several fields, such as `colony take`'s, is one mutation too. Every check stays: the open-card limit, the duplicate, overlap and reserved-name reads, the folder and bug-card rules. In a trial six cards took 1.9 minutes.
 
+### A batch's fixed cost
+
+- Which project the board is, and its fields, are read once an hour on a computer instead of by every `colony post`, `take`, `card new` and `board set`: 73 of one trial batch's 614 GitHub calls. A field or option the kept list lacks is read again from GitHub, `colony board init` and a failed board write drop the kept copy, and each card's own item is still read before every write.
+
 ### What a session reads
 
 - New `colony playbook <role or section>` prints only that part of the playbook, and the session prompts use it. A lead reads about 6,300 words at start instead of 14,400, a builder about 3,100 instead of 13,500.

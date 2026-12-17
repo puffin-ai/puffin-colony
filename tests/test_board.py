@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from conftest import stub_path
-from colony import board, cli
+from colony import board, cli, wait
 
 GH_STUB = """#!{python}
 import json, pathlib, sys
@@ -332,3 +332,48 @@ def test_the_board_title_comes_from_the_config_else_the_project_name():
     from colony import board
     assert board.title({"project": {"name": "demo"}}) == "Colony: demo"
     assert board.title({"project": {"name": "demo"}, "board": {"title": "Demo Colony"}}) == "Demo Colony"
+
+
+def test_board_commands_on_one_computer_read_which_board_it_is_and_its_fields_once(gh, monkeypatch):
+    # The trial of 2026-12-17: every `colony post`, `take`, `card new` and `board set` read the project and its fields
+    # again, 73 of a batch's 614 calls, since each card write drops the computer's read copies (wait.cached_read).
+    monkeypatch.setattr(wait, "GH_SHARED", True)
+    gh.answer("project list", LISTED)
+    gh.answer("fields(first", fields_answer(*FULL))
+    gh.answer("projectItems", card_item_answer(("PVTI_12", "PVT_3", False, {})))
+    for card, helper in ((12, "builder-1"), (12, "builder-2"), (12, "builder-3")):
+        board.set_fields(CONFIG, card, [("Helper", helper)])
+    assert len(gh.called("project", "list")) == 1
+    assert len([call for call in gh.calls() if any("fields(first" in arg for arg in call)]) == 1
+    assert len([call for call in gh.calls() if any("projectItems" in arg for arg in call)]) == 3  # read every time
+    assert [edit[:3] for edit in gh.edits() if edit[0] == "F4"] == [["F4", "--text", "builder-1"],
+                                                                     ["F4", "--text", "builder-2"],
+                                                                     ["F4", "--text", "builder-3"]]
+
+
+def test_a_kept_field_list_without_an_option_is_read_again_and_init_and_a_failed_write_drop_it(gh, monkeypatch):
+    monkeypatch.setattr(wait, "GH_SHARED", True)
+    old = [field("F1", "Title"), field("F2", "Status", "SINGLE_SELECT", ("To do",)), *FULL[2:]]
+    board.keep("fields PVT_3", {board.squash(node["name"]): node for node in old})
+    gh.answer("project list", LISTED)
+    gh.answer("fields(first", fields_answer(*FULL))
+    gh.answer("projectItems", card_item_answer(("PVTI_12", "PVT_3", False, {})))
+    board.set_fields(CONFIG, 12, [("Status", "Done")])  # the kept copy has no Done: GitHub's list has
+    assert gh.edits()[0] == ["F2", "--single-select-option-id", "F2-3"]
+    assert board.kept("fields PVT_3")["status"]["options"][3]["name"] == "Done"
+    gh.answer("mutation { f0: ", "", code=1)
+    with pytest.raises(cli.ColonyError):
+        board.set_fields(CONFIG, 12, [("Status", "In review")])
+    assert board.kept("fields PVT_3") is None and board.kept(board.board_key(CONFIG)) is None
+    board.keep("fields PVT_3", {"stale": {}})
+    board.init(CONFIG, parse("board", "init"))
+    assert board.kept("fields PVT_3") is None
+
+
+def test_without_the_computers_shared_reads_nothing_is_kept(gh):
+    gh.answer("project list", LISTED)
+    gh.answer("fields(first", fields_answer(*FULL))
+    gh.answer("project item-add", {"id": "PVTI_12"})
+    board.set_fields(CONFIG, 12, [("Helper", "builder-1")])
+    board.set_fields(CONFIG, 12, [("Helper", "builder-2")])
+    assert len(gh.called("project", "list")) == 2 and board.kept(board.board_key(CONFIG)) is None
