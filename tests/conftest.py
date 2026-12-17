@@ -264,6 +264,14 @@ def own_gate_record(monkeypatch, tmp_path):
 
 
 @pytest.fixture(autouse=True)
+def own_tidy_log(monkeypatch, tmp_path):
+    """Each test keeps the log of the tidy a batch ends with in its own folder, never the real
+    ~/.colony/<project>/tidy-<batch>.log."""
+    from colony import batch
+    monkeypatch.setattr(batch, "tidy_log", lambda b: tmp_path / "colony-tidy" / f"tidy-{b.name}.log")
+
+
+@pytest.fixture(autouse=True)
 def own_locks(monkeypatch, tmp_path):
     """Each test keeps the computer's named locks, which every check run takes a slot of, in its own folder, so no
     test waits on another's slot or writes to the real ~/.colony/locks."""
