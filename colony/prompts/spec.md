@@ -18,6 +18,7 @@ The knowledge vault is `{knowledge}/`. Its rules are in `.colony/rules/`, and it
 
 ## 3. Write the requirements and ask for approval
 
+- Start from the person's words on the card's `Asked:` line, which every requirement serves. Before the acceptance criteria, answer the four questions `colony playbook sharpen` asks: what a top professional would do here that the request doesn't ask for, the rawest material they would start from, their methods and tools, and what other than you or the person would show the result is right. Write the answers into the requirements as criteria that can pass or fail.
 - Link each PRD requirement the feature delivers by its identifier, without copying its text. Add a product requirement the PRD lacks to the PRD in the same branch. Number each requirement no PRD owns from the page's `code` field, as one testable statement with one force word, and give every requirement acceptance criteria a test can decide.
 - Mark each open question with `[NEEDS CLARIFICATION: <the question>]`. Post each one as `colony needs "<the question>" --default "<your pick>"`. Record your default under Clarifications with a link to its line, in place of the marker, and keep working on it. When the owner's answer differs, change the requirements first, then the design and the tasks.
 - Ask the owner to approve the requirements with `colony needs "Approve the requirements of <feature>? <link to the page on your branch>" --default "no cards until you approve"`. The lead cuts no card before the owner says yes.

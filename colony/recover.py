@@ -148,7 +148,7 @@ def note_session(config: dict, event: dict, kind: str, now: float | None = None)
     times of the name's fresh starts (SessionStart with source "startup") in the last day, carries over: a helper
     started more than [improve] restarts times in a day is a bug (improve.helper_restarts). A prompt the person
     typed in a lead or an orchestrator session also stamps `typed`, which tells a batch whether they are at this
-    computer (last_typed); the prompt itself is never kept."""
+    computer (last_typed); the prompt itself is never kept here (asked.py keeps it, apart, for 48 hours)."""
     name = session_name()
     if not name:
         return

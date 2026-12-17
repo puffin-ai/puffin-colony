@@ -993,17 +993,23 @@ def unread(config: dict, args) -> int:
 
 def show_unread(config: dict, args) -> int:
     """The prompt hook's work, under its budget (unread)."""
-    from colony import messages, recover, wait
+    from colony import asked, messages, recover, wait
 
-    # The prompt stays in the window and is never kept: only the standing orders' correction reminder reads it
-    # (profile.py), and the session ledger checks whether it opens like a prompt Colony types itself
-    # (recover.typed_by_person). Redelivery and the rest of the ledger read only the event's name, source and ids.
+    # The standing orders' correction reminder reads the prompt (profile.py), and the session ledger checks whether it
+    # opens like a prompt Colony types itself (recover.typed_by_person). In a lead or an orchestrator session the
+    # person's typed message is kept on this computer for 48 hours, unless `intake.keep_words` is off, so an `Asked:`
+    # line can be checked against it (asked.py); it goes nowhere else. Redelivery and the rest of the ledger read only
+    # the event's name, source and ids.
     event = hook_event()
     me = os.environ.get(cli.SESSION_ENV, "").lower()
     if not me:
         return 0
     kind = "start" if event.get("hook_event_name") == "SessionStart" else "prompt"
     keep_ledger("unread", lambda: recover.note_session(config, event, kind))
+    try:
+        asked.keep(config, event)
+    except (cli.ColonyError, OSError, ValueError, KeyError, TypeError) as e:
+        print(f"{cli.NAME} hooks unread: the person's words were not kept: {e}", file=sys.stderr)
     from colony import profile  # the standing orders when a session starts, and any change since (profile.py)
 
     for line in profile.hook_lines(config, me, str(event.get("prompt") or "")):
