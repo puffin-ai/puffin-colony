@@ -328,16 +328,23 @@ def mcp_step(unanswered: list[str], root: str, account: str, config_dir: str) ->
 def trusted(config_dir: str, root: str, windows: bool = portable.WINDOWS) -> bool:
     """Whether the account has trusted `root`, a folder above it, or the main checkout of its clone, which Claude Code
     trusts a worktree by, so a session there opens without Claude Code's one-time trust question:
-    hasTrustDialogAccepted in the folder's project entry in the account's state file. Nothing here changes a setting;
-    trust.answer does, for the person's own repository."""
+    hasTrustDialogAccepted in the folder's project entry in the account's state file. The closest folder with an
+    answer decides: a trusted / does not count for a folder under a /Users/ana marked not trusted, where Claude Code
+    still asks. Nothing here changes a setting; trust.answer does, for the person's own repository."""
     from colony.folders import main_checkout
 
     projects = _state(config_dir).get("projects")
+    if not isinstance(projects, dict):
+        return False
+
+    def answer(folder: Path) -> bool | None:  # the folder's own answer, or None when its entries give none
+        found = [entry.get("hasTrustDialogAccepted") for key, entry in projects.items()
+                 if isinstance(entry, dict) and portable.same_path(key, str(folder), windows)]
+        return True if any(one is True for one in found) else False if any(one is False for one in found) else None
+
     main = main_checkout(Path(root)) if Path(root).is_dir() else None
-    folders = [str(folder) for folder in [Path(root), *Path(root).parents, *([main] if main else [])]]
-    return isinstance(projects, dict) and any(
-        isinstance(entry, dict) and entry.get("hasTrustDialogAccepted") is True
-        and any(portable.same_path(key, folder, windows) for folder in folders) for key, entry in projects.items())
+    chains = [[Path(root), *Path(root).parents], *([[main, *main.parents]] if main else [])]
+    return any(next((found for found in map(answer, chain) if found is not None), False) for chain in chains)
 
 
 def trust_step(title: str, where: str, account: str, why: str) -> str:

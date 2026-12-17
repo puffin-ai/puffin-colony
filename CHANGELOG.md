@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Fixes from trial 2
+
+- Colony takes an account's trust of a folder from the closest folder whose entry holds an answer, as Claude Code asks: a trusted `/` no longer counts under a home folder marked not trusted, so `colony open` answers the trust question or tells the lead, instead of leaving a helper waiting on it.
+
 ## 0.20.0, 2026-12-16
 
 A repair release. A batch's result tells the truth, a bug is reproduced before it is fixed, Journeys show what kind of proof stands behind a step, a preview says blocked instead of ready, hooks keep a time budget, and Colony reads GitHub far less and no longer refuses its own commands against a share it computed. Seven commands nobody ran are gone.

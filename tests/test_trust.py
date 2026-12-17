@@ -103,6 +103,21 @@ def test_a_worktree_outside_the_checkout_counts_as_the_project_too(home, repo):
     assert cli.trusted(work, str(tree))  # Claude Code trusts a worktree by its main checkout
 
 
+def test_the_closest_folder_with_an_answer_decides_trust(home, repo):
+    """Trial 2: an account trusted / but marked its home folder not trusted, and Claude Code asked in a clone under
+    it, while Colony took the clone as trusted, so six helpers waited 20 minutes on the question."""
+    tree = home / "trees" / "card"
+    git("worktree", "add", "-q", "-b", "card", str(tree), cwd=repo)
+    work = account(home, state_text({"/": entry(True), str(home): entry(False)}))
+    assert not cli.trusted(work, str(repo)) and not cli.trusted(work, str(tree))
+    work = account(home, state_text({"/": entry(True), str(home): entry(False), str(repo / "src"): entry(True)}))
+    assert not cli.trusted(work, str(repo))  # a folder below says nothing about the one above it
+    work = account(home, state_text({"/": entry(True), str(home): entry(False), str(repo): entry(True)}))
+    assert cli.trusted(work, str(repo)) and cli.trusted(work, str(tree))  # closer than the home folder's no
+    work = account(home, state_text({"/": entry(True), str(home): unflagged()}))
+    assert cli.trusted(work, str(repo))  # an entry with no answer leaves it to the folder above
+
+
 def test_a_missing_entry_is_added_last_holding_the_answer_alone(home, repo):
     before = state_text({"/elsewhere/other": entry(True)})
     work = account(home, before)
