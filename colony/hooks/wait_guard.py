@@ -358,7 +358,7 @@ MERGE_YESES = "merge-yeses.json"  # the person's yes to each pull request in ask
 MERGE_YES_PHRASE = "colony merge yes"  # decisions.MERGE_YES_PHRASE: a comment's yes, before the head commit's sha
 # A Bash line that names a file the merge guard reads the person's ask mode from, quotes left out: only `colony merges`
 # at their own terminal writes them (state_refusal).
-MERGE_STATE = re.compile(r"(?<![\w-])(merge-yeses|merges)\.json(?![\w-])", re.IGNORECASE)
+MERGE_STATE = re.compile(r"(?<![\w-])(merge-yeses|merges|gates)\.json(?![\w-])", re.IGNORECASE)
 PR_MERGE_VALUE_OPTIONS = {"-t", "--subject", "-b", "--body", "-F", "--body-file", "--match-head-commit", "-A",
                           "--author-email"}
 GH_API_VALUE_OPTIONS = {"-X", "--method", "-H", "--header", "-f", "--raw-field", "-F", "--field", "--input", "-q",
@@ -2801,12 +2801,30 @@ def gh_readies(command: str, cwd: str, depth: int = 0) -> list[str]:
         if is_shell(name) or name == "eval":
             found += [reason for inner in shell_lines(name, program[1:]) for reason in gh_readies(inner, cwd, depth + 1)]
             continue
+        if name == "xargs" and (sub := fed(program[1:], "gh", GH_COMMANDS, {"create", "ready", "api"})):
+            found.append(ready_refusal("", f"`xargs` running `gh` ({sub}) with words the guard can't see", cwd))
+            continue
         if name not in ("gh", "gh.exe"):
             continue
         arguments = program[1:]
         repo = next((value for flag, value in zip(arguments, arguments[1:]) if flag in GH_REPO_FLAGS), "") or next(
             (word.partition("=")[2] for word in arguments if word.startswith("--repo=")), "")
         rest = without_repo_flag(arguments)
+        for _ in range(DEPTH):  # a gh alias stands for the words it expands to, as gh_merges reads it
+            if not rest or rest[0].startswith("-") or rest[0] in GH_COMMANDS:
+                break
+            alias = gh_alias(rest[0], cwd)
+            if alias is None:
+                break  # an extension, such as gh dash
+            if alias.startswith("!"):
+                found += gh_readies(f"{alias[1:]} {shlex.join(rest[1:])}", cwd, depth + 1)
+                rest = []
+                break
+            try:
+                rest = [*shlex.split(alias), *rest[1:]]
+            except ValueError:
+                found.append(ready_refusal("", f"the gh alias `{rest[0]}`, which the guard can't read,", cwd))
+                rest = []
         if rest[:2] == ["pr", "create"]:
             draft, head = create_words(rest[2:])
             if not draft:
@@ -3081,13 +3099,18 @@ def main() -> int:
 
 def state_refusal(command: str) -> str:
     """Why a Bash line may not run because it names merges.json or merge-yeses.json, the files the merge guard reads
-    each lead's merge mode and the person's yes in ask mode from, or "". Only `colony merges` at the person's own
-    terminal writes them, and no reading of a line can tell every write of a file from a read, so a line that names one,
-    even split by quotes, is refused, and the Read and Grep tools read them. A program that builds the name itself
-    gets past it, as docs/safety.md says."""
+    each lead's merge mode and the person's yes in ask mode from, or gates.json, the gate record the ready guard reads,
+    or "". Only `colony merges` at the person's own terminal writes the first two, and only `colony batch` the gate
+    record, and no reading of a line can tell every write of a file from a read, so a line that names one, even split
+    by quotes, is refused, and the Read and Grep tools read them. A program that builds the name itself gets past it,
+    as docs/safety.md says."""
     named = MERGE_STATE.search(command.replace('"', "").replace("'", ""))
     if not named:
         return ""
+    if named.group(1).lower() == "gates":
+        return (f"ready guard: refused, this line names {named.group(0)}, the gate record of the head commits batches "
+                "gated, which the ready guard reads, so only `colony batch` writes it, and no Bash line names it. Read "
+                "it with the Read or Grep tool.")
     holds = "each lead's merge mode" if named.group(1).lower() == "merges" else \
         "the person's yes to each pull request in ask mode"
     return (f"merge guard: refused, this line names {named.group(0)}, which holds {holds} for the merge guard, so "
