@@ -674,6 +674,7 @@ When a release renames or removes a setting, Colony reads the old one at its new
 | `[hack] deploy_environment` | `[project] deploy_environment`. |
 | `[people.<person>] prefer_account` | Gone: `[pool] order` and `[people.<person>] accounts` set which account goes first. |
 | `[people.<person>] drain` | Gone: `[pool] reserve` keeps an account free, and `[pool] out_at` says when a session switches. |
+| `[github] calls_per_minute` | Gone: Colony no longer caps its own calls, and waits out only a limit GitHub itself reports. |
 
 ## `[cards]`
 
