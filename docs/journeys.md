@@ -55,7 +55,7 @@ by = "apps/web/src/features/student/_components/setup/sources-step.test.tsx::sho
 | `uses` | The shared steps this one shows inside it, by id, so a change to a shared step marks this one changed too. |
 | `route` | The address the step's screen opens at. |
 | `start_as` | The persona whose saved progress stands at this step. |
-| `files` | The source files that draw the step, as globs. Colony also counts the test file of each of its checks, so editing a test marks the step changed and its old runs stale. |
+| `files` | The source files that draw the step, as globs. Colony also counts the test file of each of its checks, so editing a test marks the step changed and its old runs stale, and the files its checks' runs executed (see [What a run records](#what-a-run-records)), so `files` can stay short. |
 | `shot` | `true` asks for a screenshot of the step. Default `false`. |
 
 ### A check's fields
@@ -82,6 +82,25 @@ The check reads every journey and fails, naming the file, the line and the step,
 
 A good map ends on `journeys check: <n> journey(s) and <n> step(s) under journeys/ clean`. A repo with no map folder passes with `no map`.
 
+Before that line the check prints how much of the product source the steps cover, which never fails it: `journeys check: the steps cover 412 of 3508 product source files (11.7%); 9 built step(s) have declared inputs only`. A file counts as covered when a step that is not retired covers it: its `files` match it, it is a check's test file, or a run of its checks executed it.
+
+### What counts as product source
+
+Product source is the code a step should cover, and the code a run can record: files git tracks ending in `.py`, `.js`, `.jsx`, `.ts`, `.tsx`, `.mjs`, `.cjs`, `.mts` or `.cts`. With `[checks] areas` set, only files inside an area's folders count. Never counted:
+
+- a docs folder of `[cycle] docs`;
+- a `[project] generated` glob;
+- the map's own folder, `[journeys] dir`;
+- a test: a file a `[journeys.runners]` glob matches, a name such as `test_*.py`, `*_test.py`, `conftest.py`, `*.test.*` or `*.spec.*`, or a file inside a `tests`, `test`, `__tests__` or `e2e` folder.
+
+### Changes no step covers
+
+A changed product source file that no step covers never passes in silence. `colony fast-check` prints `note: no Journey step covers: <files>` first, `colony journeys run --changed <ref>` prints `journeys run: no Journey step covers: <files>`, and each `colony batch` round that runs journey checks prints the same, each naming the first ten files. It is a note, never a fail: the fix is a step whose checks run that code, or a `files` glob that names it.
+
+### How well selection by changed files does
+
+`--changed` and the batch's checks pick checks by the files a change touches, which can miss a failure. Each `colony journeys run --all` measures it against the last full run on a clean checkout: it works out which checks `--changed <that commit>` would have run, with the map as it stood before this run, and records, beside its own results, each failing check that selection would have missed and each check it would have run that passed. `colony journeys check` sums the newest 20 such runs: `journeys check: across 4 full run(s), selecting checks by changed files missed 1 of 3 failing check(s) (last: web/a.test.ts::signs up) and would have run 12 check(s) needlessly`. The measure is kept in `journeys/selection.json` and changes no result.
+
 ### Route drift
 
 With `[journeys] routes` set, the check runs that command from the repo's top and reads one route per line. It fails on:
@@ -105,7 +124,7 @@ Each entry needs a `route` and its `why`. A command that fails or runs past 120 
 
 A card names the steps it changes on a `Steps:` line in its body, beside its `Folders:` line, such as `Steps: student.berkeley.sources, student.berkeley.calnet-sign-in`. A card that changes no step writes `Steps: none`. All of this needs `[journeys] dir` set in `.colony/colony.toml` and a map in that folder; a project without them sees no change. A card whose `Repo:` line names another repo names that repo's steps, so it goes unchecked here.
 
-A step counts as changed by a branch when the branch changes a file its `files` globs match, or when it `uses` a step that changed, through any number of `uses`. A change to `settings.appearance` so changes `onboarding.appearance`, which shows it.
+A step counts as changed by a branch when the branch changes one of its inputs: a file its `files` globs match, its checks' test files, or a file its checks' runs executed. It also counts when it `uses` a step that changed, through any number of `uses`. A change to `settings.appearance` so changes `onboarding.appearance`, which shows it.
 
 - `colony card new` refuses a step id the map lacks, and names the closest ids. A card with no `Steps:` line gets a note naming the steps whose `files` its `Folders:` and `Files:` lines draw, with the line to add.
 - `colony take` checks the ids again, because the map can change between the card's writing and its take.
@@ -123,7 +142,35 @@ A card that adds a screen adds its step to the map in the same branch, and names
 
 Each `by` test's file picks its runner, the first glob that matches. Colony fills the runner's `{path}` and `{name}` in, each quoted as one word for the shell that runs it, so `-t {name}` takes a test name with spaces, commas and quotes whole. A runner with `{name}` runs one test per command. A runner without it runs a test file once, and its result stands for every check that names a test in that file. A `walk` or `look` check runs no command here. A check whose test file is missing, or that no runner matches, runs no command: it is recorded as `blocked`, and the run prints what is missing, such as `journeys run: blocked web/a.test.tsx::signs up (not run: the test file web/a.test.tsx is missing)`. A check whose test file does not hold its test name, as `colony journeys check` fails it, runs no command either: it is recorded as failed, so its step is failing.
 
-Colony records each check's result, pass, fail or blocked, with the commit, the git tree of the files as they were, uncommitted changes included, whether there were uncommitted changes, and the time, in `journeys/runs.json` beside the checks ledger under `~/.colony/<project>/`. It keeps the last 10 runs of each check, and each command's last output in `journeys/logs/`. The run ends on `journeys run: <n> check(s) of <n> step(s) passed`, or names the count that failed or was blocked and exits 1.
+Colony records each check's result, pass, fail or blocked, with its level of proof (see [A step's state](#a-steps-state)), the commit, the git tree of the files as they were, uncommitted changes included, whether there were uncommitted changes, and the time, in `journeys/runs.json` beside the checks ledger under `~/.colony/<project>/`. It keeps the last 10 runs of each check, and each command's last output in `journeys/logs/`. Each run also names its inputs: `inputs`, the list of files its steps' `files` match, its test file and the files it executed, and `inputs_tree`, a digest of each one's path and content as the commit held them.
+
+### Evidence every computer reads
+
+After each run Colony also writes this computer's counted runs, those on a committed, clean tree, to a ref of its own on origin, `refs/colony/journeys/<computer>`: one commit of `runs.json` and, under `files/`, the file lists its runs name. A run's log stays on the computer that ran it. Each computer writes only its own ref, so two computers writing at once never conflict, and nothing lands on a branch or in a pull request. `colony journeys show`, `colony journeys run` and `colony release` first fetch every computer's ref and read the other computers' runs beside this computer's own, so a fresh clone, another computer or CI sees the same states.
+
+A ref under `refs/colony/` is the shared copy rather than a tracked file, because a run that writes a tracked file leaves the checkout dirty, so its own runs would count for nothing, and two computers committing one file would conflict in every merge. `colony freeze` keeps its holds the same way, in `refs/colony/holds`.
+
+When origin refuses the push, as a code host's rule over `refs/colony/*` does, the run says so once, `journeys run: origin refused the shared copy of the evidence, so only this computer reads these runs: <origin's reason>`, and the runs stay in `runs.json` on this computer as before. A checkout without origin keeps the ref locally. A run from before Colony 0.20 reads as it always did.
+
+A person without Colony reads the evidence with git:
+
+```sh
+git fetch origin 'refs/colony/journeys/*:refs/colony/journeys/*'
+git show refs/colony/journeys/<computer>:runs.json
+git show refs/colony/journeys/<computer>:files/<inputs>.txt   # the files a run was proven on
+git diff --quiet <commit> HEAD -- $(git show refs/colony/journeys/<computer>:files/<inputs>.txt) && echo unchanged
+```
+
+The last line tells whether anything the run depended on changed since its commit. The run ends on `journeys run: <n> check(s) of <n> step(s) passed`, or names the count that failed or was blocked and exits 1.
+
+### What a run records
+
+Each runner command runs with two additions to its environment, so it records the files it executed without any package in Colony or in the project:
+
+- `NODE_V8_COVERAGE` points at a folder of the run's own, and every Node process the command starts, test runner workers included, writes there the scripts it loaded.
+- `PYTHONPATH` starts with a folder holding Colony's small file tracer as `sitecustomize.py`. Each Python process notes the file of each piece of code that starts running, once each, through `sys.monitoring` on Python 3.12 and later, or `sys.setprofile` before, and writes its list at exit and at most once a second while new files start, so a server the run stops still leaves most of its list. A `sitecustomize.py` the project already has still runs after it. A process started with `python -I` or `-S` reads no `PYTHONPATH` and records nothing. Timed on this computer, the tracer's cost stayed inside the noise of nine runs each way (about 5% either side), since each piece of code reports once and is then left alone.
+
+Only files git tracks in the checkout count, so dependencies, build output and other ignored folders drop out, and so do `[project] generated` globs. Colony keeps each run's list once, under its digest, in `journeys/files/`, and the run names it. A step's inputs are its `files`, its checks' test files, and the files of the newest counted run of each check that recorded any. A step whose runs recorded nothing, such as one proven only by a walk or a look, or one whose runner checks a stack started apart from it, keeps its `files` alone, and `colony journeys show` marks it `declared inputs only`, so the thin parts of the map show.
 
 The checks also run at three other times:
 
@@ -146,6 +193,17 @@ The checks also run at three other times:
 | `verified` | Every test check's last counted run passed. |
 
 The first row that applies gives the state, and the map draws each state in its own colour. A `walk` or a `look` never verifies a step, because only the tests prove it works. A retired step is left out.
+
+Beside the state, `colony journeys show` and the dashboard's step panel say what level of proof stands behind it, from each test check's newest counted run, such as `verified …, 1 check(s), proof: unit or render test`. So a render test handed a finished draft never reads as a run through the real app. There are four levels:
+
+| Level | What it is |
+| --- | --- |
+| unit or render test | A test that runs the code in its own process, any test not named below. |
+| browser run on a local stack | A test in an `e2e` folder, or one whose runner names `playwright`, `cypress`, `selenium` or `webdriver`. |
+| agent's walk | A persona walk by the batch's walker. |
+| person's look | The person's own look, `colony walked`. |
+
+Each run records its level when it runs. A run from before Colony recorded levels reads its level from its test's path.
 
 ## The release gate
 
@@ -178,7 +236,7 @@ A batch whose cards name no built step, or a project without a map, walks the sc
 Each step shows its name and the colour of its state from the table above, and a legend says each colour in words. Step ids show only in a step's panel. A count of the steps by state heads the view.
 
 - Drag pans the canvas, and the wheel, a pinch and the − and + buttons zoom it. Fit shows the whole tree with every step's name whole, at desktop and phone width. The control where a branch leaves its step closes and opens that branch.
-- A click or a tap on a step, on its circle or its name, or Enter on a focused step, opens its panel at the right, a bottom sheet on a phone: what the user does and what the screen shows; then three sections, each under its own heading. Verification lists the step's tests, each passed, failed or blocked with its last run. Validation lists its persona walks and the person's looks, each with its result. Cards lists the open cards whose `Steps:` line names the step, as links. A section with nothing in it says so in one line, such as "No open card names this step.", and never disappears. After them come its last check, walk and look, blank until Colony records them; and its kept screenshots, read only from that step's shots folder at `/journeys/shot?step=<id>&name=<file>`.
+- A click or a tap on a step, on its circle or its name, or Enter on a focused step, opens its panel at the right, a bottom sheet on a phone: its state with the level of proof behind it, such as `Verified by unit or render test`, and `Declared inputs only` when no run recorded what it executes; what the user does and what the screen shows; then three sections, each under its own heading. Verification lists the step's tests, each passed, failed or blocked with its last run and its level of proof. Validation lists its persona walks and the person's looks, each with its result. Cards lists the open cards whose `Steps:` line names the step, as links. A section with nothing in it says so in one line, such as "No open card names this step.", and never disappears. After them come its last check, walk and look, blank until Colony records them; and its kept screenshots, read only from that step's shots folder at `/journeys/shot?step=<id>&name=<file>`.
 - The panel's Open in Colony Local opens `[journeys] sign_in` in a new tab, with `{persona}` filled by the step's `start_as` and `{route}` by its `route`, each URL-encoded, as the walker's links are. A check's `runs_as` never fills it, since it can name no persona whose saved progress stands at the step, such as `a fresh address`. A step with no `sign_in`, no `start_as` or no route shows why instead of a link, such as "no persona stands at this step".
 - When the newest run of one of a step's checks failed, its panel links the output at `/journeys/output?step=<id>` on the dashboard's own address, as plain text: the check, its commit and time, then the end of the log Colony kept, read only from Colony's runs folder.
 - Walk mode shows one journey as slides, a trunk alone or a trunk through one of its branches, with the step's newest screenshot, its name and its state's colour. Next, Back and the arrow keys move through it, and Escape closes it.

@@ -217,13 +217,14 @@ def test_a_fast_check_notes_a_changed_step_its_cards_steps_line_does_not_name_an
     git(card, "merge", "-q", "main")
     git(card, "push", "-q", "origin", "main")
     config["journeys"] = {"dir": "journeys", "runners": {"tests/**": "true"}}
-    commit(card, {"src/board.py": "b2\n"}, "the card")
+    commit(card, {"src/board.py": "b2\n", "src/unmapped.py": "u\n"}, "the card")
     body = {"text": "Folders: src/\nSteps: board.view"}
     asked = []
     monkeypatch.setattr(wait, "gh", lambda *args: asked.append(args) or body["text"])
     assert checks.run_fast_check(config, fast_args()) == 0
     out = capsys.readouterr().out.splitlines()
-    assert out[:2] == ["note: step board.week uses board.view, which changed, and #7's Steps: line does not name it",
+    assert out[:3] == ["note: no Journey step covers: src/unmapped.py",  # a change no step covers never passes silently
+                       "note: step board.week uses board.view, which changed, and #7's Steps: line does not name it",
                        "note: add it to the card: `Steps: board.view, board.week`"]
     assert out[-1].startswith("fast check: passed for py: ")
     assert asked[0][:3] == ("issue", "view", "7")

@@ -281,6 +281,7 @@ def gate(config: dict, root, found: branches.Names, head: str, run: str) -> dict
     with merge.one_at_a_time(config):
         wt = merge.worktree(config)
         merge.ready(root, wt, head.removeprefix("origin/"))
+        journeys.sync_shared(config, wt)  # another computer's runs at this head count too
         mapped = journeys.load(config, wt) or []
         sha = merge._git(wt, "rev-parse", "HEAD")
         gating = [step for journey in mapped if journey.gate != "warn" for step in journey.steps

@@ -2895,12 +2895,19 @@ def card_steps(b: Batch) -> list[str]:
 
 def journey_checks(b: Batch, r: int) -> list[Finding]:
     """Run the checks of every step the batch's cards name on their `Steps:` lines in round r, in the batch's
-    worktree, recording each (journeys.run_checks), and return the failed ones as findings. Nothing runs without a
+    worktree, recording each (journeys.run_checks), and return the failed ones as findings. First it names the changed
+    product source no step covers (journeys.uncovered_line), a note that never fails the round. Nothing runs without a
     map; a card that does not read, a cardless branch and a card for another repo name no step here."""
     from colony import journeys
 
     if (mapped := journeys.load(b.config, b.wt)) is None:
         return []
+    try:
+        line = journeys.uncovered_line(b.config, mapped, branch_changes(b.wt, b.config["project"]["base"]))
+    except (cli.ColonyError, KeyError):  # origin has no base to compare with
+        line = ""
+    if line:
+        print(f"colony batch {b.name}: {line}", flush=True)
     if not (steps := journeys.steps_by_id(mapped, card_steps(b))):
         return []
     print(f"colony batch {b.name}: round {r} runs the checks of steps {', '.join(s.id for s in steps)}", flush=True)
