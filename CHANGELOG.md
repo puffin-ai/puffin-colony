@@ -2,6 +2,74 @@
 
 ## Unreleased
 
+## 0.20.0, 2026-12-16
+
+A repair release. A batch's result tells the truth, a bug is reproduced before it is fixed, Journeys show what kind of proof stands behind a step, a preview says blocked instead of ready, hooks keep a time budget, and Colony reads GitHub far less and no longer refuses its own commands against a share it computed. Seven commands nobody ran are gone.
+
+### The gate
+
+- A walk that still fails in the last round stops the batch. `colony walked <batch> pass` and then `colony batch --resume` open the pull request, marked "the person passed it". Before, the pull request opened with the failed walk carried as a card, and the person's pass did not survive a stop.
+- `result.md` says `result: N findings open` instead of `done` when findings were carried. Beneath its first line, and at the top of the pull request, six lines state each fact apart: batch, checks, review, walk, open, and `production: not verified by this batch`.
+- Every skipped walk names the rule that skipped it in the tracked reports (`walk-paths`, `no-screen-file`, `walk-off`, `fast`, `tiny`, `later`, `once`). `checks-N.md` names the commit and tree, the computer, the minutes and the runner's count line.
+- Untrue docstrings and comments are docs notes outside `open: N`. They are fixed beside counted findings and listed in the pull request, and no longer drive a round on their own.
+- A `[gate] max_rounds` above Colony's cap of 3 is announced once instead of cut silently.
+- `colony stats --batches` counts batches finished with findings open and walks failed or skipped by rule, from the tracked reports alone. The retro's brief carries the same counts.
+
+### Bugs are reproduced first
+
+- `colony card new` refuses a bug card (a title starting `fix:` or `bug:`, or `Kind: bug`) with no `Reproduce:` line: the failing command under the reporter's conditions and what it printed. A lead that could not reproduce it writes `Reproduce: not reproduced: <what it tried>`, and the builder reproduces it first.
+- A bug card never starts its builder lean, and carries the reporter's own words as `Report:`, which the reviewer reads before the diff. The walker walks the card's `Reproduce:` conditions before any fresh account.
+- New `colony check reproduce "<command>" [--at REF] [--card N]` runs the reproduction as the builder typed it, never from the card's text, and records it in the checks ledger, here or on the commit before the fix. The done line, the review and the pull request show the verdict: reproduced and fixed, not reproduced (passes, never seen failing), still failing, or no reproduction recorded.
+
+### Journeys
+
+- A step is verified, failing, blocked, intermittent, stale, never observed or planned. Only a run on a committed, clean tree counts. A missing test file or runner is recorded as blocked. Editing a check's test makes the step's old pass stale. The release gate reads the new states; before, it compared colour names.
+- A step's inputs include the repository files its checks' runs executed, recorded from Node through `NODE_V8_COVERAGE` and from Python through a small built-in tracer. A step with no record shows `declared inputs only`.
+- A changed source file that no step covers is named by `fast-check`, each batch round and `journeys run --changed`, as a note. `colony journeys check` prints the share of product source the steps cover.
+- Every result shows its level of proof: unit or render test, browser run on a local stack, an agent's walk, or a person's look.
+- Counted runs are pushed to `refs/colony/journeys/<computer>` on origin, so another computer, a fresh clone and plain git can read them. Each computer writes only its own ref; a refused push leaves the evidence on that computer, with a note.
+- `colony journeys run --all` measures the failures a changed-files selection would have missed and the checks it would have run needlessly.
+- `fast-check` notes a step missing from the card's `Steps:` line instead of failing.
+
+### Previews
+
+- A card whose branch the stack skipped, does not hold, or holds at another commit is "Preview blocked" with the reason, never ready, and gets no guide and no walk. The stack's start command must print the `commit` it runs.
+- The revision, sign-in, route and test data are checked before the person is pinged, and all four go in the ping. A failed walk pings the person with its reason. Startup time and time until the screen is ready are shown apart.
+- The branch just asked for goes first, and skipped or replaced branches leave the stack.
+- A preview opens at the Journey step its card changes, as that step's persona; `{fixture}` passes the persona to `[preview] command`. `colony preview step <id>` opens one step.
+- Previews missed while the person is away are saved; the briefing and `colony back` list them, and only `colony preview looked <card> pass|fail` clears one.
+- `colony preview note <card> "<text>"` ties feedback to the commit and address shown and sends it to the builder; the next revision opens at the same state.
+- `colony try` says ready, or "Try blocked" with the reason.
+
+### Away, and authority
+
+- New `colony away [--until HH:MM]` and `colony back`. Your own word that you are away counts before quiet hours and inactivity. A lead that hears "going to sleep", "I'm away" or "back" runs the command.
+- No mode can set merge, budget, decision-gate or never-raise keys, so being away or unattended never widens what an agent may do. Before, a mode could loosen any of these that the team profile had not set.
+
+### GitHub and hooks
+
+- Statuses, the coordination issue's comments and start acknowledgements are read from the computer's shared copy of the comment feed while it is complete. `[github] read_ttl` defaults to 60 seconds, and a status edit no longer drops every cached read.
+- Colony refuses none of its own calls below GitHub's limits: the per-computer and per-session shares, the write split and `[github] calls_per_minute` are gone. A real rate limit is still waited out by every session. A config that still sets the old key loads with a note.
+- The call log names the Colony function behind each call.
+- Every hook keeps a time budget of a few seconds, 8 for session start. It never waits on GitHub, a rate limit or a lock past it, and says in one line when what it shows is over a minute old.
+- The watchdog no longer keeps the pinned `Colony: status` issue; `colony watch --page` and `[watch] page` are gone.
+
+### What a session reads
+
+- New `colony playbook <role or section>` prints only that part of the playbook, and the session prompts use it. A lead reads about 6,300 words at start instead of 14,400, a builder about 3,100 instead of 13,500.
+- A helper's standing orders arrive once, in its first prompt. The lead and builder skills drop what the playbook already holds.
+
+### The guard, self-improve and cleanup
+
+- The guard no longer follows script files a line runs. That check made 1,262 of 2,811 measured blocks.
+- A refused command is always logged, and counts as a Colony bug only when one session meets it 3 times in an hour. A self-improve round proposes its causes as one decision and files issues only after the person's yes.
+- `colony tidy` removes clean, merged worktrees that another clone left in this repository's worktrees folder, and the state files of helpers gone longer than `[limits] stale_days`. `colony take` puts a card of another repository (a `Repo:` line) in that repository's own clone, or says to. Colony no longer remembers repositories in temp folders.
+- The hook commands never wait on the daily update notice.
+
+### Removed
+
+- `colony health`, `branches`, `freeze check`, `plain`, `findings`, `tester` and `step`, with the `[health]`, `[plain]`, `[steps]` and `[testers]` tables: none ran in six weeks of real use. `check-docs` runs only `[knowledge] plugins`; its 11 built-in checks are gone and their old keys are ignored.
+
 ## 0.19.5, 2026-12-12
 
 `colony take` works while the hour's GitHub writes are spent, and a live lead no longer reads as gone while its wait waits on GitHub. A batch stops repeating a fix that doesn't hold, a builder picks up its last conversation instead of starting afresh, and the dashboard's step panel shows Verification, Validation and Cards apart.
