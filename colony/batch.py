@@ -112,11 +112,11 @@ GUIDE_STOP = re.compile(r"^\s*stop:\s*(.+?)\s*$", re.I | re.M)  # the command th
 FINDING = re.compile(r"^\s*(?:[-*]|\d+[.)])?\s*`?(?P<path>[^\s`:]+):(?P<line>\d+)(?:[-–:]\d+)*`?\s*(?:—|–|--?)\s*(?P<text>\S.*)$")
 # A review finding's state. The prompt asks for a leading `open:` or `fixed:` token (STATE_LEAD); reviewers before it
 # wrote the state after the finding, after a spaced dash, as `— fixed: …`, `— fixed.`, `— open` or `— still open`
-# (STATE_TAIL), or alone after the last sentence, `… the six models. fixed` (STATE_END). A line whose state none of
-# them reads is open (finding_state).
+# (STATE_TAIL), or alone after the last sentence, `… the six models. fixed` or `… closed for this batch: fixed`
+# (STATE_END). A line whose state none of them reads is open (finding_state).
 STATE_LEAD = re.compile(r"^\s*(?:[-*]|\d+[.)])?\s*\**\s*(open|fixed)\**\s*:\s*", re.I)
 STATE_TAIL = re.compile(r"\s(?:—|–|--?)\s+\**(still open|not fixed|fixed|open)\b\**(?=\s*(?:[.:;,(]|$))", re.I)
-STATE_END = re.compile(r"[.)]\s+(fixed|open)\W*$", re.I)
+STATE_END = re.compile(r"[.):]\s+(fixed|open)\W*$", re.I)
 CARD_REF = re.compile(r"(?<![\w/])#(\d+)\b")  # a card a finding names, such as `#4651 (builder-3/4651) — …`
 UNPLACED = "?"  # a Finding's card when the batch could not place it on any card: it goes to the lead (tell_unplaced)
 PROSE = "prose"  # read_review's state for a line that is no finding by its form

@@ -304,6 +304,20 @@ REAL_STATES = [
      "stay on an LLM\" is false: the call-site table (lines 181-192) lists nine Haiku calls, and seven of them (small "
      "turn, proposal inference, study material, user summary, chat summary, memory reading, onboarding sort) are "
      "marked \"stays on an LLM\" whole — docs, core.md honesty — change \"Six\" to \"Seven\". open", "open"),
+    ("- apps/web/src/features/workspace/_components/account-provider.tsx:49 — card 1516's Entries→Calendar"
+     ' move still paints after the 150 ms budget — performance.md:37, card #1516 done-when 2 — withdrawn '
+     "as this batch's finding, not fixed in the app. The round-3 commit measures a 273 ms phone median (it"
+     " was 577 ms before the batch). It shows that stubbing Base UI's style reads does not help, because "
+     "the cost is the grid's style and layout: 78 ms style and 109 ms layout on 1,172 grid elements. "
+     "Rounds 2 and 3 missed something on the card itself. builder-3 asked whether the Calendar's first-"
+     'frame forced layout should be its own card, and the lead answered "yes, its own card; I\'m cutting it'
+     ' now". That card is #1530 ("the calendar\'s first frame after a move takes no forced layout", 100 ms '
+     'target, builder-5, open), and #1538 (the route chunk, closed) carries the work further. Done-when 2 '
+     'of #1516 asks that a move read nothing on the server and draw from what the account holds. The walk '
+     'and commits show the reads come after paint. So the leftover time belongs to #1530, not to this '
+     "batch's diff. The batch's docs commit must say so in #1516's done line and in the calendar wiki's "
+     'performance line, with the measured 273 ms and a pointer to #1530. Counted as closed for this batch:'
+     ' fixed', "fixed"),  # alone after a colon
     ("- apps/web/src/b.tsx:30-34 — reads the list twice — data loading — read it once", None),  # a new finding
     ("open: apps/web/src/b.tsx:30 — reads the list twice — data loading — read it once", "open"),  # the prompt's form
     ("fixed: #4651 — no reproduction recorded — tests — run `colony check reproduce --card 4651`", "fixed"),
