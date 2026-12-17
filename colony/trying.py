@@ -126,6 +126,14 @@ def ours(entry: dict) -> bool:
     pid, started = entry.get("pid"), entry.get("started")
     if not isinstance(pid, int) or not started:
         return False
+    if not portable.WINDOWS:
+        # A start command that ended while this run still holds it is a zombie, which Linux reads as running with its
+        # old start time. Collecting it here leaves only its group to ask about.
+        try:
+            if os.waitpid(pid, os.WNOHANG)[0] == pid:
+                return group_runs(pid)
+        except OSError:
+            pass  # not this process's child, as in a later run
     now = started_at(pid)
     if now is not None:
         return now == started
