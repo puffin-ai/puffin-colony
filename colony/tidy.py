@@ -222,8 +222,8 @@ def duplicate(title: str, issues: list[dict]) -> dict | None:
 
 def open_issues(repo: str, bodies: bool = False) -> list[dict]:
     """The repo's open issues, each as {number, title}, and its body too with `bodies`."""
-    return json.loads(wait.gh("issue", "list", "--repo", repo, "--state", "open", "--json",
-                              "number,title,body" if bodies else "number,title", "--limit", "1000") or "[]")
+    return wait.gh_json("issue", "list", "--repo", repo, "--state", "open", "--json",
+                        "number,title,body" if bodies else "number,title", "--limit", "1000")
 
 
 def is_tracking(title: str) -> bool:

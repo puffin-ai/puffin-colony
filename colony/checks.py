@@ -1209,8 +1209,7 @@ def same_command(typed: str, line: str | None) -> bool | None:
 
 def card_issue(config: dict, card: int) -> dict:
     """A card's title and body from GitHub; raises when it can't be read."""
-    found = json.loads(wait.gh("issue", "view", str(card), "--repo", config["project"]["repo"], "--json",
-                               "title,body") or "{}")
+    found = wait.gh_json("issue", "view", str(card), "--repo", config["project"]["repo"], "--json", "title,body")
     return found if isinstance(found, dict) else {}
 
 

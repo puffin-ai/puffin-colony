@@ -848,11 +848,11 @@ def caller(args: tuple[str, ...] = ()) -> str:
     return f"{who} (status)" if status_write(args) else who
 
 
-GH_MACHINERY = frozenset({"gh", "gh_get", "log_call", "called_from",
+GH_MACHINERY = frozenset({"gh", "gh_get", "gh_json", "log_call", "called_from",
                           "side_by_side"})  # wait.py's own steps of one gh call
 # Other modules' thin wrappers around wait.gh, which every call of theirs passes through: the trial of 2026-12-17
 # logged all 351 board calls as `board._gh`, which says nothing of the step that drove them.
-GH_WRAPPERS = frozenset({"board._gh", "board.graphql", "checks._gh", "checks._gh_json", "cli._gh_api"})
+GH_WRAPPERS = frozenset({"board._gh", "board._gh_json", "board.graphql", "checks._gh", "checks._gh_json", "cli._gh_api"})
 
 
 ASKED_BY = threading.local()  # side_by_side's caller, for the calls its threads make (called_from)
@@ -902,10 +902,14 @@ def called_from() -> str:
     return "?"
 
 
+LOG_LOCK = threading.Lock()  # one append to the call log at a time in this process (log_call)
+
+
 def log_call(args: tuple[str, ...], status: str, stamp: float) -> None:
     """Add one GitHub call to this computer's call log, calls.jsonl: when, which computer, which call, the function
     that asked for it (called_from), and how it ended: ok, 304, failed or rate-limited. `colony gh-calls` counts
-    it."""
+    it. Each append holds the log's lock, this process's and the computer's (portable.lock): on Windows an append
+    is a seek to the end and a write, so two at once, as side_by_side's threads make, lost a line or tore one."""
     from colony import presence
 
     path = gh_home() / "calls.jsonl"
@@ -914,10 +918,11 @@ def log_call(args: tuple[str, ...], status: str, stamp: float) -> None:
                        "from": called_from()})
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        if path.exists() and path.stat().st_size > GH_LOG_MAX:
-            os.replace(path, path.with_name("calls.1.jsonl"))
-        with open(path, "a", encoding="utf-8") as handle:
-            handle.write(line + "\n")
+        with LOG_LOCK, open(path.with_name("calls.jsonl.lock"), "a") as held, portable.lock(held):
+            if path.exists() and path.stat().st_size > GH_LOG_MAX:
+                os.replace(path, path.with_name("calls.1.jsonl"))
+            with open(path, "a", encoding="utf-8") as handle:
+                handle.write(line + "\n")
     except OSError:
         pass  # the log only counts; a call never fails for it
 
@@ -1140,11 +1145,25 @@ def gh(*args: str, input_text: str | None = None, binary: bool = False, timeout:
         if waited + pause > GITHUB["max_wait"] or HOOK.until is not None:
             raise RateLimited(f"gh {' '.join(args[:2])}: rate-limited, retry after {math.ceil(pause)} s", pause)
         attempt += 1
-    if key:
+    if key and run.stdout.strip():  # an empty answer is never kept for the others (gh_json)
         keep_read(key, run.stdout, started, written)
     elif GH_SHARED and not reads and not status_edit(args):
         gh_wrote()  # only a write drops the copies: a read that isn't kept, or a status edit, leaves them
     return run.stdout
+
+
+def gh_json(*args: str):
+    """A gh read whose answer is JSON, parsed. An empty answer is no answer: it is asked once more, and a second empty
+    one raises GhError, never read as an empty list or object, which would pass a duplicate or a card's board item by
+    unseen. Garbled JSON raises GhError too."""
+    for attempt in (1, 2):
+        out = gh(*args)
+        if out.strip():
+            try:
+                return json.loads(out)
+            except ValueError as e:
+                raise GhError(f"gh {' '.join(args[:2])} answered no JSON: {e}") from None
+    raise GhError(f"gh {' '.join(args[:2])} answered nothing, twice, where JSON was expected")
 
 
 def remembered_issue(path: Path, repo: str) -> int | None:

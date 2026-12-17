@@ -94,6 +94,8 @@ def gh(tmp_path, monkeypatch):
     monkeypatch.setattr(board, "utcnow", lambda: NOW)
     found = Gh(bin_dir)
     found.answer("mutation { f0: ", {"data": {}}, default=True)  # several field writes, one mutation (edits_mutation)
+    found.answer("projectItems", {"data": {"repository": {"issue": {"projectItems": {"nodes": []}}}}},
+                 default=True)  # a card on no board, as GitHub answers it: an empty answer is an error (wait.gh_json)
     return found
 
 
@@ -377,3 +379,15 @@ def test_without_the_computers_shared_reads_nothing_is_kept(gh):
     board.set_fields(CONFIG, 12, [("Helper", "builder-1")])
     board.set_fields(CONFIG, 12, [("Helper", "builder-2")])
     assert len(gh.called("project", "list")) == 2 and board.kept(board.board_key(CONFIG)) is None
+
+
+def test_an_empty_answer_for_a_cards_board_item_is_an_error_never_a_card_on_no_board(gh):
+    """An empty answer read as `{}` made the card look off the board, and set_fields added it again: a write on no
+    evidence. It is asked once more, then refused, and nothing is written."""
+    gh.answer("project list", LISTED)
+    gh.answer("fields(first", fields_answer(*FULL))
+    gh.answer("projectItems", "")
+    with pytest.raises(cli.ColonyError, match="answered nothing, twice"):
+        board.set_fields(CONFIG, 12, [("Helper", "builder-1")])
+    assert len([call for call in gh.calls() if any("projectItems" in arg for arg in call)]) == 2
+    assert not gh.called("project", "item-add") and gh.edits() == []

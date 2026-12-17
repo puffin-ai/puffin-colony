@@ -869,8 +869,8 @@ def stats_table(config: dict, cards: dict[str, str | None], base: str | None = N
             branch = branch or number
             card = card_lines.cardless_card(config, branch)
         else:
-            card = json.loads(wait.gh("issue", "view", str(number), "--repo", config["project"]["repo"], "--json",
-                                      "title,body,comments"))
+            card = wait.gh_json("issue", "view", str(number), "--repo", config["project"]["repo"], "--json",
+                                "title,body,comments")
         window, used = card_window(card, first_commit(base, branch, root) if branch else None), None
         if window.start is not None:
             used = card_usage(config, window.builder, window.start, window.end or now, homes, root)

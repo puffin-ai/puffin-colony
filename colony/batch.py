@@ -1947,7 +1947,7 @@ def refuse_unchecked_cards(b: Batch) -> None:
     def read(card: str) -> dict | Exception:
         try:
             return card_lines.cardless_card(b.config, card) if card_lines.is_cardless(card) else \
-                json.loads(wait.gh("issue", "view", card, "--repo", b.project["repo"], "--json", "comments") or "{}")
+                wait.gh_json("issue", "view", card, "--repo", b.project["repo"], "--json", "comments")
         except (cli.ColonyError, ValueError, OSError) as e:
             return e
 
@@ -3142,8 +3142,7 @@ def card_steps(b: Batch) -> list[str]:
 
     def read(card: str) -> str | Exception:
         try:
-            return json.loads(wait.gh("issue", "view", card, "--repo", b.project["repo"], "--json", "body") or
-                              "{}").get("body") or ""
+            return wait.gh_json("issue", "view", card, "--repo", b.project["repo"], "--json", "body").get("body") or ""
         except (cli.ColonyError, ValueError, OSError) as e:
             return e
 

@@ -119,12 +119,20 @@ def _gh(*args: str) -> str:
         raise cli.ColonyError(f"{e}{scope_hint(str(e))}") from None
 
 
+def _gh_json(*args: str):
+    """One gh read for the board whose answer is JSON (wait.gh_json), its error naming the project scope as _gh's."""
+    try:
+        return wait.gh_json(*args)
+    except cli.ColonyError as e:
+        raise cli.ColonyError(f"{e}{scope_hint(str(e))}") from None
+
+
 def graphql(query: str, **variables: str) -> dict:
     """Run one GraphQL query or mutation through gh and return its data."""
     args = ["api", "graphql", "-f", f"query={query}"]
     for name, value in variables.items():
         args += ["-f", f"{name}={value}"]
-    answer = json.loads(_gh(*args) or "{}")
+    answer = _gh_json(*args)
     if not isinstance(answer, dict) or answer.get("errors") or "data" not in answer:
         said = json.dumps(answer)
         raise cli.ColonyError(f"GitHub refused a board query: {said[:200]}{scope_hint(said)}")
@@ -181,10 +189,10 @@ def find_board(config: dict) -> dict | None:
     login, number = owner(config), config.get("board", {}).get("number")
     board = None
     if number:
-        found = json.loads(_gh("project", "view", str(number), "--owner", login, "--format", "json"))
+        found = _gh_json("project", "view", str(number), "--owner", login, "--format", "json")
         board = {"number": found["number"], "id": found["id"], "url": found.get("url", "")}
     else:
-        listed = json.loads(_gh("project", "list", "--owner", login, "--format", "json", "--limit", "200") or "{}")
+        listed = _gh_json("project", "list", "--owner", login, "--format", "json", "--limit", "200")
         board = next(({"number": project["number"], "id": project["id"], "url": project.get("url", "")}
                       for project in listed.get("projects", [])
                       if project.get("title") == title(config) and not project.get("closed")), None)
@@ -470,8 +478,8 @@ def card_item(config: dict, board: dict, card: int) -> tuple[str, dict[str, str]
     used to add the card first, a write even when it was there, and with the field writes that changed nothing these
     spent the login's writes until `colony card` and `colony take` were refused (puffin-colony #272)."""
     repo_owner, name = config["project"]["repo"].split("/", 1)
-    answer = json.loads(_gh("api", "graphql", "-f", f"query={CARD_ITEM_QUERY}", "-f", f"owner={repo_owner}",
-                            "-f", f"name={name}", "-F", f"number={card}") or "{}")
+    answer = _gh_json("api", "graphql", "-f", f"query={CARD_ITEM_QUERY}", "-f", f"owner={repo_owner}",
+                      "-f", f"name={name}", "-F", f"number={card}")
     issue = ((answer.get("data") or {}).get("repository") or {}).get("issue") or {}
     for node in (issue.get("projectItems") or {}).get("nodes") or []:
         if node and not node.get("isArchived") and (node.get("project") or {}).get("id") == board["id"]:
