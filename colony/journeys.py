@@ -33,6 +33,7 @@ import hashlib
 import http.client
 import json
 import re
+import shlex
 import subprocess
 import tempfile
 import time
@@ -1068,13 +1069,89 @@ def commands(settings: Settings, steps: list[Step], skip: frozenset = frozenset(
     return found
 
 
+# A test's own result line in a runner's output (test_results): TAP's `ok 3 - name # SKIP`, from Node's test runner
+# and others, and a mark before the name, as Node's spec reporter, Vitest's and Jest's verbose reporters, Mocha and
+# Playwright's list reporter print it.
+TAP_LINE = re.compile(r"^\s*(not ok|ok)\b(?:\s+\d+)?(?:\s+-)?\s*(.*?)\s*(?:(?<!\\)#\s*(SKIP|TODO)\b.*)?$", re.I)
+MARK_LINE = re.compile(r"^\s*([✔✓√✖✗✘×﹣↓○])\s+(.*?)\s*(?:#\s*(SKIP|TODO)\b.*)?$", re.I)
+MARKS = {**dict.fromkeys("✔✓√", "pass"), **dict.fromkeys("✖✗✘×", "fail"), **dict.fromkeys("﹣↓○", "skip")}
+DURATION_END = re.compile(r"\s*(?:\(\s*\d+(?:\.\d+)?\s*m?s\s*\)|\d+(?:\.\d+)?\s*m?s|\[(?:skipped|todo)\])$", re.I)
+WORSE = ("pass", "skip", "fail")  # several lines for one name: the worst stands
+JUNIT_ENV = "PYTEST_ADDOPTS"  # pytest reads extra options here, so a pytest runner writes its JUnit file for Colony
+NO_RESULT = ("the runner's output names no result for {name}, so the command's exit says nothing of that test; give "
+             "[journeys.runners] a runner that prints each test's result, such as `node --test --test-reporter=tap "
+             "--test-name-pattern={{name}} {{path}}`, `npx vitest run {{path}} -t {{name}} --reporter=verbose` or "
+             "pytest, then `colony journeys run --steps <id>`")
+
+
+def test_results(output: str, junit: str = "") -> dict[str, str]:
+    """Each test the runner reported, by its title, as pass, fail or skip (todo counts as skip): from TAP and mark
+    lines in its output, and from the JUnit file pytest wrote (junit). A title holds its last segment after ` > ` or
+    ` › ` as well, as Vitest and Playwright prefix the file and suites, and a parametrised pytest test its name before
+    the `[`. A name reported more than once keeps its worst result, so a passing line never hides a skip or a failure."""
+    found: dict[str, str] = {}
+
+    def note(title: str, result: str) -> None:
+        title = DURATION_END.sub("", title.replace("\\#", "#")).strip()
+        names = {title, re.split(r"\s+[›>]\s+", title)[-1].strip()}
+        names |= {name.split("[", 1)[0] for name in names if "[" in name}
+        for name in names - {""}:
+            found[name] = max(found.get(name, result), result, key=WORSE.index)
+
+    for line in output.splitlines():
+        if tap := TAP_LINE.match(line):
+            note(tap[2], "skip" if tap[3] else "pass" if tap[1].lower() == "ok" else "fail")
+        elif mark := MARK_LINE.match(line):
+            note(mark[2], "skip" if mark[3] else MARKS[mark[1]])
+    if junit:
+        import xml.etree.ElementTree as ET
+
+        try:
+            cases = ET.fromstring(junit).iter("testcase")
+        except ET.ParseError:
+            cases = iter(())
+        for case in cases:
+            kinds = {child.tag for child in case}
+            result = "fail" if kinds & {"failure", "error"} else "skip" if "skipped" in kinds else "pass"
+            name, owner = case.get("name", ""), case.get("classname", "").rsplit(".", 1)[-1]
+            note(name, result)
+            if owner[:1].isupper():  # a test class, as `Class::test` names it
+                note(f"{owner}::{name}", result)
+    return found
+
+
+def test_result(check: Check, found: dict[str, str], code: int) -> tuple[str, str]:
+    """A check's result from its command's run, and why when it is not a pass: its named test's own result
+    (test_results), skipped or todo recorded blocked, since the test never ran. A name the output does not report is
+    blocked when the command passed, since a runner may pass with no test run, and failed when it failed. A check
+    that names a file alone passes when the command passed and reported a passing test and no failing one."""
+    if not check.test_name:
+        if code == 0 and "pass" in found.values() and "fail" not in found.values():
+            return "pass", ""
+        if code:
+            return "fail", ""
+        return "blocked", NO_RESULT.format(name=f"any test in {check.test_path}")
+    said = found.get(check.test_name)
+    if said == "pass":
+        return "pass", ""
+    if said == "skip":
+        return "blocked", f"the runner reported {check.test_name} as skipped or todo, so it never ran"
+    if said == "fail" or code:
+        return "fail", "" if said == "fail" else f"the command failed and its output names no result for " \
+                                                   f"{check.test_name}"
+    return "blocked", NO_RESULT.format(name=check.test_name)
+
+
 def run_checks(config: dict, root: Path, steps: list[Step]) -> dict[str, dict]:
     """Run the `by` tests of `steps` through `[journeys.runners]` in `root`, keep each run's output in a log, record
     each result with the code's commit, tree, time, whether the code held uncommitted changes (dirty_code), its kind
     of proof (proof_kind) and the repo files the command executed (traced_env, executed_files, kept by keep_files),
-    and return the results by `by`. A check whose test file is missing, or that no runner runs, is recorded blocked
-    without running, naming what is missing, since a runner may ignore its `{path}` and pass; one whose file does not
-    hold its test name (holds_name) is recorded failed without running, since its runner could pass it."""
+    and return the results by `by`. Each check's result is its own test's, as the runner reported it (test_result),
+    never the command's exit alone: one run of a command serves every check it stands for, and pytest also writes a
+    JUnit file through PYTEST_ADDOPTS for its per-test results. A check whose test file is missing, or that no
+    runner runs, is recorded blocked without running, naming what is missing, since a runner may ignore its `{path}`
+    and pass; one whose file does not hold its test name (holds_name) is recorded failed without running, since its
+    runner could pass it."""
     from colony import checks, portable
 
     settings, (commit, tree, _) = read_settings(config), checks.code_id(root)
@@ -1099,19 +1176,28 @@ def run_checks(config: dict, root: Path, steps: list[Step]) -> dict[str, dict]:
             print(f"journeys run: fail {check.by} (not run: {check.test_path} holds no test of that name)", flush=True)
             results[check.by] = {"result": "fail", "commit": commit, "tree": tree, "dirty": dirty, "at": time.time(),
                                  "log": "", "why": "its file holds no test of that name", "kind": kinds[check.by]}
+    by_name = {check.by: check for step in steps for check in step.checks}
     for command, named in commands(settings, steps, frozenset(results)).items():
         log = logs / f"{hashlib.sha256(command.encode()).hexdigest()[:16]}.log"
         with tempfile.TemporaryDirectory(prefix="colony-trace-") as trace:
-            args, shell, env = portable.shell(command, traced_env(Path(trace)))
+            junit = Path(trace) / "pytest.xml"
+            traced = traced_env(Path(trace))
+            traced[JUNIT_ENV] = " ".join(p for p in (traced.get(JUNIT_ENV, ""),
+                                                     f"--junitxml={shlex.quote(junit.as_posix())}") if p)
+            args, shell, env = portable.shell(command, traced)
             with log.open("wb") as out:
                 code = subprocess.run(args, shell=shell, cwd=root, env=env, stdout=out,
                                       stderr=subprocess.STDOUT).returncode
             executed = executed_files(config, root, Path(trace))
-        result = "pass" if code == 0 else "fail"
+            found = test_results(log.read_text(encoding="utf-8", errors="replace"),
+                                 junit.read_text(encoding="utf-8", errors="replace") if junit.is_file() else "")
         for by in named:
-            print(f"journeys run: {result} {by}" + ("" if code == 0 else f" (its output: {log})"), flush=True)
+            result, why = test_result(by_name[by], found, code)
+            print(f"journeys run: {result} {by}" + (f" ({why})" if why else "")
+                  + ("" if result == "pass" else f" (its output: {log})"), flush=True)
             results[by] = {"result": result, "commit": commit, "tree": tree, "dirty": dirty, "at": time.time(),
                            "log": str(log), "files": keep_files(config, executed), "kind": kinds[by],
+                           **({"why": why} if why else {}),
                            **inputs_of(config, root, [s for s in steps if any(c.by == by for c in s.checks)], by,
                                        executed)}
     record_runs(config, results)

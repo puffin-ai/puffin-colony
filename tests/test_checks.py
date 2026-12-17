@@ -216,7 +216,7 @@ def test_a_fast_check_notes_a_changed_step_its_cards_steps_line_does_not_name_an
     git(card, "checkout", "-q", "builder-1/7")
     git(card, "merge", "-q", "main")
     git(card, "push", "-q", "origin", "main")
-    config["journeys"] = {"dir": "journeys", "runners": {"tests/**": "true"}}
+    config["journeys"] = {"dir": "journeys", "runners": {"tests/**": "printf 'ok 1 - %s\\n' {name}"}}
     commit(card, {"src/board.py": "b2\n", "src/unmapped.py": "u\n"}, "the card")
     body = {"text": "Folders: src/\nSteps: board.view"}
     asked = []
@@ -246,7 +246,8 @@ def test_a_fast_check_runs_and_records_the_checks_of_the_steps_its_card_names(ca
     git(card, "push", "-q", "origin", "main")
     fail = tmp_path / "fail"
     config["journeys"] = {"dir": "journeys",
-                          "runners": {"tests/**": f"echo {{name}} >> ../journey.txt && test ! -e '{fail}'"}}
+                          "runners": {"tests/**": f"echo {{name}} >> ../journey.txt && test ! -e '{fail}' && "
+                                                       "printf 'ok 1 - %s\\n' {name}"}}
     monkeypatch.setattr(wait, "gh", lambda *args: "Folders: src/\nSteps: board.view, board.week")
     commit(card, {"src/board.py": "b2\n"}, "the card")
     fail.write_text("")

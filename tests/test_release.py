@@ -883,11 +883,12 @@ by = "web/w.test.tsx::shows the extra"
 MAPPED = {"journeys/first-day.md": GATE_MAP, "web/a.tsx": "a\n", "web/b.tsx": "b\n", "web/w.tsx": "w\n",
           "web/a.test.tsx": "test('signs up')\n", "web/b.test.tsx": "test('shows the week')\n",
           "web/w.test.tsx": "test('shows the extra')\n"}
-# The runner logs each test name it runs to RAN, and fails a test file with a `.fail` file beside it.
+# The runner logs each test name it runs to RAN, fails a test file with a `.fail` file beside it, and reports the
+# named test's pass in TAP.
 GATE_CONFIG = """[journeys]
 dir = "journeys"
 [journeys.runners]
-"web/**/*.test.tsx" = "printf '%s\\\\n' {name} >> RAN && test ! -e {path}.fail"
+"web/**/*.test.tsx" = "printf '%s\\\\n' {name} >> RAN && test ! -e {path}.fail && printf 'ok 1 - %s\\\\n' {name}"
 """
 WEEK = "web/b.test.tsx::shows the week"
 
