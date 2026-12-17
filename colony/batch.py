@@ -3217,7 +3217,7 @@ OWNER_POLL = 60  # seconds between looks for the builder's new done line (owner_
 
 def fixes_by_owner(config: dict) -> bool:
     """`[gate] fixes`: "owner", the default, sends a round's findings back to the builder that owns the card, which
-    fixes them with its whole context; "fixers" opens a fresh fixer session per card, as Colony did before 0.21."""
+    fixes them with its whole context; "fixers" opens a fresh fixer session per card, as Colony did before."""
     return str(config["gate"].get("fixes", "owner")) == "owner"
 
 

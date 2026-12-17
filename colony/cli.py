@@ -40,8 +40,8 @@ CLAUDE_SESSION_ID = re.compile(r"[A-Za-z0-9-]{1,100}")
 LEAD = "lead"
 ORCHESTRATOR = "orchestrator"  # an orchestrator's name is <person>-<area>-orchestrator, and it runs as a lead
 LEAD_PROMPT = ("Run `colony` and do what it prints, then run `colony playbook lead`, your part of {dir}/playbook.md, "
-               "and start. Reproduce a bug report yourself, under the conditions the reporter had, before you make its "
-               "card.")
+               "and start. Reproduce a bug report yourself, under the conditions the reporter had, before you fix it "
+               "or make its card.")
 BUILDER_PROMPT = ("Run `colony playbook builder`, your part of {dir}/playbook.md. You are {builder}. Start the wait. "
                   "Before you change anything on a card, study its files and the pages that decide them. A bug card "
                   "starts with the diagnosing-bugs skill: reproduce the bug before you edit.")
@@ -58,10 +58,12 @@ CONTINUE_PROMPT = ("You are {builder}, and `{name} open` continued your last con
 # A small card's first prompt (cards.starts_lean): the card, its paths and their rule lines follow it, so the builder
 # starts with no reading call.
 LEAN_PROMPT = ("You are {builder}, on card #{card}, a small card. Start the wait, run `{name} take {card}` and make "
-               "the worktree it prints. Read only this card and the files it names: skip {dir}/playbook.md, the rules "
-               "and the repo map unless the card or a check sends you there. When it is done, run `{name} fast-check`, "
-               "commit, push as `git push -u origin HEAD:refs/heads/{builder}/{card}`, and post `{name} post {card} "
-               "lead \"done, {builder}/{card} pushed, <the fast check's last line>\"`.")
+               "the worktree it prints. Start from this card and the files it names, and read anywhere in the repo the "
+               "change needs; skip {dir}/playbook.md, the rules and the repo map unless the card or a check sends you "
+               "there. When it is done, run `{name} fast-check`, commit, push as `git push -u origin "
+               "HEAD:refs/heads/{builder}/{card}`, and post `{name} post {card} lead \"done, {builder}/{card} pushed, "
+               "<the fast check's last line>\"`. When a batch sends you this card's findings, fix them on this "
+               "branch, push, and post the done line again.")
 WARM_PROMPT = ("You open warm, with no card yet: read your role's skill and the project summary, `{name} summary`, "
                "now, then run `{name} intent holding \"warm\"` and wait for a start line. A card then starts in "
                "seconds.")
