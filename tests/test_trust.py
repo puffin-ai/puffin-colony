@@ -204,6 +204,34 @@ def test_an_existing_false_stays_false(home, repo):
     assert trust.declined(account(home, state_text({"/elsewhere": entry(False)})), [str(tree), str(repo)]) == ""
 
 
+def test_a_lock_taken_over_twice_is_left_to_its_new_holder(home, repo, monkeypatch):
+    work = account(home, state_text({}))
+    lock = Path(work) / ".claude.json.lock"
+    lock.mkdir()
+    old = time.time() - trust.STALE_SECONDS - 5
+    os.utime(lock, (old, old))  # a dead holder's: Colony takes it over
+    real_write, seen = trust.write_once, []
+
+    def taken_over_meanwhile(path, key):  # Colony stalls past the stale time, and another process takes it over
+        seen.append(lock.stat().st_mtime_ns)
+        lock.rmdir()
+        lock.mkdir()
+        return real_write(path, key)
+
+    monkeypatch.setattr(trust, "write_once", taken_over_meanwhile)
+    assert trust.answer(work, str(repo))
+    assert lock.is_dir() and seen[0] > time.time_ns() - 60 * 10 ** 9  # Colony stamped its own, and leaves theirs
+    lock.rmdir()
+    monkeypatch.setattr(trust, "write_once", real_write)
+    assert trust.answer(work, str(repo)) and not lock.exists()  # its own lock, it removes
+    token = trust.take(lock)
+    os.utime(lock, ns=(token[1] + 1, token[1] + 1))  # the new holder's refresh: no longer Colony's token
+    trust.release(lock, token)
+    assert lock.is_dir()
+    trust.release(lock, (lock.stat().st_ino, lock.stat().st_mtime_ns))
+    assert not lock.exists()
+
+
 def test_a_folder_outside_the_project_is_refused(home, repo):
     assert trust.own_folder(str(repo)) == (str(repo), "it is this repository's checkout")
     assert trust.own_folder(str(repo / "sub")) is None  # not a checkout's top

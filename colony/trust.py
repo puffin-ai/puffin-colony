@@ -22,7 +22,9 @@ session's cost, and a session the person let go on with "No, continue without th
 too. So false can stand for the person's no, and Colony leaves it to them.
 
 The write is as careful as Claude Code's own: it takes the lock Claude Code takes, `<state file>.lock`, a folder made
-with mkdir as the proper-lockfile package makes it and taken over once it is older than STALE_SECONDS; it changes the
+with mkdir as the proper-lockfile package makes it and taken over once it is older than STALE_SECONDS, stamped with
+an owner token and removed only while it still holds that token, so a lock another process took over meanwhile
+stays (take, release); it changes the
 one key in the one project entry, or adds the entry in the shape Claude Code adds it (NEW_ENTRY); it writes a
 temporary file in the same folder and renames it into place, after checking that the file is still the one it read,
 starting over when it is not; and it writes nothing when the file is missing, a link, does not parse, or would not
@@ -174,7 +176,8 @@ def answer(config_dir: str, folder: str, windows: bool = portable.WINDOWS) -> bo
     path = cli.usage_file(config_dir)
     key = project_key(folder, windows)
     lock = Path(f"{path}.lock")
-    if not take(lock):
+    token = take(lock)
+    if token is None:
         return False
     try:
         for _ in range(TRIES):
@@ -183,20 +186,17 @@ def answer(config_dir: str, folder: str, windows: bool = portable.WINDOWS) -> bo
                 return done
         return False
     finally:
-        try:
-            lock.rmdir()
-        except OSError:
-            pass
+        release(lock, token)
 
 
-def take(lock: Path) -> bool:
+def take(lock: Path) -> tuple[int, int] | None:
     """Take Claude Code's lock on its state file: make the folder, as proper-lockfile does, and take one over whose
-    holder stopped refreshing it STALE_SECONDS ago. False after LOCK_SECONDS of a live holder."""
+    holder stopped refreshing it STALE_SECONDS ago. Returns this holder's owner token (stamp), or None after
+    LOCK_SECONDS of a live holder."""
     deadline = time.monotonic() + LOCK_SECONDS
     while True:
         try:
             lock.mkdir()
-            return True
         except FileExistsError:
             try:
                 if time.time() - lock.stat().st_mtime > STALE_SECONDS:
@@ -205,10 +205,38 @@ def take(lock: Path) -> bool:
             except OSError:
                 pass
         except OSError:
-            return False
+            return None
+        else:
+            try:
+                return stamp(lock)
+            except OSError:
+                release(lock, None)
+                return None
         if time.monotonic() >= deadline:
-            return False
+            return None
         time.sleep(0.05 + random.random() * 0.15)
+
+
+def stamp(lock: Path) -> tuple[int, int]:
+    """Stamp the lock folder just made with this holder's owner token and return it: the folder's identity and a
+    modified time of now plus a random part of a second, as stat then reads them back. proper-lockfile stamps its own
+    lock's time the same way and checks it before it lets go. The token is not a file in the folder, because
+    proper-lockfile takes a stale lock over with rmdir, which a file left inside would make fail."""
+    when = time.time_ns() + secrets.randbelow(10 ** 9)  # never in the past, which would read as stale sooner
+    os.utime(lock, ns=(when, when))
+    held = lock.stat()
+    return held.st_ino, held.st_mtime_ns
+
+
+def release(lock: Path, token: tuple[int, int] | None) -> None:
+    """Remove the lock folder only while it still holds this holder's token: after a stale takeover, another process
+    may hold a new lock of the same name, and that one stays. None removes the folder just made, before any stamp."""
+    try:
+        held = lock.stat()
+        if token is None or (held.st_ino, held.st_mtime_ns) == token:
+            lock.rmdir()
+    except OSError:
+        pass
 
 
 def project_key(folder: str, windows: bool = portable.WINDOWS) -> str:
