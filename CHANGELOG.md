@@ -77,6 +77,7 @@ A repair release. A batch's result tells the truth, a bug is reproduced before i
 - `colony batch` starts the `colony tidy` it ends with in the background, writing to `tidy-<batch>.log` in the project's state folder, and returns once its result and pull request are out. In a trial tidy held the batch's command 13 seconds past its pull request.
 - A builder's done line that takes its next card reads that card once for who holds it and for the take's own checks, instead of twice. The claims after its `took:` line are still read from GitHub.
 - A round waiting on the person's walk looks for `colony walked`'s answer every second instead of every 10: the answer is a file on this computer, so a look costs nothing.
+- A GitHub read whose answer should be JSON and comes back empty is asked once more, then reported as an error, never read as no issues or as a card on no board; an empty answer is never kept as the computer's copy. The call log holds a lock for each line, so reads made side by side on Windows no longer lose or tear one.
 
 ### What a session reads
 

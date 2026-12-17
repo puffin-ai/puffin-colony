@@ -175,6 +175,7 @@ def test_card_new_takes_a_bug_card_the_lead_could_not_reproduce_when_it_says_wha
     with pytest.raises(cli.ColonyError, match="says what you tried"):
         args.run(CONFIG, args)
     gh.answer("issue create", "https://github.com/acme/demo/issues/41\n")
+    gh.answer("issue list", [])  # no open issue: GitHub answers an empty list, never nothing (wait.gh_json)
     for body in ("Reproduce: not reproduced: pytest -k drafts on a fresh account passes; no existing account here",
                  "Reproduce: `pytest -k drafts` on persona full-calendar: times out after 30 s"):
         args = parse("card", "new", "fix: the week", "--body", f"{body}\n{BODY}", "--size", "S", "--lead", "ana-lead")

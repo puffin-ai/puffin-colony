@@ -271,6 +271,47 @@ def test_calls_made_side_by_side_are_logged_as_the_function_that_asked_and_come_
         wait.side_by_side(lambda n: (_ for _ in ()).throw(cli.ColonyError("boom")) if n == 2 else n, [1, 2, 3])
 
 
+def test_an_empty_answer_where_json_is_due_is_asked_again_once_then_an_error_and_never_kept(shared):
+    """Windows CI at af99198: reads made side by side were checked against answers that came back empty. Whatever the
+    cause, an empty answer is no answer: `json.loads(out or "[]")` read it as no open issues, which passes a
+    duplicate by, and a card's board item read as none, which adds it again."""
+    answers = iter(["", '[{"number": 7}]'])
+    shared.answer = lambda args: subprocess.CompletedProcess(args, 0, next(answers), "")
+    assert wait.gh_json("issue", "list", "--repo", "acme/demo") == [{"number": 7}]  # the second ask answered
+    assert len(shared.calls) == 2  # the empty answer was not kept as the computer's copy
+    shared.answer = lambda args: subprocess.CompletedProcess(args, 0, " \n", "")
+    with pytest.raises(wait.GhError, match="answered nothing, twice, where JSON was expected"):
+        wait.gh_json("issue", "list", "--repo", "acme/demo", "--state", "open")
+    assert len(shared.calls) == 4
+    shared.answer = lambda args: subprocess.CompletedProcess(args, 0, "not json", "")
+    with pytest.raises(wait.GhError, match="answered no JSON"):
+        wait.gh_json("issue", "view", "9", "--repo", "acme/demo")
+
+
+def test_the_call_log_keeps_every_line_when_calls_end_at_once(shared, monkeypatch):
+    """Windows CI at af99198: three reads made side by side left two lines in the call log, since an append there is
+    a seek and a write. Every append now holds the log's lock."""
+    import threading
+
+    held = []
+
+    class Recording:
+        def __init__(self):
+            self.lock = threading.Lock()
+
+        def __enter__(self):
+            self.lock.acquire()
+            held.append(1)
+
+        def __exit__(self, *exc):
+            self.lock.release()
+
+    monkeypatch.setattr(wait, "LOG_LOCK", Recording())
+    wait.side_by_side(lambda n: wait.gh("issue", "view", str(n), "--repo", "acme/demo"), range(12))
+    logged = (wait.gh_home() / "calls.jsonl").read_text().splitlines()
+    assert len(logged) == 12 == len(held) and all(json.loads(line)["call"] == "issue view" for line in logged)
+
+
 @pytest.mark.parametrize("error, hint", [
     (wait.RateLimited("rate-limited, retry after 40 s", 40), False),
     (wait.GhError("gh project list: your token has not been granted the required scopes: read:project"), True),
