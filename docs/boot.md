@@ -16,7 +16,7 @@ It reads, side by side and within 12 seconds:
 6. **The plan**, when one is open, and **the decisions that wait on you**.
 7. **This computer's room** for helpers, and **each of your accounts' room**, with how old each reading is, from [capacity](capacity.md). It flags any of your accounts that is missing on this computer or signed out, any new signed-in folder not yet in the pool, any account whose forecast runs out before its reset, and another person's account that names this computer's default folder. When the sign-in there shows this computer's own team person, that folder counts as theirs here and the briefing only notes it; otherwise it warns. Online, it also warns when this computer's `gh` login is missing from `[people] logins`.
 
-Then it prints a short briefing. Its first line names the active mode. A part not read in time says so, and the rest goes on. Its last line is the next step, and it is one of three things:
+Then it prints a short briefing. Its first line names the active mode. A part not read in time says so, with the command that reads it, and the rest goes on: the session start hook keeps a budget of a few seconds, so it never waits on GitHub. Its last line is the next step, and it is one of three things:
 
 - **Resume.** When a plan has task groups not done, or the last handover names a next step from the last three days, the lead carries on at once and asks nothing first.
 - **Your setup questions.** When you have no personal profile yet, the lead's first reply asks its short setup questions, in one message, before any request ([profiles.md](profiles.md#setup-asked-once)). Its reply to your first request then holds the plan alone.

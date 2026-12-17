@@ -47,6 +47,10 @@ from pathlib import Path
 from colony import cli, profile, wait
 
 DEADLINE = 12.0  # seconds the briefing's network parts get, together, so the SessionStart hook ends within its 20
+# What a session runs for a part of the briefing that wasn't read: the briefing says so rather than wait for it.
+NOT_READ = {"leads": f"; `{cli.NAME} who` reads them", "prs": "; `gh pr list` reads them",
+            "cards": f"; `{cli.NAME} board` reads them"}
+ASSEMBLY = 2.0  # seconds of the session start hook's budget kept for the briefing's local lines after its parts
 STALE_HANDOVER = 7 * 24 * 3600  # an automatic handover older than a week is left out of the briefing
 TAIL = 256 * 1024  # the bytes of a transcript's end the handover reads
 SAID_KEPT, SAID_MAX, LAST_MAX = 3, 600, 1000  # the person's last messages a handover keeps, and their length
@@ -54,13 +58,14 @@ EXPIRED = (cli.ColonyError, OSError, ValueError, KeyError, TypeError)  # what a 
 
 
 def _git(root, *args: str) -> str | None:
-    """One read-only git command's output in `root`, stripped, or None when it fails."""
+    """One read-only git command's output in `root`, stripped, or None when it fails or, inside a hook's time budget
+    (wait.budget), doesn't end within it."""
     import subprocess
 
     try:
         run = subprocess.run(["git", "-C", str(root), "-c", "core.quotePath=false", *args], capture_output=True,
-                             text=True, timeout=60)
-    except (OSError, subprocess.SubprocessError):
+                             text=True, timeout=wait.call_timeout(60, "git"))
+    except (OSError, subprocess.SubprocessError, wait.OutOfTime):
         return None
     return run.stdout.strip() if run.returncode == 0 else None
 
@@ -681,13 +686,12 @@ def last_handover(config: dict, name: str) -> dict | None:
 def team_comments(config: dict, number: int) -> list[dict]:
     """The comments on issue `number` that the team wrote, oldest first: by one of [people] logins, or, with none set,
     by someone GitHub says has access to the repo, as status comments are read (presence.by_team). An outsider's
-    comment on a public repo never reaches a session's prompt this way."""
+    comment on a public repo never reaches a session's prompt this way. They come from the waits' shared copy when it
+    holds them (presence.issue_comments), so the briefing seldom asks GitHub for them."""
     from colony import presence
 
-    out = wait.gh("api", "--paginate", f"repos/{config['project']['repo']}/issues/{number}/comments?per_page=100",
-                  "--jq", ".[]")
     logins = frozenset(str(login).lower() for login in config.get("people", {}).get("logins", []))
-    comments = [json.loads(line) for line in out.splitlines() if line.strip()]
+    comments = presence.issue_comments(config["project"]["repo"], number)
     return [comment for comment in comments if isinstance(comment, dict) and presence.by_team(comment, logins)]
 
 
@@ -1631,8 +1635,8 @@ def briefing(config: dict, args=None, offline: bool = False, deadline: float = D
         if isinstance(result, list):
             lines += result
         elif part in got:
-            lines.append(f"{part.capitalize()}: not read in time." if result is None else
-                         f"{part.capitalize()}: not read ({clean(str(result), 150)}).")
+            lines.append(f"{part.capitalize()}: not read in time{NOT_READ.get(part, '')}." if result is None else
+                         f"{part.capitalize()}: not read ({clean(str(result), 150)}){NOT_READ.get(part, '')}.")
     held = read_plan(config, lead) if lead else None
     if held:
         done = len([g for g in held["groups"] if g.get("done_at")])
@@ -1705,8 +1709,9 @@ APPROVALS_LIVE = f'"$HOME/.{cli.NAME}"/*/approvals.live'
 def session_hook(config: dict, args) -> int:
     """`colony session-hook <event>`, which Claude Code runs: `start` (SessionStart) prints the briefing for a lead, or
     after a compaction the handover; `compact` (PreCompact) and `end` (SessionEnd) save the handover and post a lead's;
-    `turn` (Stop) keeps the snapshot current; `tool` (PreToolUse) lets a call the person approved through. It always
-    exits 0, and a problem goes to stderr."""
+    `turn` (Stop) keeps the snapshot current; `tool` (PreToolUse) lets a call the person approved through. Each runs
+    under its time budget (guards.hook_budget): a briefing part GitHub doesn't give in time says so, and a handover
+    GitHub doesn't take in time waits in the outbox. It always exits 0, and a problem goes to stderr."""
     from colony import decisions, guards
 
     payload = guards.hook_event()
@@ -1715,26 +1720,27 @@ def session_hook(config: dict, args) -> int:
         return 0
     name = wait.state_name(session)
     try:
-        if args.event == "tool":
-            answer = decisions.tool_decision(config, session, payload)
-            if answer:
-                print(json.dumps(answer))
-        elif args.event == "start":
-            source = str(payload.get("source") or "")
-            snap = last_handover(config, name)
-            if source == "compact":
-                if snap:
-                    print("\n".join([f"{cli.DISPLAY}: your conversation was compacted. Carry on from here.",
-                                     *handover_lines(snap)]))
-            elif session == cli.LEAD:
-                print("\n".join(briefing(config, args)))
-            elif snap and source == "resume":
-                print("\n".join(handover_lines(snap)))
-        else:
-            snap = snapshot(config, name, args.event, payload)
-            if args.event in ("compact", "end") and session == cli.LEAD:
-                post_handover(config, snap)
-            save_snapshot(config, name, snap)
+        with guards.hook_budget(args.event, "session-hook", args.event):
+            if args.event == "tool":
+                answer = decisions.tool_decision(config, session, payload)
+                if answer:
+                    print(json.dumps(answer))
+            elif args.event == "start":
+                source = str(payload.get("source") or "")
+                snap = last_handover(config, name)
+                if source == "compact":
+                    if snap:
+                        print("\n".join([f"{cli.DISPLAY}: your conversation was compacted. Carry on from here.",
+                                         *handover_lines(snap)]))
+                elif session == cli.LEAD:
+                    print("\n".join(briefing(config, args, deadline=max(1.0, wait.time_left() - ASSEMBLY))))
+                elif snap and source == "resume":
+                    print("\n".join(handover_lines(snap)))
+            else:
+                snap = snapshot(config, name, args.event, payload)
+                save_snapshot(config, name, snap)  # first, so a post that runs out of time never loses it
+                if args.event in ("compact", "end") and session == cli.LEAD and post_handover(config, snap):
+                    save_snapshot(config, name, snap)  # with what it posted
     except (wait.GhError, *EXPIRED) as e:
         print(f"{cli.NAME} session-hook {args.event}: {e}", file=sys.stderr)
     return 0

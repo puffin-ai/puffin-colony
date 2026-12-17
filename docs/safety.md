@@ -33,7 +33,7 @@ Some guarantees are locks in Colony's code. Some are hooks Claude Code runs on e
 | `colony hooks ended` | When a session ends | Notes in the session ledger when it ended and Claude Code's reason, so the crash report can tell a person's exit from a signal or a crash. |
 | `colony hooks tasks` | When a turn ends | Stamps the session ledger. When one of this session's background commands, such as its `colony wait`, stopped without finishing, it keeps the session going once with a note to start it again. See [Recovery](#recovery). |
 
-In Hack and Solo, a prompt hook also runs when you send a prompt. It prints the lines `colony wait` saved for this session, then empties that list. It makes no network call while the wait runs, and otherwise one ETag-cached `gh api` call at most every 30 seconds.
+In Hack and Solo, a prompt hook also runs when you send a prompt. It prints the lines `colony wait` saved for this session, then empties that list. It makes no network call while the wait runs, and otherwise one ETag-cached `gh api` call at most every 30 seconds. Like every Colony hook, it keeps a time budget of a few seconds: it never waits on GitHub, a rate limit or a lock past it, and when GitHub wasn't read in time, or not for over a minute, it says so in one line, and `colony wait` reads it.
 
 A posting hook's line that `gh` can't post waits in `~/.colony/<project>/outbox.json`. The next hook run, or the next poll of any wait on the computer, posts it first, so it is never lost. A line behind others still waiting goes to the end, so the lines keep their order. The prompt hook also prints one line, at most once a day per session, when the session runs without `CLAUDE_CODE_RETRY_WATCHDOG=1`.
 

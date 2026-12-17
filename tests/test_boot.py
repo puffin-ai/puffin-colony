@@ -3,12 +3,16 @@ automatic handover, the startup routine's briefing, request intake, and the orde
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
+import sys
 import time
+from importlib import resources
 from pathlib import Path
 
 import pytest
+from conftest import stub_path
 
 from colony import boot, cli, decisions, guards, portable, profile, transport, wait
 
@@ -390,7 +394,8 @@ def test_a_part_not_read_in_time_says_so_and_the_briefing_goes_on(repo, quiet_pa
     started = time.monotonic()
     lines = boot.briefing(CONFIG, deadline=0.5)
     assert time.monotonic() - started < 4
-    assert "Prs: not read in time." in lines and "Leads: not read (gh api failed: 401)." in lines
+    assert "Prs: not read in time; `gh pr list` reads them." in lines
+    assert "Leads: not read (gh api failed: 401); `colony who` reads them." in lines
 
 
 def test_a_new_lead_gets_the_briefing_without_asking(repo, monkeypatch, capsys):
@@ -403,13 +408,101 @@ def test_a_new_lead_gets_the_briefing_without_asking(repo, monkeypatch, capsys):
 
 
 def test_the_start_hook_briefs_a_lead_and_says_nothing_for_a_fresh_helper(repo, monkeypatch, capsys):
-    monkeypatch.setattr(boot, "briefing", lambda config, args=None: ["the briefing"])
+    monkeypatch.setattr(boot, "briefing", lambda config, args=None, deadline=None: ["the briefing"])
     monkeypatch.setattr(guards, "hook_event", lambda: {"source": "startup"})
     boot.session_hook(CONFIG, argparse.Namespace(event="start"))
     assert capsys.readouterr().out == "the briefing\n"
     monkeypatch.setenv(cli.SESSION_ENV, "builder-2")
     boot.session_hook(CONFIG, argparse.Namespace(event="start"))
     assert capsys.readouterr().out == ""
+
+
+# The hooks' time budget
+
+
+HANGING_GH = "#!/bin/sh\nexec sleep 30\n"
+LIMITED_GH = "#!/bin/sh\necho 'gh: API rate limit exceeded for user' >&2\nexit 1\n"
+
+
+@pytest.fixture
+def slow_github(repo, tmp_path, monkeypatch):
+    """A gh on PATH that a test makes hang or report a rate limit, through this computer's shared reads and gate, and
+    each hook's budget a few seconds."""
+    folder = tmp_path / "stub-bin"
+    folder.mkdir()
+    monkeypatch.setenv("PATH", stub_path(folder))
+    monkeypatch.setattr(wait, "GH_SHARED", True)
+    monkeypatch.setattr(wait, "SHARED_POLL", True)
+    monkeypatch.setattr(guards, "BUDGETS", {name: 3.0 for name in guards.BUDGETS})
+
+    def answer(script: str) -> None:
+        (folder / "gh").write_text(script)
+        (folder / "gh").chmod(0o755)
+    return answer
+
+
+def timed_hook(monkeypatch, event: str, payload: dict) -> float:
+    monkeypatch.setattr(guards, "hook_event", lambda: payload)
+    started = time.monotonic()
+    assert boot.session_hook(CONFIG, argparse.Namespace(event=event, person=None)) == 0
+    return time.monotonic() - started
+
+
+@pytest.mark.parametrize("script", [HANGING_GH, LIMITED_GH], ids=["hanging", "rate-limited"])
+def test_the_start_hook_briefs_inside_its_budget_and_names_what_it_couldnt_read(slow_github, script, monkeypatch,
+                                                                                 capsys):
+    slow_github(script)
+    took = timed_hook(monkeypatch, "start", {"source": "startup"})
+    out = capsys.readouterr().out
+    assert took < guards.BUDGETS["start"] + 1.5
+    assert out.startswith("Puffin Colony briefing for ana-main-lead") and "\nNext: " in out
+    assert re.search(r"Prs: not read( in time| \(.*rate-limited.*\)); `gh pr list` reads them\.", out)
+
+
+@pytest.mark.parametrize("script", [HANGING_GH, LIMITED_GH], ids=["hanging", "rate-limited"])
+@pytest.mark.parametrize("event", ["compact", "end"])
+def test_a_leads_handover_saves_inside_the_budget_and_waits_in_the_outbox(slow_github, script, event, monkeypatch):
+    slow_github(script)
+    decisions.record(CONFIG, kind="scope", question="a?", default="b", status="pending", lead="ana-main-lead")
+    took = timed_hook(monkeypatch, event, {"cwd": str(Path.cwd())})
+    assert took < guards.BUDGETS[event] + 1.5
+    assert json.loads(boot.handover_path(CONFIG, "ana-main-lead").read_text())["event"] == event
+    assert [item["line"][:28] for item in guards.read_outbox(CONFIG)] == ["handover from ana-main-lead,"]
+
+
+@pytest.mark.parametrize("event", ["turn", "tool"])
+def test_the_turn_and_tool_hooks_never_ask_github(slow_github, event, monkeypatch):
+    slow_github(HANGING_GH)
+    assert timed_hook(monkeypatch, event, {"cwd": str(Path.cwd()), "tool_name": "Bash"}) < 1.0
+
+
+def test_a_git_that_hangs_gives_up_at_the_hooks_budget(repo, tmp_path, monkeypatch):
+    folder = tmp_path / "slow-git"
+    folder.mkdir()
+    (folder / "git").write_text("#!/bin/sh\nexec sleep 30\n")
+    (folder / "git").chmod(0o755)
+    monkeypatch.setenv("PATH", stub_path(folder))
+    started = time.monotonic()
+    with wait.budget(1.0):
+        assert boot._git(repo, "status") is None
+    assert time.monotonic() - started < 2
+
+
+@pytest.mark.skipif(portable.WINDOWS, reason="the stub gh is a POSIX script")
+def test_the_start_hook_process_ends_inside_its_budget_with_github_hanging(repo, tmp_path):
+    (repo / ".colony" / "colony.toml").write_text(
+        (Path(str(resources.files("colony"))) / "colony.toml.example").read_text()
+        .replace('name = "myapp"', 'name = "demo"', 1).replace('repo = "owner/myapp"', 'repo = "acme/demo"', 1))
+    write(tmp_path / "bin" / "gh", HANGING_GH).chmod(0o755)
+    env = {"HOME": os.environ["HOME"], "PATH": stub_path(tmp_path / "bin"), cli.SESSION_ENV: "lead",
+           cli.PERSON_ENV: "ana", wait.LEAD_ENV: "ana-main-lead", "COLONY_NO_USAGE_REFRESH": "1",
+           "COLONY_CONFIG_HOME": os.environ["COLONY_CONFIG_HOME"], "GIT_CEILING_DIRECTORIES": str(tmp_path)}
+    started = time.monotonic()
+    run = subprocess.run([sys.executable, "-m", "colony", "session-hook", "start"], capture_output=True, text=True,
+                         input=json.dumps({"source": "startup"}), cwd=repo, env=env, timeout=60)
+    took = time.monotonic() - started
+    assert run.returncode == 0 and took < guards.BUDGETS["start"] + 3  # the process's own start counts too
+    assert "Leads: not read in time; `colony who` reads them." in run.stdout and "\nNext: " in run.stdout
 
 
 # Request intake
