@@ -507,6 +507,7 @@ BY = "web/x.test.tsx::one"
     ({BY: [run_of("fail"), run_of("pass")]}, "built", BY, "intermittent"),
     ({BY: [run_of("fail", "t0"), run_of("pass")]}, "built", BY, "verified"),
     ({BY: [run_of("pass", "t0"), run_of("fail")]}, "built", BY, "failing"),
+    ({BY: [run_of("pass"), run_of("fail")]}, "built", BY, "failing"),  # the latest failed: intermittent is no pass
     ({BY: [run_of("pass", "t0"), run_of("fail", "t2", dirty=True)]}, "built", BY, "verified"),
     ({BY: [run_of("pass"), run_of("pass")]}, "built", BY, "verified"),  # a run on disk before `dirty` was recorded
 ])

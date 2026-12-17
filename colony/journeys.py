@@ -1279,8 +1279,9 @@ def verdict(step: Step, runs: dict[str, list[dict]], counts) -> tuple[str, str]:
     naming the check; "" when it is verified or planned. Only a run on a committed, clean tree counts (run_checks
     records `dirty`): a test check with no such run leaves its step never observed (`unobserved`), and one none of
     whose counted runs applies to the commit judged, as `counts(commit)` says (evidence_rule), leaves it stale. Only
-    the runs that apply are read after that: a check whose newest one could not run is blocked, before any other
-    result is read."""
+    the runs that apply are read after that: a check whose newest one could not run is blocked, one whose newest one
+    failed is failing, even when it passed before on the same code (its reason then says intermittent), and one that
+    passed last after failing on the same code is intermittent."""
     if step.status == "planned":
         return "planned", ""
     tests = [check.by for check in step.checks if check.test_path]
@@ -1299,10 +1300,11 @@ def verdict(step: Step, runs: dict[str, list[dict]], counts) -> tuple[str, str]:
                          f"{step.id}` runs it here")
     if blocked := next((by for by in tests if fresh[by][-1].get("result") == "blocked"), None):
         return "blocked", f"{blocked} could not run: {fresh[blocked][-1].get('why') or 'no reason recorded'}"
+    if failed := next((by for by in tests if fresh[by][-1].get("result") != "pass"), None):
+        return "failing", f"{failed} failed" + (" in its latest run, after passing on the same code: intermittent, "
+                                                "and failing until it passes" if unstable(fresh[failed]) else "")
     if shaky := next((by for by in tests if unstable(fresh[by])), None):
         return "intermittent", f"{shaky} passed and failed on the same code"
-    if failed := next((by for by in tests if fresh[by][-1].get("result") != "pass"), None):
-        return "failing", f"{failed} failed"
     return "verified", ""
 
 

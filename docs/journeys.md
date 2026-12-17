@@ -188,8 +188,8 @@ The checks also run at three other times:
 | `never observed` | A check has no `by` yet, the step has no test check, or a test check has never run on a committed, clean tree. |
 | `stale` | A test check has run, but no run counts here: each is from before the step last changed, or from another branch. `colony journeys run --steps <id>` runs it on this commit. |
 | `blocked` | A test check's last counted run could not run: its test file is missing, no runner matches it, or the runner reported its test skipped, todo or not at all. |
-| `intermittent` | A test check passed and failed on the same code, one tree, within its last 10 counted runs. |
-| `failing` | A test check's last counted run failed. |
+| `failing` | A test check's last counted run failed, even when it passed before on the same code; the reason then says intermittent. |
+| `intermittent` | A test check's last counted run passed, after it failed on the same code, one tree, within its last 10 runs. |
 | `verified` | Every test check's last counted run passed. |
 
 The first row that applies gives the state, and the map draws each state in its own colour. A `walk` or a `look` never verifies a step, because only the tests prove it works. A retired step is left out.
@@ -212,12 +212,12 @@ Every built step is a gate step, unless its journey says `gate = "warn"`. A plan
 Before `colony release` opens the release pull request, it puts Colony's merge worktree at the release's head and runs the checks of the built steps changed since the release branch, and of each step that uses one, as `colony journeys run --changed` does. With `[project] install` set, it installs there first. Every other step keeps the state of its last runs. Then:
 
 - A failing, blocked, stale or never observed gate step stops the release before anything freezes, and the error names each one with why, such as `a.sign-up is failing: web/a.test.tsx::signs up failed`.
-- An intermittent gate step does not stop it, and the description names it, since its card must be open.
+- An intermittent gate step, one whose latest counted run passed after a failure on the same code, does not stop it, and the description names it, since its card must be open. When the latest counted run failed, the step is failing and stops the release, whatever passed before.
 - A step of a `warn` journey that is not verified does not stop it either, and the description names it.
 
 The release's description has a **Journeys gate** section. It lists each built step with its state, the short commit of the run that earned it, and why it is not verified, with `(warn)` on a `warn` journey's step. `colony release --refresh` rewrites the list.
 
-The whole tree runs once before production: every gate step's checks at the release's head. `colony release --full-tree` runs it before the release opens, which also clears a step that is stale or never observed only because its checks have not run. On an open release, `colony release --refresh` runs it by itself when it has not run at the release's head yet, and `--full-tree` runs it again. The section says the full tree's result and when it ran, or that it has not run yet. A partial release, `--only` or `--lead`, gates the branch it cuts, and a stopped one deletes that branch again.
+The whole tree runs once before production: every gate step's checks at the release's head. Its count reads the same runs as the states: on a clean tree, at the head itself. `colony release --full-tree` runs it before the release opens, which also clears a step that is stale or never observed only because its checks have not run. On an open release, `colony release --refresh` runs it by itself when it has not run at the release's head yet, and `--full-tree` runs it again. The section says the full tree's result and when it ran, or that it has not run yet. A partial release, `--only` or `--lead`, gates the branch it cuts, and a stopped one deletes that branch again.
 
 ## Walks and looks
 

@@ -926,6 +926,33 @@ def test_an_unproven_gate_step_stops_the_release_naming_its_check_before_any_fre
     assert [r["result"] for r in journeys.read_runs(gated(world))["web/a.test.tsx::signs up"]] == ["fail"]
 
 
+def test_a_gate_check_whose_latest_run_fails_stops_the_release_though_it_passed_before_on_the_same_tree(world):
+    """Review of 0.20.0: a pass then a failure on one tree read intermittent, and intermittent stopped nothing."""
+    from colony import journeys
+
+    mapped(world)
+    head = world.on_main(commit(world.clone, {"web/a.tsx": "changed\n", "web/a.test.tsx.fail": ""}, "batch 12"))
+    config = gated(world, freeze_on=True)
+    journeys.record_runs(config, {"web/a.test.tsx::signs up": {"result": "pass", "commit": head, "at": 1.0,
+                                                               "tree": git(world.clone, "rev-parse", "HEAD^{tree}")}})
+    with pytest.raises(cli.ColonyError) as stopped:
+        run(config)
+    assert ("a.sign-up is failing: web/a.test.tsx::signs up failed in its latest run, after passing on the same "
+            "code: intermittent, and failing until it passes") in str(stopped.value)
+    assert world.created() == [] and world.holds() == []
+
+
+def test_the_full_tree_counts_only_clean_runs_on_the_head():
+    from colony import journeys
+
+    step = journeys.Step("a.b", "j", "p", 1, checks=[journeys.Check("one", by="web/a.test.tsx::one")])
+    dirty = {"web/a.test.tsx::one": [{"result": "pass", "commit": "h", "dirty": True, "at": 2.0}]}
+    assert release.full_tree(dirty, [step], "h") is None  # uncommitted changes count for nothing, totals included
+    clean = {"web/a.test.tsx::one": [{"result": "fail", "commit": "h", "at": 1.0}, *dirty["web/a.test.tsx::one"]]}
+    assert release.full_tree(clean, [step], "h") == {"passed": 0, "of": 1, "at": 1.0}
+    assert release.full_tree(clean, [step], "other") is None
+
+
 def test_full_tree_runs_every_gate_step_and_an_intermittent_or_warn_step_is_named_without_stopping(world):
     from colony import journeys
 

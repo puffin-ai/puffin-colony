@@ -32,6 +32,7 @@ A repair release. A batch's result tells the truth, a bug is reproduced before i
 - A changed source file that no step covers is named by `fast-check`, each batch round and `journeys run --changed`, as a note. `colony journeys check` prints the share of product source the steps cover.
 - Every result shows its level of proof: unit or render test, browser run on a local stack, an agent's walk, or a person's look.
 - Counted runs are pushed to `refs/colony/journeys/<computer>` on origin, so another computer, a fresh clone and plain git can read them. Each computer writes only its own ref; a refused push leaves the evidence on that computer, with a note.
+- A gate check whose latest counted run failed stops the release, even when it passed earlier on the same code; the reason still says intermittent. The full tree's count reads only clean runs at the head, the same runs the states read. Before, a pass then a failure read "intermittent" and stopped nothing, and a run on uncommitted changes counted in the full tree.
 - `colony journeys run --all` measures the failures a changed-files selection would have missed and the checks it would have run needlessly.
 - `fast-check` notes a step missing from the card's `Steps:` line instead of failing.
 - `colony journeys check` no longer says clean when its sign-in host check was skipped because the sign-in page did not answer: its last line says "not clean" and names the skipped check. It still ends with 0.
