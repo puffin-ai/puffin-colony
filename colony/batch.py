@@ -1019,11 +1019,12 @@ def result_tokens(data: dict | None) -> int:
         if isinstance(used, dict) else 0
 
 
-def claude_cmd(config: dict, role: str, prompt: str, add_dirs=(), model: str = "") -> list[str]:
+def claude_cmd(config: dict, role: str, prompt: str, add_dirs=(), model: str = "", extra=()) -> list[str]:
     """Build the headless `claude -p` command for one role, with its model, or `model` in its place, effort and
     optional agent. It streams its events as JSON lines, which run_agent watches for a rate limit. The guide
     (guide_round) runs on the walker's model and effort, with no agent, whose own steps would close the browser. A
-    walker or guide on agent-browser loads no MCP servers and may run `agent-browser` without asking."""
+    walker or guide on agent-browser loads no MCP servers and may run `agent-browser` without asking. `extra` goes
+    last, as given, such as `colony build`'s `--resume`, `--json-schema` and context cuts (build.session_flags)."""
     settings = config["roles"]["walker" if role == "guide" else role]
     cmd = ["claude", "-p", prompt, "--model", model or settings["model"], "--effort", settings["effort"],
            "--permission-mode", "auto", "--output-format", "stream-json", "--verbose"]
@@ -1033,7 +1034,7 @@ def claude_cmd(config: dict, role: str, prompt: str, add_dirs=(), model: str = "
         cmd += ["--strict-mcp-config", "--allowedTools", "Bash(agent-browser:*)"]
     for folder in add_dirs:
         cmd += ["--add-dir", str(folder)]
-    return cmd
+    return cmd + list(extra)
 
 
 def _result(stdout: str) -> dict:
@@ -1712,7 +1713,9 @@ def watch_agent(proc: subprocess.Popen, log: Path, stall: float | None = None, m
     default, with no line at all and, when `moved` is given, no other sign of work: moved() says whether the run made
     progress some other way, such as a new commit. A command the run started and still waits on (track_commands),
     such as its own check in the foreground or the background, counts as work until STALL_SECONDS. A limited or
-    stalled run is stopped with every process it started. Returns (the stream, how it ended)."""
+    stalled run is stopped with every process it started. Beside the log, `<log>.at` gets the seconds since the run
+    started at which each line came, one a line, so a reader can time what happened inside it, such as a sub-agent.
+    Returns (the stream, how it ended)."""
     stall = STALL_SECONDS if stall is None else stall
     lines: queue.Queue = queue.Queue()
     running: set[str] = set()
@@ -1725,8 +1728,8 @@ def watch_agent(proc: subprocess.Popen, log: Path, stall: float | None = None, m
     threading.Thread(target=read, daemon=True).start()
     kept: list[str] = []
     waiting = None  # when the run began waiting on the rate limit
-    heard = time.monotonic()
-    with log.open("w") as out:
+    heard = began = time.monotonic()
+    with log.open("w") as out, log.with_suffix(".at").open("w") as stamps:
         while True:
             try:
                 line = lines.get(timeout=0.2)
@@ -1740,6 +1743,8 @@ def watch_agent(proc: subprocess.Popen, log: Path, stall: float | None = None, m
             if line:
                 out.write(line)
                 out.flush()
+                stamps.write(f"{now - began:.1f}\n")
+                stamps.flush()
                 kept.append(line)
                 heard = now
                 track_commands(line, running)
@@ -1783,13 +1788,14 @@ def switch_account(b: Batch, name: str, step: str) -> None:
 
 def run_agent(b: Batch, role: str, prompt: str, cwd: Path, step: str, report: Path | None = None,
               parse=None, add_dirs=(), silent: float | None = None, moved=None, label: str | None = None,
-              model: str = "") -> dict:
+              model: str = "", extra=()) -> dict:
     """Run one headless claude session, watching its stream (watch_agent), and record its minutes and cost. It runs
     once more when it fails, stalls or leaves no valid report. When its account hits the rate limit, it runs again
     on the next account with room (switch_account), and that run is not one of its two tries. With `silent`, a run
     with no output, and no progress moved() sees, for that many seconds is stopped and raises Silent, with no retry.
-    `label` names its log and minutes line, `step` by default, and `model` runs it on a model other than its role's."""
-    cmd = claude_cmd(b.config, role, prompt, add_dirs, model)
+    `label` names its log and minutes line, `step` by default, `model` runs it on a model other than its role's, and
+    `extra` ends its command (claude_cmd)."""
+    cmd = claude_cmd(b.config, role, prompt, add_dirs, model, extra)
     attempt, label = 1, label or step
     while True:
         account = b.account[0]

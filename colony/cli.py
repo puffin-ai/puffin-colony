@@ -47,7 +47,7 @@ BUILDER_PROMPT = ("Run `colony playbook builder`, your part of {dir}/playbook.md
                   "starts with the diagnosing-bugs skill: reproduce the bug before you edit.")
 # The playbook sections each role reads at start (`colony playbook <role>`): its own, and the shared ones it needs.
 # The intro comes first; any other section prints by its name.
-PLAYBOOK_ROLES = {"lead": ("Lead", "Lines", "Stop list", "Talking with the person", "The person's words", "Recovery"),
+PLAYBOOK_ROLES = {"lead": ("Lead", "Build", "Lines", "Stop list", "Talking with the person", "The person's words", "Recovery"),
                   "builder": ("Builder", "Lines", "Stop list"),
                   "orchestrator": ("Orchestrator", "Requests", "Needs you", "Lines", "Stop list",
                                    "Talking with the person", "The person's words", "Recovery"),
@@ -2962,6 +2962,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--name", help="the batch name")
     p.set_defaults(run=status)
 
+    from colony import build  # the default path, one headless builder for a plan to one pull request: build.py
+    build.register(sub)
     from colony import checks  # fast-check, check and ci live in checks.py
     checks.register(sub)
 

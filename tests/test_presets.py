@@ -214,11 +214,12 @@ def test_the_notices_name_every_credited_file_with_its_licence_and_ship_in_the_p
                                  "retro", "implement-spec", "writing-for-agents", "code-review", "git-guardrails"])
     for name in credited():
         assert f"colony/skills/{name}/SKILL.md" in notices, name
-    assert "colony/prompts/spec.md" in notices
+    for prompt in ("spec.md", "build-review.md", "build-brief.md"):
+        assert f"colony/prompts/{prompt}" in notices, prompt
     for holder in ("Copyright (c) 2026 Lauren Tan", "Copyright (c) 2026 Dan McAteer", "Copyright (c) 2026 Matt Pocock",
-                   "Copyright GitHub, Inc."):
+                   "Copyright GitHub, Inc.", "Copyright (c) 2025 Jesse Vincent"):
         assert holder in notices, holder
-    assert notices.count("Permission is hereby granted, free of charge") == 4
+    assert notices.count("Permission is hereby granted, free of charge") == 5
     project = tomllib.loads((PACKAGE.parent / "pyproject.toml").read_text())["project"]
     assert "THIRD-PARTY-NOTICES" in project["license-files"]  # a wheel puts it in dist-info/licenses/
 
