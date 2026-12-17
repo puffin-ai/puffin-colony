@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Puffin Colony's wait guard: refuse a Bash call that waits in the foreground, so a session never blocks on a poll.
-The same script holds the push guard, the kill guard and the merge guard, described below.
+The same script holds the push guard, the kill guard, the merge guard and the ready guard, described below.
 
 Claude Code runs it before each Bash call, with the call as JSON on stdin. Exit code 2 refuses the call, and stderr
 names the way to wait instead: run_in_background, or `colony wait`. `colony hooks install` copies this file into a
@@ -96,6 +96,13 @@ the shell reads otherwise can hide one; text that only names one is refused too,
 to write it to a file.
 A `gh pr merge` that shares its line with a cd, a wrapper that moves it, or a GH_ or GIT_ variable is refused,
 since the pull request checked may not be the one merged.
+
+The ready guard keeps a Colony session, one $COLONY_SESSION or its saved identity names, from showing work no batch
+gated as ready: `gh pr create` without --draft, `gh pr ready` without --undo, a `gh api` call that opens a pull request
+that is no draft or marks one ready, and a GitHub tool's create_pull_request without draft: true or
+update_pull_request with draft: false pass only when the pull request's head commit is in this computer's gate record,
+~/.colony/<project>/gates.json, which `colony batch` writes once it has gated that commit (gh_readies, tool_readies).
+A draft always passes, for the person to mark ready. The file guard keeps the gate record from the file tools.
 
 The file guard refuses Claude Code's Write, Edit, MultiEdit and NotebookEdit on the files that decide which code runs
 for the repo (file_refusal): any colony.local.toml, anything under a .git folder or a worktree's .git file, the
@@ -1544,6 +1551,9 @@ def file_refusal(path: str, cwd: str) -> str:
     if parts and parts[-1] == MERGE_YESES and same_place(target.parent.parent, colony):
         return (f"{target.as_posix()} holds the person's yes to each pull request in ask mode, which the merge guard "
                 "reads, so only `colony merges yes <pr>` at the person's own terminal writes it")
+    if parts and parts[-1] == GATES and same_place(target.parent.parent, colony):
+        return (f"{target.as_posix()} holds the head commits batches gated, which the ready guard reads, so only "
+                "`colony batch` writes it")
     if parts and parts[-1] == YES_LOG and same_place(target.parent.parent, colony):
         return (f"{target.as_posix()} logs what the person's yes did, which the merge guard reads before it lets a "
                 "lead approve a release's production environment, so only the guard writes it")
@@ -2684,6 +2694,154 @@ def tool_merges(tool: str, tool_input: dict, cwd: str) -> list[str]:
         return [reason for b in held if (reason := holds_refusal(b, "", cwd, f"`{action}`", home))][:1]
     return []
 
+# The ready guard
+
+
+GATES = "gates.json"  # each head commit a batch opened its pull request at, in a project's state folder (batch.record_gate)
+PR_CREATE_VALUE_OPTIONS = {"-a", "--assignee", "-B", "--base", "-b", "--body", "-F", "--body-file", "-H", "--head",
+                           "-l", "--label", "-m", "--milestone", "-p", "--project", "-r", "--reviewer", "-t", "--title",
+                           "-T", "--template", "--recover"}  # gh pr create's options that take the next word
+MCP_PR_CREATE = {"create_pull_request"}  # a GitHub tool that opens a pull request, a draft only with draft: true
+MCP_PR_UPDATE = {"update_pull_request"}  # one that marks a pull request ready with draft: false
+READY_REFUSAL = ("ready guard: refused, {reason}. A Colony session shows work as ready only once `colony batch` has "
+                 "gated it, and the batch opens that pull request itself: run the batch on the cards' branches, or "
+                 "open this one with `gh pr create --draft` and leave it a draft for the person.")
+# A `gh api` call that marks a pull request ready, or opens one that is no draft: GraphQL's mutations, or a REST post
+# to a repo's pulls without draft=true.
+READY_API = re.compile(r"\bmarkPullRequestReadyForReview\b|\bcreatePullRequest\b(?![\s\S]*\bdraft\s*:\s*true\b)")
+API_PULLS = re.compile(r"^/?repos/[^/\s]+/[^/\s]+/pulls/?$")
+
+
+def gated(cwd: str, sha: str) -> bool:
+    """Whether this computer's gate record for the repo holds the commit `sha`: a batch pushed it and opened its pull
+    request at it (batch.record_gate)."""
+    folder = state_folder(cwd)
+    if folder is None or not re.fullmatch(r"[0-9a-f]{40}", sha):
+        return False
+    try:
+        held = json.loads((folder / GATES).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return isinstance(held, dict) and sha in held
+
+
+def branch_commit(branch: str, cwd: str) -> str:
+    """The commit a branch points at here, the local branch first, else origin's copy, or ""."""
+    for ref in (f"refs/heads/{branch}", f"refs/remotes/origin/{branch}") if branch else ():
+        try:
+            run = subprocess.run(["git", "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"], cwd=cwd or None,
+                                 capture_output=True, text=True, timeout=time_left(5))
+        except (OSError, subprocess.SubprocessError):
+            return ""
+        if run.returncode == 0 and run.stdout.strip():
+            return run.stdout.strip()
+    return ""
+
+
+def pr_head(target: str, repo: str, cwd: str) -> str:
+    """A pull request's head commit, from `gh pr view`, or "" when gh can't say. `target` is its number, URL or
+    branch, "" for the branch checked out, and `repo` the --repo given, if any."""
+    argv = ["gh", "pr", "view", *([target] if target else []), *(["--repo", repo] if repo else []),
+            "--json", "headRefOid", "--jq", ".headRefOid"]
+    try:
+        run = gh_read(argv, cwd)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return run.stdout.strip() if run.returncode == 0 else ""
+
+
+def ready_refusal(sha: str, what: str, cwd: str) -> str:
+    """Why `what`, which shows a pull request as ready for review, may not run, or "": its head commit must be in
+    this computer's gate record (gated)."""
+    if gated(cwd, sha):
+        return ""
+    head = f"its head commit {sha[:12]}" if sha else "its head commit, which the guard could not read,"
+    return f"{what} would show work as ready that no batch gated: {head} is in no Colony gate record on this computer"
+
+
+def create_words(arguments: list[str]) -> tuple[bool, str]:
+    """`gh pr create`'s arguments read: whether they ask for a draft, and the head branch --head names, or ""."""
+    draft, head, skip = False, "", False
+    for at, word in enumerate(arguments):
+        if skip:
+            skip = False
+            continue
+        if word in ("-d", "--draft", "--draft=true"):
+            draft = True
+        elif word in ("-H", "--head") and at + 1 < len(arguments):
+            head = arguments[at + 1]
+        elif word.startswith("--head="):
+            head = word.partition("=")[2]
+        skip = word in PR_CREATE_VALUE_OPTIONS
+    return draft, head.rpartition(":")[2]
+
+
+def gh_readies(command: str, cwd: str, depth: int = 0) -> list[str]:
+    """A reason for each `gh` call on the line that shows a pull request as ready while no batch gated its head
+    commit (ready_refusal): `gh pr create` without --draft, `gh pr ready` without --undo, and a `gh api` call that
+    opens a pull request that is no draft or marks one ready (READY_API, API_PULLS). It follows `sh -c` and `eval`. A
+    line whose quoting can't be read is refused when it holds such a gh call. Only a Colony session is held to it:
+    the person's own sessions in the repo are not."""
+    if not colony_identity()[0]:
+        return []
+    try:
+        line = tokens(command)
+    except ValueError:
+        if re.search(r"(?<![\w.-])gh(?![\w-])", command) and re.search(r"\bpr\s+(?:create|ready)\b|\bpulls\b|"
+                                                                        r"PullRequest", command):
+            return [reason for reason in [ready_refusal("", "this line, whose quoting the guard can't read,", cwd)]
+                    if reason]
+        return []
+    if depth > DEPTH:
+        return []  # gh_merges refuses a line nested this deep
+    found = []
+    for words in simple_commands(line):
+        program = run_program(words)
+        name = PurePath(program[0]).name if program else ""
+        if is_shell(name) or name == "eval":
+            found += [reason for inner in shell_lines(name, program[1:]) for reason in gh_readies(inner, cwd, depth + 1)]
+            continue
+        if name not in ("gh", "gh.exe"):
+            continue
+        arguments = program[1:]
+        repo = next((value for flag, value in zip(arguments, arguments[1:]) if flag in GH_REPO_FLAGS), "") or next(
+            (word.partition("=")[2] for word in arguments if word.startswith("--repo=")), "")
+        rest = without_repo_flag(arguments)
+        if rest[:2] == ["pr", "create"]:
+            draft, head = create_words(rest[2:])
+            if not draft:
+                found.append(ready_refusal(branch_commit(head or current_branch(cwd), cwd),
+                                           "`gh pr create` without --draft", cwd))
+        elif rest[:2] == ["pr", "ready"] and "--undo" not in rest:
+            target = next((word for word in rest[2:] if not word.startswith("-")), "")
+            found.append(ready_refusal(pr_head(target, repo, cwd), "`gh pr ready`", cwd))
+        elif rest[:1] == ["api"] and (READY_API.search(" ".join(rest[1:])) or (
+                any(API_PULLS.match(word) for word in rest[1:]) and not {"GET", "draft=true"} & set(rest)
+                and any(word.startswith(("-f", "-F", "--field", "--raw-field", "--input")) or word == "POST"
+                        for word in rest[1:]))):
+            found.append(ready_refusal("", "this `gh api` call, which opens a pull request that is no draft or marks "
+                                       "one ready,", cwd))
+    return [reason for reason in found if reason]
+
+
+def tool_readies(tool: str, tool_input: dict, cwd: str) -> list[str]:
+    """Why a GitHub tool's call shows a pull request as ready while no batch gated its head commit (ready_refusal):
+    a create_pull_request without draft: true, or an update_pull_request with draft: false, in a Colony session."""
+    action = tool.rsplit("__", 1)[-1]
+    reason = ""
+    if not colony_identity()[0]:
+        return []
+    if action in MCP_PR_CREATE and tool_input.get("draft") is not True:
+        head = str(tool_input.get("head") or "").rpartition(":")[2]
+        reason = ready_refusal(branch_commit(head, cwd), f"`{action}` without draft: true", cwd)
+    elif action in MCP_PR_UPDATE and tool_input.get("draft") is False:
+        number = next((str(tool_input[key]) for key in ("pullNumber", "pull_number", "number") if tool_input.get(key)),
+                      "")
+        owner, name = tool_input.get("owner"), tool_input.get("repo")
+        sha = pr_head(number, f"{owner}/{name}", cwd) if number and owner and name else ""
+        reason = ready_refusal(sha, f"`{action}` with draft: false", cwd)
+    return [reason] if reason else []
+
 
 # The kill guard
 
@@ -2942,12 +3100,18 @@ def merge_refusals(merged: list[str]) -> list[str]:
     return [MERGE_REFUSAL.format(reason="; ".join(dict.fromkeys(merged)))] if merged else []
 
 
+def ready_refusals(readied: list[str]) -> list[str]:
+    """The ready guard's message for its reasons, READY_REFUSAL."""
+    return [READY_REFUSAL.format(reason="; ".join(dict.fromkeys(readied)))] if readied else []
+
+
 def check(tool: str, tool_input: dict, cwd: str, command: str) -> int:
     """The checks of one call main read: 2 with the reasons on stderr when a guard refuses it, else 0."""
     if tool.startswith("mcp__"):
         merged = tool_merges(tool, tool_input, cwd)
-        if merged:
-            sys.stderr.write("\n".join(limit_line(merge_refusals(merged))) + "\n")
+        readied = tool_readies(tool, tool_input, cwd)
+        if merged or readied:
+            sys.stderr.write("\n".join(limit_line([*merge_refusals(merged), *ready_refusals(readied)])) + "\n")
             return 2
         return 0
     rewrites: list[str] = []
@@ -2955,8 +3119,11 @@ def check(tool: str, tool_input: dict, cwd: str, command: str) -> int:
     killed: list[str] = []
     if "push" in command or re.search(r"(?<![\w.-])git(?![\w-])", command):
         rewrites, merged = pushes(command, cwd)
+    readied: list[str] = []
     if "merge" in command.lower() or re.search(r"(?<![\w.-])gh(?![\w-])", command):
         merged += gh_merges(command, cwd)
+    if re.search(r"(?<![\w.-])gh(?![\w-])", command):
+        readied = gh_readies(command, cwd)
     lowered = command.lower()
     if any(word in lowered for word in ("kill", "fuser", "stop-process", "spps")):
         killed = kills(command)
@@ -2973,6 +3140,7 @@ def check(tool: str, tool_input: dict, cwd: str, command: str) -> int:
         refusals.append(PUSH_REFUSAL.format(reason="; ".join(dict.fromkeys(rewrites)), branches=" and ".join(branches)))
     if merged:
         refusals += merge_refusals(merged)
+    refusals += ready_refusals(readied)
     if killed:
         refusals.append(KILL_REFUSAL.format(reason="; ".join(dict.fromkeys(killed))))
     if state := state_refusal(command):

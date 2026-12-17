@@ -8,6 +8,7 @@
 - A helper Colony opened here holds its slot from the moment it opens, for up to 15 minutes before `claude agents` lists it, so opens in a row can no longer pass the helper cap while their helpers wait on Claude Code's trust question. Every helper opened here checks the cap, `colony join`, a researcher and a spec agent included, and `colony stop` frees a slot at once.
 - `colony stop` stops only the sessions of the clone it runs in, its main checkout or a worktree of it, never another checkout's sessions of the same names.
 - `[limits] tidy_writes = 0` makes `colony tidy` change nothing on GitHub, a rotation of a full issue included.
+- The ready guard: a Colony session may open a draft pull request, but one that is no draft, or `gh pr ready`, only at a head commit a batch gated, which `colony batch` notes in `~/.colony/<project>/gates.json`. Builders' work reaches a pull request only through the batch.
 
 ## 0.20.0, 2026-12-16
 
