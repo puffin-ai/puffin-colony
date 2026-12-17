@@ -1,0 +1,233 @@
+"""Colony answers Claude Code's folder-trust question for the person's own repository (colony/trust.py): one key in
+one project entry of a fake account state file in a temporary folder, under Claude Code's lock, and nothing for a
+folder outside the project or a file it can't write back exactly."""
+
+import json
+import os
+import subprocess
+import time
+from pathlib import Path
+
+import pytest
+
+from colony import cli, trust
+
+
+def git(*args, cwd):
+    subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True)
+
+
+@pytest.fixture
+def home(tmp_path, monkeypatch):
+    """A temporary HOME with no session env, so the state files are fakes in temp folders."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    return tmp_path
+
+
+@pytest.fixture
+def repo(home, monkeypatch):
+    """The project's main checkout, with one commit and origin acme/demo, where Colony runs."""
+    main = home / "work" / "demo"
+    main.mkdir(parents=True)
+    git("init", "-q", "-b", "dev", cwd=main)
+    git("-c", "user.name=a", "-c", "user.email=a@b", "commit", "-q", "--allow-empty", "-m", "start", cwd=main)
+    git("remote", "add", "origin", "git@github.com:acme/demo.git", cwd=main)
+    monkeypatch.chdir(main)
+    return main.resolve()
+
+
+CONFIG = {"project": {"name": "demo", "repo": "acme/demo"}}
+
+
+def state_text(projects: dict) -> str:
+    """A state file in the shape Claude Code writes it: two-space JSON, characters as they are, no final newline,
+    with an account, a usage reading and the project entries Claude Code keeps."""
+    return json.dumps({
+        "numStartups": 41, "installMethod": "native", "theme": "dark", "tipsHistory": {"new-user-warmup": 7},
+        "oauthAccount": {"accountUuid": "00000000-fake", "emailAddress": "ana@example.com", "displayName": "Ána"},
+        "projects": projects,
+        "cachedUsageUtilization": {"utilization": {"five_hour": {"utilization": 12.5}}, "fetchedAtMs": 1765000000000},
+        "hasCompletedOnboarding": True}, indent=2, ensure_ascii=False)
+
+
+def entry(trusted: bool, **more) -> dict:
+    """A project entry as Claude Code keeps one after a session ran there."""
+    return {**trust.NEW_ENTRY, "hasTrustDialogAccepted": trusted, "lastCost": 0.4182, "lastSessionId": "s-1", **more}
+
+
+def account(home: Path, text: str) -> str:
+    """A fake account folder holding `text` as its .claude.json; returns the folder."""
+    folder = home / ".claude-work"
+    folder.mkdir(exist_ok=True)
+    (folder / ".claude.json").write_text(text, encoding="utf-8")
+    return str(folder)
+
+
+def test_a_worktree_of_the_project_answers_for_the_main_checkout_and_changes_nothing_else(home, repo):
+    tree = repo / ".worktrees" / "card"
+    git("worktree", "add", "-q", "-b", "card", str(tree), cwd=repo)
+    folder, why = trust.own_folder(CONFIG, str(tree))
+    assert folder == str(repo) and why == f"it is a worktree of this repository's checkout {repo}"
+    before = state_text({"/elsewhere/other": entry(True), folder: entry(False, mcpServers={"x": {"command": "y"}}),
+                         "/elsewhere/last": entry(False)})
+    work = account(home, before)
+    assert trust.answer(work, folder)
+    after = (Path(work) / ".claude.json").read_text(encoding="utf-8")
+    changed = [(old, new) for old, new in zip(before.splitlines(), after.splitlines()) if old != new]
+    assert len(before.splitlines()) == len(after.splitlines())
+    assert changed == [('      "hasTrustDialogAccepted": false,', '      "hasTrustDialogAccepted": true,')]
+    assert json.loads(after)["projects"][folder]["hasTrustDialogAccepted"] is True
+    lines = after.splitlines()
+    at = next(n for n, (old, new) in enumerate(zip(before.splitlines(), lines)) if old != new)
+    assert lines.index(f"    {json.dumps(folder)}: {{") < at < lines.index('    "/elsewhere/last": {')  # in that entry
+    assert not after.endswith("\n")
+    assert sorted(os.listdir(work)) == [".claude.json"]  # no temporary file and no lock left behind
+    assert cli.trusted(work, str(tree)) and cli.trusted(work, str(repo))
+
+
+def test_a_worktree_outside_the_checkout_counts_as_the_project_too(home, repo):
+    tree = home / "trees" / "card"
+    git("worktree", "add", "-q", "-b", "card", str(tree), cwd=repo)
+    assert trust.own_folder(CONFIG, str(tree))[0] == str(repo)
+    work = account(home, state_text({}))
+    assert not cli.trusted(work, str(tree))
+    assert trust.answer(work, str(repo))
+    assert cli.trusted(work, str(tree))  # Claude Code trusts a worktree by its main checkout
+
+
+def test_a_missing_entry_is_added_last_in_claude_codes_own_shape(home, repo):
+    before = state_text({"/elsewhere/other": entry(True)})
+    work = account(home, before)
+    assert trust.answer(work, str(repo))
+    after = (Path(work) / ".claude.json").read_text(encoding="utf-8")
+    projects = json.loads(after)["projects"]
+    assert list(projects) == ["/elsewhere/other", str(repo)] and projects[str(repo)] == trust.NEW_ENTRY
+    data = json.loads(after)
+    del data["projects"][str(repo)]
+    assert trust.dumps(data) == before  # the rest, byte for byte
+    mode = (Path(work) / ".claude.json").stat().st_mode & 0o777
+    assert trust.answer(work, str(repo)) and (Path(work) / ".claude.json").read_text(encoding="utf-8") == after
+    assert (Path(work) / ".claude.json").stat().st_mode & 0o777 == mode
+
+
+def test_a_file_that_changes_before_the_rename_is_read_again(home, repo, monkeypatch):
+    work = account(home, state_text({}))
+    path = Path(work) / ".claude.json"
+    real_fsync, writes = os.fsync, []
+
+    def claude_writes_meanwhile(fd):  # Claude Code saves its own change while Colony's copy is on its way
+        real_fsync(fd)
+        if not writes:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            data["numStartups"] = 42
+            path.write_text(trust.dumps(data), encoding="utf-8")
+        writes.append(fd)
+
+    monkeypatch.setattr(trust.os, "fsync", claude_writes_meanwhile)
+    assert trust.answer(work, str(repo))
+    data = json.loads(path.read_text(encoding="utf-8"))
+    assert len(writes) == 2 and data["numStartups"] == 42 and data["projects"][str(repo)]["hasTrustDialogAccepted"]
+    assert sorted(os.listdir(work)) == [".claude.json"]
+
+
+def test_a_file_that_never_holds_still_is_left_alone(home, repo, monkeypatch):
+    work = account(home, state_text({}))
+    path = Path(work) / ".claude.json"
+    count = iter(range(100))
+
+    def always_changes(fd):  # Claude Code saves again before each of Colony's renames
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data["numStartups"] = next(count)
+        path.write_text(trust.dumps(data), encoding="utf-8")
+
+    monkeypatch.setattr(trust.os, "fsync", always_changes)
+    assert not trust.answer(work, str(repo))
+    assert str(repo) not in json.loads(path.read_text(encoding="utf-8"))["projects"]
+    assert sorted(os.listdir(work)) == [".claude.json"]
+
+
+@pytest.mark.parametrize("text", ['{"projects": {', "", "[]", '{"projects": {}}\n', '{"projects":{}}',
+                                  '{\n  "projects": []\n}', '{\n  "name": "\\u00c1na"\n}'])
+def test_a_file_colony_cannot_write_back_exactly_is_never_touched(home, repo, text):
+    work = account(home, text)
+    path = Path(work) / ".claude.json"
+    stamp = path.stat().st_mtime_ns
+    assert not trust.answer(work, str(repo))
+    assert path.read_text(encoding="utf-8") == text and path.stat().st_mtime_ns == stamp
+    assert sorted(os.listdir(work)) == [".claude.json"]
+
+
+def test_a_missing_file_or_a_link_is_never_written(home, repo):
+    work = home / ".claude-work"
+    work.mkdir()
+    assert not trust.answer(str(work), str(repo)) and sorted(os.listdir(work)) == []
+    real = home / "real.json"
+    real.write_text(state_text({}), encoding="utf-8")
+    (work / ".claude.json").symlink_to(real)
+    assert not trust.answer(str(work), str(repo)) and real.read_text(encoding="utf-8") == state_text({})
+
+
+def test_claude_codes_live_lock_is_waited_for_and_a_dead_ones_taken_over(home, repo, monkeypatch):
+    work = account(home, state_text({}))
+    lock = Path(work) / ".claude.json.lock"
+    lock.mkdir()  # a live holder: Claude Code refreshes it while it writes
+    monkeypatch.setattr(trust, "LOCK_SECONDS", 0.3)
+    assert not trust.answer(work, str(repo))
+    assert lock.is_dir() and str(repo) not in (Path(work) / ".claude.json").read_text(encoding="utf-8")
+    old = time.time() - trust.STALE_SECONDS - 5
+    os.utime(lock, (old, old))  # its holder died long ago
+    assert trust.answer(work, str(repo)) and not lock.exists()
+
+
+def test_a_folder_outside_the_project_is_refused(home, repo):
+    assert trust.own_folder(CONFIG, str(repo)) == (str(repo), "it is this repository's checkout")
+    assert trust.own_folder(CONFIG, str(repo / "sub")) is None  # not a checkout's top
+    (repo / "apps").mkdir()
+    assert trust.own_folder(CONFIG, str(repo / "apps")) is None
+    assert trust.own_folder(CONFIG, str(home)) is None
+    assert trust.own_folder(CONFIG, str(home / "work")) is None  # a parent folder
+    plain = home / "tmp-folder"
+    plain.mkdir()
+    assert trust.own_folder(CONFIG, str(plain)) is None  # no checkout at all
+    other = home / "other"
+    other.mkdir()
+    git("init", "-q", cwd=other)
+    assert trust.own_folder(CONFIG, str(other)) is None  # another repository
+    git("remote", "add", "origin", "https://github.com/acme/demo-fork.git", cwd=other)
+    assert trust.own_folder(CONFIG, str(other)) is None
+    clone = home / "clone"
+    git("clone", "-q", str(repo), str(clone), cwd=home)
+    assert trust.own_folder(CONFIG, str(clone)) is None  # origin is a folder, not acme/demo
+    git("remote", "set-url", "origin", "https://github.com/acme/demo.git", cwd=clone)
+    assert trust.own_folder(CONFIG, str(clone)) == (str(clone.resolve()), "it is a clone of acme/demo")
+    assert trust.own_folder({"project": {"name": "demo"}}, str(clone)) is None  # no repo named: no clone counts
+
+
+def test_a_checkout_at_home_is_refused(home, monkeypatch):
+    git("init", "-q", cwd=home)
+    monkeypatch.chdir(home)
+    assert trust.own_folder(CONFIG, str(home)) is None
+
+
+def test_windows_keys_take_forward_slashes_and_reuse_an_entry_in_another_case(home):
+    folder = "C:\\Users\\ana\\demo"
+    work = account(home, state_text({"C:\\Users\\ana\\demo": entry(False), "c:/users/ana/DEMO": entry(False)}))
+    assert trust.answer(work, folder, windows=True)
+    projects = json.loads((Path(work) / ".claude.json").read_text(encoding="utf-8"))["projects"]
+    assert projects["c:/users/ana/DEMO"]["hasTrustDialogAccepted"] is True  # the key Claude Code reads, any case
+    assert projects["C:\\Users\\ana\\demo"]["hasTrustDialogAccepted"] is False  # an old backslash key is left
+    assert cli.trusted(work, "C:/Users/ana/demo", windows=True)
+    fresh = account(home, state_text({}))
+    assert trust.answer(fresh, folder, windows=True)
+    assert list(json.loads((Path(fresh) / ".claude.json").read_text(encoding="utf-8"))["projects"]) == [
+        "C:/Users/ana/demo"]
+
+
+def test_the_pool_setting_is_true_or_false(home):
+    from colony import capacity
+
+    assert capacity.policy({}).answer_trust is True
+    assert capacity.policy({"pool": {"answer_trust": False}}).answer_trust is False
+    with pytest.raises(cli.ColonyError, match="answer_trust is true or false"):
+        capacity.policy({"pool": {"answer_trust": "no"}})

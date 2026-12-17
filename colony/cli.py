@@ -321,20 +321,26 @@ def mcp_step(unanswered: list[str], root: str, account: str, config_dir: str) ->
 
 
 def trusted(config_dir: str, root: str, windows: bool = portable.WINDOWS) -> bool:
-    """Whether the account has trusted `root`, or a folder above it, so a session there opens without Claude Code's
-    one-time trust question, which only the person answers: hasTrustDialogAccepted in the folder's project entry in
-    the account's state file. Nothing here changes a setting."""
+    """Whether the account has trusted `root`, a folder above it, or the main checkout of its clone, which Claude Code
+    trusts a worktree by, so a session there opens without Claude Code's one-time trust question:
+    hasTrustDialogAccepted in the folder's project entry in the account's state file. Nothing here changes a setting;
+    trust.answer does, for the person's own repository."""
+    from colony.folders import main_checkout
+
     projects = _state(config_dir).get("projects")
-    folders = [str(folder) for folder in [Path(root), *Path(root).parents]]
+    main = main_checkout(Path(root)) if Path(root).is_dir() else None
+    folders = [str(folder) for folder in [Path(root), *Path(root).parents, *([main] if main else [])]]
     return isinstance(projects, dict) and any(
         isinstance(entry, dict) and entry.get("hasTrustDialogAccepted") is True
         and any(portable.same_path(key, folder, windows) for folder in folders) for key, entry in projects.items())
 
 
-def trust_step(title: str, where: str, account: str) -> str:
-    """The one line that tells the lead which session waits on Claude Code's trust question, and what to answer."""
+def trust_step(title: str, where: str, account: str, why: str) -> str:
+    """The one line that tells the lead which session waits on Claude Code's trust question, what to answer, and why
+    Colony did not answer it (trust.answer)."""
     return (f"{title} waits on Claude Code's trust question in {where}, as account {account} has not trusted this "
-            f"folder yet: the person answers \"Yes, I trust this folder\" there once. Colony never answers it")
+            f"folder yet: the person answers \"Yes, I trust this folder\" there once. Colony did not answer it, as "
+            f"{why}")
 
 
 def signed_in(config_dir: str) -> bool:
@@ -772,6 +778,12 @@ def launch(config: dict, args, session: str, role: str, prompt: str, title: str 
              "background": f"a background session at {root}; follow it in the Claude app or with `claude attach`"}[mode]
     unanswered = unanswered_mcp(config_dir, root) if mode == "background" else []
     untrusted = mode != "terminal" and not trusted(config_dir, root)  # in this terminal the person sees the question
+    from colony import capacity, trust
+
+    allowed = capacity.policy(config).answer_trust  # Colony answers the question for the person's own repository
+    answerable = trust.own_folder(config, root) if untrusted and allowed else None
+    refused = "the folder is not this repository's own checkout, worktree or clone" if allowed else \
+        "[pool] answer_trust is false"
     if args.dry_run:
         print("command:", shlex.join(argv))
         print("env:", " ".join(env))
@@ -779,18 +791,21 @@ def launch(config: dict, args, session: str, role: str, prompt: str, title: str 
         print(f"why: {why}")
         if unanswered:
             print(f"would stop: {mcp_step(unanswered, root, account, config_dir)}")
-        if untrusted:
-            print(f"would wait: {trust_step(title, where, account)}")
+        if untrusted and answerable:
+            print(f"would answer: {trust.answered_line(answerable[0], account, answerable[1])}")
+        elif untrusted:
+            print(f"would wait: {trust_step(title, where, account, refused)}")
         return 0
     if unanswered:
         raise ColonyError(f"{opened_name(session, title)} not opened: {mcp_step(unanswered, root, account, config_dir)}")
     if shutil.which("claude") is None:
         raise ColonyError("claude is not on PATH")
     print(f"Opening {opened_name(session, title)} on account {account}, in {where}. Why: {why}.", flush=True)
-    if untrusted:
-        print(f"Tell the lead: {trust_step(title, where, account)}.", flush=True)
-    from colony import capacity
-
+    if untrusted and answerable and trust.answer(config_dir, answerable[0]):
+        print(f"{trust.answered_line(answerable[0], account, answerable[1])}.", flush=True)
+    elif untrusted:
+        why_not = refused if not answerable else "the account's Claude Code state file could not be changed safely"
+        print(f"Tell the lead: {trust_step(title, where, account, why_not)}.", flush=True)
     capacity.remember_opened(config, session, role, account, person, lead)
     # A set ANTHROPIC_API_KEY makes Claude Code bill that key instead of the account's
     # subscription, so a session drops it unless colony.toml says to use it.

@@ -14,8 +14,8 @@ The host's loop runs `serve` each pass. It acts on a request only when it names 
 the person's own logins, it is younger than PATIENCE, no reply answers it yet, and the lead it names is live or has no
 status on the issue yet: right after the coordination issue moves, a lead's request may reach the new issue before its
 status does (known). A request whose lead's status is stale or cleared gets a reply that says so. It opens
-the session with `colony open`'s own rules (cli.launch: the account's cap, the trust-prompt check, the lead's
-published standing orders, the launchers' permission mode and allow list), in a new window: Windows Terminal or a
+the session with `colony open`'s own rules (cli.launch: the account's cap, the trust-question check and answer, the
+lead's published standing orders, the launchers' permission mode and allow list), in a new window: Windows Terminal or a
 console window on Windows, cmux on macOS. The window (open_window) or the cmux workspace (open_cmux) runs
 `colony host-session`, which takes the launch once (claim) and says when the session has run STARTUP seconds; a
 window that has not run it after RETRY_AFTER gets a second one. It answers no Claude Code prompt. It replies "opened <name> on

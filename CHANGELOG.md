@@ -80,6 +80,10 @@ A repair release. A batch's result tells the truth, a bug is reproduced before i
 - `colony --dry-run <command>` runs nothing. A command's own `--dry-run`, not given, reset the one given before the command, so `colony --dry-run open` opened a real session and wrote its launch script and its `opened.json` entry. A command that has no dry run now refuses the flag, instead of running for real.
 - `--dry-run` also runs nothing on the paths that ignored it: `join` inside a session, `helpers` (the saved answer and the `--warm` count), `post --withdraw`, `fast-check` (its card's step checks), `upgrade --refresh`, `wake --follow` and `plan start --approved`. `watchdog start|stop|run`, `host --run|--stop` and `claim --add|--release` refuse it.
 
+### Opening helpers
+
+- A helper no longer waits unseen at Claude Code's "Do you trust this folder?" question on a new account, worktree location or clone. When the folder is the repo's main checkout, a git worktree of it or a clone of `[project] repo`, Colony answers it for that account: it sets `hasTrustDialogAccepted` for the main checkout in the account's `.claude.json` under Claude Code's own lock, as Claude Code's documentation describes, and prints one line naming the folder, the account and why. The repo's hooks and settings then run for that account without the person having seen the question. `[pool] answer_trust = false` turns it off; then, and whenever the file can't be changed safely, the lead gets the line asking the person to answer once, with the reason.
+
 ### Removed
 
 - `colony health`, `branches`, `freeze check`, `plain`, `findings`, `tester` and `step`, with the `[health]`, `[plain]`, `[steps]` and `[testers]` tables: none ran in six weeks of real use. `check-docs` runs only `[knowledge] plugins`; its 11 built-in checks are gone and their old keys are ignored.
