@@ -502,8 +502,8 @@ def list_routes(repo: Path, command: str) -> list[str]:
     """The routes `[journeys] routes` prints, one per line, in order, each once."""
     shell_cmd, use_shell, env = portable.shell(command, None)
     try:
-        run = subprocess.run(shell_cmd, shell=use_shell, cwd=repo, env=env, capture_output=True, text=True,
-                             timeout=ROUTES_TIMEOUT)
+        run = portable.run_within(shell_cmd, ROUTES_TIMEOUT, shell=use_shell, cwd=repo, env=env, capture_output=True,
+                                  text=True)
     except subprocess.TimeoutExpired:
         raise cli.ColonyError(f"[journeys] routes ran past {ROUTES_TIMEOUT} s: `{command}`") from None
     if run.returncode:
@@ -833,8 +833,8 @@ def publish(config: dict, root: Path) -> None:
     if not has_origin(root):
         return
     try:
-        push = subprocess.run(["git", "push", "--porcelain", "--force", "origin", f"{sha}:{own_ref()}"], cwd=root,
-                              capture_output=True, text=True, timeout=PUSH_TIMEOUT)
+        push = portable.run_within(["git", "push", "--porcelain", "--force", "origin", f"{sha}:{own_ref()}"],
+                                   PUSH_TIMEOUT, cwd=root, capture_output=True, text=True)
     except subprocess.TimeoutExpired:
         push = subprocess.CompletedProcess([], 1, "", f"git push ran past {PUSH_TIMEOUT} s")
     if push.returncode:
@@ -850,8 +850,9 @@ def sync_shared(config: dict, root: Path) -> None:
 
     if has_origin(root):
         try:
-            fetched = subprocess.run(["git", "fetch", "-q", "--no-tags", "origin", f"+{SHARED_REFS}*:{SHARED_REFS}*"],
-                                     cwd=root, capture_output=True, text=True, timeout=PUSH_TIMEOUT)
+            fetched = portable.run_within(["git", "fetch", "-q", "--no-tags", "origin",
+                                           f"+{SHARED_REFS}*:{SHARED_REFS}*"], PUSH_TIMEOUT, cwd=root,
+                                          capture_output=True, text=True)
             why = fetched.stderr.strip()[-200:] if fetched.returncode else ""
         except subprocess.TimeoutExpired:
             why = f"git fetch ran past {PUSH_TIMEOUT} s"

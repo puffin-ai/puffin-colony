@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 from conftest import stub_path
 
-from colony import boot, cli, decisions, guards, portable, profile, transport, wait
+from colony import boot, checks, cli, decisions, guards, portable, profile, transport, wait
 
 CONFIG = {"project": {"name": "demo", "repo": "acme/demo", "base": "main", "checks": "make check",
                       "worktrees": "~/trees"},
@@ -486,6 +486,62 @@ def test_a_git_that_hangs_gives_up_at_the_hooks_budget(repo, tmp_path, monkeypat
     with wait.budget(1.0):
         assert boot._git(repo, "status") is None
     assert time.monotonic() - started < 2
+
+
+# A program that starts a grandchild holding its output, as a .cmd shim, a version manager's gh or `git push` does,
+# writes the grandchild's pid to the file argv[1] names, and sleeps.
+TREE = ("import subprocess, sys, time\n"
+        "kid = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'], stdout=sys.stdout, "
+        "stderr=sys.stderr)\n"
+        "open(sys.argv[1], 'w').write(str(kid.pid))\n"
+        "time.sleep(30)\n")
+
+
+def job_calls(whole: bool) -> tuple:
+    """What run_as_job puts a program in a job with, what ends that job, and the Popen arguments they need: Windows'
+    own job (portable.in_job, portable.end_job), and on macOS and Linux a session ended with killpg, so the steps
+    run_within takes on Windows run here too. Without `whole` the end reaches the program alone, as when a process
+    it started escaped the job."""
+    import signal
+
+    if portable.WINDOWS:
+        return portable.in_job, portable.end_job if whole else (lambda proc: proc.kill()), {}
+    return ((lambda proc: proc), (lambda proc: os.killpg(proc.pid, signal.SIGKILL)) if whole
+            else (lambda proc: proc.kill()), {"start_new_session": True})
+
+
+def gone(pid: int, within: float = 5.0) -> bool:
+    """Whether the process `pid` ends within `within` seconds."""
+    end = time.monotonic() + within
+    while checks.alive(pid) and time.monotonic() < end:
+        time.sleep(0.1)
+    return not checks.alive(pid)
+
+
+@pytest.mark.parametrize("whole", [True, False], ids=["tree-ended", "grandchild-escaped"])
+def test_a_timeout_holds_whatever_the_program_started_and_ends_its_whole_tree(tmp_path, whole):
+    join, end, more = job_calls(whole)
+    started = time.monotonic()
+    with pytest.raises(subprocess.TimeoutExpired):
+        portable.run_as_job([sys.executable, "-c", TREE, str(tmp_path / "pid")], 2.0, None, join, end,
+                            capture_output=True, text=True, **more)
+    assert time.monotonic() - started < 2.0 + portable.DRAIN_SECONDS + 1.5  # never the grandchild's 30 s
+    pid = int((tmp_path / "pid").read_text())
+    try:
+        assert gone(pid) if whole else checks.alive(pid)  # one outside the job is left, and never waited on
+    finally:
+        if portable.WINDOWS:
+            subprocess.run(["taskkill", "/F", "/PID", str(pid)], capture_output=True)
+        elif not whole:
+            os.kill(pid, 9)
+
+
+def test_a_call_in_a_job_takes_its_text_input_as_it_is_and_gives_its_output(tmp_path):
+    join, end, more = job_calls(True)
+    echo = "import sys; sys.stdout.write(repr(sys.stdin.buffer.read())); sys.stderr.write('said')"
+    run = portable.run_as_job([sys.executable, "-c", echo], 30, "a\nb\n", join, end, capture_output=True, text=True,
+                              **more)
+    assert (run.returncode, run.stdout, run.stderr) == (0, repr(b"a\nb\n"), "said")  # no \r\n from Windows' text mode
 
 
 @pytest.mark.skipif(portable.WINDOWS, reason="the stub gh is a POSIX script")

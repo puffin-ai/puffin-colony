@@ -706,8 +706,8 @@ def run_once(config: dict, data: dict, root=None, keep=None) -> dict:
     line = command_line(settings(config)["command"], data["branches"], [p for p in personas if p])
     command, shell, env = portable.shell(line, dict(os.environ))
     try:
-        proc = subprocess.run(command, shell=shell, cwd=root, env=env, capture_output=True, text=True,
-                              errors="replace", timeout=RUN_MINUTES * 60)
+        proc = portable.run_within(command, RUN_MINUTES * 60, shell=shell, cwd=root, env=env, capture_output=True,
+                                   text=True, errors="replace")
     except (OSError, subprocess.SubprocessError) as e:
         return {"preview": None, "error": f"{line}: {e}", "cards": [], "asked": asked}
     shown, startup = preview_of(proc.stdout), round(clock() - began)
@@ -947,8 +947,8 @@ def agent(config: dict, role: str, prompt: str, root, report: Path, parse):
 
     cmd = batch.claude_cmd(config, role, prompt, add_dirs=[report.parent])
     try:
-        subprocess.run(cmd, cwd=root, stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace",
-                       timeout=AGENT_MINUTES * 60)
+        portable.run_within(cmd, AGENT_MINUTES * 60, cwd=root, stdin=subprocess.DEVNULL, capture_output=True,
+                            text=True, errors="replace")
     except (OSError, subprocess.SubprocessError):
         return None
     return parse(report.read_text()) if report.exists() else None

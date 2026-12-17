@@ -510,8 +510,8 @@ def version_of(tag: str) -> tuple[int, ...] | None:
 def latest_release() -> str | None:
     """The newest release tag on GitHub, such as v0.4.0, or None when git can't reach it within a few seconds."""
     try:
-        run = subprocess.run(["git", "ls-remote", "--tags", "--refs", GITHUB, "v*"], capture_output=True, text=True,
-                             timeout=UPGRADE_TIMEOUT)
+        run = portable.run_within(["git", "ls-remote", "--tags", "--refs", GITHUB, "v*"], UPGRADE_TIMEOUT,
+                                  capture_output=True, text=True)
     except (OSError, subprocess.SubprocessError):
         return None
     tags = [line.rsplit("refs/tags/", 1)[-1] for line in run.stdout.splitlines()] if not run.returncode else []

@@ -1012,6 +1012,14 @@ def test_a_reproduction_on_uncommitted_changes_is_recorded_as_dirty(bug_card, co
     assert (run["exit"], run["dirty"], run["matches"]) == (0, True, True)
 
 
+def test_a_reproduction_that_leaves_a_process_holding_its_output_ends_with_the_command(bug_card, config, capsys):
+    started = time.monotonic()
+    checks.check_reproduce(config, repro_args("sleep 20 & echo started; test -f src/fixed.txt"))
+    assert time.monotonic() - started < checks.LEFT_BEHIND + 8  # never the 20 s of the process it left behind
+    [run] = checks.reproductions(config, 7)
+    assert (run["exit"], run["tail"]) == (1, "started") and "started\n" in capsys.readouterr().out
+
+
 def test_a_reproduction_on_another_commit_runs_in_a_worktree_that_goes_away(bug_card, config, capsys):
     """The pre-fix run never touches the builder's checkout: it runs in a detached worktree of the commit, after the
     project's install, and the worktree goes away after."""

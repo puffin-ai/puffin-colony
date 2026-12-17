@@ -823,14 +823,18 @@ def test_a_node_check_records_the_modules_it_loaded_through_node_v8_coverage(tra
     assert journeys.files_of(config, entry["files"]) == ["web/draft.mjs", "web/week.test.mjs"]
 
 
-def test_the_python_tracer_runs_the_sitecustomize_it_hides(tmp_path):
+def test_the_python_tracer_runs_the_sitecustomize_it_hides(tmp_path, monkeypatch):
     import subprocess
     import sys
 
     (tmp_path / "theirs").mkdir()
     (tmp_path / "theirs" / "sitecustomize.py").write_text("import builtins\nbuiltins.THEIRS = 1\n")
+    # The project's own PYTHONPATH is set before Colony puts the tracer in front of it. On Windows it already holds
+    # the suite's tests/winsite, whose sitecustomize the tracer would otherwise find first, and run in place of theirs.
+    monkeypatch.setenv("PYTHONPATH", os.pathsep.join(filter(None, [str(tmp_path / "theirs"),
+                                                                   os.environ.get("PYTHONPATH")])))
     env = journeys.traced_env(tmp_path / "trace")
-    env["PYTHONPATH"] += os.pathsep + str(tmp_path / "theirs")
+    assert env["PYTHONPATH"].split(os.pathsep)[:2] == [str(tmp_path / "trace" / "py"), str(tmp_path / "theirs")]
     ran = subprocess.run([sys.executable, "-c", "print(THEIRS)"], env=env, capture_output=True, text=True)
     assert ran.stdout.strip() == "1" and list((tmp_path / "trace" / "py-out").glob("*.txt"))
 

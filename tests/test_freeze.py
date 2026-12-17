@@ -146,6 +146,18 @@ def test_a_hold_put_from_one_clone_is_read_from_another(world):
     assert git(world.origin, "log", "-1", "--format=%an", freeze.HOLDS_REF) == "Colony"  # never a person's name
 
 
+def test_text_reaches_git_exactly_as_given_and_a_tree_names_its_files_exactly(tmp_path):
+    import hashlib
+
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    text = '{"a": 1}\nweb/sources-step.test.tsx\n'
+    blob = freeze._git(tmp_path, "hash-object", "-w", "--stdin", text=text).stdout.strip()
+    # git's own id of those bytes: on Windows, text mode had written each \n as \r\n, so the id was another
+    assert blob == hashlib.sha1(b"blob %d\0" % len(text.encode()) + text.encode()).hexdigest()
+    tree = freeze._git(tmp_path, "mktree", text=f"100644 blob {blob}\truns.json\n").stdout.strip()
+    assert freeze._git(tmp_path, "ls-tree", "--name-only", tree).stdout == "runs.json\n"  # never `runs.json\r`
+
+
 def test_origin_with_no_holds_reads_as_none(world):
     assert freeze.read(world.clone) == ("", [])
 

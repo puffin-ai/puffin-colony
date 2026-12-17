@@ -39,7 +39,7 @@ from datetime import date, datetime, timezone
 from pathlib import Path, PurePath, PurePosixPath
 from urllib.parse import urlparse
 
-from colony import cli, profile, wait
+from colony import cli, portable, profile, wait
 
 KINDS = {
     "scope": "what is built: its goal, its size, or what is left out",
@@ -976,8 +976,8 @@ def signed_in_logins() -> set[str] | None:
     """Every GitHub login gh on this computer is signed in as, on any host, lowercased: each agent session here can
     post as them, so none gives the person's yes. None when `gh auth status` can't say."""
     try:
-        run = subprocess.run(["gh", "auth", "status", "--json", "hosts"], capture_output=True, text=True,
-                             encoding="utf-8", errors="replace", timeout=20)
+        run = portable.run_within(["gh", "auth", "status", "--json", "hosts"], 20, capture_output=True, text=True,
+                                  encoding="utf-8", errors="replace")
         hosts = json.loads(run.stdout).get("hosts") if run.returncode == 0 else None
     except (OSError, subprocess.SubprocessError, ValueError, AttributeError):
         return None
@@ -990,8 +990,8 @@ def signed_in_logins() -> set[str] | None:
 def pull_request(pr: str) -> dict | None:
     """`gh pr view <pr>`'s number, head commit, URL, title and base, or None when gh can't read it."""
     try:
-        run = subprocess.run(["gh", "pr", "view", pr, "--json", "number,headRefOid,url,title,baseRefName"],
-                             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=20)
+        run = portable.run_within(["gh", "pr", "view", pr, "--json", "number,headRefOid,url,title,baseRefName"], 20,
+                                  capture_output=True, text=True, encoding="utf-8", errors="replace")
         found = json.loads(run.stdout) if run.returncode == 0 else None
     except (OSError, subprocess.SubprocessError, ValueError):
         return None

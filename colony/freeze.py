@@ -127,9 +127,14 @@ def write_by_api(root, repo: str, old: str, holds: list[dict]) -> bool:
 
 def _git(root, *args: str, text: str | None = None) -> subprocess.CompletedProcess:
     """One git command run as Colony, so a commit it makes names Colony and not a person. The names go in the
-    environment, since a person's own GIT_AUTHOR_NAME there would win over git's settings."""
-    return subprocess.run(["git", *args], cwd=root, input=text, capture_output=True, text=True,
-                          env={**os.environ, **AS_COLONY})
+    environment, since a person's own GIT_AUTHOR_NAME there would win over git's settings. `text` goes to its stdin
+    as UTF-8 bytes, exactly as given: Windows' text mode would write each \\n as \\r\\n, and the blobs and trees
+    journeys.publish makes from it then held a \\r in every line and every name, `runs.json\\r`, which no other
+    computer found."""
+    run = subprocess.run(["git", *args], cwd=root, input=None if text is None else text.encode("utf-8"),
+                         capture_output=True, env={**os.environ, **AS_COLONY})
+    return subprocess.CompletedProcess(run.args, run.returncode, run.stdout.decode("utf-8", "replace"),
+                                       run.stderr.decode("utf-8", "replace"))
 
 
 def read(root) -> tuple[str, list[dict]]:

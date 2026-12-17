@@ -66,6 +66,13 @@ A repair release. A batch's result tells the truth, a bug is reproduced before i
 - `colony tidy` removes clean, merged worktrees that another clone left in this repository's worktrees folder, and the state files of helpers gone longer than `[limits] stale_days`. `colony take` puts a card of another repository (a `Repo:` line) in that repository's own clone, or says to. Colony no longer remembers repositories in temp folders.
 - The hook commands never wait on the daily update notice.
 
+### Windows and Linux
+
+- Windows: a hook keeps its time budget when `gh` or `git` runs through a shim, because the whole process tree is ended at the deadline. Evidence pushes and fetches, `[journeys] routes`, previews and the guide's stop command keep their timeouts the same way.
+- Windows: Journey evidence shared through `refs/colony/journeys/*` is readable by other computers. Before, its files were named with a trailing carriage return.
+- Linux: `colony try` says at once when its start command ended, instead of waiting out its ready time.
+- `colony check reproduce` ends when its command ends, even if the command left a process running.
+
 ### Removed
 
 - `colony health`, `branches`, `freeze check`, `plain`, `findings`, `tester` and `step`, with the `[health]`, `[plain]`, `[steps]` and `[testers]` tables: none ran in six weeks of real use. `check-docs` runs only `[knowledge] plugins`; its 11 built-in checks are gone and their old keys are ignored.
