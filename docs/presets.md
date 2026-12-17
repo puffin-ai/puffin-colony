@@ -76,7 +76,7 @@ Pick this when your rules are already written down. When they are thin, the revi
 
 - **The knowledge rules**, seven files in `.colony/rules/` that govern the vault, from `authority.md` to `docs-life-cycle.md`. Each loads by path through `.claude/rules/`. See [knowledge.md](knowledge.md#the-rules).
 - **Your must-not lines.** Question 5 asks what agents must never do in your repo. Setup writes each answer as a must-not line in `.colony/rules/project.md`. Add lines there any time.
-- **The starter skills**, on a yes: diagnosing-bugs, tdd, code-review, resolving-merge-conflicts, retro, implement-spec, prototype, grill-me, writing-for-agents and git-guardrails, copied into `.claude/skills/` beside the four role skills. `skills.md` says which one fits which task.
+- **The starter skills**, on a yes: diagnosing-bugs, tdd, code-review, resolving-merge-conflicts, retro, implement-spec, prototype, grill-me, writing-for-agents, git-guardrails, sharpen, reframe and stretch, copied into `.claude/skills/` beside the four role skills. `skills.md` says which one fits which task.
 
 ## Change the rules later
 

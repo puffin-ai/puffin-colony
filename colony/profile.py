@@ -204,6 +204,15 @@ KEYS = (
          "start": "Start each request at once, without showing the plan first, unless the person asks to see it; "
                   "post the plan for the record."},
         "start", choices=("show", "start"), roles=LEAD_ROLES),
+    # Whether the prompt hook keeps the person's typed messages on this computer for 48 hours, to check a plan's or a
+    # card's `Asked:` line against them (asked.py).
+    Key("intake.keep_words", "choice", "stricter", "Whether Colony keeps your last 20 typed messages to a lead, on "
+        "this computer only and for 48 hours, to check that a plan's or a card's `Asked:` line is your own words: "
+        "`on` keeps them; `off` keeps nothing, deletes what it kept, and takes the line on trust.",
+        {"off": "Colony keeps no copy of what the person types, so an `Asked:` line is taken on trust.",
+         "on": "Colony keeps the person's last 20 typed messages on this computer for 48 hours, to check `Asked:` "
+               "lines."},
+        "on", choices=("off", "on"), roles=LEAD_ROLES),
     # The person's screen checks, which `colony checks` sets and colony batch reads each round (screen_checks): who
     # looks at a batch's changed screens, and how hard the walker looks when it walks.
     Key("checks.screens", "choice", "ask", "Who looks at a batch's changed screens: `here` has a guide open them in a "

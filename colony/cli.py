@@ -47,11 +47,14 @@ BUILDER_PROMPT = ("Run `colony playbook builder`, your part of {dir}/playbook.md
                   "starts with the diagnosing-bugs skill: reproduce the bug before you edit.")
 # The playbook sections each role reads at start (`colony playbook <role>`): its own, and the shared ones it needs.
 # The intro comes first; any other section prints by its name.
-PLAYBOOK_ROLES = {"lead": ("Lead", "Lines", "Stop list", "Talking with the person", "Recovery"),
+PLAYBOOK_ROLES = {"lead": ("Lead", "Lines", "Stop list", "Talking with the person", "The person's words", "Recovery"),
                   "builder": ("Builder", "Lines", "Stop list"),
                   "orchestrator": ("Orchestrator", "Requests", "Needs you", "Lines", "Stop list",
-                                   "Talking with the person", "Recovery"),
+                                   "Talking with the person", "The person's words", "Recovery"),
                   "hack": ("Hack", "Lines", "Stop list", "Talking with the person")}
+# The skills `colony playbook <name>` prints, which the prompt hook names when the person asks for one (boot.PHRASES):
+# a skill only the person may invoke can't be loaded by the model, so the hook's line runs this instead.
+PLAYBOOK_SKILLS = ("sharpen", "reframe", "stretch", "grill-me")
 # A builder's prompt when `colony open` continues its last conversation (recover.continuable): it knows the playbook.
 CONTINUE_PROMPT = ("You are {builder}, and `{name} open` continued your last conversation, which still has room. "
                    "Start the wait again and carry on from your last line.")
@@ -1669,7 +1672,8 @@ def playbook(config: dict, args) -> int:
     """`colony playbook <role or section> ...`: print only the named parts of this repo's installed playbook, so a
     session reads its own part and not the whole file. A role, lead, builder, orchestrator or hack, prints the intro,
     its own section and the shared ones it needs (PLAYBOOK_ROLES), and in hack mode lead and builder mean hack. Any
-    other word names one section, such as tiers or capacity. With no playbook installed it reads the package's."""
+    other word names one section, such as tiers or capacity, and a skill the prompt hook names (PLAYBOOK_SKILLS), such
+    as sharpen, prints the package's copy of that skill. With no playbook installed it reads the package's."""
     path = repo_root() / DIR / "playbook.md"
     if path.is_file():
         text = path.read_text(encoding="utf-8")
@@ -1683,6 +1687,10 @@ def playbook(config: dict, args) -> int:
         if word in ("lead", "builder"):
             word = section(config, word.title()).lower()
         names = [name.lower() for name in PLAYBOOK_ROLES.get(word, (word,))]
+        if word.replace(" ", "-") in PLAYBOOK_SKILLS and word not in parts:  # a skill the prompt hook names
+            out.append(re.sub(r"\A---\n.*?\n---\n", "", package_file("skills", word.replace(" ", "-"), "SKILL.md"),
+                              flags=re.S).strip())
+            continue
         if names[0] not in parts:  # an older copy may lack a shared section, which a role then goes without
             known = ", ".join(dict.fromkeys([*PLAYBOOK_ROLES, *parts]))
             raise ColonyError(f"{path} has no {names[0]} section; name a role or a section: {known}")

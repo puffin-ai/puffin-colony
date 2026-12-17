@@ -90,6 +90,38 @@ What starting means depends on `team.shape`:
 
 A group made with `--draft` is drafted first, and built only after your yes on the draft, which `colony plan approve <group> "<your words>"` records. `colony plan show` shows where each group stands, and `--of <lead>` shows another lead's plan on this computer, such as a group lead reading its orchestrator's.
 
+## The person's words
+
+Every plan and every card carries your own words as its `Asked:` line, so the batch reviewer checks the change against what you asked, not against the lead's reading of it. A simple request still goes straight to work: no extra question, no extra model call, and nothing rewrites your message.
+
+- **Kept and checked.** `colony plan new "<your words>"` looks for the lead's quote in what you typed. Found, the line is `Asked: "…"`; not found, it is kept as `Asked (lead's words): "…"`, so a paraphrase shows as one and is never refused. Every card `colony plan start` cuts carries the line, and a card made alone takes it from `colony card new --asked "<your words>"`, else from the lead's open plan; a card with none gets a note saying what to add. A bug card's `Report:` line counts as its `Asked:` line.
+- **One line back.** When the plan starts, the lead tells you in one line what it recorded: your words in quotes, anything it added, the groups and the first done-when result, then "Say no to change it." Under 40 words.
+- **Questions, rarely.** The lead asks only when two readings of your request would lead to different work, at most one question, with its pick first so "yes" settles it, and records the answer with `colony plan clarify`. While you are away it takes its pick and records it as a default. "just do it" means no question at all.
+- **Phrases the prompt hook knows.** Matched only as your whole message, or its whole first or last sentence, never inside other words, with no model and no network call:
+
+| You say | What happens |
+| --- | --- |
+| "just do it", "just build it", "no questions", "skip the questions" | No question on this request; the plan records `Clarified: skipped by the person` |
+| "grill me", "interview me" | The lead runs the `grill-me` skill before any card |
+| "go deeper", "sharpen this", "be ambitious", "what would an expert do" | The lead runs the `sharpen` skill on your request |
+| "reframe this", "what is this called" | The lead runs the `reframe` skill on your request |
+| "push this further", "push this harder", "be delusional", "10x this" | The lead runs the `stretch` skill: a measured baseline first, then `colony plan stretch` shows the target with Colony's floors, recorded only on your yes |
+| "stop pushing" | No stretch is run or offered for the rest of the session |
+| "always push my features further" | The lead offers once to keep it as a standing order |
+
+Each match is noted by its kind alone, such as `stretch`, in the session's ledger file, `~/.colony/<project>/sessions/<session>.json`, so you can count how often each part runs.
+
+- **A stretch has floors.** `colony plan stretch` refuses without a measured baseline, fills the floors from what Colony already enforces (the fast and full checks, Journey evidence, `colony check reproduce` on bug cards, your budget, your merge, spend, release and scope settings), and records the target only with your yes in your own words, checked against what you typed. Being away is never a yes.
+
+### What Colony keeps of what you type
+
+This is a decision you can change. To check `Asked:` lines, the prompt hook keeps what you type to a lead or an orchestrator:
+
+- **What:** your last 20 messages per lead session, each cut to 4,000 characters, never a message Colony typed for you and never one that looks like it holds a secret.
+- **Where:** only on this computer, in Colony's state folder for the project, `~/.colony/<project>/asked/<session>.json`. Never in the repository, a GitHub comment, a shared log or the call log. Only the words the lead quotes on a plan or a card leave this computer, as the request always did.
+- **How long:** 48 hours. An older message is deleted the next time a hook or a command reads or writes the folder: every message you type, every session start, and every `Asked:` check. On a computer where Colony doesn't run, the file stays until it next runs.
+- **Off:** set `intake.keep_words = "off"` in your profile (`colony profile set intake.keep_words off`), or the team's. The hook then keeps nothing and deletes what it kept, an `Asked:` line is taken on trust, and the plan's confirmation line says so.
+
 ## Orders reach helpers
 
 A helper's first prompt tells it to study each card's files and the pages that decide them before it changes anything. A helper starts with its lead's standing orders for helpers, such as when the full suite runs, whether it may merge, how to write and what you approved for it, in its first prompt. That holds whichever way it opens: `colony helpers <n> --open` and its later waves, `colony open`, `colony join`, and a researcher or spec agent the lead opens. The orders are read through the profiles, with the lead's mode and session settings ([profiles.md](profiles.md)). The lead keeps them on its computer for a helper that joins there, and posts them on `Colony: coordination`, only when they change, for a helper that joins on another computer. The posted copy is the standing orders as text alone, never an approval. A helper reads it only from a comment one of its lead's own person's logins wrote, `[people.<person>] login` or a `[people] logins` login whose name is theirs, and reads nothing when `colony.toml` names none. Approvals are the person's, given at their own terminal on each computer ([decisions.md](decisions.md#approvals-reach-helpers)). `colony orders` prints them, and `--publish` posts them now.

@@ -5,6 +5,8 @@ description: Interview the person relentlessly about a plan, a design or an idea
 
 # Grill me
 
+Adapted from Matt Pocock's `grilling` skill (https://github.com/mattpocock/skills/blob/1fffdf0c54d934d4cde43044cdf7477ec5284dfd/skills/productivity/grilling/SKILL.md), MIT licence, copyright (c) 2026 Matt Pocock. The full notice is in THIRD-PARTY-NOTICES, shipped with Puffin Colony.
+
 Interview the person until you share one understanding of the plan. Map it as a **design tree**: each decision branches into the decisions that hang off it.
 
 ## Rounds

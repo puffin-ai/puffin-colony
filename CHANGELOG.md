@@ -11,6 +11,19 @@
 - `colony check reproduce` works with no card on your own branch, keeping the runs under that branch; a batch of that cardless branch lists the verdict in its pull request.
 - New `colony measure [--card N | --batch NAME | --day D | --week YYYY-Www | --since D [--until D]] [--json]` prints how long each gate step took, what it cost by role, rounds, findings by kind, walks and checks failed and why batches stopped, beside the period before, with the outcomes next to them: first commit to merged with the person's wait apart, cards right first time, cost per merged batch with stopped batches in, and reverted merges. It reads only the tracked batch reports and two git logs, ports the Puffin bench tracer's report parsers with their measured faults fixed, and prints `unknown`, never 0, for what no record holds.
 - Every batch stamps what ran it: a `colony: <version> gate <hash>` line ends `result.md` and is written once into `minutes.md`, the hash covering `[gate]`, `[checks]`, `[walk]`, the roles and whether the batch reviews or checks in full. The first line, the facts and the rounds stay as they were.
+### Credit for borrowed work
+
+- New skills `sharpen` and `reframe`, adopted from Lauren Tan's pstack, and `stretch`, adopted from Dan McAteer's be-delusional, each person-invoked and printed by `colony playbook <name>`.
+- A `THIRD-PARTY-NOTICES` file, shipped in the package, credits the MIT work Colony's skills borrow, among them `grill-me` from Matt Pocock's `grilling` and the spec prompt's question marker from GitHub's spec-kit; each borrowed skill names its source.
+
+### The person's words
+
+- Every plan and card carries the person's own words as an `Asked:` line, which the batch reviewer reads first. `colony plan new` and `colony card new --asked "<words>"` check the quote against what the person typed: found, `Asked:`; not found, `Asked (lead's words):`, never refused. A card with no line takes the lead's open plan's, or gets a note saying what to add; a bug card's `Report:` line stands for it.
+- To check it, the prompt hook now keeps the person's last 20 typed messages to a lead, on this computer only (`~/.colony/<project>/asked/`), for 48 hours. `intake.keep_words = "off"` keeps nothing, deletes what was kept, and takes `Asked:` on trust, which the confirmation says.
+- `colony plan start` prints one line for the person: their words in quotes, what was added, the groups and the first done-when result, and "Say no to change it", under 40 words.
+- The prompt hook knows a few phrases, matched only as the whole message or its whole first or last sentence: "just do it" (no question), "grill me", "go deeper", "reframe this", "push this further", "stop pushing" and "always push my features further". No model or network call.
+- New `colony plan clarify "<question>" "<answer>" [--default] [--skipped]` records a settled question; new `colony plan stretch --baseline … --target … [--floor …] [--approved "<words>"]` shows a target with Colony's floors (checks, Journey evidence, `check reproduce`, budget, authority) and records it only with the person's typed yes, never while they are away.
+- The playbook's new section The person's words says when to ask: only when two readings would lead to different work, one question, the lead's pick first.
 
 ## 0.20.0, 2026-12-16
 
