@@ -966,6 +966,36 @@ def test_a_rounds_findings_go_back_to_the_cards_own_builder_and_no_fixer_starts(
     assert state["rounds"][0]["tries"]["12"]["commits"] == ["fix the review's findings"]
 
 
+def test_the_owner_path_nudges_a_builder_whose_wait_stopped_and_looks_for_its_done_line_every_15_seconds(
+        repo, config, stubs, capsys, monkeypatch):
+    """Trial c-bunch-1: each owner follow-up took 2 or 3 whole minutes, since the batch looked for the builder's done
+    line once a minute (18 s late on average, up to 36 s), and a builder whose wait had stopped would read its findings
+    only when something woke it. The batch now looks every 15 s, a builder's own wait's pace, asks whether the builder
+    still runs only once a minute, and nudges a builder with no wait running on this computer."""
+    from colony import nudge
+
+    assert batch.OWNER_POLL == wait.INTERVAL == 15
+    looks, nudged = [], []
+    sent = owned(monkeypatch, lambda name: looks.append(name) or True)
+    monkeypatch.setattr(nudge, "idle", lambda config, name: True)
+    monkeypatch.setattr(nudge, "here", lambda config, name: True)
+    monkeypatch.setattr(nudge, "nudge", lambda config, name, card=None: nudged.append((name, card)) or (True, "sent"))
+    answers = iter(["", "", "done"])
+
+    def done(b, card, since):
+        if (said := next(answers)) == "done":
+            git(repo, "checkout", "-q", "card/b")
+            commit(repo, {"b.txt": "b2\n"}, "fix the review's findings")
+            git(repo, "checkout", "-q", "main")
+        return said
+
+    monkeypatch.setattr(batch, "owner_done", done)
+    assert batch.run_batch(config, batch_args(repo, "12=card/b")) == 0
+    assert len(sent) == 1 and nudged == [("card", 12)]
+    assert "card's wait isn't running, so it was nudged: sent" in capsys.readouterr().out
+    assert looks.count("card") == 2  # once as the round starts (owners), once in the three looks for its done line
+
+
 def test_a_card_whose_builder_is_gone_gets_a_fixer_as_before(repo, config, stubs, capsys, monkeypatch):
     looks = iter([True, False])  # live when the round starts, gone at its first look
     owned(monkeypatch, lambda name: next(looks, False))

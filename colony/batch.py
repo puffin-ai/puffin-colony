@@ -3271,7 +3271,10 @@ def fix_card(b: Batch, r: int, card: str, items: list[Finding], head: str) -> tu
 
 
 OWNER_FIX_MINUTES = 45  # [gate] owner_fix_minutes: how long a round waits for a card's builder to fix its findings
-OWNER_POLL = 60  # seconds between looks for the builder's new done line (owner_fix)
+# Seconds between looks for the builder's new done line (owner_fix): a builder's wait reads its lines every
+# wait.INTERVAL (15 s), and a look every 60 s left a done line unseen for up to a minute, 18 s on average in a trial.
+OWNER_POLL = 15
+OWNER_LOOK = 60  # seconds between looks at whether the builder still runs, which reads every session's status
 
 
 def fixes_by_owner(config: dict) -> bool:
@@ -3347,8 +3350,9 @@ def request_id(b: Batch, r: int, card: str, owner: str, tip: str) -> str:
 def ask_owner(b: Batch, r: int, card: str, items: list[Finding], owner: str, rid: str) -> str:
     """Post round r's findings for a card to the builder that owns it, as a `start:` line from the batch's lead with
     the findings attached and the request's id, which its done line must name, and return when it went out, as
-    GitHub stamps comments; "" when it could not be posted."""
-    from colony import transport, wait
+    GitHub stamps comments; "" when it could not be posted. A builder whose wait isn't running on this computer reads
+    no line until something wakes it, so the batch nudges it (nudge.nudge), as a post's nudge does."""
+    from colony import nudge, transport, wait
 
     sentence = (f"start: batch {b.name} round {r} left {len(items)} findings on your branch: fix them with your whole "
                 f"context, run {cli.NAME} fast-check, push, and post done again naming {rid}; they are attached")
@@ -3367,6 +3371,10 @@ def ask_owner(b: Batch, r: int, card: str, items: list[Finding], owner: str, rid
         print(f"colony batch {b.name}: the findings for {card_lines.label(card)} could not reach {owner}, so a fixer "
               f"takes them: {e}", flush=True)
         return ""
+    if nudge.idle(b.config, owner) and nudge.here(b.config, owner):
+        done, what = nudge.nudge(b.config, owner, None if card_lines.is_cardless(card) else int(card))
+        print(f"colony batch {b.name}: {owner}'s wait isn't running, so it was nudged: {what}" if done else
+              f"colony batch {b.name}: {owner}'s wait isn't running, and no nudge reached it: {what}", flush=True)
     return asked
 
 
@@ -3498,7 +3506,7 @@ def owner_fix(b: Batch, r: int, card: str, items: list[Finding], head: str, owne
         request["asked"] = asked
         print(f"colony batch {b.name}: round {r}'s {len(items)} findings for {card_lines.label(card)} went back to "
               f"{owner}, its builder, as {rid}; the round waits up to {minutes:g} min for its done line", flush=True)
-        step, started, since, first = f"owner-r{r}-{card}", time.time(), asked, None
+        step, started, since, first, looked = f"owner-r{r}-{card}", time.time(), asked, None, 0.0
         b.running(step, True)
         try:
             while not why:
@@ -3514,7 +3522,9 @@ def owner_fix(b: Batch, r: int, card: str, items: list[Finding], head: str, owne
                     b.minute(f"owner-retry-r{r}-{card}", 0.0)
                     print(f"colony batch {b.name}: {owner} posted done for {rid} with no new commit on {ref}, so the "
                           "round goes on waiting", flush=True)
-                if not owner_alive(b, owner):
+                look = time.time() - looked >= OWNER_LOOK
+                looked = time.time() if look else looked
+                if look and not owner_alive(b, owner):
                     why = f"{owner} is gone"
                 elif time.time() - started > minutes * 60:
                     why = f"{owner} posted no done line for {rid} in {minutes:g} min"
