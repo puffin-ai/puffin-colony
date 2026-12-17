@@ -90,6 +90,7 @@ Colony writes `[person] name`, whose profile it is, and `[person] setup`, the da
 | `changes.small` | `self` or `helper` | personal and session only | Who writes a small change: `self` lets the lead or orchestrator you talk with write a change of about 30 lines or less itself, run the fast check and land it; `helper` hands every change to a helper. `colony small` sets it |
 | `decisions.gates` | list | both apply | Kinds of work drafted first and built only after your yes on the draft, such as new screens or schema changes |
 | `improve.enabled` | `on` or `off` | you are asked once | Whether Colony improves itself: `on`, the default, logs each finished task's steps against its prediction and Colony's own bugs, and proposes its top causes to you, filing issues in Colony's repo only after your yes ([cycle.md](cycle.md#self-improve)); `off` logs and files nothing |
+| `trust.answer` | `off` or `on` | the stricter wins; only `colony trust` sets yours | Whether Colony answers Claude Code's "Do you trust this folder?" question for the accounts it opens your helpers on, in the repo's own folders. `off` by default. Only your own `colony trust on` turns it on, in your personal profile on this computer; a session file, a mode or a team profile never does, and a team profile's `off` turns it off for its repo ([commands.md](commands.md)) |
 
 The `pool.*` and `machine.*` keys have the names and units of the same keys in `colony.toml`'s `[pool]` and `[machine]` tables, so one name means one thing in both places.
 
@@ -112,7 +113,7 @@ Colony ships four:
 | `plan-first` | `intake.plan = "show"`: you see every plan before work starts |
 | `speed` | `tests.full_suite = "release"`, a 5-minute check cap and a quiet lead: only the tests for what changed, and each done line names what went unchecked |
 
-No mode grants authority. A mode never sets `merge.policy`, `merge.branches`, `budgets.dollars_per_day`, `decisions.gates` or `decisions.never_raise`: a mode file that does is read without them, with a warning for each, and `colony mode define` refuses them. So `unattended`, or being away (`colony away`), changes when Colony asks, never who merges where, what is spent or what waits for your yes. Set those in your profile or the team's.
+No mode grants authority. A mode never sets `merge.policy`, `merge.branches`, `budgets.dollars_per_day`, `decisions.gates`, `decisions.never_raise` or `trust.answer`: a mode file that does is read without them, with a warning for each, and `colony mode define` refuses them. So `unattended`, or being away (`colony away`), changes when Colony asks, never who merges where, what is spent or what waits for your yes. Set those in your profile or the team's.
 
 **Your own modes.** A mode is a TOML file in this page's format, with an optional `description`. `colony mode define <name> --set <key>=<value> … --rule "<rule>" … --about "<what it is for>"` writes yours to `modes/<name>.toml` in your user config folder. `--team` writes the team's to `.colony/modes/<name>.toml` instead, which, like the team profile, takes effect when its pull request merges. Your own mode beats the team's of the same name, and the team's beats Colony's. A mode never sets `mode` or `person.*`.
 
