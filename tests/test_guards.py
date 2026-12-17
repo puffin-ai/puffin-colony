@@ -2744,7 +2744,9 @@ def test_the_upgrade_note_names_a_newer_release_at_most_once_a_day(tmp_path, mon
 
 
 @pytest.mark.parametrize("me, shown", [("lead", True), ("builder-1", False)])
-def test_only_the_leads_prompt_hook_shows_the_upgrade_note(me, shown, monkeypatch, capsys):
+def test_only_the_leads_prompt_hook_shows_the_upgrade_note(me, shown, monkeypatch, capsys, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path))  # its state file goes to a home of its own, never the real ~/.colony
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
     monkeypatch.setenv(cli.SESSION_ENV, me)
     monkeypatch.setattr(guards, "hook_event", dict)
     monkeypatch.setattr(guards, "watchdog_note", lambda *a: "")

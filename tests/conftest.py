@@ -37,8 +37,13 @@ def colony_files() -> dict[str, int]:
     return found
 
 
+OUTER_ENV = "PUFFIN_TESTS_OUTER_RUN"  # set by the outermost run, so a test's own pytest run leaves the check to it
+
+
 def pytest_sessionstart(session):
-    session.config.colony_before = colony_files()
+    if not os.environ.get(OUTER_ENV):
+        os.environ[OUTER_ENV] = "1"
+        session.config.colony_before = colony_files()
 
 
 def pytest_sessionfinish(session, exitstatus):

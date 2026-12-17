@@ -1648,9 +1648,11 @@ def test_a_card_named_by_keep_open_is_referenced_not_closed_and_a_stray_one_is_r
 
 
 def test_tidy_at_the_end_runs_colony_tidy_on_the_repo_in_the_background_and_a_failure_never_changes_the_batch(
-        repo, config, capsys, monkeypatch):
+        repo, config, capsys, monkeypatch, tmp_path):
     """Trial c-bunch-1: tidy's closes, board reads and branch deletes held `colony batch` 13 s past its pull request,
     so the lead heard of it 13 s late. Tidy now starts in the background and the batch returns."""
+    monkeypatch.setenv("HOME", str(tmp_path))  # its state file goes to a home of its own, never the real ~/.colony
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
     started = []
     monkeypatch.setattr(portable, "start_group", lambda cmd, **kwargs: started.append((cmd, kwargs)))
     b = batch.Batch.from_args(config, batch_args(repo, "11=card/a"))

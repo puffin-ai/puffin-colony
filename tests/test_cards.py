@@ -613,7 +613,9 @@ def test_4259_a_helper_is_not_named_for_closing_while_its_lead_has_a_ready_card_
         "#20 done: builder-3 has had no card anywhere for 30 minutes, one of p35's reasons to close a helper: "
         "close it with `colony stop builder-3`, or hand it a card"]
 
-def test_the_stale_check_carries_the_done_helper_reminder(monkeypatch):
+def test_the_stale_check_carries_the_done_helper_reminder(monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path))  # its state file goes to a home of its own, never the real ~/.colony
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
     monkeypatch.setattr(board, "find_board", lambda config: {"id": "B"})
     monkeypatch.setattr(board, "items", lambda found: [])
     monkeypatch.setattr(cards, "lead_lines", lambda config, items, now: [])
