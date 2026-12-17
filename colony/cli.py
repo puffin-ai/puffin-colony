@@ -3034,6 +3034,8 @@ def build_parser() -> argparse.ArgumentParser:
     improve.register(sub)
     from colony import preview  # a done screen card on the person's local stack: `colony preview-run`
     preview.register(sub)
+    from colony import measure  # the time, cost and outcomes from the batch reports: `colony measure`
+    measure.register(sub)
     mark_no_dry_run(parser)
     return parser
 

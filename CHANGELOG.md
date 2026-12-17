@@ -9,6 +9,8 @@
 - The playbook states the target: a task through Colony costs at most about twice a plain session in time and tokens, and comes back better checked.
 - `colony small self` covers a TINY change, as `colony tier` reads it, instead of about 30 lines. Hack mode keeps about 30 lines, since it has no tiers.
 - `colony check reproduce` works with no card on your own branch, keeping the runs under that branch; a batch of that cardless branch lists the verdict in its pull request.
+- New `colony measure [--card N | --batch NAME | --day D | --week YYYY-Www | --since D [--until D]] [--json]` prints how long each gate step took, what it cost by role, rounds, findings by kind, walks and checks failed and why batches stopped, beside the period before, with the outcomes next to them: first commit to merged with the person's wait apart, cards right first time, cost per merged batch with stopped batches in, and reverted merges. It reads only the tracked batch reports and two git logs, ports the Puffin bench tracer's report parsers with their measured faults fixed, and prints `unknown`, never 0, for what no record holds.
+- Every batch stamps what ran it: a `colony: <version> gate <hash>` line ends `result.md` and is written once into `minutes.md`, the hash covering `[gate]`, `[checks]`, `[walk]`, the roles and whether the batch reviews or checks in full. The first line, the facts and the rounds stay as they were.
 
 ## 0.20.0, 2026-12-16
 

@@ -336,6 +336,8 @@ def test_a_batch_loops_a_fix_to_its_card_and_opens_the_pr(repo, config, stubs, c
         "walk: skipped in round 2 by rule walk-paths: this change touches none of [gate] walk_paths (web/); no round "
         "walked", "open: none", "production: not verified by this batch"]) + "\n- Round 1: open 3, walk skipped, ")
     assert body.startswith(result.split("\n\n- Round 1")[0] + "\n\n## Cards\n")  # the same block tops the PR
+    stamp = re.search(r"\n\n(colony: (\S+) gate [0-9a-f]{8})\n$", result)  # what ran, last, and once in minutes.md
+    assert stamp and stamp[2] == cli.__version__ and (reports / "minutes.md").read_text().count(stamp[1]) == 1
     assert "## Open problems by round\n3 → 0\n" in body
     assert "| 1 | 3 | skipped (walk-paths) | pass |" in body and "| 2 | 0 | skipped (walk-paths) | pass |" in body
     assert "| review | 2 | 3.0 | $0.50 |" in body and "None." in body
