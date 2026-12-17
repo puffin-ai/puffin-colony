@@ -12,9 +12,9 @@ from importlib import resources
 from pathlib import Path
 
 import pytest
+from conftest import stub_path
 
 from colony import boot, cli, decisions, guards, portable, profile, transport, wait
-from conftest import stub_path
 
 CONFIG = {"project": {"name": "demo", "repo": "acme/demo", "base": "main", "checks": "make check",
                       "worktrees": "~/trees"},
