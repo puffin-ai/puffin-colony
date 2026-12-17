@@ -12,21 +12,40 @@ from conftest import stub_path
 from colony import board, cli, wait
 
 GH_STUB = """#!{python}
-import json, pathlib, sys
+import json, os, pathlib, sys, time
 here = pathlib.Path(__file__).resolve().parent
 args = sys.argv[1:]
+# Colony may run several gh calls at once (wait.side_by_side): the log and the answers are read and written under one
+# lock, since on Windows two appends at once lose or tear a line.
+lock = open(here / "stub.lock", "a")
+if os.name == "nt":
+    import msvcrt
+    while True:
+        lock.seek(0)
+        try:
+            msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+            break
+        except OSError:
+            time.sleep(0.01)
+else:
+    import fcntl
+    fcntl.flock(lock, fcntl.LOCK_EX)
 with open(here / "calls.jsonl", "a") as log:
     log.write(json.dumps(args) + "\\n")
 answers_path = here / "answers.json"
 answers = json.loads(answers_path.read_text()) if answers_path.exists() else []
 words = " ".join(args)
-for i, answer in enumerate(answers):
-    if answer["match"] in words:
-        if answer["once"]:
-            del answers[i]
-            answers_path.write_text(json.dumps(answers))
-        sys.stdout.write(answer["out"])
-        sys.exit(answer["code"])
+found = next(((i, answer) for i, answer in enumerate(answers) if answer["match"] in words), None)
+if found and found[1]["once"]:
+    del answers[found[0]]
+    answers_path.write_text(json.dumps(answers))
+if os.name == "nt":
+    lock.seek(0)
+    msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
+lock.close()
+if found:
+    sys.stdout.write(found[1]["out"])
+    sys.exit(found[1]["code"])
 """
 CONFIG = {"project": {"name": "demo", "repo": "acme/demo", "base": "dev", "checks": "make check",
                       "worktrees": "~/trees"},
