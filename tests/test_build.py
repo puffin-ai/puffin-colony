@@ -1,0 +1,685 @@
+"""Tests for colony build, the default path: temporary git repositories, a stub `claude` that plays the builder, the
+reviewer, the builder's resumed session and the walker by its arguments, and a stub `gh` that logs every call."""
+
+import json
+import os
+import re
+import shlex
+from argparse import Namespace
+from pathlib import Path
+
+import pytest
+
+from colony import build, checks, cli, cycle
+from test_batch import RUBRIC, commit, git
+
+CLAUDE_STUB = r'''#!/usr/bin/env python3
+import json, os, re, subprocess, sys, uuid
+from pathlib import Path
+
+argv = sys.argv[1:]
+prompt = argv[argv.index("-p") + 1]
+flags = lambda name: os.environ.get(name, "").split(",")
+build_mode, review_mode, fix_mode = flags("STUB_BUILD"), flags("STUB_REVIEW"), flags("STUB_FIX")
+resume = argv[argv.index("--resume") + 1] if "--resume" in argv else ""
+events, message = [], [0]
+
+
+def out(data):
+    events.append(data)
+
+
+def turn(parts, parent=None, tokens=100):
+    message[0] += 1
+    out({"type": "assistant", "parent_tool_use_id": parent, "message": {
+        "id": f"m{message[0]}-{uuid.uuid4().hex[:6]}", "content": parts,
+        "usage": {"input_tokens": 3, "output_tokens": tokens, "cache_read_input_tokens": 1000,
+                  "cache_creation_input_tokens": 200}}})
+
+
+def git(cwd, *args):
+    return subprocess.run(["git", "-C", cwd, *args], capture_output=True, text=True, check=True).stdout.strip()
+
+
+def write_commit(checkout, path, text, message_text):
+    target = Path(checkout, path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(text)
+    git(checkout, "add", "-A")
+    git(checkout, "commit", "-qm", message_text)
+
+
+def subagent_review(checkout, base, head, tool_id, findings=()):
+    turn([{"type": "tool_use", "id": tool_id, "name": "Task", "input": {"prompt": "Read the review brief"}}])
+    turn([{"type": "tool_use", "id": tool_id + "-x", "name": "Bash",
+           "input": {"command": f"git diff {base}..HEAD"}}], parent=tool_id, tokens=40)
+    reply = {"reviewed_base": base, "reviewed_head": head, "findings": list(findings), "verdicts": []}
+    out({"type": "user", "parent_tool_use_id": None, "message": {"content": [
+        {"type": "tool_result", "tool_use_id": tool_id, "content": [{"type": "text", "text": json.dumps(reply)}]}]}})
+
+
+role, reply = "builder", {}
+if prompt.startswith("Read your brief at"):
+    brief = Path(prompt.split(" at ", 1)[1].split(" and follow")[0]).read_text()
+    checkout = re.search(r"Work only in (\S+), on its branch", brief)[1]
+    base = re.search(r"which starts at (\w+)", brief)[1]
+    sid = "sess-build"
+    turn([{"type": "tool_use", "id": "t1", "name": "Read", "input": {"file_path": "brief.md"}}])
+    if "nothing" not in build_mode:
+        path = os.environ.get("STUB_FILE", "feature.txt")
+        write_commit(checkout, path, os.environ.get("STUB_TEXT", "built\n"), "build: the feature")
+    if "start exactly one sub-agent" in brief and "skip-review" not in build_mode:
+        first = git(checkout, "rev-parse", "HEAD")
+        subagent_review(checkout, base, first, "task-1")
+        if "stale-proof" in build_mode:
+            write_commit(checkout, "late.txt", "after the review\n", "build: a change after the review")
+    reply = {"status": "DONE", "summary": "built the feature", "commits": [], "answers": []}
+elif prompt.startswith("Read your review brief at"):
+    role = "reviewer"
+    path = Path(prompt.split(" at ", 1)[1].split(" and follow")[0])
+    brief = path.read_text()
+    rnd = int(re.search(r"review-(\d+)\.md", path.name)[1])
+    base, head = re.search(r"Set `reviewed_base` to (\w+) and `reviewed_head` to (\w+), exactly", brief).groups()
+    diff = re.search(r"in (\S+\.diff)", brief)[1]
+    sid = f"sess-review-{uuid.uuid4().hex[:8]}"
+    if "no-read" not in review_mode:
+        turn([{"type": "tool_use", "id": "r1", "name": "Read", "input": {"file_path": diff}}])
+    earlier = re.findall(r"^- (\S+) \((?:blocking|minor)\)", brief, re.M)
+    finding = lambda severity: {"id": "f1", "severity": severity, "file": "feature.txt", "line": 1,
+                                "what_goes_wrong": f"a {severity} defect", "smallest_fix": "change it"}
+    findings = []
+    if rnd == 1 and "minor" in review_mode:
+        findings = [finding("minor")]
+    if rnd == 1 and ("blocking" in review_mode or "stubborn" in review_mode):
+        findings = [finding("blocking")]
+    state = "open" if "stubborn" in review_mode else "resolved"
+    reply = {"reviewed_base": base, "reviewed_head": base if "wrong-head" in review_mode else head,
+             "findings": findings, "verdicts": [{"id": i, "state": state, "why": "read the fix"} for i in earlier]}
+elif resume:
+    sid = resume
+    checkout = os.getcwd()
+    if prompt.startswith("Round 2: code found no proof") or prompt.startswith("Round 2: the checks fail"):
+        if "skip-review" not in build_mode and "no-second-proof" not in build_mode:
+            head = git(checkout, "rev-parse", "HEAD")
+            base = re.search(r"or from (\w+) when none did", prompt)[1]
+            subagent_review(checkout, base, head, "task-2")
+        reply = {"status": "DONE", "summary": "proved", "answers": []}
+    else:
+        found = re.search(r"found the problems in (\S+)\. Read it", prompt)[1]
+        ids = re.findall(r"^## (\S+) \(", Path(found).read_text(), re.M)
+        if "decline" in fix_mode:
+            answers = [{"id": i, "action": "declined", "reason": "feature.txt is written once, so no input reaches it"}
+                       for i in ids]
+        else:
+            write_commit(checkout, os.environ.get("STUB_FILE", "feature.txt"),
+                         os.environ.get("STUB_FIXED", "fixed\n"), "fix: the findings")
+            answers = [{"id": i, "action": "fixed", "reason": "changed it"} for i in ids]
+        reply = {"answers": answers}
+else:
+    role = "walker"
+    sid = "sess-walk"
+    report = re.search(r"Write your report to (\S+):", prompt)[1]
+    Path(report).write_text(os.environ.get("STUB_WALK", "walk: pass\n"))
+with open(os.environ["STUB_LOG"], "a") as log:
+    log.write(json.dumps({"role": role, "argv": argv, "resume": resume, "prompt": prompt,
+                          "config_dir": os.environ.get("CLAUDE_CONFIG_DIR", ""),
+                          "colony_session": os.environ.get("COLONY_SESSION", "")}) + "\n")
+print(json.dumps({"type": "system", "subtype": "init", "session_id": sid, "model": "m-stub", "tools": []}))
+for data in events:
+    print(json.dumps({**data, "session_id": sid}))
+print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "session_id": sid, "num_turns": 3,
+                  "duration_ms": 1500, "total_cost_usd": 0.25, "result": "done", "structured_output": reply,
+                  "usage": {"input_tokens": 10, "output_tokens": 300, "cache_read_input_tokens": 9000,
+                            "cache_creation_input_tokens": 2000}}))
+'''
+
+GH_STUB = r'''#!/usr/bin/env python3
+import json, os, sys
+args = sys.argv[1:]
+with open(os.environ["STUB_GH_LOG"], "a") as log:
+    log.write(json.dumps(args) + "\n")
+if args[:1] == ["api"] and args[1].endswith("/pulls") and "POST" in args:
+    print(json.dumps({"number": 7, "html_url": "https://example.test/pull/7"}))
+'''
+
+MAP = """# Week
+
+```toml
+journey = "week"
+
+[[steps]]
+id = "week.import"
+name = "Import a calendar"
+files = ["services/calendar.py"]
+
+[[steps.checks]]
+says = "An imported event opens"
+by = "walk"
+```
+"""
+
+
+@pytest.fixture
+def repo(tmp_path, monkeypatch):
+    """A clone of a bare origin on main, with a doc, a service and a Python module."""
+    (tmp_path / "gitconfig").write_text("")
+    for key, value in {"GIT_CONFIG_GLOBAL": str(tmp_path / "gitconfig"), "GIT_CONFIG_NOSYSTEM": "1",
+                       "GIT_AUTHOR_NAME": "Test", "GIT_AUTHOR_EMAIL": "test@example.test",
+                       "GIT_COMMITTER_NAME": "Test", "GIT_COMMITTER_EMAIL": "test@example.test"}.items():
+        monkeypatch.setenv(key, value)
+    origin, clone = tmp_path / "origin.git", tmp_path / "repo"
+    git(tmp_path, "init", "-q", "--bare", "-b", "main", str(origin))
+    git(tmp_path, "init", "-q", "-b", "main", str(clone))
+    commit(clone, {"docs/guide.md": "# Guide\n", "services/calendar.py": "def events():\n    return []\n",
+                   "app.py": "import os\n\n\ndef total(xs):\n    \"\"\"Add them up.\"\"\"\n    return sum(xs)  # all\n",
+                   "journeys/week.md": MAP}, "base")
+    git(clone, "remote", "add", "origin", str(origin))
+    git(clone, "push", "-q", "origin", "main")
+    git(clone, "fetch", "-q", "origin")
+    return clone
+
+
+def make_config(tmp_path, extra: str = "") -> dict:
+    """A colony.toml with the headless pilot on, loaded as the command line loads it."""
+    roles = "\n".join(f'{role} = {{ model = "m-{role}", effort = "low" }}' for role in cli.ROLES)
+    (tmp_path / "colony.toml").write_text(f'''
+[project]
+name = "demo"
+repo = "example/demo"
+base = "main"
+worktrees = "{(tmp_path / 'wt').as_posix()}"
+checks = "true"
+[accounts.one]
+config_dir = "{(tmp_path / 'account').as_posix()}"
+person = "pat"
+[roles]
+{roles}
+[gate]
+rubric = {RUBRIC!r}
+max_rounds = 3
+walk = true
+[budget]
+provider_dollars = 0
+[build]
+builders = "headless"
+{extra}
+''')
+    return cli.load_config(tmp_path / "colony.toml")
+
+
+@pytest.fixture
+def config(tmp_path):
+    return make_config(tmp_path)
+
+
+@pytest.fixture
+def stubs(tmp_path, monkeypatch):
+    """The stub claude and gh first on PATH; returns the files they log to."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for name, text in (("claude", CLAUDE_STUB), ("gh", GH_STUB)):
+        (bin_dir / name).write_text(text)
+        (bin_dir / name).chmod(0o755)
+    logs = {"claude": tmp_path / "claude.log", "gh": tmp_path / "gh.log"}
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("STUB_LOG", str(logs["claude"]))
+    monkeypatch.setenv("STUB_GH_LOG", str(logs["gh"]))
+    return logs
+
+
+PLAN = '''request = """add the feature, and keep the old behaviour for empty input"""
+constraints = ["no new dependency"]
+
+[[cards]]
+title = "The feature"
+task = "Write feature.txt."
+done_when = ["feature.txt exists"]
+checks = ["{check}"]
+'''
+
+
+def write_plan(tmp_path, check: str = "test -f feature.txt", extra: str = "") -> Path:
+    path = tmp_path / "bunch.toml"
+    path.write_text(PLAN.replace("{check}", check) + extra)
+    return path
+
+
+def args_for(plan: Path, repo: Path, **more) -> Namespace:
+    values = {"plan": str(plan), "name": None, "review": None, "from_branch": None, "person": None, "account": None,
+              "status": None, "follow": None, "pause": None, "go_on": None, "stop": None, "dry_run": False,
+              "repo": str(repo)}
+    return Namespace(**{**values, **more})
+
+
+def run(config, tmp_path, repo, **more) -> tuple[int, dict]:
+    code = build.run_build(config, args_for(more.pop("plan", None) or write_plan(tmp_path), repo, **more))
+    record = json.loads((tmp_path / "wt" / f"demo-build-{more.get('name') or 'bunch'}-reports" /
+                         "record.json").read_text())
+    return code, record
+
+
+def claude_calls(stubs) -> list[dict]:
+    return [json.loads(line) for line in stubs["claude"].read_text().splitlines()] if stubs["claude"].exists() else []
+
+
+def gh_calls(stubs) -> list[list[str]]:
+    return [json.loads(line) for line in stubs["gh"].read_text().splitlines()] if stubs["gh"].exists() else []
+
+
+def no_issue_comments(stubs) -> bool:
+    """No gh call this path made writes a comment on an issue or pull request."""
+    return not any(call[:2] in (["issue", "comment"], ["pr", "comment"]) or
+                   any(re.search(r"issues/\d+/comments", arg) for arg in call) for call in gh_calls(stubs))
+
+
+# The plan and the switch
+
+
+def test_a_plan_reads_its_words_cards_and_checks_and_refuses_what_it_lacks(tmp_path):
+    plan = build.read_plan(write_plan(tmp_path, extra="issue = 41\nsteps = [\"week.import\"]\n"))
+    assert plan.request == "add the feature, and keep the old behaviour for empty input"
+    assert plan.constraints == ["no new dependency"]
+    card = plan.cards[0]
+    assert (card.title, card.checks, card.issue, card.steps) == ("The feature", ["test -f feature.txt"], 41,
+                                                                 ["week.import"])
+    for text, said in (('[[cards]]\ntitle = "x"\n', "no `request`"), ('request = "r"\n', "no `[[cards]]`"),
+                       ('request = "r"\n[[cards]]\ntask = "x"\n', "card 1 needs a `title`"),
+                       ('request = "r"\n[[cards]]\ntitle = "x"\nissue = "41"\n', "issue number")):
+        (tmp_path / "bad.toml").write_text(text)
+        with pytest.raises(cli.ColonyError, match=re.escape(said)):
+            build.read_plan(tmp_path / "bad.toml")
+
+
+def test_build_runs_only_with_the_headless_pilot_on_and_pane_builders_stay_the_default(tmp_path, repo):
+    config = make_config(tmp_path, 'review = "session"').copy()
+    config["build"] = {}
+    assert build.settings(config)["builders"] == "panes"
+    with pytest.raises(cli.ColonyError, match='builders = "headless"'):
+        build.run_build(config, args_for(write_plan(tmp_path), repo))
+    with pytest.raises(cli.ColonyError, match="review is"):
+        build.settings({"build": {"review": "lead"}})
+    with pytest.raises(cli.ColonyError, match="risk is"):
+        build.settings({"build": {"risk": {"lines": "many"}}})
+
+
+def test_the_command_line_takes_build_with_its_plan_and_its_controls():
+    run = cli.build_parser().parse_args(["build", "plan.toml", "--review", "subagent", "--name", "b2"])
+    assert (run.plan, run.review, run.name, run.run) == ("plan.toml", "subagent", "b2", build.run_build)
+    assert cli.build_parser().parse_args(["build", "--stop", "b2"]).stop == "b2"
+    with pytest.raises(SystemExit):
+        cli.build_parser().parse_args(["build", "--stop", "b2", "--pause", "b2"])
+
+
+# The default path, end to end
+
+
+def test_a_clean_build_is_ready_with_a_draft_first_one_evidence_record_and_no_issue_comment(
+        tmp_path, repo, config, stubs, monkeypatch):
+    monkeypatch.setenv("COLONY_SESSION", "pat-main-lead")  # the lead's session runs the command
+    code, record = run(config, tmp_path, repo)
+    assert (code, record["status"]) == (0, build.READY), record["why"]
+    calls = claude_calls(stubs)
+    assert [c["role"] for c in calls] == ["builder", "reviewer"]
+    builder, reviewer = calls
+    # The builder: headless, on the picked account, a short prompt pointing at its brief, with its context cut.
+    assert builder["prompt"].startswith("Read your brief at ") and len(builder["prompt"]) < 300
+    assert builder["config_dir"] == config["accounts"]["one"]["config_dir"]
+    assert builder["colony_session"] == ""  # never taken for the lead by its hooks
+    argv = builder["argv"]
+    assert argv[argv.index("--tools") + 1] == "Bash,Read,Edit,Write"
+    for flag in ("--strict-mcp-config", "--disable-slash-commands", "--json-schema", "--disallowedTools"):
+        assert flag in argv
+    assert "Task" in argv[argv.index("--disallowedTools"):]
+    brief = Path(builder["prompt"].split(" at ", 1)[1].split(" and follow")[0]).read_text()
+    assert "add the feature, and keep the old behaviour for empty input" in brief
+    assert "`test -f feature.txt`" in brief and "no new dependency" in brief
+    # The reviewer: a fresh session, read tools only, its findings in the schema.
+    rargv = reviewer["argv"]
+    assert rargv[rargv.index("--tools") + 1] == "Read,Bash" and "--json-schema" in rargv and not reviewer["resume"]
+    rbrief = Path(reviewer["prompt"].split(" at ", 1)[1].split(" and follow")[0]).read_text()
+    assert "add the feature, and keep the old behaviour for empty input" in rbrief and "no new dependency" in rbrief
+    # GitHub: one draft, one evidence record as the body, the ready mark, and nothing else.
+    gh = gh_calls(stubs)
+    assert [call[:3] for call in gh] == [["api", "repos/example/demo/pulls", "-X"],
+                                         ["api", "-X", "PATCH"], ["pr", "ready", "7"]]
+    assert "draft=true" in gh[0]
+    body = next(arg for arg in gh[1] if arg.startswith("body="))
+    assert body.startswith("body=status: ready: ") and "| review 1 (1 reviewer(s)) |" in body
+    assert no_issue_comments(stubs)
+    # The pushed branch holds the builder's commit, and the record times draft and ready apart.
+    assert git(repo, "ls-remote", "origin", "demo/build-bunch").strip()
+    assert 0 < record["draft_seconds"] <= record["ready_seconds"]
+    assert [s["role"] for s in record["sessions"]] == ["builder", "reviewer"]
+    assert record["sessions"][0]["tokens"] == {"input": 10, "output": 300, "cache_read": 9000, "cache_write": 2000}
+    assert record["sessions"][0]["dollars"] == 0.25 and record["pushes"] == 1 and record["retries"] == 0
+    assert sum(c["write"] for c in record["github"]) == 3
+    assert {s["step"] for s in record["steps"]} >= {"worktree", "build", "checks-1", "draft", "review-1", "evidence"}
+    assert record["checks"][0]["result"] == "pass" and "test -f feature.txt" in record["checks"][0]["cmd"]
+
+
+def test_a_blocking_finding_goes_back_to_the_same_session_and_its_fix_alone_is_read_again(
+        tmp_path, repo, config, stubs, monkeypatch):
+    monkeypatch.setenv("STUB_REVIEW", "blocking")
+    code, record = run(config, tmp_path, repo)
+    assert record["status"] == build.READY, record["why"]
+    calls = claude_calls(stubs)
+    assert [c["role"] for c in calls] == ["builder", "reviewer", "builder", "reviewer"]
+    assert calls[2]["resume"] == "sess-build"  # the same builder session, resumed
+    first, second = record["reviews"]
+    assert first["base"] == record["base"] and second["base"] == first["head"] != second["head"]
+    assert second["verdicts"] == [{"id": "1-f1", "state": "resolved", "why": "read the fix"}]
+    assert [c["run"] for c in record["checks"]] == [1, 2] and record["pushes"] == 2
+    assert [s["kind"] for s in record["sessions"]] == ["new", "new", "resume", "new"]
+    assert no_issue_comments(stubs)
+
+
+def test_a_finding_declined_with_a_reason_is_recorded(tmp_path, repo, config, stubs, monkeypatch):
+    monkeypatch.setenv("STUB_REVIEW", "minor")
+    monkeypatch.setenv("STUB_FIX", "decline")
+    code, record = run(config, tmp_path, repo)
+    assert record["status"] == build.READY, record["why"]
+    assert record["answers"] == [{"round": 1, "id": "1-f1", "action": "declined",
+                                  "reason": "feature.txt is written once, so no input reaches it"}]
+    body = next(arg for arg in gh_calls(stubs)[1] if arg.startswith("body="))
+    assert "builder: declined: feature.txt is written once, so no input reaches it — closed" in body
+    assert len(record["reviews"]) == 1  # a minor finding declined with nothing changed needs no second read
+
+
+def test_a_third_round_becomes_needs_the_person(tmp_path, repo, config, stubs, monkeypatch):
+    monkeypatch.setenv("STUB_REVIEW", "stubborn")
+    code, record = run(config, tmp_path, repo)
+    assert (code, record["status"]) == (3, build.PERSON)
+    assert "a third round is the person's call" in record["why"]
+    assert len(record["reviews"]) == build.MAX_ROUNDS
+    assert [c["role"] for c in claude_calls(stubs)] == ["builder", "reviewer", "builder", "reviewer"]
+    assert record["ready_seconds"] is None
+    assert ["pr", "ready", "7"] not in [call[:3] for call in gh_calls(stubs)]
+
+
+def test_failing_checks_go_back_to_the_builder_and_its_fix_is_reviewed(tmp_path, repo, config, stubs, monkeypatch):
+    plan = write_plan(tmp_path, check="grep -q fixed feature.txt")
+    code, record = run(config, tmp_path, repo, plan=plan)
+    assert record["status"] == build.READY, record["why"]
+    assert [c["result"] for c in record["checks"]] == ["fail", "pass"]
+    assert record["answers"][0]["id"].startswith("c")
+    assert len(record["reviews"]) == 2  # the fix of a failing check is read too
+
+
+def test_a_builder_that_commits_nothing_is_blocked_with_no_pull_request(tmp_path, repo, config, stubs, monkeypatch):
+    monkeypatch.setenv("STUB_BUILD", "nothing")
+    code, record = run(config, tmp_path, repo)
+    assert (code, record["status"]) == (1, build.BLOCKED)
+    assert "committed nothing" in record["why"] and gh_calls(stubs) == []
+
+
+# Proof of review
+
+
+def test_a_review_the_session_skipped_is_never_recorded_as_ready(tmp_path, repo, stubs, monkeypatch):
+    config = make_config(tmp_path, 'review = "subagent"')
+    monkeypatch.setenv("STUB_BUILD", "skip-review")
+    code, record = run(config, tmp_path, repo)
+    assert record["status"] == build.PERSON and record["ready_seconds"] is None
+    assert "started no reviewer sub-agent" in record["why"] and record["reviews"] == []
+    assert ["pr", "ready", "7"] not in [call[:3] for call in gh_calls(stubs)]
+    # Code asked once for the proof, in the same session, then stopped asking.
+    assert [(c["role"], c["resume"]) for c in claude_calls(stubs)] == [("builder", ""), ("builder", "sess-build")]
+
+
+def test_a_subagent_review_proven_from_the_sessions_own_stream_makes_it_ready(tmp_path, repo, stubs):
+    config = make_config(tmp_path, 'review = "subagent"')
+    code, record = run(config, tmp_path, repo)
+    assert record["status"] == build.READY, record["why"]
+    argv = claude_calls(stubs)[0]["argv"]
+    assert argv[argv.index("--tools") + 1] == "Bash,Read,Edit,Write,Task"
+    assert "Task" not in argv[argv.index("--disallowedTools"):]
+    (review,) = record["reviews"]
+    assert (review["placement"], review["base"], review["why"]) == ("subagent", record["base"], "")
+    assert record["sessions"][0]["subagents"]["task-1"]["tool_calls"] == 1
+    assert record["sessions"][0]["subagents"]["task-1"]["tokens"]["output"] == 40
+
+
+def test_proof_of_review_that_does_not_cover_the_final_head_is_rejected(tmp_path, repo, stubs, monkeypatch):
+    config = make_config(tmp_path, 'review = "subagent"')
+    # The sub-agent read the first commit, a second commit came after it, and asked again the builder proves nothing.
+    monkeypatch.setenv("STUB_BUILD", "stale-proof,no-second-proof")
+    code, record = run(config, tmp_path, repo)
+    assert record["status"] == build.PERSON and "no proven review reaches the final head" in record["why"]
+    first = record["reviews"][0]
+    assert first["why"] == "" and first["head"] != git(tmp_path / "wt" / "demo-build-bunch", "rev-parse", "HEAD")
+    assert ["pr", "ready", "7"] not in [call[:3] for call in gh_calls(stubs)]
+    # Given the review of the rest, the same build is ready: the second proof chains from the base to the new head.
+    monkeypatch.setenv("STUB_BUILD", "stale-proof")
+    code, record = run(config, tmp_path, repo, name="b2")
+    assert record["status"] == build.READY, record["why"]
+    assert [r["base"] for r in record["reviews"]] == [record["base"], record["base"]]
+    # Without that second review, a proof of an older head counts for nothing.
+    b = Namespace(base_sha="base0")
+    reviews = [{"round": 1, "base": "base0", "head": "head1", "why": ""}]
+    assert build.covered(b, reviews, "head1") == ""
+    assert "no proven review reaches the final head" in build.covered(b, reviews, "head2")
+    assert "not proven" in build.covered(b, [{**reviews[0], "why": "no read"}], "head1")
+    assert "reaches" in build.covered(b, [{"round": 1, "base": "other", "head": "head1", "why": ""}], "head1")
+
+
+def test_a_reviewer_reply_naming_another_head_is_no_proof(tmp_path, repo, config, stubs, monkeypatch):
+    monkeypatch.setenv("STUB_REVIEW", "wrong-head")
+    code, record = run(config, tmp_path, repo)
+    assert record["status"] == build.PERSON and "not the range it was given" in record["why"]
+    assert [c["role"] for c in claude_calls(stubs)] == ["builder", "reviewer", "reviewer"]  # one more try, then stop
+    assert record["ready_seconds"] is None
+
+
+def test_a_reviewer_whose_stream_shows_no_read_of_the_diff_is_no_proof(tmp_path, repo, config, stubs, monkeypatch):
+    monkeypatch.setenv("STUB_REVIEW", "no-read")
+    code, record = run(config, tmp_path, repo)
+    assert record["status"] == build.PERSON and "no read of the diff" in record["why"]
+
+
+def test_valid_review_checks_every_field_itself():
+    good = {"reviewed_base": "a" * 40, "reviewed_head": "b" * 40, "findings": [], "verdicts": []}
+    assert build.valid_review(good, "a" * 40, "b" * 40) == ""
+    assert build.valid_review({**good, "reviewed_head": "bbbbbbb"}, "a" * 40, "b" * 40) == ""
+    assert "not the range" in build.valid_review({**good, "reviewed_head": "bbb"}, "a" * 40, "b" * 40)
+    assert "schema" in build.valid_review({**good, "findings": [{"id": "f1", "severity": "huge", "file": "x",
+                                                                 "what_goes_wrong": "y"}]}, "a" * 40, "b" * 40)
+    assert "no structured reply" in build.valid_review(None, "a", "b")
+
+
+# The rules in code
+
+
+def change_and_exempt(repo, config, files: dict, delete: str = "") -> str:
+    base = git(repo, "rev-parse", "HEAD")
+    if delete:
+        git(repo, "rm", "-q", delete)
+    for name, text in files.items():
+        Path(repo, name).parent.mkdir(parents=True, exist_ok=True)
+        Path(repo, name).write_text(text)
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "change")
+    try:
+        return build.exemption(config, repo, base, "HEAD")
+    finally:
+        git(repo, "reset", "-q", "--hard", base)
+
+
+APP_TEXT = "import os\n\n\ndef total(xs):\n    \"\"\"Add them up.\"\"\"\n    return sum(xs)  # all\n"
+
+
+def test_only_docs_and_python_comments_are_exempt_from_review(repo, config):
+    assert "documentation" in change_and_exempt(repo, config, {"docs/guide.md": "# Guide\n\nMore words.\n"})
+    assert "comments" in change_and_exempt(repo, config, {"app.py": APP_TEXT.replace("# all", "# every one")
+                                                          + "# a closing note\n"})
+
+
+@pytest.mark.parametrize("files, delete", [
+    ({"app.py": APP_TEXT.replace("sum(xs)", "sum(xs) + 1")}, ""),  # one token of code
+    ({"app.py": APP_TEXT.replace("Add them up.", "Add them all up.")}, ""),  # a docstring is code
+    ({"app.py": APP_TEXT.replace("import os", "import sys")}, ""),
+    ({"app.py": "#!/usr/bin/env python3\n" + APP_TEXT}, ""),  # a #! line changes how it runs
+    ({"app.py": "# -*- coding: latin-1 -*-\n" + APP_TEXT}, ""),  # an encoding line changes how it reads
+    ({"app.py": APP_TEXT + "x = 1  # noqa\n"}, ""),
+    ({"web/app.js": "// a comment\n"}, ""),  # a language with no reader here is code
+    ({"new.py": "# only a comment\n"}, ""),  # an added file
+    ({}, "app.py"),  # a deleted one
+    ({"docs/guide.md": "# Guide\nchanged\n", "services/calendar.py": "def events():\n    return [1]\n"}, ""),
+    ({"docs/auth-flow.md": "# x\n", ".github/workflows/ci.yml": "on: push\n"}, ""),  # a risk path
+    ({"app.py": APP_TEXT.replace("    return", "\treturn")}, ""),  # indentation is code in Python
+])
+def test_the_exemption_cannot_be_reached_by_a_code_change(repo, config, files, delete):
+    assert change_and_exempt(repo, config, files, delete) == ""
+
+
+def test_no_single_character_change_to_python_code_is_exempt(repo, config):
+    """Every one-character change outside the comment, one by one: none is exempt."""
+    code = APP_TEXT.split("#")[0]
+    tried = 0
+    for i, char in enumerate(code):
+        if char in " \n":
+            continue
+        mutated = code[:i] + ("x" if char != "x" else "y") + code[i + 1:] + "#" + APP_TEXT.split("#", 1)[1]
+        assert change_and_exempt(repo, config, {"app.py": mutated}) == "", (i, char)
+        tried += 1
+    assert tried > 30
+
+
+def test_a_docs_only_build_runs_no_reviewer_by_the_rule(tmp_path, repo, config, stubs, monkeypatch):
+    monkeypatch.setenv("STUB_FILE", "docs/new-page.md")
+    plan = write_plan(tmp_path, check="test -f docs/new-page.md")
+    code, record = run(config, tmp_path, repo, plan=plan)
+    assert record["status"] == build.READY, record["why"]
+    assert [c["role"] for c in claude_calls(stubs)] == ["builder"]
+    (review,) = record["reviews"]
+    assert review["placement"] == "rule" and "documentation" in review["exempt"]
+
+
+def test_risk_flags_are_data(repo, config, tmp_path):
+    base = git(repo, "rev-parse", "HEAD")
+    commit(repo, {"db/migrations/0002_add.sql": "alter table events add column x int;\n"}, "migration")
+    assert any(flag.startswith("migrations:") for flag in build.risk_flags(config, repo, base, "HEAD"))
+    git(repo, "reset", "-q", "--hard", base)
+    commit(repo, {"services/calendar.py": "".join(f"x{n} = {n}\n" for n in range(210))}, "big")
+    assert build.risk_flags(config, repo, base, "HEAD") == ["212 changed code lines, at or past 200"]
+    higher = make_config(tmp_path, "risk = { lines = 500 }")
+    assert build.risk_flags(higher, repo, base, "HEAD") == []
+    git(repo, "reset", "-q", "--hard", base)
+
+
+def test_risk_flagged_work_gets_two_reviewers_at_once_and_waits_for_the_persons_yes(
+        tmp_path, repo, config, stubs, monkeypatch):
+    monkeypatch.setenv("STUB_FILE", "db/migrations/0002_add.sql")
+    monkeypatch.setenv("STUB_TEXT", "alter table events add column x int;\n")
+    plan = write_plan(tmp_path, check="test -f db/migrations/0002_add.sql")
+    code, record = run(config, tmp_path, repo, plan=plan)
+    assert (code, record["status"]) == (3, build.PERSON)
+    assert "risk-flagged" in record["why"] and "the person's yes" in record["why"]
+    assert [c["role"] for c in claude_calls(stubs)] == ["builder", "reviewer", "reviewer"]
+    assert record["reviews"][0]["seats"] == 2 and record["ready_seconds"] is None
+    assert sorted(s["label"] for s in record["sessions"] if s["role"] == "reviewer") == ["review-1a", "review-1b"]
+
+
+# The walk
+
+
+def test_a_service_change_that_feeds_a_journey_walks_it(tmp_path, repo, stubs, monkeypatch):
+    config = make_config(tmp_path, '[journeys]\ndir = "journeys"')
+    monkeypatch.setenv("STUB_FILE", "services/calendar.py")
+    monkeypatch.setenv("STUB_TEXT", "def events():\n    return ['standup']\n")
+    plan = write_plan(tmp_path, check="grep -q standup services/calendar.py")
+    code, record = run(config, tmp_path, repo, plan=plan)
+    assert record["status"] == build.READY, record["why"]
+    assert [c["role"] for c in claude_calls(stubs)] == ["builder", "reviewer", "walker"]
+    (walked,) = record["walks"]
+    assert (walked["steps"], walked["result"]) == (["week.import"], "pass")
+    walker = claude_calls(stubs)[2]
+    assert "week.import" in walker["prompt"]
+
+
+def test_a_change_that_feeds_no_journey_walks_nothing_and_a_failed_walk_blocks(tmp_path, repo, stubs, monkeypatch):
+    config = make_config(tmp_path, '[journeys]\ndir = "journeys"')
+    code, record = run(config, tmp_path, repo)
+    assert record["status"] == build.READY and record["walks"] == []
+    assert "walker" not in [c["role"] for c in claude_calls(stubs)]
+    monkeypatch.setenv("STUB_FILE", "services/calendar.py")
+    monkeypatch.setenv("STUB_TEXT", "def events():\n    return ['standup']\n")
+    monkeypatch.setenv("STUB_WALK", "walk: fail\nimport — the event did not open — shot.png — services/calendar.py\n")
+    monkeypatch.setenv("STUB_FIXED", "def events():\n    return ['standup', 'fixed']\n")
+    code, record = run(config, tmp_path, repo, name="b2",
+                       plan=write_plan(tmp_path, check="grep -q standup services/calendar.py"))
+    assert record["status"] == build.BLOCKED and "walk" in record["why"]
+    assert [w["result"] for w in record["walks"]] == ["fail", "fail"]  # walked again on the fix, still failing
+
+
+# Watching, steering and the dry run
+
+
+def test_status_names_the_live_log_and_the_command_that_resumes_the_builder(tmp_path, repo, config, stubs, capsys):
+    run(config, tmp_path, repo)
+    capsys.readouterr()
+    assert build.run_build(config, args_for(None, repo, status="bunch")) == 0
+    out = capsys.readouterr().out
+    assert "build bunch: ready:" in out and "--follow bunch" in out
+    assert f"CLAUDE_CONFIG_DIR={shlex.quote(config['accounts']['one']['config_dir'])} claude --resume sess-build" in out
+    folder = tmp_path / "wt" / "demo-build-bunch-reports"
+    assert build.follow(folder, once=True) == 0
+    shown = capsys.readouterr().out
+    assert "build: Read: brief.md" in shown and "result: ready:" in shown
+    assert build.run_build(config, args_for(None, repo, stop="bunch")) == 1  # it ended already
+    with pytest.raises(cli.ColonyError, match="no build nope"):
+        build.run_build(config, args_for(None, repo, status="nope"))
+
+
+def test_pause_and_go_on_reach_the_running_agents_and_are_noted(tmp_path, config, monkeypatch, capsys):
+    folder = tmp_path / "wt" / "demo-build-live-reports"
+    folder.mkdir(parents=True)
+    (folder / "state.json").write_text(json.dumps({"pid": 999999, "pids": [4242]}))
+    sent = []
+    monkeypatch.setattr(build, "signal_pids", lambda pids, signum: sent.append((pids, signum)) or len(pids))
+    monkeypatch.setattr(build.portable, "WINDOWS", False)
+    assert build.run_build(config, args_for(None, tmp_path, pause="live")) == 0
+    assert build.run_build(config, args_for(None, tmp_path, go_on="live")) == 0
+    assert [s[0] for s in sent] == [[4242], [4242]]
+    assert [n["what"] for n in build.read_interventions(Namespace(reports=folder))] == ["pause", "go on"]
+
+
+def test_a_dry_run_prints_the_sessions_and_the_brief_and_makes_nothing(tmp_path, repo, config, stubs, capsys):
+    assert build.run_build(config, args_for(write_plan(tmp_path), repo, dry_run=True)) == 0
+    out = capsys.readouterr().out
+    assert "dry run, nothing runs" in out and "--strict-mcp-config" in out and "--json-schema" in out
+    assert "add the feature, and keep the old behaviour for empty input" in out
+    assert not (tmp_path / "wt").exists() and claude_calls(stubs) == [] and gh_calls(stubs) == []
+
+
+def test_a_name_already_used_is_refused_before_anything_runs(tmp_path, repo, config, stubs):
+    run(config, tmp_path, repo)
+    with pytest.raises(cli.ColonyError, match="there already"):
+        build.run_build(config, args_for(write_plan(tmp_path), repo))
+
+
+def test_the_context_cuts_follow_the_role_and_can_be_turned_off(tmp_path):
+    config = make_config(tmp_path)
+    reviewer = build.session_flags(config, "reviewer", build.REVIEW_SCHEMA, resume="s1")
+    assert reviewer[:4] == ["--json-schema", json.dumps(build.REVIEW_SCHEMA), "--resume", "s1"]
+    assert reviewer[reviewer.index("--tools") + 1] == "Read,Bash" and reviewer[-len(build.SLIM_DENY):] == list(
+        build.SLIM_DENY)
+    plain = make_config(tmp_path, "slim = false")
+    assert build.session_flags(plain, "builder") == []
+
+
+def test_the_record_counts_subagent_tokens_once_per_message():
+    events = [{"type": "assistant", "parent_tool_use_id": "t1", "message": {"id": "m1", "content": [
+        {"type": "tool_use", "id": "x"}], "usage": {"output_tokens": 5}}},
+              {"type": "assistant", "parent_tool_use_id": "t1", "message": {"id": "m1", "content": [],
+                                                                            "usage": {"output_tokens": 5}}},
+              {"type": "assistant", "parent_tool_use_id": None, "message": {"id": "m2", "content": [],
+                                                                            "usage": {"output_tokens": 9}}}]
+    found = build.subagent_usage(events)
+    assert found == {"t1": {"tokens": {"input": 0, "output": 5, "cache_read": 0, "cache_write": 0}, "messages": 1,
+                            "tool_calls": 1}}
+
+
+def test_issue_comment_names_every_comment_write():
+    assert build.issue_comment("issue comment") and build.issue_comment("pr comment")
+    assert build.issue_comment("api repos/a/b/issues/N/comments")
+    assert not build.issue_comment("api repos/a/b/pulls") and not build.issue_comment("pr ready")

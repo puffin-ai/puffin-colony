@@ -2951,6 +2951,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--name", help="the batch name")
     p.set_defaults(run=status)
 
+    from colony import build  # the default path, one headless builder for a plan to one pull request: build.py
+    build.register(sub)
     from colony import checks  # fast-check, check and ci live in checks.py
     checks.register(sub)
 
