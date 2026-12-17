@@ -34,8 +34,9 @@ going is joined, not started twice, and a newer run in the same checkout cancels
 made pointless.
 
 Reproductions. `colony check reproduce "<command>"` runs a bug card's builder's own reproduction command, here or on
-another commit in a worktree of its own, and keeps the result in the same ledger under the card (reproduce). Colony
-never runs a command it read from a card, which anyone with access to the repo can edit on GitHub.
+another commit in a worktree of its own, and keeps the result in the same ledger under the card (reproduce). A
+session that owns a bug with no card keeps it under its branch instead, which a batch of that cardless branch reads.
+Colony never runs a command it read from a card, which anyone with access to the repo can edit on GitHub.
 
 CI. `colony ci [<ref>]` starts the project's CI on a commit, with `[ci] start` or, by default, a push of the commit to
 a branch of its own, then watches the code host's checks on that commit, which every CI vendor reports, prints each
@@ -1118,8 +1119,8 @@ UNRECORDED = "no reproduction recorded"
 REPRO_TAIL = 10  # the last lines of a reproduction's output its record keeps
 
 
-def reproductions(config: dict, card: int) -> list[dict]:
-    """The reproductions the ledger keeps for a card, oldest first."""
+def reproductions(config: dict, card: int | str) -> list[dict]:
+    """The reproductions the ledger keeps for a card, or for cardless work's branch, oldest first."""
     found = wait.read_json(ledger_path(colony_home(config)), {})
     runs = [e for e in (found.values() if isinstance(found, dict) else [])
             if isinstance(e, dict) and e.get("kind") == "reproduce" and e.get("card") == card]
@@ -1189,12 +1190,16 @@ def card_issue(config: dict, card: int) -> dict:
 def reproduction_lines(config: dict, root: Path, cards: dict[str, str]) -> list[str]:
     """One line per bug card of a batch, `#N, from `<branch>`: <verdict>: <why>, `<command>``, judged at its branch's
     head (repro_verdict), for the pull request: the person sees which fixes were seen failing before and passing
-    after. A card that can't be read is listed only when it has runs. Cardless work has no card to judge."""
+    after. A card that can't be read is listed only when it has runs. Cardless work, such as an owner's bug, is
+    listed by its branch when runs were kept under it."""
     from colony import cards as card_lines
 
     found = []
     for n, ref in cards.items():
         if card_lines.is_cardless(n):
+            if runs := reproductions(config, n.removeprefix("origin/")):
+                verdict, why, command = repro_verdict(runs, tree_of(root, ref))
+                found.append(f"- `{n}`: {verdict}: {why}" + (f", `{command}`" if command else ""))
             continue
         runs = reproductions(config, int(n))
         try:
@@ -1208,7 +1213,7 @@ def reproduction_lines(config: dict, root: Path, cards: dict[str, str]) -> list[
     return found
 
 
-def reproduce(config: dict, root: Path, card: int, command: str, matches: bool | None, ran_on=None) -> dict:
+def reproduce(config: dict, root: Path, card: int | str, command: str, matches: bool | None, ran_on=None) -> dict:
     """Run the builder's own reproduction command in `root`, its output shown as it comes, and keep the result in the
     ledger: the command, the commit, the tree and whether it held uncommitted changes, all read before the command
     runs (or given as `ran_on`, read before an install), since it may leave files behind, then its exit code, its last
@@ -1246,7 +1251,8 @@ def reproduce(config: dict, root: Path, card: int, command: str, matches: bool |
     entry = {"kind": "reproduce", "label": "reproduction", "card": card, "command": command, "commit": commit,
              "tree": tree, "dirty": dirty, "exit": proc.returncode, "result": "pass" if proc.returncode == 0 else "fail",
              "tail": "\n".join(tail)[-1500:], "at": began, "seconds": round(time.time() - began, 2), "matches": matches}
-    record(colony_home(config), ledger_key(tree, command, f"reproduce #{card}"), entry)
+    record(colony_home(config), ledger_key(tree, command, f"reproduce {'#' if isinstance(card, int) else ''}{card}"),
+           entry)
     return entry
 
 
@@ -1396,14 +1402,16 @@ def check_reproduce(config: dict, args) -> int:
     """`colony check reproduce ["<command>"] [--at <ref>] [--card N]`: run the builder's own reproduction command for
     its card, here or on another commit (--at) in a worktree of its own that goes away after, and record it
     (reproduce); with no command, run nothing and show the card's runs and its verdict at this head or at --at. It
-    never refuses on the result: before the fix the command is expected to fail, after it to pass."""
+    never refuses on the result: before the fix the command is expected to fail, after it to pass. A session that
+    owns a bug with no card runs it on its own branch, and the runs are kept under that branch (owned_branch)."""
     from colony import journeys
 
     root = cli.repo_root()
-    card = args.card or journeys.branch_card(root)
-    if card is None:
+    card = args.card or journeys.branch_card(root) or owned_branch(config, root)
+    if not card:
         raise cli.ColonyError(f"name the card: {cli.NAME} check reproduce \"<command>\" --card <n>, or run it on its "
-                              "branch, <helper>/<n>")
+                              f"branch, <helper>/<n>, or on your own branch, never {config['project']['base']}")
+    label = f"#{card}" if isinstance(card, int) else f"`{card}`"
     if not args.command:
         head = args.at or "HEAD"
         runs = reproductions(config, card)
@@ -1412,11 +1420,14 @@ def check_reproduce(config: dict, args) -> int:
                   f"{' with changes, not counted' if run.get('dirty') else ''}: exit {run.get('exit')}: "
                   f"`{run.get('command')}`")
         verdict, why, _ = repro_verdict(runs, tree_of(root, head))
-        print(f"#{card} at {head}: {verdict}: {why}")
+        print(f"{label} at {head}: {verdict}: {why}")
         return 0
     try:
-        issue = card_issue(config, card)
-        wants, line = bug_lines(issue.get("title") or "", issue.get("body") or "")
+        if not isinstance(card, int):  # an owner's bug with no card: nothing to compare the command with
+            wants, line = True, None
+        else:
+            issue = card_issue(config, card)
+            wants, line = bug_lines(issue.get("title") or "", issue.get("body") or "")
     except (cli.ColonyError, OSError, ValueError) as e:  # an unread card only skips the comparison
         wants, line = True, None
         print(f"note: #{card} could not be read, so the command is not compared with its Reproduce: line: {e}")
@@ -1447,9 +1458,16 @@ def check_reproduce(config: dict, args) -> int:
             batch._git(root, "worktree", "remove", "--force", str(made), check=False)
     dirty = ", with uncommitted changes, so it never counts" if run["dirty"] else ""
     verdict, why, _ = repro_verdict(reproductions(config, card), tree_of(root, "HEAD"))
-    print(f"reproduction: exit {run['exit']} on {run['commit'][:7]}{dirty}, recorded for #{card}; at this head: "
+    print(f"reproduction: exit {run['exit']} on {run['commit'][:7]}{dirty}, recorded for {label}; at this head: "
           f"{verdict}: {why}")
     return 0
+
+
+def owned_branch(config: dict, root: Path) -> str:
+    """The branch a session works on when it owns a bug with no card, which its reproductions are kept under: the
+    checked-out branch, or "" on a detached head or the base, which holds no one's fix."""
+    branch = batch._git(root, "rev-parse", "--abbrev-ref", "HEAD", check=False)
+    return "" if branch in ("", "HEAD", config["project"]["base"]) else branch
 
 
 # The batch's checks: the round's command, reuse, a live first failure

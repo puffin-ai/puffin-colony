@@ -87,7 +87,7 @@ Colony writes `[person] name`, whose profile it is, and `[person] setup`, the da
 | `checks.away_mode` | `later` or `away` | personal and session only | Who looks while you are away, when `checks.screens` is `here`; `away` by default. `colony checks away-mode` sets it |
 | `checks.away_walks` | `once` or `loop` | personal and session only | How hard the walker looks while you are away; `loop` by default. `colony checks away-mode <who> <walk>` sets it |
 | `checks.quiet_hours` | text | personal and session only | The hours you count as away for screen checks, such as `23:00-08:00`, on the batch computer's clock; unset, none |
-| `changes.small` | `self` or `helper` | personal and session only | Who writes a small change: `self` lets the lead or orchestrator you talk with write a change of about 30 lines or less itself, run the fast check and land it; `helper` hands every change to a helper. `colony small` sets it |
+| `changes.small` | `self` or `helper` | personal and session only | Who writes a small change: `self` lets the lead or orchestrator you talk with write a TINY change itself, as `colony tier` reads it, run the fast check and land it; `helper` hands every change to a helper. `colony small` sets it |
 | `decisions.gates` | list | both apply | Kinds of work drafted first and built only after your yes on the draft, such as new screens or schema changes |
 | `improve.enabled` | `on` or `off` | you are asked once | Whether Colony improves itself: `on`, the default, logs each finished task's steps against its prediction and Colony's own bugs, and proposes its top causes to you, filing issues in Colony's repo only after your yes ([cycle.md](cycle.md#self-improve)); `off` logs and files nothing |
 

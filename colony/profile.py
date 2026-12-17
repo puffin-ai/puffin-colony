@@ -240,10 +240,10 @@ KEYS = (
         "{value}.", "23:00-08:00", roles=LEAD_ROLES, team=False),
     # The person's small-change switch, which `colony small` sets (switch).
     Key("changes.small", "choice", "ask", "Who writes a small change: `self` lets the lead or orchestrator the person "
-        "talks with write a change of about 30 lines or less itself, run the fast check and land it, with no card or "
-        "helper; `helper` hands every change to a helper.",
-        {"self": "Write a change of about 30 lines or less yourself, with no card or helper: run the fast check and "
-                 "land it. Hand anything larger to a helper.",
+        "talks with write a TINY change itself, as `colony tier` reads it, run the fast check and land it, with no "
+        "card or helper; `helper` hands every change to a helper.",
+        {"self": "Write a TINY change yourself, as `colony tier` reads it, with no card or helper: run the fast check "
+                 "and land it. Hand anything larger to a helper.",
          "helper": "Hand every change to a helper as a card, even a small one."},
         "self", choices=("self", "helper"), roles=LEAD_ROLES, team=False),
     Key("decisions.gates", "names", "both", "Kinds of work drafted first and built only after the person's yes on "
@@ -1968,7 +1968,8 @@ def register(sub) -> None:
     p = sub.add_parser("small", help="set who writes a small change, self or helper, in your own profile; with no "
                                      "value, print the one in force")
     p.add_argument("mode", nargs="?", choices=BY_NAME["changes.small"].choices,
-                   help="self: the lead or orchestrator writes a change of about 30 lines itself and lands it; "
+                   help="self: the lead or orchestrator writes a TINY change itself, as `colony tier` reads it, and "
+                        "lands it; "
                         "helper: every change goes to a helper")
     person(p)
     p.set_defaults(run=switch_cmd)

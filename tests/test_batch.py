@@ -163,6 +163,7 @@ def stubs(tmp_path, monkeypatch):
     monkeypatch.setenv("COLONY_GH_LOG", str(logs["gh"]))
     monkeypatch.setattr(batch, "tidy_at_end", lambda b: logs["tidy"].open("a").write(f"{b.name}\n"))
     monkeypatch.setattr(batch.remote_checks, "placed", lambda b, areas=None, r=None: ([], [], ""))
+    monkeypatch.setattr(batch, "owner_alive", lambda b, name: False)  # no card's builder is live: fixers fix
     return logs
 
 
@@ -881,6 +882,70 @@ def test_a_stopped_batch_goes_on_with_resume_in_its_worktree_keeping_its_rounds(
     assert [x["round"] for x in state["rounds"]] == [1, 2] and state["result"] == "done" and state["running"] == {}
     assert "cant_run" not in state  # the resume follows a fix, so the host is asked again, as `--on box` needs
     assert stubs["claude"].read_text().count("You are the fresh batch reviewer") == 2  # round 1 never ran again
+
+
+def owned(monkeypatch, alive):
+    """A batch whose lead is pat-lead on a private repo, with each card's builder live while `alive` says; returns the
+    start lines the batch sends the builders."""
+    from colony import private, transport
+
+    monkeypatch.setattr(wait, "lead_name", lambda config, args=None: "pat-lead")
+    monkeypatch.setattr(private, "is_public", lambda config: False)
+    monkeypatch.setattr(batch, "owner_alive", lambda b, name: alive(name))
+    monkeypatch.setattr(batch, "OWNER_POLL", 0)
+    sent = []
+    monkeypatch.setattr(transport, "send", lambda config, to, line, card=None: sent.append((to, line, card)) or 9)
+    return sent
+
+
+def test_a_rounds_findings_go_back_to_the_cards_own_builder_and_no_fixer_starts(repo, config, stubs, capsys,
+                                                                                monkeypatch):
+    """colony.md section 4: 43% of closed cards needed a fixer after the builder's done, each a cold session that
+    read the card again, in 2.29 rounds on average. The builder that owns the card fixes its findings with its whole
+    context, and the round merges its pushed branch."""
+    sent = owned(monkeypatch, lambda name: True)
+
+    def done(b, card, since):  # the builder fixes the card on its branch, then posts done
+        git(repo, "checkout", "-q", "card/b")
+        commit(repo, {"b.txt": "b2\n"}, "fix the review's findings")
+        git(repo, "checkout", "-q", "main")
+        return "done, card/b pushed, fast check: passed"
+
+    monkeypatch.setattr(batch, "owner_done", done)
+    assert batch.run_batch(config, batch_args(repo, "12=card/b")) == 0
+    out = capsys.readouterr().out
+    assert "round 1's 3 findings for #12 went back to card, its builder" in out and "done in round 2" in out
+    assert "You are a fast builder" not in stubs["claude"].read_text()  # no fixer session
+    [(to, line, card)] = sent
+    assert (to, card) == ("card", 12) and line.startswith("for card: start: batch b1 round 1 left 3 findings on your "
+                                                          "branch: fix them with your whole context")
+    assert "(from pat-lead)" in line and "colony-attachment" in line and "`b.txt:1` line 1 is wrong" in line
+    wt = Path(config["project"]["worktrees"]) / "demo-batch-b1"
+    assert (wt / "b.txt").read_text() == "b2\n"
+    state = json.loads((wt / ".colony" / "reports" / "b1" / "state.json").read_text())
+    assert state["rounds"][0]["tries"]["12"]["commits"] == ["fix the review's findings"]
+
+
+def test_a_card_whose_builder_is_gone_gets_a_fixer_as_before(repo, config, stubs, capsys, monkeypatch):
+    looks = iter([True, False])  # live when the round starts, gone at its first look
+    owned(monkeypatch, lambda name: next(looks, False))
+    monkeypatch.setattr(batch, "owner_done", lambda b, card, since: "")
+    assert batch.run_batch(config, batch_args(repo, "12=card/b")) == 0
+    out = capsys.readouterr().out
+    assert "card is gone, so a fixer takes #12's findings" in out and "done in round 2" in out
+    assert stubs["claude"].read_text().count("You are a fast builder") == 1
+
+
+def test_fixes_fixers_keeps_a_fresh_fixer_per_card_and_a_wrong_value_is_refused(repo, config, stubs, capsys,
+                                                                               monkeypatch):
+    sent = owned(monkeypatch, lambda name: True)
+    config["gate"]["fixes"] = "fixers"
+    assert batch.run_batch(config, batch_args(repo, "12=card/b")) == 0
+    assert sent == [] and stubs["claude"].read_text().count("You are a fast builder") == 1
+    for key, value in (("fixes", "builders"), ("owner_fix_minutes", 0)):
+        with pytest.raises(SystemExit, match=f"\\[gate\\] {key} is"):
+            batch.check_settings({**config, "gate": {**config["gate"], key: value}})
+    assert batch.owner_name("origin/builder-2/41") == "builder-2" and batch.owner_name("main") == ""
 
 
 def test_resume_refuses_a_batch_that_is_not_there_or_already_ended(repo, config, stubs, capsys, monkeypatch):

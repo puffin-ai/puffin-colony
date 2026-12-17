@@ -15,7 +15,7 @@ flowchart TD
     spec --> cards
     tier -- "TINY or SMALL" --> cards["Builders build the cards,<br/>one branch each"]
     cards --> gate{{"Gate: checks, a fresh reviewer,<br/>a browser walk"}}
-    gate -- "open problems" --> fix["One fixer per card"]
+    gate -- "open problems" --> fix["Each card's own builder fixes it"]
     fix --> gate
     gate -- "0 open" --> pr["One PR for you to merge"]
     pr --> retro["Retro: each lesson becomes<br/>a rule and a check"]
@@ -41,7 +41,7 @@ flowchart TD
 | **The board** | A GitHub Project that shows each card's Status, Lead, Helper, Size and Last update, and no other field. `colony tidy` keeps it short. |
 | **Lines** | One-sentence issue comments, `for <name>: … (from <name>)`, that the agents use to talk. See [messages.md](messages.md). |
 | **Your Needs issue** | `Needs <you>`, where the lead posts each decision only you make, with its default. |
-| **The gate** | `colony batch`. It runs the fast checks of the areas a round touches, a fresh reviewer, a browser walk and fixers, round by round, until 0 problems are open. |
+| **The gate** | `colony batch`. It runs the fast checks of the areas a round touches, a fresh reviewer and a browser walk, and sends each card's findings back to the builder that owns it, round by round, until 0 problems are open. |
 | **The PR** | One pull request per batch, into your base branch, for you to merge, or landed on green by the batch itself when `[safety] merge_into` allows its base. |
 | **The vault** | `knowledge/`, the typed pages that hold what the team decided, built and found out. See [knowledge.md](knowledge.md). |
 
@@ -219,7 +219,7 @@ Every agent streams its events, and Colony watches the stream. When an agent's a
 
 A card's done line holds only once the cards pass the checks together. So when round 1's checks fail with every card merged, or the checks of the first round of a resumed batch, no fixer runs: the batch stops and names each failing line with the card that last changed its file, or every card when no card changed it, and each card goes back to its builder. Its builder fixes it on the card's branch with the other cards merged in, and `colony batch --resume` goes on. A failure the start commit shows alone never goes back.
 
-Otherwise every finding becomes a fix item: each review finding, each failed walk flow, and each failing test the check output names. Each item goes to the card whose branch last changed its file. Each card with items gets one fixer, and the fixers run in parallel. They make their worktrees one at a time, though: git fails a `git worktree add` that reads the folder of a worktree another add is still making. Each fixer:
+Otherwise every finding becomes a fix item: each review finding, each failed walk flow, and each failing test the check output names. Each item goes to the card whose branch last changed its file. By default, `[gate] fixes = "owner"`, a card's items go back to the builder that owns it, the `<builder>` of its branch `<builder>/<n>`, while that builder is live: a `start:` line from the lead with the items attached. The builder fixes them with its whole context, pushes and posts done again, and the round, which waits up to `[gate] owner_fix_minutes` (45), merges its branch; one builder's fix and another's run in parallel. On a public repo, where the items would be public on the card, with the builder gone, or with no done line in time, the card gets a fixer instead, as every card does under `fixes = "fixers"`. Each card with items for fixers gets one fixer, and the fixers run in parallel. They make their worktrees one at a time, though: git fails a `git worktree add` that reads the folder of a worktree another add is still making. Each fixer:
 
 - works on its own branch, `<project>/fix-<batch>-<card>-r<round>`, cut from the batch head. When a removed run of the same batch left fix branches, the batch deletes them and their worktrees as it starts, and says so in one line, because git refuses to cut a branch that already exists. `colony tidy` deletes a removed batch's leftover fix branches too;
 - fixes the code, adds a test that fails without the fix, and commits. It changes code only for the findings the review counted, names an uncounted note in its final reply as a possible card for the lead, and changes no code for a `question for the lead:` finding. With the walk on, it leaves the screens to the next round's walk and starts no stack or browser, unless your screen checks are `once` and a round has walked already, since no later round walks then;
