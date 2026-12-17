@@ -60,7 +60,7 @@ def account(home: Path, text: str) -> str:
     """A fake account folder holding `text` as its .claude.json; returns the folder."""
     folder = home / ".claude-work"
     folder.mkdir(exist_ok=True)
-    (folder / ".claude.json").write_text(text, encoding="utf-8")
+    (folder / ".claude.json").write_text(text, encoding="utf-8", newline="")  # as written: no \r\n on Windows
     return str(folder)
 
 
@@ -121,7 +121,7 @@ def test_a_file_that_changes_before_the_rename_is_read_again(home, repo, monkeyp
         if not writes:
             data = json.loads(path.read_text(encoding="utf-8"))
             data["numStartups"] = 42
-            path.write_text(trust.dumps(data), encoding="utf-8")
+            path.write_text(trust.dumps(data), encoding="utf-8", newline="")
         writes.append(fd)
 
     monkeypatch.setattr(trust.os, "fsync", claude_writes_meanwhile)
@@ -139,7 +139,7 @@ def test_a_file_that_never_holds_still_is_left_alone(home, repo, monkeypatch):
     def always_changes(fd):  # Claude Code saves again before each of Colony's renames
         data = json.loads(path.read_text(encoding="utf-8"))
         data["numStartups"] = next(count)
-        path.write_text(trust.dumps(data), encoding="utf-8")
+        path.write_text(trust.dumps(data), encoding="utf-8", newline="")
 
     monkeypatch.setattr(trust.os, "fsync", always_changes)
     assert not trust.answer(work, str(repo))
@@ -148,13 +148,14 @@ def test_a_file_that_never_holds_still_is_left_alone(home, repo, monkeypatch):
 
 
 @pytest.mark.parametrize("text", ['{"projects": {', "", "[]", '{"projects": {}}\n', '{"projects":{}}',
-                                  '{\n  "projects": []\n}', '{\n  "name": "\\u00c1na"\n}'])
+                                  '{\n  "projects": []\n}', '{\n  "name": "\\u00c1na"\n}',
+                                  '{\r\n  "projects": {}\r\n}'])
 def test_a_file_colony_cannot_write_back_exactly_is_never_touched(home, repo, text):
     work = account(home, text)
     path = Path(work) / ".claude.json"
     stamp = path.stat().st_mtime_ns
     assert not trust.answer(work, str(repo))
-    assert path.read_text(encoding="utf-8") == text and path.stat().st_mtime_ns == stamp
+    assert path.read_bytes() == text.encode("utf-8") and path.stat().st_mtime_ns == stamp
     assert sorted(os.listdir(work)) == [".claude.json"]
 
 
@@ -163,7 +164,7 @@ def test_a_missing_file_or_a_link_is_never_written(home, repo):
     work.mkdir()
     assert not trust.answer(str(work), str(repo)) and sorted(os.listdir(work)) == []
     real = home / "real.json"
-    real.write_text(state_text({}), encoding="utf-8")
+    real.write_text(state_text({}), encoding="utf-8", newline="")
     (work / ".claude.json").symlink_to(real)
     assert not trust.answer(str(work), str(repo)) and real.read_text(encoding="utf-8") == state_text({})
 

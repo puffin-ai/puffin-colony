@@ -1355,7 +1355,7 @@ def test_a_helper_opened_in_the_background_starts_trusted_and_the_line_says_why(
     state = cli.usage_file(str(home / ".claude-work"))
     state.parent.mkdir()
     shape = {"numStartups": 3, "projects": {"/elsewhere": {"hasTrustDialogAccepted": True}}}
-    state.write_text(json.dumps(shape, indent=2))
+    state.write_text(json.dumps(shape, indent=2), newline="")  # Claude Code's own \n, on Windows too
     join(config, dry_run=False, here=False, account="admin")
     out = capsys.readouterr().out
     assert f"Colony answered Claude Code's trust question \"Yes, I trust this folder\" for {host} on account " \
