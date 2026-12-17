@@ -216,13 +216,13 @@ KEYS = (
                  "instead and ask no one.",
          "later": "Walk no batch's changed screens and ask no one: each waits in the later list for the person.",
          "away": "Have the walker look at a batch's changed screens, and ask no one.",
-         "once": "Have the walker look at a batch's changed screens one time, and ask no one.",
+         "once": "Have the walker look at a batch's changed screens until a walk passes, and ask no one.",
          "loop": "Have the walker look at a batch's changed screens until they pass, and ask no one."},
         "here", choices=(*WHO, *WALKS), roles=LEAD_ROLES, team=False),
-    Key("checks.walks", "choice", "ask", "How hard the walker looks at changed screens: `once` walks one time and no "
-        "fix round again, `loop` walks, fixes and walks again until the walk passes. Unset, `here`'s walker looks "
-        "once and `away`'s loops.",
-        {"once": "When the walker looks at changed screens, have it walk one time and no fix round again.",
+    Key("checks.walks", "choice", "ask", "How hard the walker looks at changed screens: `once` walks until a walk "
+        "passes and no fix round again, `loop` also walks again when a fix changes a screen file; a failed walk is "
+        "walked again under both. Unset, `here`'s walker looks once and `away`'s loops.",
+        {"once": "When the walker looks at changed screens, have it walk until a walk passes, and no fix round again.",
          "loop": "When the walker looks at changed screens, walk, fix and walk again until the walk passes."},
         "loop", choices=WALKS, roles=LEAD_ROLES, team=False),
     # What `here` becomes while the person is away (batch.screen_mode), which `colony checks away-mode` sets.

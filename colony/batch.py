@@ -34,8 +34,10 @@ from then on. A round that changes no screen asks no one. While the person is aw
 hours or by no prompt typed in a lead or orchestrator session on this computer for walk_after_minutes (person_away),
 `here` becomes their away mode, `colony checks away-mode`, and asks no one. `away` has the walker walk and asks no
 one; `later` walks nothing and puts each changed screen on the later list the person walks when back (later_add), and
-`colony walked` takes a batch's screens off it. The walker's `once` walks one time, and no later round walks again,
-even after a failed walk; `loop` walks again after a failed walk until one passes (walk_skip).
+`colony walked` takes a batch's screens off it. The walker's `once` walks until one walk passes and no later round
+walks again; `loop` also walks again when a later change touches a screen file. Under every mode a failed walk stays
+open, walked again or among each round's findings, until a walk passes or `colony walked <name> pass` passes it
+(walk_skip, open_walk_failure).
 A batch runs at most MAX_ROUNDS rounds: after the last, each finding still open becomes a card the pull request lists, while failing checks or a failing walk still stop it (carry_over, walk_overridden). An agent that hits its account's rate limit, a 429 that lasts
 RATE_LIMIT_GRACE seconds or a message that gives up on it, is stopped and its step runs again on the person's next
 account with room (run_agent). Ctrl-C or SIGTERM, or Ctrl-Break on Windows, stops every agent, check and rerun the
@@ -791,10 +793,12 @@ def other_failures(output: str, tests: set[str]) -> list[str]:
 
 
 def walk_skip(settings: dict, rounds: list[dict], changed: list[str], screens: str = "here") -> str:
-    """Why this round skips the walk, or "" when it walks: when the last walk failed, or the change touches
-    `[gate] walk_paths`, every path when that is empty. With the person's screen checks `once` (profile.screen_checks),
-    a round after one that walked never walks, whatever that walk said; `here` and `loop` walk again after a failure.
-    With `later`, a round that would walk walks nothing, and says its screens wait in the later list (LATER_SKIP).
+    """Why this round skips the walk, or "" when it walks: when an earlier walk's failure is still open
+    (open_walk_failure), or the change touches `[gate] walk_paths`, every path when that is empty. With the person's
+    screen checks `once` (profile.screen_checks), a round after one whose walk passed never walks again; a failed walk
+    is walked again under every mode until a walk passes, since `once` limits how often the browser runs and never
+    turns a failure into a pass. With `later`, a round that would walk walks nothing, and says its screens wait in the
+    later list (LATER_SKIP); a failure still open then stays among the round's findings (gate).
 
     Once a walk has passed, a later round walks only when its change touches a screen file under walk_paths, one
     ending in a screen_suffixes entry (".tsx" and ".css" by default), so a fix that only moves code does not wait
@@ -828,7 +832,7 @@ def walk_word(x: dict, full: bool = True) -> str:
     """A round's walk in the reports: pass, fail, the person's pass of a failed walk, or skipped with the rule that
     skipped it (skip_rule) and, when `full`, its reason; a round from before Colony 0.20 keeps no reason."""
     if x.get("walk_override"):
-        return f"{x['walk']} (the person passed it)"
+        return f"{x['walk']} (the person passed {'it' if x['walk'] == 'fail' else 'the open failed walk'})"
     if x["walk"] == "skipped" and x.get("walk_skip"):
         rule = skip_rule(x["walk_skip"])
         return f"skipped by rule {rule}: {x['walk_skip']}" if full else f"skipped ({rule})"
@@ -837,10 +841,10 @@ def walk_word(x: dict, full: bool = True) -> str:
 
 def _walk_skip(settings: dict, rounds: list[dict], changed: list[str], screens: str) -> str:
     """walk_skip's reason, before screen checks `later` hold back a walk that would run."""
-    if screens == "once" and any(x["walk"] in ("pass", "fail") for x in rounds):
-        return f"screen checks are once (`{cli.NAME} checks`), and an earlier round walked"
-    if rounds and rounds[-1]["walk"] == "fail":
+    if open_walk_failure(rounds):
         return ""
+    if screens == "once" and any(x["walk"] == "pass" or x.get("walk_override") for x in rounds):
+        return f"screen checks are once (`{cli.NAME} checks`), and an earlier round's walk passed"
     paths = settings.get("walk_paths") or [""]
     if any(x["walk"] == "pass" for x in rounds):
         suffixes = tuple(settings.get("screen_suffixes") or (".tsx", ".css"))
@@ -849,6 +853,18 @@ def _walk_skip(settings: dict, rounds: list[dict], changed: list[str], screens: 
                     f"[gate] walk_paths ({', '.join(paths)})")
         return ""
     return "" if _touches(changed, paths) else f"this change touches none of [gate] walk_paths ({', '.join(paths)})"
+
+
+def open_walk_failure(rounds: list[dict]) -> dict | None:
+    """The round whose failed walk is still open: the last round that walked or was passed by the person, when its
+    walk failed and no `colony walked <name> pass` passed it (walk_overridden). None once a walk passed after it. A
+    round that skipped the walk resolves nothing, whatever rule skipped it."""
+    for x in reversed(rounds):
+        if x.get("walk_override") or x["walk"] == "pass":
+            return None
+        if x["walk"] == "fail":
+            return x
+    return None
 
 
 def walk_browser(config: dict) -> str:
@@ -2019,9 +2035,10 @@ def later_entries(config: dict) -> list[dict]:
 
 def round_walk_screens(config: dict, rounds: list[dict], changed: list[str]) -> list[str]:
     """The screens a round walks, or waits on under `later`: those its changed files feed (walk_screens), and,
-    when the last walk failed, the screens that walk covered, which its round record keeps as `screens`."""
+    when an earlier walk's failure is still open (open_walk_failure), the screens that walk covered, which its round
+    record keeps as `screens`."""
     fed, loose = walk_screens(config, changed)
-    again = rounds[-1].get("screens") or [] if rounds and rounds[-1].get("walk") == "fail" else []
+    again = (open_walk_failure(rounds) or {}).get("screens") or []
     return list(dict.fromkeys([*again, *(fed or loose)]))
 
 
@@ -2883,8 +2900,10 @@ def gate(b: Batch, r: int, last: bool = False) -> list[Finding]:
     checks = "skipped" if not ran else "fail" if not passed else "not run" if line.startswith(ONLY_NOT_RUN) \
         else "pass"
     screens = round_walk_screens(b.config, b.state["rounds"], changed)
+    still = None if walk else open_walk_failure(b.state["rounds"])  # a failure no walk of this round can clear
     b.state["rounds"].append({"round": r, "head": head, "open": open_count if b.review else "skipped", "walk": walk_result,
                               "walk_skip": skip, "screens": screens, "walk_tokens": result_tokens(walked),
+                              **({"walk_open": still["round"]} if still else {}),
                               "checks": checks, "checks_cmd": cmd if ran else "", "checks_line": line,
                               "checks_signature": signature, "areas": areas,
                               "failed_areas": failed_areas(b, areas, check_findings),
@@ -2909,11 +2928,23 @@ def gate(b: Batch, r: int, last: bool = False) -> list[Finding]:
     if walk_result not in ("pass", "skipped"):
         failed = parse_walk_failures(walk_text) or unscored or [Finding("", 0, f"the walk failed; read {walk_report}")]
         findings += [f._replace(source="walk") for f in failed]
+    elif still:
+        findings += still_open(b, still, skip)
     if passed:
         findings += [f._replace(source="checks") for f in journey_checks(b, r)]
     if passed and (not findings or last):
         findings += [f._replace(source="checks") for f in paid_checks(b, r)]
     return findings + [f._replace(source="checks") for f in check_findings]
+
+
+def still_open(b: Batch, x: dict, skip: str) -> list[Finding]:
+    """The findings of round x's failed walk, still open in a round that skipped the walk (open_walk_failure): each
+    names the round that failed and why no walk ran since, so the round cannot pass on a walk it never made."""
+    report = b.reports / f"walk-{x['round']}.md"
+    failed = parse_walk_failures(report.read_text(errors="replace")) if report.exists() else []
+    why = f"round {x['round']}'s walk failed and no walk has passed since ({skip})"
+    return [f._replace(text=f"{why}: {f.text}", source="walk")
+            for f in failed or [Finding("", 0, f"read {report.name}")]]
 
 
 def card_steps(b: Batch) -> list[str]:
@@ -2961,8 +2992,9 @@ def journey_checks(b: Batch, r: int) -> list[Finding]:
     print(f"colony batch {b.name}: round {r} runs the checks of steps {', '.join(s.id for s in steps)}", flush=True)
     results = journeys.run_checks(b.config, b.wt, steps)
     return [Finding(by.split("::", 1)[0], 0, f"{'blocked' if entry['result'] == 'blocked' else 'failing'} journey "
-                    f"check {by}; "
-                    + (f"its output: {entry['log']}" if entry["log"] else entry.get("why", "")))
+                    f"check {by}; " + "; ".join(part for part in (entry.get("why", ""),
+                                                               f"its output: {entry['log']}" if entry["log"] else "")
+                                                 if part))
             for by, entry in results.items() if entry["result"] != "pass"]
 
 
@@ -3469,6 +3501,7 @@ def walk_summary(b: Batch, rounds: list[dict]) -> str:
         return "walk: not run, since no round ran"
     last = rounds[-1]
     walked = [x for x in rounds if x["walk"] in ("pass", "fail")]
+    passed_by_person = last["walk"] == "skipped" and last.get("walk_override")  # a still-open failure it passed
     if last["walk"] == "skipped":
         line = (f"walk: skipped in round {last['round']} by rule {skip_rule(last['walk_skip'])}: {last['walk_skip']}"
                 if last.get("walk_skip") else f"walk: skipped in round {last['round']}")
@@ -3478,7 +3511,7 @@ def walk_summary(b: Batch, rounds: list[dict]) -> str:
     else:
         line = "walk: "
     line += f"{RESULT_WORDS.get(last['walk'], last['walk'])} in round {last['round']}"
-    line += ", then passed by the person (`colony walked`)" if last.get("walk_override") else ""
+    line += ", then passed by the person (`colony walked`)" if last.get("walk_override") or passed_by_person else ""
     report = b.reports / f"walk-{last['round']}.md"
     steps = journeys.parse_step_walks(report.read_text(errors="replace")) if report.exists() else {}
     covered = ([f"screens {', '.join(last['screens'])}"] if last.get("screens") else []) + \
@@ -3530,7 +3563,8 @@ def result_summary(b: Batch, result: str) -> list[str]:
         x = rounds[-1]
         left = ([f"{x['open']} review finding{'s' if x['open'] != 1 else ''}"] if isinstance(x["open"], int) and x["open"]
                 else []) + (["failing checks"] if x["checks"] == "fail" else []) + \
-            (["a failing walk"] if x["walk"] == "fail" and not x.get("walk_override") else [])
+            (["a failing walk"] if x["walk"] == "fail" and not x.get("walk_override") else
+             [f"round {x['walk_open']}'s failing walk"] if x.get("walk_open") else [])
         lines.append(f"open: {' and '.join(left)} from round {x['round']}, not made into cards, since the batch stopped"
                      if left else f"open: none counted in round {x['round']}")
     else:
@@ -4020,6 +4054,14 @@ def run_rounds(b: Batch) -> int:
             findings = gate(b, r, last=r == rounds)
             if not findings:
                 return finish(b, r, rounds, findings)
+            if (still := b.state["rounds"][-1].get("walk_open")) and (
+                    b.checks_only or b.tiny or r == rounds or all(f.source == "walk" for f in findings)):
+                walk = [f for f in findings if f.source == "walk"]
+                b.state["walk_blocked"] = {"round": r, "findings": [list(f) for f in findings if f not in walk]}
+                raise Stop(f"{WALK_STOP} since round {still}, and round {r} of {rounds} did not walk again "
+                           f"({b.state['rounds'][-1]['walk_skip']}): a failed walk blocks the pull request until a "
+                           f"walk passes. Walk the screens and run `{cli.NAME} walked {b.name} pass`, then "
+                           f"`{cli.NAME} batch --resume --name {b.name}` opens the pull request")
             if b.checks_only:
                 raise Stop(f"the fast check failed, and --fast runs no fixers: {findings[0].text}")
             if b.tiny:
@@ -4038,7 +4080,7 @@ def run_rounds(b: Batch) -> int:
                                f"pull request. The person's `{cli.NAME} walked {b.name} pass` overrides it, and "
                                f"`{cli.NAME} batch --resume --name {b.name}` then opens the pull request")
                 return finish(b, r, rounds, findings)
-            fix_round(b, r, findings + round_notes(b))
+            fix_round(b, r, [f for f in findings if not (still and f.source == "walk")] + round_notes(b))
     except Refused as stop:
         # never `stopped:`, which tells the lead to make a card of the cause and resume: a refusal stopped nothing
         print(f"colony batch {b.name}: --resume refused: {stop}\nReports: {b.reports}, as they were")

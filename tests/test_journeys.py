@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from colony import checks, cli, journeys
+from colony import checks, cli, journeys, portable
 from test_batch import commit, git
 
 TEST = "web/sources-step.test.tsx"
@@ -412,7 +412,8 @@ def test_card_new_runs_the_steps_checks(repo, monkeypatch):
 # Running the checks and the steps' states
 
 NAME = "card 3137 each card shows its setup state, \"Incomplete\" when it's half done"
-LOGGED = {"web/**/*.test.tsx": "printf '%s\\n' {name} >> ran.txt && test ! -e {path}.fail"}
+# The runner reports the named test as passed in TAP, as Colony reads each test's own result (journeys.test_results).
+LOGGED = {"web/**/*.test.tsx": "printf '%s\\n' {name} >> ran.txt && test ! -e {path}.fail && printf 'ok 1 - %s\\n' {name}"}
 RUN_CONFIG = {"journeys": {"dir": "journeys", "runners": LOGGED}, "project": {"repo": "example/demo", "name": "demo"}}
 
 
@@ -506,6 +507,7 @@ BY = "web/x.test.tsx::one"
     ({BY: [run_of("fail"), run_of("pass")]}, "built", BY, "intermittent"),
     ({BY: [run_of("fail", "t0"), run_of("pass")]}, "built", BY, "verified"),
     ({BY: [run_of("pass", "t0"), run_of("fail")]}, "built", BY, "failing"),
+    ({BY: [run_of("pass"), run_of("fail")]}, "built", BY, "failing"),  # the latest failed: intermittent is no pass
     ({BY: [run_of("pass", "t0"), run_of("fail", "t2", dirty=True)]}, "built", BY, "verified"),
     ({BY: [run_of("pass"), run_of("pass")]}, "built", BY, "verified"),  # a run on disk before `dirty` was recorded
 ])
@@ -541,6 +543,32 @@ def test_a_step_turns_stale_once_its_files_change_after_its_checks_last_run(trac
     assert colour() == "verified"
 
 
+def test_only_a_run_on_the_judged_commit_or_an_unchanged_ancestor_counts_and_the_row_names_it(tracked):
+    """Review of 0.20.0: a pass on a later or unmerged commit verified the code it was never merged into."""
+    def shown() -> dict:
+        rows = journeys.rows(RUN_CONFIG, tracked, journeys.load(RUN_CONFIG, tracked))
+        return next(r for _, found in rows for r in found if r["id"] == "student.berkeley.sources")
+
+    first = git(tracked, "rev-parse", "HEAD")
+    commit(tracked, {"README.md": "unrelated\n"}, "no input of the step")
+    second = git(tracked, "rev-parse", "HEAD")
+    journeys.run_checks(RUN_CONFIG, tracked, [berkeley(tracked)])
+    assert (shown()["colour"], shown()["commit"]) == ("verified", second[:9])
+    git(tracked, "checkout", "-q", first)  # the run is on a later commit now
+    assert shown()["colour"] == "stale" and shown()["commit"] == ""
+    assert "journeys run --steps student.berkeley.sources" in shown()["why"]
+    journeys.run_checks(RUN_CONFIG, tracked, [berkeley(tracked)])
+    git(tracked, "checkout", "-q", "main")
+    commit(tracked, {"docs.md": "still unrelated\n"}, "another")
+    assert (shown()["colour"], shown()["commit"]) == ("verified", first[:9])  # the newest run that applies
+    folder = journeys.runs_folder(RUN_CONFIG)  # another computer's pass on a commit this clone lacks counts for nothing
+    by = berkeley(tracked).checks[0].by
+    (folder / "runs.json").write_text("{}")
+    (folder / "shared.json").write_text(json.dumps({"pc-9": {by: [
+        {"result": "pass", "commit": "f" * 40, "tree": "t", "dirty": False, "at": 9e9}]}}))
+    assert shown()["colour"] == "stale"
+
+
 def test_a_batchs_own_reports_leave_its_worktree_clean_for_the_evidence(tracked):
     """A batch writes its round reports into the worktree whose journey checks it runs, so they must not make every
     batch run count as one on uncommitted changes."""
@@ -558,8 +586,7 @@ def test_changing_the_test_itself_selects_the_step_and_expires_the_old_pass(trac
     journeys.run_checks(RUN_CONFIG, tracked, [step])
     commit(tracked, {TEST: 'test("shows the title", () => checkTitle())\n'}, "check the real title")
     assert [s.id for s in journeys.changed_steps(found, [TEST])] == [step.id]
-    assert journeys.colour(step, journeys.read_runs(RUN_CONFIG),
-                           journeys.since(tracked, journeys.last_change(tracked, found, step))) == "stale"
+    assert journeys.colour(step, journeys.read_runs(RUN_CONFIG), journeys.evidence_rule(tracked, found, step)) == "stale"
 
 
 def test_a_missing_test_file_or_runner_is_blocked_even_if_the_runner_would_pass(tracked, capsys):
@@ -744,6 +771,74 @@ def test_each_steps_last_walk_and_look_is_recorded_and_show_prints_them(tracked,
             f"fail on {today}, last look fail on {today}") in capsys.readouterr().out.splitlines()
 
 
+# Each test's own result
+
+NODE_SPEC = """\
+✔ shows the title (0.6ms)
+﹣ skipped one (0.04ms) # SKIP
+✔ todo one (0.04ms) # TODO
+✖ fails (0.13ms)
+▶ group
+  ✔ inner (0.05ms)
+✔ web/sources-step.test.cjs (72ms)
+ℹ tests 5
+"""
+
+
+def test_each_runners_own_result_lines_give_each_tests_result():
+    """Review of 0.20.0: a skipped test, and a name no test bore, passed their checks on the command's exit."""
+    assert journeys.test_results(NODE_SPEC) == {
+        "shows the title": "pass", "skipped one": "skip", "todo one": "skip", "fails": "fail", "inner": "pass",
+        "web/sources-step.test.cjs": "pass"}
+    tap = "TAP version 13\nok 1 - shows the title\nok 2 - skipped one # SKIP\n    not ok 1 - inner\nok 3 - a \\# b\n"
+    assert journeys.test_results(tap) == {"shows the title": "pass", "skipped one": "skip", "inner": "fail", "a # b": "pass"}
+    vitest = " ✓ web/a.test.tsx > Sources > shows the title 2ms\n ↓ web/a.test.tsx > Sources > later [skipped]\n"
+    assert journeys.test_results(vitest)["shows the title"] == "pass" and journeys.test_results(vitest)["later"] == "skip"
+    playwright = "  ✘  2 [chromium] › e2e/week.spec.ts:9:5 › Week › opens an event (3.1s)\n"
+    assert journeys.test_results(playwright)["opens an event"] == "fail"
+    assert journeys.test_results("✔ shows the title (1ms)\n✖ shows the title (1ms)\n") == {"shows the title": "fail"}
+    junit = ('<testsuites><testsuite><testcase classname="tests.test_week" name="test_draft"/>'
+             '<testcase classname="tests.test_week.TestWeek" name="test_skip"><skipped message="x"/></testcase>'
+             '<testcase classname="tests.test_week" name="test_many[1]"/>'
+             '<testcase classname="tests.test_week" name="test_many[2]"><failure/></testcase></testsuite></testsuites>')
+    assert journeys.test_results("", junit) == {"test_draft": "pass", "test_skip": "skip", "TestWeek::test_skip": "skip",
+                                                "test_many[1]": "pass", "test_many[2]": "fail", "test_many": "fail"}
+
+
+@pytest.mark.parametrize("by, found, code, expected", [
+    (f"{TEST}::shows the title", {"shows the title": "pass"}, 0, "pass"),
+    (f"{TEST}::shows the title", {"shows the title": "pass"}, 1, "pass"),  # another test of the shared file failed
+    (f"{TEST}::shows the title", {"shows the title": "skip"}, 0, "blocked"),
+    (f"{TEST}::shows the title", {"web/sources-step.test.tsx": "pass"}, 0, "blocked"),  # zero named tests ran
+    (f"{TEST}::shows the title", {}, 0, "blocked"),
+    (f"{TEST}::shows the title", {}, 1, "fail"),
+    (f"{TEST}::shows the title", {"shows the title": "fail"}, 0, "fail"),
+    (TEST, {"a": "pass", "b": "skip"}, 0, "pass"),  # a check that names its file alone
+    (TEST, {}, 0, "blocked"),
+    (TEST, {"a": "pass", "b": "fail"}, 1, "fail"),
+])
+def test_a_check_is_verified_only_by_its_own_tests_reported_pass(by, found, code, expected):
+    result, why = journeys.test_result(journeys.Check("one", by=by), found, code)
+    assert result == expected and bool(why) == (expected == "blocked" or (expected == "fail" and not found))
+
+
+def test_a_skipped_pytest_test_is_read_from_the_junit_file_and_blocks_its_step(tracked):
+    import sys
+
+    config = {**RUN_CONFIG, "journeys": {"dir": "journeys", "runners": {
+        "tests/*.py": f"{portable.quote(sys.executable)} -m pytest -q -p no:cacheprovider {{path}}"}}}
+    page = TRACED_PAGE.replace("the week shows the draft", "test_week")
+    test = "import pytest\n\n@pytest.mark.skip('later')\ndef test_week():\n    assert False\n\ndef test_other():\n    pass\n"
+    commit(tracked, {"journeys/traced.md": page, "tests/test_week.py": test}, "a skipped pytest test")
+    step = next(s for j in journeys.load(config, tracked) for s in j.steps if s.id == "traced.week")
+    [entry] = journeys.run_checks(config, tracked, [step]).values()
+    assert entry["result"] == "blocked" and entry["why"] == "the runner reported test_week as skipped or todo, so it never ran"
+    commit(tracked, {"tests/test_week.py": test.replace("@pytest.mark.skip('later')\n", "").replace("False", "True")},
+           "run it")
+    [entry] = journeys.run_checks(config, tracked, [step]).values()
+    assert entry["result"] == "pass"
+
+
 # Inputs recorded from what a check ran
 
 TRACED_PAGE = """```toml
@@ -763,6 +858,7 @@ TRACED_TEST = """import os, sys
 sys.path.insert(0, os.getcwd())
 from app import draft, scratch
 assert draft.read() == "draft"  # the week shows the draft
+print("ok 1 - the week shows the draft")
 """
 TRACED_CONFIG = {"journeys": {"dir": "journeys", "runners": {"tests/*.py": "python3 {path}"}},
                  "project": {"repo": "example/demo", "name": "demo", "generated": ["app/gen_*.py"]}}
@@ -797,10 +893,10 @@ def test_a_python_check_records_the_repo_files_it_executed_and_they_become_the_s
     assert [s.id for s in journeys.changed_steps(journeys.load(TRACED_CONFIG, traced), ["app/draft.py"])] == [step.id]
     found = journeys.load(TRACED_CONFIG, traced)
     assert journeys.colour(step, journeys.read_runs(TRACED_CONFIG),
-                           journeys.since(traced, journeys.last_change(traced, found, step))) == "verified"
+                           journeys.evidence_rule(traced, found, step)) == "verified"
     commit(traced, {"app/draft.py": "from app import gen_api\ndef read():\n    return 'draft'  # edited\n"}, "draft")
     assert journeys.colour(step, journeys.read_runs(TRACED_CONFIG),
-                           journeys.since(traced, journeys.last_change(traced, found, step))) == "stale"
+                           journeys.evidence_rule(traced, found, step)) == "stale"
 
 
 def test_a_check_that_records_nothing_keeps_its_declared_inputs_and_says_so(tracked, capsys):
@@ -900,7 +996,7 @@ def test_a_result_says_what_kind_of_proof_it_is():
 
 def test_a_run_records_its_kind_and_show_prints_it_beside_the_state(tracked, capsys):
     browser = {**RUN_CONFIG, "journeys": {**RUN_CONFIG["journeys"],
-                                          "runners": {"web/**": "echo playwright {path}"}}}
+                                          "runners": {"web/**": "echo playwright {path} && printf 'ok 1 - %s\\n' {name}"}}}
     [entry] = journeys.run_checks(browser, tracked, [berkeley(tracked)]).values()
     assert entry["kind"] == "browser"
     capsys.readouterr()
@@ -942,13 +1038,16 @@ def test_counted_runs_reach_every_computer_through_their_own_refs_and_a_person_r
     rows = journeys.rows(RUN_CONFIG, b, journeys.load(RUN_CONFIG, b))
     assert next(r["colour"] for _, found in rows for r in found if r["id"] == "student.berkeley.sources") == "verified"
     journeys.run_checks(RUN_CONFIG, b, [berkeley(b)])  # both write at once, each its own ref, so neither conflicts
+    bo = journeys.own_ref(RUN_CONFIG)
+    as_computer(monkeypatch, tmp_path, "ana-laptop")
+    ana = journeys.own_ref(RUN_CONFIG)
     refs = git(origin, "for-each-ref", "--format=%(refname)", "refs/colony/journeys/").split()
-    assert refs == ["refs/colony/journeys/ana-laptop", "refs/colony/journeys/bo-desk"]
+    assert sorted(refs) == sorted([ana, bo]) and ana.startswith("refs/colony/journeys/ana-laptop-")
     # A person without Colony: the runs, the commit and the files each was proven on, with git alone.
-    shown = json.loads(git(origin, "show", "refs/colony/journeys/ana-laptop:runs.json"))
+    shown = json.loads(git(origin, "show", f"{ana}:runs.json"))
     [run] = shown[f"{TEST}::shows the title"]
     assert "log" not in run and run["kind"] == "unit"
-    listed = git(origin, "show", f"refs/colony/journeys/ana-laptop:files/{run['inputs']}.txt").split("\n")
+    listed = git(origin, "show", f"{ana}:files/{run['inputs']}.txt").split("\n")
     assert listed == [TEST]
     commit(a, {"notes.txt": "unrelated\n"}, "an unrelated change")
     assert git(a, "diff", "--quiet", run["commit"], "HEAD", "--", *listed) == ""  # nothing relevant changed
@@ -973,7 +1072,43 @@ def test_a_refused_push_keeps_the_evidence_on_this_computer_and_old_runs_stay_re
     kept = journeys.read_runs(RUN_CONFIG)[f"{TEST}::shows the title"]
     assert [run["commit"] for run in kept] == ["c0", git(a, "rev-parse", "HEAD")]
     assert git(origin, "for-each-ref", "refs/colony/journeys/") == ""
-    assert git(a, "for-each-ref", "--format=%(refname)", "refs/colony/journeys/") == "refs/colony/journeys/ana-laptop"
+    assert git(a, "for-each-ref", "--format=%(refname)", "refs/colony/journeys/") == journeys.own_ref(RUN_CONFIG)
+    assert "or set [journeys] share = false to keep the evidence on this computer" in out
+
+
+def test_two_computers_of_one_name_write_two_refs_and_a_ref_of_another_writer_is_never_overwritten(two, tmp_path,
+                                                                                                    monkeypatch, capsys):
+    """Review of 0.20.0: the ref was named by the computer, which two machines can share, and force-pushed."""
+    a, b, origin = two
+    as_computer(monkeypatch, tmp_path, "desk")
+    journeys.run_checks(RUN_CONFIG, a, [berkeley(a)])
+    first, writer = journeys.own_ref(RUN_CONFIG), journeys.runs_folder(RUN_CONFIG) / journeys.WRITER
+    pushed = git(origin, "rev-parse", first)
+    journeys.run_checks(RUN_CONFIG, a, [berkeley(a)])  # its own next push replaces its own ref
+    assert git(origin, "rev-parse", first) != pushed
+    pushed = git(origin, "rev-parse", first)
+    monkeypatch.setattr(checks, "HOME", tmp_path.parent / f"{tmp_path.name}-home-desk-2")  # another "desk"
+    journeys.run_checks(RUN_CONFIG, b, [berkeley(b)])
+    assert journeys.own_ref(RUN_CONFIG) != first
+    assert len(git(origin, "for-each-ref", "--format=%(refname)", "refs/colony/journeys/").split()) == 2
+    copied = journeys.runs_folder(RUN_CONFIG) / journeys.WRITER  # a copied Colony folder: the same writer id
+    copied.write_text(writer.read_text())
+    capsys.readouterr()
+    journeys.run_checks(RUN_CONFIG, b, [berkeley(b)])
+    assert git(origin, "rev-parse", first) == pushed  # not overwritten
+    out = capsys.readouterr().out
+    assert f"origin's {first} holds runs this computer did not write, so it was not overwritten" in out
+
+
+def test_share_false_keeps_the_evidence_on_this_computer(two, tmp_path, monkeypatch):
+    a, _, origin = two
+    as_computer(monkeypatch, tmp_path, "ana-laptop")
+    local = {**RUN_CONFIG, "journeys": {**RUN_CONFIG["journeys"], "share": False}}
+    journeys.run_checks(local, a, [berkeley(a)])
+    assert git(origin, "for-each-ref", "refs/colony/journeys/") == ""
+    assert [run["result"] for run in journeys.read_runs(local)[f"{TEST}::shows the title"]] == ["pass"]
+    with pytest.raises(cli.ColonyError, match="share must be true or false"):
+        journeys.read_settings({"journeys": {"share": "no"}})
 
 
 # Measuring the selection

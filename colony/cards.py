@@ -1249,10 +1249,11 @@ def done_evidence(config: dict, card: int, cwd=None) -> tuple[str, str | None]:
     if not checks.bug_lines(issue.get("title") or "", body)[0]:
         return "", body
     try:
-        tree = checks.tree_of(cwd, card_head(cwd, os.environ.get(cli.SESSION_ENV, "").lower(), card))
+        head = card_head(cwd, os.environ.get(cli.SESSION_ENV, "").lower(), card)
+        tree, before = checks.tree_of(cwd, head), checks.before_head(cwd, head)
     except (cli.ColonyError, OSError, subprocess.SubprocessError):
-        tree = None
-    verdict, why, _ = checks.repro_verdict(checks.reproductions(config, card), tree)
+        tree, before = None, None
+    verdict, why, _ = checks.repro_verdict(checks.reproductions(config, card), tree, before)
     return f" (reproduction: {verdict}: {why})", body
 
 

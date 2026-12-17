@@ -53,7 +53,7 @@ Before it opens the pull request, `colony release` posts one `@all` line that na
 
 ### The journeys gate
 
-With a journey map at the release's head, `colony release` first runs the checks of the journey steps changed since the release branch, in Colony's merge worktree at that head, and stops on a failing, blocked, stale or never observed gate step, naming each with why. Nothing is frozen or opened then. An intermittent gate step, or a step of a `gate = "warn"` journey that is not verified, is named in the description and does not stop it. `colony release --full-tree` runs every gate step's checks, and `colony release --refresh` runs them by itself once the release is open, so the whole tree runs once at the release's head before production. [journeys.md](journeys.md#the-release-gate) says the rules.
+With a journey map at the release's head, `colony release` first runs the checks of the journey steps changed since the release branch, in Colony's merge worktree at that head, and stops on a failing, blocked, stale or never observed gate step, naming each with why. Nothing is frozen or opened then. An intermittent gate step whose latest run passed, or a step of a `gate = "warn"` journey that is not verified, is named in the description and does not stop it; a gate check whose latest run failed stops it, even after an earlier pass on the same code. `colony release --full-tree` runs every gate step's checks, and `colony release --refresh` runs them by itself once the release is open, so the whole tree runs once at the release's head before production. [journeys.md](journeys.md#the-release-gate) says the rules.
 
 ### The screens it ships
 
