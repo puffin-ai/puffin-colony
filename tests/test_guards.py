@@ -1924,7 +1924,8 @@ def test_merging_the_hooks_keeps_the_hooks_and_settings_already_there(tmp_path):
     assert '.colony/bin/colony" hooks prompted' in prompted["hooks"][0]["command"]
     assert "matcher" not in data["hooks"]["StopFailure"][0]
     assert '.colony/bin/colony" hooks stopped' in commands(data, "StopFailure")[0]
-    assert "CLAUDE_ENV_FILE" in commands(data, "SessionStart")[1]
+    assert any("CLAUDE_ENV_FILE" in command for command in commands(data, "SessionStart"))
+    assert any(guards.BUILD_NOTE_MARK in command for command in commands(data, "SessionStart"))
 
 
 def test_merging_again_changes_nothing_and_brings_an_old_colony_hook_up_to_date(tmp_path):

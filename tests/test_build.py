@@ -5,6 +5,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 from argparse import Namespace
@@ -296,7 +297,7 @@ def write_plan(tmp_path, check: str = "test -f feature.txt", extra: str = "") ->
 
 
 def args_for(plan: Path, repo: Path, **more) -> Namespace:
-    values = {"plan": str(plan), "name": None, "review": None, "from_branch": None, "person": None, "account": None,
+    values = {"plan": str(plan) if plan else None, "request": None, "name": None, "review": None, "from_branch": None, "person": None, "account": None,
               "status": None, "follow": None, "pause": None, "go_on": None, "stop": None, "dry_run": False,
               "repo": str(repo)}
     return Namespace(**{**values, **more})
@@ -1040,3 +1041,60 @@ def test_size_alone_gets_two_reviewers_resumed_on_the_fix_and_no_wait_for_the_pe
     reviewers = [c for c in claude_calls(stubs) if c["role"] == "reviewer"]
     assert sorted(c["resume"] for c in reviewers[2:]) == sorted(first["sessions"])
     assert [c["resume"] for c in reviewers[:2]] == ["", ""]
+
+
+# A session given a task in a repo that builds with colony build
+
+
+def headless_repo(folder: Path, builders: str = "headless") -> Path:
+    (folder / ".colony").mkdir(parents=True)
+    (folder / ".colony" / "colony.toml").write_text('[project]\nname = "demo"\nbase = "main"\n')
+    (folder / ".colony" / "colony.local.toml").write_text(f'[build]\nbuilders = "{builders}"\n')
+    git(folder.parent, "init", "-q", "-b", "main", str(folder))
+    commit(folder, {"a.txt": "a\n"}, "base")
+    return folder
+
+
+@pytest.mark.skipif(shutil.which("sh") is None, reason="the hook is a POSIX shell line")
+def test_every_session_in_a_headless_repo_is_told_to_build_with_colony_build_but_a_build_session_is_not(tmp_path):
+    from colony import guards
+
+    repo = headless_repo(tmp_path / "repo")
+    env = {k: v for k, v in os.environ.items() if k != cli.BUILD_ENV}
+
+    def said(extra: dict, folder: Path = repo) -> str:
+        return subprocess.run(["sh", "-c", guards.build_note_command()], capture_output=True, text=True,
+                              env={**env, "CLAUDE_PROJECT_DIR": str(folder), **extra}).stdout
+
+    out = json.loads(said({}))["hookSpecificOutput"]
+    assert out["hookEventName"] == "SessionStart" and 'colony build --request' in out["additionalContext"]
+    assert "do not edit code" in out["additionalContext"]
+    assert said({cli.BUILD_ENV: "bunch"}) == ""  # Colony's own builder and reviewers
+    assert said({}, headless_repo(tmp_path / "panes", "panes")) == ""
+    assert any(marker == guards.BUILD_NOTE_MARK for _, _, _, marker in guards.hook_entries())
+
+
+def test_a_plain_session_in_a_headless_repo_may_not_open_a_pull_request_that_is_no_draft(tmp_path):
+    repo = headless_repo(tmp_path / "repo")
+    script = Path(cli.__file__).parent / "hooks" / "wait_guard.py"
+    env = {k: v for k, v in os.environ.items() if not k.startswith("COLONY_")}
+    env.update(HOME=str(tmp_path), USERPROFILE=str(tmp_path), CLAUDE_PROJECT_DIR=str(repo))
+
+    def guard(command: str, folder: Path = repo) -> subprocess.CompletedProcess:
+        call = json.dumps({"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(folder)})
+        return subprocess.run([sys.executable, str(script)], input=call, capture_output=True, text=True,
+                              env={**env, "CLAUDE_PROJECT_DIR": str(folder)})
+
+    refused = guard('gh pr create --title "six tasks" --body x')
+    assert refused.returncode == 2 and "colony build" in refused.stderr
+    assert guard('gh pr create --draft --title "six tasks" --body x').returncode == 0
+    assert guard('gh pr create --title x --body x', headless_repo(tmp_path / "panes", "panes")).returncode == 0
+
+
+def test_a_build_from_the_persons_words_alone_is_one_card(tmp_path, repo, config, stubs):
+    words = "add the feature, and keep the old behaviour for empty input"
+    code = build.run_build(config, args_for(None, repo, request=words, name="words"))
+    record = json.loads((tmp_path / "wt" / "demo-build-words-reports" / "record.json").read_text())
+    assert (code, record["status"]) == (0, build.READY), record["why"]
+    brief = (tmp_path / "wt" / "demo-build-words-reports" / "brief.md").read_text()
+    assert words in brief and "### 1. add the feature" in brief

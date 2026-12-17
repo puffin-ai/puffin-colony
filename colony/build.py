@@ -674,9 +674,24 @@ def build_name(args, plan_path: Path | None) -> str:
     return name
 
 
+def request_plan(words: str) -> Plan:
+    """A plan of one card from the person's words alone, for `colony build --request`: the request is the task, and
+    the scoped checks are its checks."""
+    words = words.strip()
+    if not words:
+        raise cli.ColonyError("`colony build --request` needs the person's words")
+    title = " ".join(words.split())
+    return Plan(words, [], [Card(title if len(title) <= 70 else title[:69].rstrip() + "…", words)], Path("request"))
+
+
 def make(config: dict, args) -> Build:
     """The Build for the command line: its plan, name, account (batch._account), person, placement and start."""
-    plan = read_plan(Path(args.plan).expanduser())
+    if getattr(args, "request", None):
+        plan = request_plan(args.request)
+        if not getattr(args, "name", None):
+            args.name = f"request-{time.strftime('%m%d-%H%M%S')}"
+    else:
+        plan = read_plan(Path(args.plan).expanduser())
     placement = getattr(args, "review", None) or settings(config)["review"]
     account = batch._account(config, args)
     start = getattr(args, "from_branch", None) or f"origin/{config['project']['base']}"
@@ -1833,8 +1848,9 @@ def run_build(config: dict, args) -> int:
     EXIT[status]."""
     if any(getattr(args, key, None) for key in ("status", "follow", "pause", "go_on", "stop")):
         return control(config, args)
-    if not getattr(args, "plan", None):
-        raise cli.ColonyError(f"`{cli.NAME} build` needs a plan file: `{cli.NAME} build <plan.toml>`")
+    if not getattr(args, "plan", None) and not getattr(args, "request", None):
+        raise cli.ColonyError(f"`{cli.NAME} build` needs a plan file, `{cli.NAME} build <plan.toml>`, or the person's "
+                              f"words, `{cli.NAME} build --request \"<their words>\"`")
     if not headless_on(config):
         raise cli.ColonyError('`colony build` runs headless builders, a pilot: set [build] builders = "headless" in '
                               f"{cli.DIR}/{cli.CONFIG_NAME} or {cli.DIR}/colony.local.toml to use it. With pane "
@@ -1861,6 +1877,8 @@ def register(sub) -> None:
     p = sub.add_parser("build", help="the default path: one headless builder for a plan, checks, a fresh review run "
                                      "by code, fixes by the same builder, one pull request, and one of three statuses")
     p.add_argument("plan", nargs="?", help="the plan file: the person's words and the cards with their checks")
+    p.add_argument("--request", metavar="WORDS", help="the person's words, exactly, as a plan of one card, in place of "
+                                                     "a plan file")
     p.add_argument("--name", help="the build's name, the plan file's name by default")
     p.add_argument("--review", choices=PLACEMENTS, help="where the reviewer runs: a fresh session code starts "
                                                         "(session, the default) or a sub-agent inside the builder's "
