@@ -3084,13 +3084,19 @@ def mark_no_dry_run(parser: argparse.ArgumentParser, path: tuple[str, ...] = ())
                 child.set_defaults(no_dry_run=" ".join(words))
 
 
+# The top's options a command repeats with the same meaning; any other name a command's own argument shares with the
+# top, such as `command`, overwrites what the top parsed (tests/test_cli.py checks every parser for one).
+REPEATED_OPTIONS = ("dry_run", "person", "account", "here")
+
+
 class Options(argparse.Namespace):
     """The parsed command line. argparse copies each default of a command's own parser over the top's options, so a
     command's own --dry-run, not given, set back to False the `colony --dry-run <command>` given before it, and
-    `colony --dry-run open` opened a real session. Once a --dry-run sets it, dry_run stays set."""
+    `colony --dry-run open` opened a real session; `colony --person ana join` lost ana the same way. Once the top or
+    a command sets one of REPEATED_OPTIONS, a command's unset default leaves it as it is."""
 
     def __setattr__(self, key: str, value) -> None:
-        if key == "dry_run" and not value and getattr(self, "dry_run", False):
+        if key in REPEATED_OPTIONS and not value and getattr(self, key, None):
             return
         super().__setattr__(key, value)
 

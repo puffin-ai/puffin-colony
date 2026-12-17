@@ -1433,13 +1433,13 @@ def check_reproduce(config: dict, args) -> int:
     owns a bug with no card runs it on its own branch, and the runs are kept under that branch (owned_branch)."""
     from colony import journeys
 
-    root = cli.repo_root()
+    root, command = cli.repo_root(), args.reproduce_command
     card = args.card or journeys.branch_card(root) or owned_branch(config, root)
     if not card:
         raise cli.ColonyError(f"name the card: {cli.NAME} check reproduce \"<command>\" --card <n>, or run it on its "
                               f"branch, <helper>/<n>, or on your own branch, never {config['project']['base']}")
     label = f"#{card}" if isinstance(card, int) else f"`{card}`"
-    if not args.command:
+    if not command:
         head = args.at or "HEAD"
         runs = reproductions(config, card)
         for run in runs:
@@ -1458,9 +1458,9 @@ def check_reproduce(config: dict, args) -> int:
     except (cli.ColonyError, OSError, ValueError) as e:  # an unread card only skips the comparison
         wants, line = True, None
         print(f"note: #{card} could not be read, so the command is not compared with its Reproduce: line: {e}")
-    matches = same_command(args.command, line)
+    matches = same_command(command, line)
     if matches is False:
-        print(f"note: #{card}'s Reproduce: line is \"{line}\", and you ran `{args.command}`: when the card's line is "
+        print(f"note: #{card}'s Reproduce: line is \"{line}\", and you ran `{command}`: when the card's line is "
               f"wrong, tell your lead which command shows the bug")
     elif line and matches is None:
         print(f"note: #{card}'s Reproduce: line says it was not reproduced: when this command shows the bug, tell "
@@ -1478,8 +1478,8 @@ def check_reproduce(config: dict, args) -> int:
             print(f"$ {install}", flush=True)
             cmd, shell, env = portable.shell(install, batch.checks_env(config, root))
             subprocess.run(cmd, shell=shell, cwd=made, env=env, check=False)
-        print(f"$ {args.command}", flush=True)
-        run = reproduce(config, where, card, args.command, matches, ran_on)
+        print(f"$ {command}", flush=True)
+        run = reproduce(config, where, card, command, matches, ran_on)
     finally:
         if made is not None:
             batch._git(root, "worktree", "remove", "--force", str(made), check=False)
@@ -1859,8 +1859,9 @@ def register(sub) -> None:
     a = actions.add_parser("reproduce", help="a bug card's builder: run your reproduction command and record its "
                                              "result for the card, failing before the fix and passing after; with "
                                              "no command, show the card's verdict")
-    a.add_argument("command", nargs="?", help="the command that shows the bug, as you would type it; Colony never "
-                                              "runs the card's own Reproduce: line")
+    a.add_argument("reproduce_command", nargs="?", metavar="command",  # `command` names the subcommand (cli.main)
+                   help="the command that shows the bug, as you would type it; Colony never runs the card's own "
+                        "Reproduce: line")
     a.add_argument("--at", metavar="REF", help="run it on this commit, such as origin/main before the fix, in a "
                                                "worktree of its own that goes away after; with no command, the head "
                                                "to judge")

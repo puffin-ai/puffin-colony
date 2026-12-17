@@ -22,6 +22,7 @@ A repair release. A batch's result tells the truth, a bug is reproduced before i
 - `colony check reproduce` reads "reproduced and fixed" only when the same command failed earlier in time on an ancestor of the head, before the fix, and then passed at the head. A failure after the pass, or on another branch, leaves it "not reproduced". A command that is not the card's `Reproduce:` line earns at most "evidence incomplete: the command differs". Before, both read as reproduced and fixed.
 - A bug card never starts its builder lean, and carries the reporter's own words as `Report:`, which the reviewer reads before the diff. The walker walks the card's `Reproduce:` conditions before any fresh account.
 - New `colony check reproduce "<command>" [--at REF] [--card N]` runs the reproduction as the builder typed it, never from the card's text, and records it in the checks ledger, here or on the commit before the fix. The done line, the review and the pull request show the verdict: reproduced and fixed, not reproduced (passes, never seen failing), still failing, or no reproduction recorded.
+- `colony check reproduce --card N` with no command shows the card's verdict inside a Claude Code session too. Before, the left-out command cleared the subcommand's name, and the session got the startup briefing instead.
 
 ### Journeys
 
@@ -85,6 +86,7 @@ A repair release. A batch's result tells the truth, a bug is reproduced before i
 - `colony stop` stops a helper in a cmux workspace on cmux 0.65 again. That cmux refuses to close a workspace that runs a process and asks for `--force`; on that answer alone Colony closes the same workspace id once more with `--force`, and an older cmux, which has no such flag, is never sent it. A session whose workspace still does not close is named with cmux's reason, and the stop ends with 1.
 - `colony --dry-run <command>` runs nothing. A command's own `--dry-run`, not given, reset the one given before the command, so `colony --dry-run open` opened a real session and wrote its launch script and its `opened.json` entry. A command that has no dry run now refuses the flag, instead of running for real.
 - `--dry-run` also runs nothing on the paths that ignored it: `join` inside a session, `helpers` (the saved answer and the `--warm` count), `post --withdraw`, `fast-check` (its card's step checks), `upgrade --refresh`, `wake --follow` and `plan start --approved`. `watchdog start|stop|run`, `host --run|--stop` and `claim --add|--release` refuse it.
+- `--person`, `--account` and `--here` given before a command are kept, as `--dry-run` is. Before, a command with the same option of its own, such as `join`, `open`, `batch` or `plan`, reset them, so `colony --person ana join` lost ana.
 
 ### Opening helpers
 

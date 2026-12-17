@@ -975,7 +975,7 @@ def test_a_commits_check_worktree_inside_the_repo_stays_out_of_git_status(repo, 
 
 def repro_args(command=None, **values):
     """The args the parser makes for `colony check reproduce`."""
-    return Namespace(**{"command": command, "at": None, "card": None, **values})
+    return Namespace(**{"reproduce_command": command, "at": None, "card": None, **values})
 
 
 @pytest.fixture
@@ -1062,8 +1062,22 @@ def test_a_reproduction_needs_a_card(repo, config, monkeypatch):
         checks.check_reproduce(config, repro_args("true"))
     parser = cli.build_parser()
     parsed = parser.parse_args(["check", "reproduce", "pytest -k week", "--at", "origin/main", "--card", "9"])
-    assert parsed.run is checks.check_reproduce and (parsed.command, parsed.at, parsed.card) == \
-        ("pytest -k week", "origin/main", 9)
+    assert parsed.run is checks.check_reproduce
+    assert (parsed.command, parsed.reproduce_command, parsed.at, parsed.card) == \
+        ("check", "pytest -k week", "origin/main", 9)
+
+
+def test_the_verdict_with_no_command_prints_inside_claude_code_not_the_briefing(bug_card, config, capsys,
+                                                                                  monkeypatch):
+    """Trial 2026-12-17: a reviewer inside Claude Code ran `colony check reproduce --card 7 --at <head>`; the left-out
+    command set the subcommand's name to None, so cli.main read a bare `colony` and printed the briefing, and the
+    reviewer reported no verdict. Claude Code sets $CLAUDECODE and its session id for each command it runs."""
+    monkeypatch.setenv("CLAUDECODE", "1")
+    monkeypatch.setenv(cli.CLAUDE_SESSION_ENV, "0d6c-review")
+    monkeypatch.setattr(cli, "load_config", lambda path=None: config)
+    monkeypatch.setattr(cli, "here", lambda args: pytest.fail("the briefing ran instead of the check"))
+    assert cli.main(["check", "reproduce", "--card", "7", "--at", "HEAD"]) == 0
+    assert "#7 at HEAD: no reproduction recorded" in capsys.readouterr().out
 
 
 def test_an_owner_reproduces_a_bug_with_no_card_on_its_own_branch_and_the_pull_request_lists_it(card, config,
