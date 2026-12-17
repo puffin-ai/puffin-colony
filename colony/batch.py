@@ -2132,7 +2132,7 @@ def close_guide(b: Batch, r: int) -> None:
     for step in steps:
         command, shell, env = portable.shell(step, dict(os.environ))
         try:
-            subprocess.run(command, shell=shell, cwd=b.walk_wt, env=env, capture_output=True, timeout=120)
+            portable.run_within(command, 120, shell=shell, cwd=b.walk_wt, env=env, capture_output=True)
         except (OSError, subprocess.SubprocessError) as e:
             print(f"colony batch {b.name}: round {r}'s guide left something running: {step}: {e}", flush=True)
 
