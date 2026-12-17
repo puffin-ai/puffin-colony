@@ -1216,28 +1216,37 @@ def card_issue(config: dict, card: int) -> dict:
 
 def reproduction_lines(config: dict, root: Path, cards: dict[str, str]) -> list[str]:
     """One line per bug card of a batch, `#N, from `<branch>`: <verdict>: <why>, `<command>``, judged at its branch's
-    head (repro_verdict), for the pull request: the person sees which fixes were seen failing before and passing
-    after. A card that can't be read is listed only when it has runs. Cardless work, such as an owner's bug, is
-    listed by its branch when runs were kept under it."""
+    head (card_reproduction), for the pull request: the person sees which fixes were seen failing before and passing
+    after. Cardless work, such as an owner's bug, is listed by its branch when runs were kept under it."""
     from colony import cards as card_lines
 
     found = []
     for n, ref in cards.items():
-        if card_lines.is_cardless(n):
-            if runs := reproductions(config, n.removeprefix("origin/")):
-                verdict, why, command = repro_verdict(runs, tree_of(root, ref), before_head(root, ref))
-                found.append(f"- `{n}`: {verdict}: {why}" + (f", `{command}`" if command else ""))
-            continue
+        if (said := card_reproduction(config, root, n, ref)) is not None:
+            found.append(f"- `{n}`: {said}" if card_lines.is_cardless(n) else f"- #{n}, from `{ref}`: {said}")
+    return found
+
+
+def card_reproduction(config: dict, root: Path, n: str, ref: str) -> str | None:
+    """A batch card's reproduction verdict at its branch's head, `<verdict>: <why>, `<command>`` (repro_verdict), or
+    None when it is no bug card by Colony's rule (bug_lines), the one rule the builder, the batch's reviewer and the
+    pull request all go by. A card that can't be read counts as one only when it has runs, and cardless work only
+    when runs were kept under its branch."""
+    from colony import cards as card_lines
+
+    if card_lines.is_cardless(n):
+        runs, wants = reproductions(config, n.removeprefix("origin/")), None
+    else:
         runs = reproductions(config, int(n))
         try:
             issue = card_issue(config, int(n))
             wants = bug_lines(issue.get("title") or "", issue.get("body") or "")[0]
         except (cli.ColonyError, OSError, ValueError):
-            wants = bool(runs)
-        if wants:
-            verdict, why, command = repro_verdict(runs, tree_of(root, ref), before_head(root, ref))
-            found.append(f"- #{n}, from `{ref}`: {verdict}: {why}" + (f", `{command}`" if command else ""))
-    return found
+            wants = None
+    if not (bool(runs) if wants is None else wants):
+        return None
+    verdict, why, command = repro_verdict(runs, tree_of(root, ref), before_head(root, ref))
+    return f"{verdict}: {why}" + (f", `{command}`" if command else "")
 
 
 def reproduce(config: dict, root: Path, card: int | str, command: str, matches: bool | None, ran_on=None) -> dict:

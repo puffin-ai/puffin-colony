@@ -97,7 +97,7 @@ def test_a_new_cards_board_step_tries_once_more_when_github_itself_fails(monkeyp
     tries = []
 
     def set_fields(*failures):
-        def run(config, number, pairs):
+        def run(config, number, pairs, found=None, new=False):
             tries.append(number)
             if len(tries) <= len(failures):
                 raise failures[len(tries) - 1]
@@ -906,6 +906,105 @@ def test_4286_an_idle_helper_moves_to_a_lead_of_its_person_with_ready_cards_and_
     assert "moved: builder-2 is yours now, from ana-lead" in sent[2][2]
     assert "Moved to ana-api-lead" in capsys.readouterr().out
     assert presence.mine(BOARD_ON, Namespace(person="ana"), "builder-2", "helper", "ana-lead").lead == "ana-api-lead"
+
+def said(sender, line):
+    """One card comment as GitHub returns it: the line, then its sender's note."""
+    return {"body": f"{line}\n\n{transport.sender_note({'from': sender})}"}
+
+
+def test_two_helpers_finishing_together_on_one_computer_never_take_the_same_next_card(gh, monkeypatch):  # noqa: F811
+    """Trial c-bunch-1: three builders finished within seconds and each took #4639, then #4640, then #4641, and built
+    each. On one computer the board read and the take now run under one lock, so the second helper reads the board
+    after the first one's mark and claim: each card ends with exactly one builder, and nobody loses a claim."""
+    import copy
+    import threading
+    import time
+
+    state = {16: item(16, "To do", "the import", body="Folders: src/"),
+             17: item(17, "To do", "the report", body="Folders: src/")}
+    claims = {16: [], 17: []}
+
+    def items(found):
+        seen = copy.deepcopy(list(state.values()))
+        time.sleep(0.05)  # GitHub's answer takes a while: without the lock both helpers read the same board
+        return seen
+
+    def take(config, args):
+        time.sleep(0.05)
+        state[args.card]["fields"].update(status="In progress", helper=threading.current_thread().name)
+        print(f"#{args.card} is yours")
+
+    monkeypatch.setattr(board, "find_board", lambda config: {"id": "B"})
+    monkeypatch.setattr(board, "items", items)
+    monkeypatch.setattr(cards, "alive_helpers", lambda config: {"builder-2", "builder-3"})
+    monkeypatch.setattr(cards, "posted_since_start", lambda config, number, lead: list(claims[number]))
+    monkeypatch.setattr(cards, "claimants", lambda config, number, lead, comments=None: list(claims[number]))
+    monkeypatch.setattr(cli, "take", take)
+    monkeypatch.setattr(wait, "post", lambda config, args: claims[args.card].append(threading.current_thread().name))
+    said_back = {}
+    runs = [threading.Thread(name=me, target=lambda me=me: said_back.update(
+        {me: cards.take_next(BOARD_ON, me, "ana-lead", 41)})) for me in ("builder-2", "builder-3")]
+    for run in runs:
+        run.start()
+    for run in runs:
+        run.join()
+    assert sorted(len(names) for names in claims.values()) == [1, 1]  # one claim on each card
+    assert {state[16]["fields"]["helper"], state[17]["fields"]["helper"]} == {"builder-2", "builder-3"}
+    assert not any("not mine" in text for text in said_back.values())
+
+
+def test_a_lost_claim_is_given_up_by_the_same_rule_on_both_sides_and_the_loser_takes_the_next_card(
+        gh, monkeypatch):  # noqa: F811
+    """Across computers no lock is shared, so the `took:` line is a claim read back after it is posted: builder-3, on
+    another computer, claimed #16 between builder-2's board read and builder-2's own claim. The earliest claim wins:
+    builder-2 gives #16 up, puts its Helper field back to builder-3, says so in one line and takes #17; builder-3,
+    reading the same comments, keeps #16."""
+    queue = [item(16, "To do", "the import", body="Folders: src/"),
+             item(17, "To do", "the report", body="Folders: src/")]
+    took, marks, taken = "for ana-lead: took: this card, my next after #{} (from {})", [], []
+    monkeypatch.setattr(board, "find_board", lambda config: {"id": "B"})
+    monkeypatch.setattr(board, "items", lambda found: list(queue))
+    monkeypatch.setattr(board, "set_fields", lambda config, number, pairs: marks.append((number, pairs)))
+    monkeypatch.setattr(cards, "alive_helpers", lambda config: {"builder-2", "builder-3"})
+    monkeypatch.setattr(cli, "take", lambda config, args: taken.append(args.card) or print(f"#{args.card} is yours"))
+    monkeypatch.setattr(wait, "post", lambda config, args: None)
+    gh.answer("issue view 16", {"comments": []}, once=True)  # its holder check, before builder-3's claim landed
+    gh.answer("issue view 16", {"comments": [said("ana-lead", "for builder-1: start: this card (from ana-lead)"),
+                                             said("ana-lead", "for builder-1: stop: it moves on (from ana-lead)"),
+                                             said("builder-3", took.format(40, "builder-3")),
+                                             said("builder-2", took.format(41, "builder-2"))]})
+    out = cards.take_next(BOARD_ON, "builder-2", "ana-lead", 41)
+    assert taken == [16, 17]
+    assert marks == [(16, [("Helper", "builder-3")])]
+    assert out.splitlines()[0] == "#16 is builder-3's, not mine: its claim came first, so I don't build it."
+    assert "#17 is yours" in out
+    assert cards.claim_holder(BOARD_ON, 16, "ana-lead", "builder-3", {"builder-2", "builder-3"}) == "builder-3"
+    # A claim of a helper that stopped running counts for nothing, and the lead's start line hands the card afresh.
+    assert cards.claim_holder(BOARD_ON, 16, "ana-lead", "builder-2", {"builder-2"}) == "builder-2"
+    restart = [said("builder-3", took.format(40, "builder-3")),
+               said("ana-lead", "for builder-2: start: this card (from ana-lead)")]
+    assert cards.claimants(BOARD_ON, 16, "ana-lead", restart) == ["builder-2"]
+
+
+def test_take_refuses_a_card_another_live_helper_claimed_first(monkeypatch):
+    """`colony take`, which the lean start runs too, reads the card's claims with its body and refuses a card another
+    live helper claimed first, so a helper never builds a card it does not hold."""
+    from colony import folders, hosting, presence
+
+    monkeypatch.setenv(cli.SESSION_ENV, "builder-2")
+    monkeypatch.setenv(wait.LEAD_ENV, "ana-lead")
+    found = {"body": "Folders: src/", "comments": [said("builder-3", "for ana-lead: took: this card (from builder-3)")]}
+    monkeypatch.setattr(wait, "gh", lambda *args: json.dumps(found))
+    monkeypatch.setattr(presence, "everyone", lambda config: ([presence.Status("builder-3", "helper")], [], ""))
+    monkeypatch.setattr(folders, "take_refusal", lambda *args: "")
+    monkeypatch.setattr(hosting, "misplaced", lambda *args: "")
+    monkeypatch.setattr(cards, "refuse_waiting", lambda *args: None)
+    monkeypatch.setattr(cards, "refuse_unsized", lambda *args: None)
+    monkeypatch.setattr(board, "set_fields", lambda *args: pytest.fail("a refused take marks nothing"))
+    with pytest.raises(cli.ColonyError, match=r"^#16 is builder-3's: its claim, a start line or a `took:` line, came "
+                                              r"first, so don't build it; wait for your next card$"):
+        cli.take(BOARD_ON, Namespace(card=16))
+
 
 UI_CARD = ("Folders: src/\n\nExperience:\n- First: the new list\n- Words: \"Your files\"\n- Main action: Add a file\n"
            "- Hidden: old files\n- Layout: one column")

@@ -1093,14 +1093,19 @@ class Batch:
         name = getattr(args, "name", None) or ""
         if not re.fullmatch(r"[\w.-]+", name):
             raise SystemExit(f"colony batch needs --name made of letters, digits, dots and dashes, got {name!r}")
-        cards = {}
+        cards, twice = {}, {}
         for item in getattr(args, "card", None) or []:
             number, sep, branch = item.partition("=")
             if not sep and "/" in item and card_lines.is_cardless(item.strip()):
                 number, branch = item.strip(), item.strip()  # cardless work, keyed by its branch
             elif not sep or not number.strip("# ") or not branch.strip():
                 raise SystemExit(f"--card wants N=BRANCH, or a cardless BRANCH, got {item!r}")
-            cards[number.strip("# ")] = branch.strip()
+            number, branch = number.strip("# "), branch.strip()
+            if cards.get(number, branch) != branch:
+                twice.setdefault(number, [cards[number]]).append(branch)
+            cards[number] = branch
+        for number, branches in twice.items():
+            cards[number] = claimed_branch(config, args, number, branches)
         demo = not cards and cli.mode(config) == "hack" and bool(getattr(args, "review", False))
         if not cards and not demo:
             raise SystemExit("colony batch needs at least one --card N=BRANCH (in hack mode, --review alone reviews "
@@ -1438,6 +1443,46 @@ def _cards_text(b: Batch) -> str:
     return ", ".join(f"{card_lines.label(n)} (`{ref}`)" for n, ref in b.cards.items())
 
 
+def review_cards_text(b: Batch) -> str:
+    """The reviewer's list of the cards, each with its branch, and each bug card by Colony's rule marked with its
+    reproduction's verdict (checks.card_reproduction), so Colony alone says which cards owe a reproduction: in a
+    trial the reviewer judged four ordinary cards bug cards by itself and asked each for a verdict its builder was
+    never told to record, which cost a whole round."""
+    def one(n: str, ref: str) -> str:
+        said = reproduction_now(b, n)
+        return f"{card_lines.label(n)} (`{ref}`" + (f"; bug card, reproduction: {said})" if said else ")")
+    return ", ".join(one(n, ref) for n, ref in b.cards.items())
+
+
+EVIDENCE = re.compile(r"reproduc", re.I)  # a finding that asks for a bug card's reproduction to be recorded
+
+
+def reproduction_now(b: Batch, card: str) -> str | None:
+    """A batch card's reproduction verdict now (checks.card_reproduction), at its own branch's head, else at the
+    batch's head, where a fixer records it on the batch's code; None for a card that is no bug card."""
+    from colony import checks
+
+    said = checks.card_reproduction(b.config, b.root, card, b.cards[card])
+    if said is None or said.startswith(checks.REPRODUCED) or not Path(b.wt).is_dir():
+        return said
+    head = b.git("rev-parse", "HEAD", check=False)
+    at_head = checks.card_reproduction(b.config, b.root, card, head) if head else None
+    return at_head if at_head and at_head.startswith(checks.REPRODUCED) else said
+
+
+def settled_by_evidence(b: Batch, card: str, items: list[Finding]) -> bool:
+    """Whether every one of a card's findings asked for evidence, not code, and the records now show it: each names the
+    card's reproduction (EVIDENCE), none says the fix still fails, and the verdict, read again by the rule the reviewer
+    is given (reproduction_now), is `reproduced and fixed`. Such findings are settled by `colony check reproduce`,
+    which commits nothing, so an answer with no new commit ends them instead of stopping the batch."""
+    from colony import checks
+
+    if not items or not all(EVIDENCE.search(f.text) and checks.STILL_FAILING not in f.text for f in items):
+        return False
+    said = reproduction_now(b, card)
+    return bool(said) and said.startswith(checks.REPRODUCED)
+
+
 def risk_list(b: Batch, head: str) -> str:
     """The batch's risk list from the base to `head`, the reviewer's attention list (cycle.risk_text), or a line that
     says why it couldn't be read: the list guides the review and never stops a batch."""
@@ -1476,7 +1521,7 @@ def reviewer_prompt(b: Batch, r: int, head: str, prev: dict | None, risks: str, 
                                                    "as it stands: put what would break the demo first")
     else:
         diff_range = f"origin/{b.project['base']}...HEAD" if prev is None else f"{prev['head']}..{upto}"
-        cards = _cards_text(b)
+        cards = review_cards_text(b)
     return fill(cli.package_file("prompts", "reviewer.md"), project=b.tag, checkout=b.wt, branch=b.branch, head=head,
                 diff_range=diff_range,
                 generated=", ".join(f"`{g}`" for g in b.project.get("generated", [])), cards=cards,
@@ -3208,7 +3253,9 @@ def fix_card(b: Batch, r: int, card: str, items: list[Finding], head: str) -> tu
     FIXER_SILENT_SECONDS is stopped. One stopped so before its first commit starts again at once in the same worktree,
     with its edits, once; stopped so again, or after a commit, it raises Silent. Colony then runs the fixer's own check
     (check_fix), unless the fix touches no check area, and a fix that fails it goes straight back to its fixer with the
-    failing lines, once; the third value is what fails the check after that, or "" once it passes."""
+    failing lines, once; the third value is what fails the check after that, or "" once it passes. A fixer that
+    commits nothing stops the batch, unless every finding asked for evidence the records now show
+    (settled_by_evidence): then its empty branch merges as nothing, and the next round reads the verdict again."""
     from colony import checks
 
     branch, path = b.fix_names(card, r)
@@ -3235,6 +3282,10 @@ def fix_card(b: Batch, r: int, card: str, items: list[Finding], head: str) -> tu
         run_agent(b, "fixer", prompt, path, step, add_dirs=[b.reports], silent=FIXER_SILENT_SECONDS, moved=moved,
                   label=f"{step}-restart")
     if _git(path, "rev-list", "--count", f"{head}..HEAD") == "0":
+        if settled_by_evidence(b, card, items):  # it recorded what was asked, which needs no commit
+            print(f"colony batch {b.name}: the fixer for {card_lines.label(card)} in round {r} committed nothing, and "
+                  "needed no commit: the reproduction its findings asked for is recorded now, reproduced and fixed", flush=True)
+            return branch, path, ""
         raise Stop(f"the fixer for {card_lines.label(card)} in round {r} committed nothing")
     touched = _git(path, "diff", "--name-only", f"{head}..HEAD").splitlines()
     if checks.round_plan(b, touched, round_areas(b, None, touched)).cmd is None:
@@ -3253,13 +3304,37 @@ def fix_card(b: Batch, r: int, card: str, items: list[Finding], head: str) -> tu
 
 
 OWNER_FIX_MINUTES = 45  # [gate] owner_fix_minutes: how long a round waits for a card's builder to fix its findings
-OWNER_POLL = 60  # seconds between looks for the builder's new done line (owner_fix)
+# Seconds between looks for the builder's new done line (owner_fix): a builder's wait reads its lines every
+# wait.INTERVAL (15 s), and a look every 60 s left a done line unseen for up to a minute, 18 s on average in a trial.
+OWNER_POLL = 15
+OWNER_LOOK = 60  # seconds between looks at whether the builder still runs, which reads every session's status
 
 
 def fixes_by_owner(config: dict) -> bool:
     """`[gate] fixes`: "owner", the default, sends a round's findings back to the builder that owns the card, which
     fixes them with its whole context; "fixers" opens a fresh fixer session per card, as Colony did before."""
     return str(config["gate"].get("fixes", "owner")) == "owner"
+
+
+def claimed_branch(config: dict, args, number: str, branches: list[str]) -> str:
+    """The one branch a batch counts for card `number` when it was given two builders' branches for it: the one of
+    the builder that holds the card by its claims (cards.claimants), the earliest one with a branch here, with a line
+    that names the branch left out. With no claim to choose by, the batch refuses, naming both."""
+    from colony import wait
+
+    lead = ""
+    with contextlib.suppress(cli.ColonyError):
+        lead = wait.lead_name(config, args).lower()
+    claims = card_lines.claimants(config, int(number), lead) if number.isdigit() else []
+    owners = {owner_name(branch).lower(): branch for branch in branches}
+    holder = next((name for name in claims if name in owners), "")
+    if not holder:
+        raise SystemExit(f"colony batch: #{number} was given {len(branches)} builders' branches, "
+                         f"{', '.join(branches)}, and no claim on the card says whose it is: give it one --card")
+    others = [branch for branch in branches if branch != owners[holder]]
+    print(f"colony batch: #{number} counts {owners[holder]}, the branch of {holder}, which holds the card; it leaves "
+          f"out {', '.join(others)}", file=sys.stderr)
+    return owners[holder]
 
 
 def owner_name(branch: str) -> str:
@@ -3308,8 +3383,9 @@ def request_id(b: Batch, r: int, card: str, owner: str, tip: str) -> str:
 def ask_owner(b: Batch, r: int, card: str, items: list[Finding], owner: str, rid: str) -> str:
     """Post round r's findings for a card to the builder that owns it, as a `start:` line from the batch's lead with
     the findings attached and the request's id, which its done line must name, and return when it went out, as
-    GitHub stamps comments; "" when it could not be posted."""
-    from colony import transport, wait
+    GitHub stamps comments; "" when it could not be posted. A builder whose wait isn't running on this computer reads
+    no line until something wakes it, so the batch nudges it (nudge.nudge), as a post's nudge does."""
+    from colony import nudge, transport, wait
 
     sentence = (f"start: batch {b.name} round {r} left {len(items)} findings on your branch: fix them with your whole "
                 f"context, run {cli.NAME} fast-check, push, and post done again naming {rid}; they are attached")
@@ -3328,6 +3404,10 @@ def ask_owner(b: Batch, r: int, card: str, items: list[Finding], owner: str, rid
         print(f"colony batch {b.name}: the findings for {card_lines.label(card)} could not reach {owner}, so a fixer "
               f"takes them: {e}", flush=True)
         return ""
+    if nudge.idle(b.config, owner) and nudge.here(b.config, owner):
+        done, what = nudge.nudge(b.config, owner, None if card_lines.is_cardless(card) else int(card))
+        print(f"colony batch {b.name}: {owner}'s wait isn't running, so it was nudged: {what}" if done else
+              f"colony batch {b.name}: {owner}'s wait isn't running, and no nudge reached it: {what}", flush=True)
     return asked
 
 
@@ -3436,7 +3516,8 @@ def owner_fix(b: Batch, r: int, card: str, items: list[Finding], head: str, owne
     `[gate] owner_fix_minutes`. The request has an id (request_id) kept in state.json with its batch, round, card,
     builder and the commit of the card's branch it was raised on; the wait ends only on a done line from that builder
     naming that id, followed by a new commit on that card's branch. A matching done line with no new commit is
-    counted as a retry (an `owner-retry` minutes line) and the wait goes on. Returns what fix_card returns: the
+    counted as a retry (an `owner-retry` minutes line) and the wait goes on, unless every finding asked for evidence
+    the records now show (settled_by_evidence), which ends the wait with nothing new to merge. Returns what fix_card returns: the
     builder's pushed branch to merge, a detached worktree of it, which hold_to_stop_cases reads, and "" for its check,
     which the builder ran and the next round runs again. A builder that is gone, a line that can't be posted, or no
     answer in time leaves the card to a fixer (hand_to_fixer, then fix_card), and says why."""
@@ -3459,7 +3540,7 @@ def owner_fix(b: Batch, r: int, card: str, items: list[Finding], head: str, owne
         request["asked"] = asked
         print(f"colony batch {b.name}: round {r}'s {len(items)} findings for {card_lines.label(card)} went back to "
               f"{owner}, its builder, as {rid}; the round waits up to {minutes:g} min for its done line", flush=True)
-        step, started, since, first = f"owner-r{r}-{card}", time.time(), asked, None
+        step, started, since, first, looked = f"owner-r{r}-{card}", time.time(), asked, None, 0.0
         b.running(step, True)
         try:
             while not why:
@@ -3471,11 +3552,17 @@ def owner_fix(b: Batch, r: int, card: str, items: list[Finding], head: str, owne
                     if times:
                         first = times[0]
                         break
+                    if settled_by_evidence(b, card, items):  # it recorded the reproduction asked for: no commit due
+                        print(f"colony batch {b.name}: {owner} answered {rid} with the reproduction its findings asked "
+                              "for, reproduced and fixed, so the round ends its wait with no new commit", flush=True)
+                        break
                     since = request.get("replied") or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
                     b.minute(f"owner-retry-r{r}-{card}", 0.0)
                     print(f"colony batch {b.name}: {owner} posted done for {rid} with no new commit on {ref}, so the "
                           "round goes on waiting", flush=True)
-                if not owner_alive(b, owner):
+                look = time.time() - looked >= OWNER_LOOK
+                looked = time.time() if look else looked
+                if look and not owner_alive(b, owner):
                     why = f"{owner} is gone"
                 elif time.time() - started > minutes * 60:
                     why = f"{owner} posted no done line for {rid} in {minutes:g} min"

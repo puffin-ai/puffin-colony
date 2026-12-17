@@ -89,6 +89,14 @@ def commit(repo, files, message, date=None):
     git(repo, "commit", "-qm", message, date=date)
 
 
+@pytest.fixture(autouse=True)
+def plain_cards(monkeypatch):
+    """Every card the batch reads for its bug-card marks and its pull request's bug section (checks.card_issue) is
+    the plain card the gh stub answers, so a test that runs no gh stub never reaches the real gh."""
+    monkeypatch.setattr(checks, "card_issue", lambda config, card: {"title": "builder-1: the card",
+                                                                    "body": "predicted: S, 20 min"})
+
+
 @pytest.fixture
 def repo(tmp_path, monkeypatch):
     """A clone of a bare origin with main and the card branches card/a, card/b and card/c."""
@@ -294,6 +302,24 @@ def test_agents_run_on_the_picked_account_without_an_api_key(repo, config, monke
     env = batch.Batch.from_args(config, batch_args(repo, "11=card/a")).agent_env()
     assert "ANTHROPIC_API_KEY" not in env
     assert env["CLAUDE_CONFIG_DIR"] == config["accounts"]["one"]["config_dir"]
+
+
+def test_a_batch_given_two_builders_branches_for_one_card_counts_the_claim_holders_and_names_the_other(
+        repo, config, monkeypatch, capsys):
+    """Trial c-bunch-1: three builders each built #4639. A batch given two builders' branches for one card counts one:
+    the branch of the builder that holds the card by its claims, and names the one it leaves out; with no claim to
+    choose by, it refuses rather than pick."""
+    from colony import cards
+
+    monkeypatch.setattr(cards, "claimants", lambda config, number, lead, comments=None: ["builder-3", "builder-2"])
+    b = batch.Batch.from_args(config, batch_args(repo, "12=builder-2/12", "11=card/a", "12=builder-3/12"))
+    assert b.cards == {"12": "builder-3/12", "11": "card/a"}
+    assert "#12 counts builder-3/12, the branch of builder-3, which holds the card; it leaves out builder-2/12" in \
+        capsys.readouterr().err
+    monkeypatch.setattr(cards, "claimants", lambda config, number, lead, comments=None: [])
+    with pytest.raises(SystemExit, match=r"#12 was given 2 builders' branches, builder-2/12, builder-3/12, and no "
+                                         r"claim on the card says whose it is: give it one --card"):
+        batch.Batch.from_args(config, batch_args(repo, "12=builder-2/12", "12=builder-3/12"))
 
 
 def test_the_session_person_comes_from_colony_person(repo, config, monkeypatch):
@@ -613,16 +639,28 @@ def test_the_reviewer_leaves_the_checks_running_beside_it_to_colony(repo, config
     assert "- No section on the round's checks: Colony appends their result." in prompt
 
 
-def test_the_reviewer_reads_a_bug_cards_report_first_and_counts_a_fix_never_seen_failing(repo, config):
+def test_the_reviewer_reads_a_bug_cards_report_first_and_counts_a_fix_never_seen_failing(repo, config, monkeypatch):
     """A bug card's fix went through seven attempts, each declared done without the bug seen failing first: the
-    reviewer reads the reporter's words before the diff, and counts a card whose reproduction verdict is not
-    `reproduced and fixed` as an open problem."""
-    b = batch.Batch.from_args(config, batch_args(repo, "11=card/a"))
+    reviewer reads the reporter's words before the diff, and counts a bug card whose reproduction verdict is not
+    `reproduced and fixed` as an open problem. Trial c-bunch-1: the reviewer judged four ordinary cards bug cards by
+    itself and asked each for a verdict its builder was never told to record, a whole extra round. Colony is the one
+    judge now (cards.is_bug): the card list marks the bug card with its verdict, and the card whose title merely holds
+    the word "fix" carries no mark, so the reviewer asks it for none."""
+    from colony import checks
+
+    issues = {11: {"title": "builder-1: fix: the week never drafts", "body": "Reproduce: pytest -k week: fails"},
+              12: {"title": "builder-2: the notice needs a fix for its missing word", "body": "Folders: docs/"}}
+    monkeypatch.setattr(checks, "card_issue", lambda config, card: issues[card])
+    b = batch.Batch.from_args(config, batch_args(repo, "11=card/a", "12=card/b"))
     prompt = batch.reviewer_prompt(b, 1, "card/a", None, "- none found")
-    assert "On a bug card, read its `Report:` line, the reporter's own words, before the diff and the done-when " \
-           "list, and check the fix against what the reporter saw." in prompt
-    assert "`colony check reproduce --card <n> --at <its branch>`" in prompt
-    assert "unless it says `reproduced and fixed`" in prompt and "count the card as one open problem" in prompt
+    assert "#11 (`card/a`; bug card, reproduction: no reproduction recorded: no `colony check reproduce` run), " \
+           "#12 (`card/b`)" in prompt
+    assert "Colony alone marks the bug cards above with their reproduction verdicts. On a bug card, read its " \
+           "`Report:` line, the reporter's own words, before the diff and the done-when list" in prompt
+    assert "unless its verdict says `reproduced and fixed`, count one open problem naming that verdict" in prompt
+    assert "Ask no other card for a reproduction; a bug-like one earns at most a line in your final reply, outside " \
+           "N." in prompt
+    assert len(cli.package_file("prompts", "reviewer.md").split()) <= 645  # no longer than in 0.20.0
 
 
 @pytest.mark.parametrize("table, related, says", [
@@ -926,6 +964,90 @@ def test_a_rounds_findings_go_back_to_the_cards_own_builder_and_no_fixer_starts(
     assert (wt / "b.txt").read_text() == "b2\n"
     state = json.loads((wt / ".colony" / "reports" / "b1" / "state.json").read_text())
     assert state["rounds"][0]["tries"]["12"]["commits"] == ["fix the review's findings"]
+
+
+def test_the_owner_path_nudges_a_builder_whose_wait_stopped_and_looks_for_its_done_line_every_15_seconds(
+        repo, config, stubs, capsys, monkeypatch):
+    """Trial c-bunch-1: each owner follow-up took 2 or 3 whole minutes, since the batch looked for the builder's done
+    line once a minute (18 s late on average, up to 36 s), and a builder whose wait had stopped would read its findings
+    only when something woke it. The batch now looks every 15 s, a builder's own wait's pace, asks whether the builder
+    still runs only once a minute, and nudges a builder with no wait running on this computer."""
+    from colony import nudge
+
+    assert batch.OWNER_POLL == wait.INTERVAL == 15
+    looks, nudged = [], []
+    sent = owned(monkeypatch, lambda name: looks.append(name) or True)
+    monkeypatch.setattr(nudge, "idle", lambda config, name: True)
+    monkeypatch.setattr(nudge, "here", lambda config, name: True)
+    monkeypatch.setattr(nudge, "nudge", lambda config, name, card=None: nudged.append((name, card)) or (True, "sent"))
+    answers = iter(["", "", "done"])
+
+    def done(b, card, since):
+        if (said := next(answers)) == "done":
+            git(repo, "checkout", "-q", "card/b")
+            commit(repo, {"b.txt": "b2\n"}, "fix the review's findings")
+            git(repo, "checkout", "-q", "main")
+        return said
+
+    monkeypatch.setattr(batch, "owner_done", done)
+    assert batch.run_batch(config, batch_args(repo, "12=card/b")) == 0
+    assert len(sent) == 1 and nudged == [("card", 12)]
+    assert "card's wait isn't running, so it was nudged: sent" in capsys.readouterr().out
+    assert looks.count("card") == 2  # once as the round starts (owners), once in the three looks for its done line
+
+
+REPRO_FINDING = Finding("", 0, "#12 is a bug card and its reproduction says no reproduction recorded: no `colony "
+                                "check reproduce` run")
+
+
+def test_a_fixer_that_records_the_reproduction_its_findings_asked_for_needs_no_commit(repo, config, monkeypatch,
+                                                                                     capsys):
+    """Relay pass, 2026-12-17: round 1's only finding on a bug card was "no reproduction recorded". The fixer recorded
+    it with `colony check reproduce`, which commits nothing, and the batch stopped with no pull request. A finding
+    that asks for evidence is settled by the evidence: the round reads the verdict again, by the rule the reviewer is
+    given, and stops for a fixer that committed nothing only while a finding that needs code is still open."""
+    b = batch.Batch.from_args(config, batch_args(repo, "12=card/b"))
+    batch.assemble(b)
+    b.state["rounds"] = [{"round": 1}]
+    head = git(b.wt, "rev-parse", "HEAD")
+    monkeypatch.setattr(batch, "run_agent", lambda *args, **kwargs: None)  # a fixer that commits nothing
+    verdict = ["reproduced and fixed: failed at 1111111, passes at 2222222, `pytest -k week`"]
+    monkeypatch.setattr(checks, "card_reproduction", lambda config, root, n, ref: verdict[0])
+    branch, path, failing = batch.fix_card(b, 1, "12", [REPRO_FINDING], head)
+    assert (branch, failing) == ("demo/fix-b1-12-r1", "")
+    assert "committed nothing, and needed no commit: the reproduction its findings asked for is recorded now" in \
+        capsys.readouterr().out
+    batch.merge_into_batch(b, branch)  # an empty fix merges as nothing
+    assert git(b.wt, "rev-parse", "HEAD") == head
+    git(b.root, "worktree", "remove", "--force", str(path))
+    git(b.root, "branch", "-D", branch)
+    with pytest.raises(batch.Stop, match="committed nothing"):  # a finding that needs code is still open
+        batch.fix_card(b, 1, "12", [REPRO_FINDING, Finding("b.txt", 1, "line 1 is wrong")], head)
+    git(b.root, "worktree", "remove", "--force", str(path))
+    git(b.root, "branch", "-D", branch)
+    verdict[0] = "no reproduction recorded: no `colony check reproduce` run"
+    with pytest.raises(batch.Stop, match="committed nothing"):  # the records don't show it yet
+        batch.fix_card(b, 1, "12", [REPRO_FINDING], head)
+
+
+def test_an_owner_that_answers_with_the_reproduction_asked_for_ends_the_wait_with_no_new_commit(
+        repo, config, monkeypatch, capsys):
+    """The owner path likewise: a done line naming the request with no new commit was a retry that waited on, up to
+    45 minutes, though the reproduction asked for was recorded. Once every finding of the request asked for evidence
+    the records now show, the wait ends, with nothing new to merge."""
+    b = batch.Batch.from_args(config, batch_args(repo, "12=card/b"))
+    batch.assemble(b)
+    b.state["rounds"] = [{"round": 1}]
+    head = git(b.wt, "rev-parse", "HEAD")
+    owned(monkeypatch, lambda name: True)
+    b.lead = "pat-lead"
+    monkeypatch.setattr(batch, "owner_done", lambda b, card, since: "done, card/b pushed (from card)")
+    monkeypatch.setattr(checks, "card_reproduction", lambda config, root, n, ref: "reproduced and fixed: failed at 1")
+    ref, path, failing = batch.owner_fix(b, 1, "12", [REPRO_FINDING], head, "card")
+    assert failing == "" and git(path, "rev-parse", "HEAD") == git(repo, "rev-parse", "card/b")
+    assert "answered fix-b1-r1-12-card-" in capsys.readouterr().out
+    request = next(iter(b.state["owner_requests"].values()))
+    assert request["status"] == "answered"
 
 
 def test_a_card_whose_builder_is_gone_gets_a_fixer_as_before(repo, config, stubs, capsys, monkeypatch):

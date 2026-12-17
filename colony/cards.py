@@ -13,6 +13,8 @@ the cards a merged pull request finished.
   (lead_lines, through cycle.stale_lines): it starts a card whose wait is over for the helper its title names, when
   that helper is free, and tells a lead whose cards sit queued what to hand out next. Neither starts a card another
   live helper holds, by its Helper field or by a line on it since its last start line (holder).
+- A helper's done line takes its lead's next ready card (take_next) under this computer's lock, and its `took:` line
+  is a claim read back: the earliest claim since the lead's last start line keeps the card (claim_holder).
 - changed_files reads a branch's changed files from its diff against the base. A helper's done line carries that
   list (done_files), and `colony card files` prints it.
 - finishing maps each open card to the merged pull request that finished it, on whatever branch it merged into, which
@@ -808,6 +810,40 @@ def holder(config: dict, item: dict, helper: str, lead: str, alive: set[str]) ->
     return ""
 
 
+TOOK_LINE = re.compile(r"^[\s>*_`-]*for\s+\S+?:\s*took:", re.I | re.M)  # a helper's claim (take_next)
+START_FOR = re.compile(r"^[\s>*_`-]*for\s+(\S+?):\s*start:", re.I | re.M)  # the lead's hand-out, to one helper
+
+
+def claimants(config: dict, number: int, lead: str, comments: list | None = None) -> list[str]:
+    """The helpers that claimed card `number`, earliest first, read from its comments as GitHub orders them (or from
+    `comments`, read already): since the lead's last `start:` line, the helper that line names, then each helper that
+    posted a `took:` line (take_next), each once. A lead's later `for <helper>: stop:` line takes that helper's claim
+    back. The board's Helper field is not the record: two takes can each write it, and the last write wins there,
+    where the first claim wins here."""
+    if comments is None:
+        comments = json.loads(wait.gh("issue", "view", str(number), "--repo", config["project"]["repo"], "--json",
+                                      "comments") or "{}").get("comments")
+    claims = []
+    for comment in comments or []:
+        body = comment.get("body") or ""
+        sender, lines = str(wait.note_of(body).get("from") or "").lower(), wait.without_note(body)
+        if sender == lead and (named := START_FOR.search(lines)):
+            claims = [named[1].lower()]
+        elif sender == lead:
+            claims = [name for name in claims if name not in {n.lower() for n in STOP_LINE.findall(lines)}]
+        elif sender and TOOK_LINE.search(lines) and sender not in claims:
+            claims.append(sender)
+    return claims
+
+
+def claim_holder(config: dict, number: int, lead: str, me: str, alive: set[str],
+                 comments: list | None = None) -> str:
+    """The one helper that holds card `number` by the tie-break rule: the earliest claimant (claimants) that is `me`
+    or a live helper, "" when none is. Every taker applies this same rule once its own claim is on the card, and the
+    comment order is the same for every reader on every computer, so exactly one of two racing takers keeps it."""
+    return next((name for name in claimants(config, number, lead, comments) if name == me or name in alive), "")
+
+
 def moved_from(item: dict, helper: str) -> str:
     """", moved from builder-6, which stopped" for a card whose Helper field names a helper other than `helper`; the
     queue hands such a card on only once that helper stopped (holder)."""
@@ -899,8 +935,33 @@ def take_next(config: dict, me: str, lead: str, done: int) -> str | None:
     helper that finished its card goes on with no start line from the lead. The card is the one `colony card next
     --start` would hand it: the first ready To do card free for it (free_for) that no other live helper
     holds (holder). A card its take refuses, such as one outside the lead's folders, is left for the lead.
+
+    Two helpers that finish together must never take the same card. On this computer the read and the take run under
+    one lock (take_lock), so a second helper reads the board only after the first one's mark and `took:` line are
+    out. Across computers no lock is shared, so the `took:` line is a claim that is read back (claim_holder): when
+    another helper's claim came first, this one gives the card up, puts its Helper field back to the holder, says so
+    in one line and takes the next ready card; it never builds a card it does not hold.
     Return what the take and the line printed, "" when nothing of the lead's is ready, or None when there is no
     board to read (takes_next, or no board made yet), where a done line takes nothing and says nothing of it."""
+    with take_lock(config):
+        return take_next_held(config, me, lead, done)
+
+
+@contextlib.contextmanager
+def take_lock(config: dict):
+    """Hold this computer's lock on handing out a lead's next card (portable.lock), so two local sessions never read
+    the same "next" card at once: take_next, and the lead's wait when it starts a queued card (lead_lines)."""
+    from colony import portable
+
+    lock = wait.state_path(config["project"]["name"], "take-next").with_suffix(".lock")
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    with open(lock, "a") as handle, portable.lock(handle):
+        yield
+
+
+def take_next_held(config: dict, me: str, lead: str, done: int) -> str | None:
+    """take_next's work, under its lock: read the board, take the first ready card free for `me`, post its `took:`
+    claim, read the claim back, and on a lost claim give the card up and go on to the next."""
     from colony import cli as colony_cli
 
     found = board.find_board(config) if takes_next(config) else None
@@ -911,6 +972,7 @@ def take_next(config: dict, me: str, lead: str, done: int) -> str | None:
     if not queue.ready:
         return ""
     alive, busy = alive_helpers(config), busy_helpers(items)
+    lost = []
     for item, _ in queue.ready:
         if not free_for(item, me, alive, busy) or holder(config, item, me, lead, alive):
             continue
@@ -927,8 +989,13 @@ def take_next(config: dict, me: str, lead: str, done: int) -> str | None:
                                   public=False, private=False)
         with contextlib.redirect_stdout(printed):
             wait.post(config, args)
-        return printed.getvalue().strip()
-    return ""
+        kept = claim_holder(config, number, lead, me, alive)
+        if kept and kept != me:  # another session's claim came first: it keeps the card, and its Helper field
+            board.set_fields(config, number, [("Helper", kept)])
+            lost.append(f"#{number} is {kept}'s, not mine: its claim came first, so I don't build it.")
+            continue
+        return "\n".join([*lost, printed.getvalue().strip()])
+    return "\n".join([*lost, "Nothing else of your lead's is ready: wait for its next start line."] if lost else [])
 
 
 def lead_with_work(config: dict, items: list[dict], me: str, lead: str) -> str:
@@ -1020,36 +1087,38 @@ def lead_lines(config: dict, items: list[dict], now: datetime) -> list[str]:
     helpers = live_helpers(config, lead) if queue.ready else []
     free = [name for name in helpers if name not in busy]
     queued, alive = [], None
-    for item, deps in queue.ready:
-        number, named = item["number"], title_helper(item.get("title", ""))
-        wanted = options["auto_start"] == "all" or (options["auto_start"] == "waits" and deps)
-        if not named and free and options["auto_start"] != "off" and is_small(item.get("body") or ""):
-            named, wanted = free[0], True  # a TINY card names no helper: the first free one takes it
-        if wanted and named in free and str(number) not in started:
-            try:  # another live helper may hold it, by its Helper field or its lines since its start
-                alive = alive_helpers(config) if alive is None else alive
-                held, why = holder(config, item, named, lead, alive), ""
-            except (cli.ColonyError, OSError, ValueError, AttributeError) as e:
-                held, why = "?", f"GitHub couldn't say whether another helper holds it ({e})"
-            if held:
-                key = f"held:{number}:{held.split(',')[0]}"
-                if key not in told:
-                    told[key] = now.isoformat()
-                    lines.append(f"#{number} is ready, but {why or held + ' holds it'}, so the queue doesn't start "
-                                 f"it for {named}")
+    with take_lock(config):  # no helper on this computer takes a card while the queue starts one
+        for item, deps in queue.ready:
+            number, named = item["number"], title_helper(item.get("title", ""))
+            wanted = options["auto_start"] == "all" or (options["auto_start"] == "waits" and deps)
+            if not named and free and options["auto_start"] != "off" and is_small(item.get("body") or ""):
+                named, wanted = free[0], True  # a TINY card names no helper: the first free one takes it
+            if wanted and named in free and str(number) not in started:
+                try:  # another live helper may hold it, by its Helper field or its lines since its start
+                    alive = alive_helpers(config) if alive is None else alive
+                    held, why = holder(config, item, named, lead, alive), ""
+                except (cli.ColonyError, OSError, ValueError, AttributeError) as e:
+                    held, why = "?", f"GitHub couldn't say whether another helper holds it ({e})"
+                if held:
+                    key = f"held:{number}:{held.split(',')[0]}"
+                    if key not in told:
+                        told[key] = now.isoformat()
+                        lines.append(f"#{number} is ready, but {why or held + ' holds it'}, so the queue doesn't start "
+                                     f"it for {named}")
+                    continue
+                try:
+                    start_card(config, number, named, item.get("title", ""))
+                except (cli.ColonyError, OSError, ValueError, KeyError, subprocess.SubprocessError) as e:
+                    lines.append(f"#{number} is ready, but starting it for {named} failed: {e}")
+                    queued.append(item)
+                    continue
+                started[str(number)] = now.isoformat()
+                free.remove(named)
+                since = (f"{', '.join(queue.view.why(dep) for dep in deps)} landed" if deps
+                         else "it was next in your queue")
+                lines.append(f"#{number} started: {named} has it now{moved_from(item, named)}, since {since}")
                 continue
-            try:
-                start_card(config, number, named, item.get("title", ""))
-            except (cli.ColonyError, OSError, ValueError, KeyError, subprocess.SubprocessError) as e:
-                lines.append(f"#{number} is ready, but starting it for {named} failed: {e}")
-                queued.append(item)
-                continue
-            started[str(number)] = now.isoformat()
-            free.remove(named)
-            since = f"{', '.join(queue.view.why(dep) for dep in deps)} landed" if deps else "it was next in your queue"
-            lines.append(f"#{number} started: {named} has it now{moved_from(item, named)}, since {since}")
-            continue
-        queued.append(item)
+            queued.append(item)
     room = helper_room(config) if queued and not free and mine_running else 0  # spread the queue over new helpers
     if queued and (free or not mine_running or room):
         key = ",".join(str(item["number"]) for item in queued) + "|" + ",".join(free) + f"|{bool(room)}"
