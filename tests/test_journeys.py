@@ -796,6 +796,9 @@ def test_each_runners_own_result_lines_give_each_tests_result():
     assert journeys.test_results(vitest)["shows the title"] == "pass" and journeys.test_results(vitest)["later"] == "skip"
     playwright = "  ✘  2 [chromium] › e2e/week.spec.ts:9:5 › Week › opens an event (3.1s)\n"
     assert journeys.test_results(playwright)["opens an event"] == "fail"
+    # Calendar's first-week walk runs past a minute, and Playwright's list reporter then prints minutes.
+    walk = "  ✓  1 [chromium desktop] › first-week/first-week.spec.mts:69:1 › a new tester signs up (1.2m)\n"
+    assert journeys.test_results(walk)["a new tester signs up"] == "pass"
     assert journeys.test_results("✔ shows the title (1ms)\n✖ shows the title (1ms)\n") == {"shows the title": "fail"}
     junit = ('<testsuites><testsuite><testcase classname="tests.test_week" name="test_draft"/>'
              '<testcase classname="tests.test_week.TestWeek" name="test_skip"><skipped message="x"/></testcase>'

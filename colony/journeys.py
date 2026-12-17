@@ -1123,7 +1123,9 @@ def commands(settings: Settings, steps: list[Step], skip: frozenset = frozenset(
 TAP_LINE = re.compile(r"^\s*(not ok|ok)\b(?:\s+\d+)?(?:\s+-)?\s*(.*?)\s*(?:(?<!\\)#\s*(SKIP|TODO)\b.*)?$", re.I)
 MARK_LINE = re.compile(r"^\s*([✔✓√✖✗✘×﹣↓○])\s+(.*?)\s*(?:#\s*(SKIP|TODO)\b.*)?$", re.I)
 MARKS = {**dict.fromkeys("✔✓√", "pass"), **dict.fromkeys("✖✗✘×", "fail"), **dict.fromkeys("﹣↓○", "skip")}
-DURATION_END = re.compile(r"\s*(?:\(\s*\d+(?:\.\d+)?\s*m?s\s*\)|\d+(?:\.\d+)?\s*m?s|\[(?:skipped|todo)\])$", re.I)
+# A result line's trailing time, `(0.6ms)`, `2ms`, `(3 ms)` or Playwright's `(1.2m)` for a walk over a minute.
+DURATION_END = re.compile(r"\s*(?:\(\s*\d+(?:\.\d+)?\s*(?:ms|s|m|h)\s*\)|\d+(?:\.\d+)?\s*m?s|\[(?:skipped|todo)\])$",
+                          re.I)
 WORSE = ("pass", "skip", "fail")  # several lines for one name: the worst stands
 JUNIT_ENV = "PYTEST_ADDOPTS"  # pytest reads extra options here, so a pytest runner writes its JUnit file for Colony
 NO_RESULT = ("the runner's output names no result for {name}, so the command's exit says nothing of that test; give "
