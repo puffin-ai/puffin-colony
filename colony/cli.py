@@ -2567,6 +2567,9 @@ def take(config: dict, args) -> int:
     from colony import improve
 
     improve.task_open(config, args.card, card.get("body") or "")  # the self-improving agent times the task from here
+    if other := cards.elsewhere(config, card.get("body") or ""):  # a Colony fix's work lives in its own repo
+        print(other_worktree(config, me, args.card, other))
+        return 0
     start = f"origin/{config['project']['base']}"
     if subprocess.run(["git", "rev-parse", "--verify", "--quiet", f"origin/{card_branch(args.card)}"],
                       capture_output=True).returncode == 0:
@@ -2574,6 +2577,25 @@ def take(config: dict, args) -> int:
         print(f"Its images are on {start}, so your branch starts there, not from the base.")
     print("Make its worktree with:\n  " + worktree_command(config, me, args.card, start))
     return 0
+
+
+def other_worktree(config: dict, me: str, card: int, repo: str) -> str:
+    """Where a card whose `Repo:` line names another repo gets its worktree: in that repo's own clone on this
+    computer (repos.clone_of), in the clone's worktrees folder, from its origin's default branch, so its own
+    `colony tidy` and git see it; or, with no clone known here, the words that say to make it in that clone."""
+    from colony import repos
+
+    name = f"{config['project']['name']}-{me}-{card}"
+    clone = repos.clone_of(repo, repo_root())
+    if clone is None:
+        return (f"Its work lives in {repo}, and no clone of it is known on this computer: make its worktree in your "
+                f"own clone of {repo}, in that clone's worktrees folder, such as `git worktree add .worktrees/{name} "
+                f"-b {me}/{card} origin/HEAD` run inside it, never in this repo's worktrees folder.")
+    git = f"git -C {shlex.quote(clone.as_posix())}"
+    start = _out(["git", "-C", str(clone), "symbolic-ref", "--short", "refs/remotes/origin/HEAD"]) or "origin/HEAD"
+    folder = repos.worktrees_of(clone) / name
+    return (f"Its work lives in {repo}, so its worktree goes in that repo's clone, {clone.as_posix()}. Make it with:\n"
+            f"  {git} fetch origin && {git} worktree add {shlex.quote(folder.as_posix())} -b {me}/{card} {start}")
 
 
 def worktree_command(config: dict, me: str, card: int, start: str) -> str:

@@ -362,6 +362,33 @@ def hand_off(argv: list[str]) -> int | None:
     return subprocess.run([*command, *argv]).returncode  # the launcher's install matches the pin, so it never loops
 
 
+def clone_of(repo: str, root: Path) -> Path | None:
+    """This computer's clone of another repo, `repo` as owner/name, by its main checkout: the checkout
+    `[colony] source` names for `root` (source_setting), else a remembered repo (read) whose origin is that repo on
+    GitHub; None when Colony knows of none."""
+    from colony import folders, freeze
+
+    named = source_setting(root)
+    folders_ = [Path(named).expanduser()] if named else []
+    for folder in folders_ + [Path(found) for found in read()["repos"]]:
+        if folder.is_dir() and freeze.github_repo(folder).lower() == repo.lower():
+            return folders.main_checkout(folder) or folder
+    return None
+
+
+def worktrees_of(clone: Path) -> Path:
+    """Another clone's worktrees folder: `[project] worktrees` in its own .colony/colony.toml, from the clone's
+    folder when it is relative, else the default, .worktrees inside the clone."""
+    from colony import configs, folders
+
+    try:
+        named = (configs.read(clone / cli.DIR / cli.CONFIG_NAME).get("project") or {}).get("worktrees")
+    except (cli.ColonyError, OSError, UnicodeDecodeError, AttributeError):
+        named = None
+    folder = Path(named if isinstance(named, str) and named else folders.WORKTREES).expanduser()
+    return folder if folder.is_absolute() else Path(os.path.normpath(clone / folder))
+
+
 def repo_for() -> Path | None:
     """The repo a command runs for: the checkout it runs in, else the one it would pick from outside, else None."""
     try:

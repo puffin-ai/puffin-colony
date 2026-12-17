@@ -144,6 +144,38 @@ def test_take_under_a_rate_limit_saves_its_board_mark_and_the_wait_sends_it(home
     assert board.owed(config) == {}
 
 
+def test_take_puts_a_card_of_another_repo_in_that_repos_own_clone(home, config, github, monkeypatch, capsys, board,
+                                                                    tmp_path):
+    """A Colony fix's card, `Repo: puffin-ai/puffin-colony`: `colony take` printed a worktree under this repo's
+    worktrees folder, which the builder made from Colony's clone, so neither repo's tidy cleaned it. Now its command
+    makes it in Colony's own clone, which Colony knows from the remembered repos, in that clone's worktrees folder."""
+    from colony import repos
+
+    clone = tmp_path / "puffin-colony"
+    subprocess.run(["git", "init", "-q", str(clone)], check=True)
+    subprocess.run(["git", "-C", str(clone), "remote", "add", "origin", "https://github.com/puffin-ai/puffin-colony.git"],
+                   check=True)
+    (clone / ".colony").mkdir()
+    (clone / ".colony" / "colony.toml").write_text('[project]\nworktrees = "../colony-trees"\n')
+    monkeypatch.setattr(repos, "read", lambda: {"repos": {str(clone): {}}})
+    github.add(lead(name="ana-main-lead", folders=["apps/"]))
+    as_helper(monkeypatch, "builder-1", "ana-main-lead")
+    card_says(monkeypatch, github, "Folders: apps/web/\nRepo: puffin-ai/puffin-colony")
+    assert take(config, 3) == 0
+    out = capsys.readouterr().out
+    main = folders.main_checkout(clone).as_posix()
+    tree = (clone.resolve().parent / "colony-trees" / f"{config['project']['name']}-builder-1-3").as_posix()
+    assert f"its worktree goes in that repo's clone, {main}" in out
+    assert f"git -C {main} fetch origin && git -C {main} worktree add {tree} -b builder-1/3 origin/HEAD" in out
+    assert config["project"]["worktrees"] not in out  # never this repo's worktrees folder
+
+    monkeypatch.setattr(repos, "read", lambda: {"repos": {}})  # no clone of it known here: it says where instead
+    assert take(config, 3) == 0
+    out = capsys.readouterr().out
+    assert "no clone of it is known on this computer: make its worktree in your own clone of puffin-ai/puffin-colony" \
+        in out and "git -C" not in out and config["project"]["worktrees"] not in out
+
+
 def test_take_with_the_board_on_and_none_made_still_says_to_make_it(home, config, github, monkeypatch):
     no_board_made(monkeypatch)
     github.add(lead(name="ana-main-lead", folders=["apps/"]))
