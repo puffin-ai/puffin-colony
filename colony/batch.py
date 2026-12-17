@@ -43,8 +43,9 @@ batch has running, each in its own process group, and ends the batch at once (st
 no step stays marked running in its state.json. `colony batch --resume` goes on with a stopped batch in its own worktree: it keeps the rounds it
 recorded, merges what the cards' branches gained since, and runs the next round on that change (resume).
 A round's findings go back to the builder that owns each card, by its branch, `<builder>/<n>`, when that builder
-is live: a `start:` line from the batch's lead with the findings attached, and the round waits up to `[gate]
-owner_fix_minutes` for its new done line, then merges the card's branch (owner_fix). The builder fixes them with its
+is live: a `start:` line from the batch's lead with the findings attached and a request id (request_id), and the
+round waits up to `[gate] owner_fix_minutes` for a done line from that builder naming that id and a new commit on the
+card's branch, then merges the card's branch (owner_fix). A fixer that takes over is recorded and the builder told. The builder fixes them with its
 whole context instead of a cold fixer session. A builder that is gone, a line that can't be posted, no done line in
 time, a public repo, or `[gate] fixes = "fixers"` gives the card a fixer, as before.
 Checks that fail with every card merged, in round 1 or a resumed batch's first round, stop the batch and send each
@@ -134,6 +135,9 @@ RERUN_SECONDS = 600  # one test's rerun past this counts as failed again
 FIX_LINES = 5  # the failing lines of a fixer's check that go back to it, and to the reports
 QUEUE_SECONDS = 3  # a shorter wait for a check slot shows as 0.0 minutes, so minutes.md writes no queue line
 STEP_KIND = re.compile(r"^(.+?)(?:-r\d+\b.*)?$")  # a minutes.md step's kind: its name before its round
+# The owner path's lines inside its `owner-r<round>-<card>` interval (owner_minutes, owner_fix, hand_to_fixer): shown
+# apart in the minutes table and never added to its total, which `owner` already holds.
+OWNER_DETAIL = ("owner-wait", "owner-work", "owner-retry", "owner-fallback")
 RATE_LIMIT = re.compile(r"rate_limit_error|exceed your account's rate limit|\brate[ _]limit(ed)?\b", re.I)
 # A Claude subscription's limit, as Claude Code words it at the start of its message: "You've hit your limit · resets
 # 3pm", "Claude AI usage limit reached|<time>", "5-hour limit reached ∙ resets 3pm".
@@ -601,16 +605,19 @@ def checks_env(config: dict, root: Path) -> dict:
 def minutes_table(lines) -> str:
     """Sum `HH:MM step minutes [$cost]` lines per kind of step (STEP_KIND: the name before its round, such as
     `checks` for `checks-r2` and `checks-queue` for `checks-queue-r2`) into a Markdown table,
-    then the `HH:MM saved step minutes [$cost]` lines the same way below the total, as what the skipped and narrowed
-    steps saved."""
+    then the owner path's lines inside its own interval (OWNER_DETAIL) below the total and outside it, then the
+    `HH:MM saved step minutes [$cost]` lines the same way, as what the skipped and narrowed steps saved."""
     if isinstance(lines, str):
         lines = lines.splitlines()
     rows: dict[str, list[float]] = {}
     saved: dict[str, list[float]] = {}
+    inside: dict[str, list[float]] = {}
     for line in lines:
         match = SAVED.match(line.strip()) or MINUTE.match(line.strip())
         if match:
-            row = (saved if match.re is SAVED else rows).setdefault(STEP_KIND.match(match[2])[1], [0, 0.0, 0.0])
+            kind = STEP_KIND.match(match[2])[1]
+            held = saved if match.re is SAVED else inside if kind in OWNER_DETAIL else rows
+            row = held.setdefault(kind, [0, 0.0, 0.0])
             row[0] += 1
             row[1] += float(match[3])
             row[2] += float(match[4] or 0)
@@ -618,6 +625,8 @@ def minutes_table(lines) -> str:
     table += [f"| {kind} | {runs:.0f} | {mins:.1f} | ${cost:.2f} |" for kind, (runs, mins, cost) in rows.items()]
     totals = [sum(row[i] for row in rows.values()) for i in range(3)]
     table.append(f"| **total** | {totals[0]:.0f} | {totals[1]:.1f} | ${totals[2]:.2f} |")
+    table += [f"| within owner: {kind.removeprefix('owner-')} | {runs:.0f} | {mins:.1f} | ${cost:.2f} |"
+              for kind, (runs, mins, cost) in inside.items()]
     if saved:
         table += [f"| saved: {kind} | {runs:.0f} | {mins:.1f} | ${cost:.2f} |" for kind, (runs, mins, cost) in saved.items()]
         totals = [sum(row[i] for row in saved.values()) for i in range(3)]
@@ -3256,19 +3265,32 @@ def owners(b: Batch, groups: dict[str, list[Finding]]) -> dict[str, str]:
     return found
 
 
-def ask_owner(b: Batch, r: int, card: str, items: list[Finding], owner: str) -> str:
+def request_id(b: Batch, r: int, card: str, owner: str, tip: str) -> str:
+    """The id of one request for rework, `fix-<batch>-r<round>-<card>-<builder>-<commit>`, the commit being the tip of
+    the card's branch the findings were raised on, its first 7 characters. The builder's done line names it, so a
+    reply ties to this batch, round, card, builder and commit, and no other (owner_done)."""
+    key = re.sub(r"[^\w.-]", "-", str(card))
+    return f"fix-{b.name}-r{r}-{key}-{owner}-{tip[:7]}"
+
+
+def ask_owner(b: Batch, r: int, card: str, items: list[Finding], owner: str, rid: str) -> str:
     """Post round r's findings for a card to the builder that owns it, as a `start:` line from the batch's lead with
-    the findings attached, and return when it went out, as GitHub stamps comments; "" when it could not be posted."""
+    the findings attached and the request's id, which its done line must name, and return when it went out, as
+    GitHub stamps comments; "" when it could not be posted."""
     from colony import transport, wait
 
     sentence = (f"start: batch {b.name} round {r} left {len(items)} findings on your branch: fix them with your whole "
-                f"context, run {cli.NAME} fast-check, push, and post done again; they are attached")
+                f"context, run {cli.NAME} fast-check, push, and post done again naming {rid}; they are attached")
     notes = "\n".join(f"- {f.source or 'review'}: " + (f"`{f.path}:{f.line}` " if f.path else "") + f.text
                       for f in items)
-    body = (wait.checked(wait.compose(owner, sentence, b.lead), sentence) + "\n\n"
-            + transport.attachment(f"findings-r{r}-{card}.md", notes + "\n"))
-    asked = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    where = "" if card_lines.is_cardless(card) else f"{card} "
+    notes += (f"\n\nWhen they are fixed and pushed, post `{cli.NAME} post {where}{b.lead} \"done {rid}, <your branch> "
+              "pushed, <the fast check's last line>\"`. A done line without this id, or with no new commit on your "
+              "branch, does not end the round's wait.")
     try:
+        body = (wait.checked(wait.compose(owner, sentence, b.lead), sentence) + "\n\n"
+                + transport.attachment(f"findings-r{r}-{card}.md", notes + "\n"))
+        asked = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         transport.send(b.config, owner, body, None if card_lines.is_cardless(card) else int(card))
     except (cli.ColonyError, OSError, ValueError) as e:
         print(f"colony batch {b.name}: the findings for {card_lines.label(card)} could not reach {owner}, so a fixer "
@@ -3277,63 +3299,166 @@ def ask_owner(b: Batch, r: int, card: str, items: list[Finding], owner: str) -> 
     return asked
 
 
+def owner_request(b, card: str) -> dict | None:
+    """The request for rework a card's round waits on now (owner_fix), or None: `state["owners"]` names its id and
+    `state["owner_requests"]` holds it."""
+    state = getattr(b, "state", None) or {}
+    rid = (state.get("owners") or {}).get(card)
+    request = (state.get("owner_requests") or {}).get(rid) if rid else None
+    return request if request and request.get("status") == "waiting" else None
+
+
 def owner_done(b: Batch, card: str, since: str) -> str:
-    """The first done line on a card, or on the coordination issue for cardless work, posted after `since`, or ""."""
+    """The done line that answers the request the card's round waits on (owner_request), posted after `since` on the
+    card, or on the coordination issue for cardless work, or "". It counts only when it names that request's id and
+    is signed by the builder it went to; a done line for another card, branch, lead or builder, one naming an older
+    request, and one with no id are passed by, and a passed-by line from the builder itself is noted on the request as
+    stale. The accepted line's time is kept on the request as `replied`, so a later look starts after it."""
     from colony import wait
 
+    request = owner_request(b, card)
+    if request is None:
+        return ""
     try:
         found = card_lines.cardless_card(b.config, card) if card_lines.is_cardless(card) else json.loads(
             wait.gh("issue", "view", card, "--repo", b.project["repo"], "--json", "comments") or "{}")
     except (cli.ColonyError, ValueError, OSError):
         return ""
+    lock = getattr(b, "lock", None) or contextlib.nullcontext()
     for comment in sorted(found.get("comments") or [], key=lambda c: c.get("createdAt") or ""):
-        if (comment.get("createdAt") or "") <= since:
+        at = comment.get("createdAt") or ""
+        if at <= since:
             continue
         for raw in (comment.get("body") or "").splitlines():
             said = wait.LINE.match(wait.MARKUP.sub("", raw))
-            if said and wait.DONE.match(said[2]):
+            if not said or not wait.DONE.match(said[2]):
+                continue
+            signed = wait.SIGNED.search(said[2])
+            sender = signed[1].lower() if signed else ""
+            named = re.search(rf"(?<![\w.-]){re.escape(request['id'])}(?![\w.-])", said[2])
+            if named and sender == request["builder"].lower():
+                with lock:
+                    request["replied"] = at
                 return said[2].strip()
+            seen = {"at": at, "line": said[2].strip()[:200]}
+            if sender == request["builder"].lower():  # its own line, about something else or an older request
+                with lock:
+                    if seen not in request.setdefault("stale", []):  # each look reads the same comments again
+                        request["stale"].append(seen)
     return ""
+
+
+def new_commits(b: Batch, card: str, tip: str) -> tuple[str, list[float]]:
+    """The ref of a card's branch after a fetch, and the commit times of the commits it gained since `tip`, oldest
+    first; no times when it gained none."""
+    _git(b.root, "fetch", "origin", check=False)
+    ref = card_ref(b, card, b.cards[card])
+    times = _git(b.root, "log", "--format=%ct", "--reverse", f"{tip}..{ref}", check=False).split()
+    return ref, [float(t) for t in times if t.isdigit()]
+
+
+def owner_minutes(b: Batch, r: int, card: str, started: float, ended: float, first: float | None) -> None:
+    """Write the owner path's minutes lines for one request: `owner-r<r>-<card>`, the whole interval from the request
+    to its end, which measure counts as the card's rework exactly as a fixer's `fix-r<r>-<card>`; then, inside it and
+    never added to it, `owner-wait-r<r>-<card>`, the request to the builder's first new commit, and
+    `owner-work-r<r>-<card>`, that commit to the end, from the commit's own time. With no new commit the whole
+    interval is waiting."""
+    clock = time.strftime("%H:%M", time.localtime(started))
+    b.minute(f"owner-r{r}-{card}", (ended - started) / 60, clock=clock)
+    first = min(max(first, started), ended) if first is not None else ended
+    b.minute(f"owner-wait-r{r}-{card}", (first - started) / 60, clock=clock)
+    if first < ended:
+        b.minute(f"owner-work-r{r}-{card}", (ended - first) / 60, clock=time.strftime("%H:%M", time.localtime(first)))
+
+
+def hand_to_fixer(b: Batch, r: int, card: str, owner: str, request: dict | None, why: str) -> None:
+    """Record that a card's findings move from its builder to a fixer: the request's status, an `owner-fallback`
+    minutes line, the round's `owner_changes`, which result.md and the PR body list, and a line to the builder on
+    the card saying so, so a builder that comes back knows the findings are no longer its own and pushes nothing more
+    for them. The fixer works on a fix branch of its own cut from the batch, never on the builder's branch."""
+    from colony import transport, wait
+
+    change = {"card": card, "from": owner, "to": "a fixer", "why": why, "request": (request or {}).get("id", ""),
+              "at": time.strftime("%H:%M")}
+    with b.lock:
+        if request is not None:
+            request["status"] = "fixer"
+        b.state["rounds"][-1].setdefault("owner_changes", []).append(change)
+        b.save()
+    b.minute(f"owner-fallback-r{r}-{card}", 0.0)
+    if request is None:
+        return
+    sentence = (f"batch {b.name} round {r}'s findings on this card moved to a fixer ({why}): push nothing more for "
+                f"{request['id']}, whose done line no longer counts; the batch merges the fixer's own branch")
+    try:
+        transport.send(b.config, owner, wait.checked(wait.compose(owner, sentence, b.lead), sentence),
+                       None if card_lines.is_cardless(card) else int(card))
+    except (cli.ColonyError, OSError, ValueError) as e:
+        print(f"colony batch {b.name}: {owner} could not be told that {card_lines.label(card)} moved to a fixer: {e}",
+              flush=True)
 
 
 def owner_fix(b: Batch, r: int, card: str, items: list[Finding], head: str, owner: str) -> tuple[str, Path, str]:
     """Send a card's findings back to the builder that owns it (ask_owner), which fixes them with its whole context
-    instead of a cold fixer session, and wait for its new done line, up to `[gate] owner_fix_minutes`. Returns what
-    fix_card returns: the builder's pushed branch to merge, a detached worktree of it, which hold_to_stop_cases
-    reads, and "" for its check, which the builder ran and the next round runs again. A builder that is gone, a line
-    that can't be posted, or no done line in time leaves the card to a fixer (fix_card), and says why."""
-    asked, minutes = ask_owner(b, r, card, items, owner), float(b.config["gate"].get("owner_fix_minutes",
-                                                                                     OWNER_FIX_MINUTES))
+    instead of a cold fixer session, and wait for the done line that answers this request (owner_done), up to
+    `[gate] owner_fix_minutes`. The request has an id (request_id) kept in state.json with its batch, round, card,
+    builder and the commit of the card's branch it was raised on; the wait ends only on a done line from that builder
+    naming that id, followed by a new commit on that card's branch. A matching done line with no new commit is
+    counted as a retry (an `owner-retry` minutes line) and the wait goes on. Returns what fix_card returns: the
+    builder's pushed branch to merge, a detached worktree of it, which hold_to_stop_cases reads, and "" for its check,
+    which the builder ran and the next round runs again. A builder that is gone, a line that can't be posted, or no
+    answer in time leaves the card to a fixer (hand_to_fixer, then fix_card), and says why."""
+    minutes = float(b.config["gate"].get("owner_fix_minutes", OWNER_FIX_MINUTES))
+    try:
+        tip = _git(b.root, "rev-parse", card_ref(b, card, b.cards[card]))
+    except Stop as e:
+        hand_to_fixer(b, r, card, owner, None, f"its branch could not be read: {e}")
+        return fix_card(b, r, card, items, head)
+    rid = request_id(b, r, card, owner, tip)
+    request = {"id": rid, "batch": b.name, "round": r, "card": card, "builder": owner, "branch": b.cards[card],
+               "commit": tip, "status": "waiting", "asked": ""}
+    with b.lock:
+        b.state.setdefault("owner_requests", {})[rid] = request
+        b.state.setdefault("owners", {})[card] = rid
+        b.save()
+    asked = ask_owner(b, r, card, items, owner, rid)
     why = "" if asked else "the line could not be posted"
     if asked:
+        request["asked"] = asked
         print(f"colony batch {b.name}: round {r}'s {len(items)} findings for {card_lines.label(card)} went back to "
-              f"{owner}, its builder; the round waits up to {minutes:g} min for its done line", flush=True)
-        step, started, clock = f"owner-r{r}-{card}", time.time(), time.strftime("%H:%M")
+              f"{owner}, its builder, as {rid}; the round waits up to {minutes:g} min for its done line", flush=True)
+        step, started, since, first = f"owner-r{r}-{card}", time.time(), asked, None
         b.running(step, True)
         try:
             while not why:
                 if b.stopping:
                     raise Stop("the batch was stopped")
                 time.sleep(OWNER_POLL)
-                if owner_done(b, card, asked):
-                    break
+                if owner_done(b, card, since):
+                    ref, times = new_commits(b, card, tip)
+                    if times:
+                        first = times[0]
+                        break
+                    since = request.get("replied") or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+                    b.minute(f"owner-retry-r{r}-{card}", 0.0)
+                    print(f"colony batch {b.name}: {owner} posted done for {rid} with no new commit on {ref}, so the "
+                          "round goes on waiting", flush=True)
                 if not owner_alive(b, owner):
                     why = f"{owner} is gone"
                 elif time.time() - started > minutes * 60:
-                    why = f"{owner} posted no done line in {minutes:g} min"
+                    why = f"{owner} posted no done line for {rid} in {minutes:g} min"
         finally:
             b.running(step, False)
-            b.minute(step, (time.time() - started) / 60, clock=clock)
+            owner_minutes(b, r, card, started, time.time(), first)
     if why:
         print(f"colony batch {b.name}: {why}, so a fixer takes {card_lines.label(card)}'s findings", flush=True)
+        hand_to_fixer(b, r, card, owner, request, why)
         return fix_card(b, r, card, items, head)
-    _git(b.root, "fetch", "origin", check=False)
-    ref = card_ref(b, card, b.cards[card])
+    with b.lock:
+        request["status"] = "answered"
+        b.save()
     _, path = b.fix_names(card, r)
     add_worktree(b.root, path, "--detach", start=ref)
-    if _git(path, "rev-list", "--count", f"{head}..HEAD") == "0":
-        _git(b.root, "worktree", "remove", "--force", str(path), check=False)
-        raise Stop(f"{owner} posted done for {card_lines.label(card)}'s round {r} findings with no new commit on {ref}")
     return ref, path, ""
 
 
@@ -3546,6 +3671,14 @@ def stopped_lines(b: Batch) -> list[str]:
     return lines
 
 
+def owner_change_lines(b: Batch) -> list[str]:
+    """The reports' lines for each card whose findings moved from its builder to a fixer (hand_to_fixer): its round,
+    the builder, why, and the request whose done line no longer counts."""
+    return [f"- Round {x['round']}, #{c['card']}: from {c['from']} to {c['to']} at {c['at']}, {c['why']}"
+            + (f"; request {c['request']} closed" if c.get("request") else "")
+            for x in b.state["rounds"] for c in x.get("owner_changes", [])]
+
+
 def held_lines(b: Batch) -> list[str]:
     """The reports' lines for each fix held to its check's stop cases (hold_to_stop_cases): its round, card, why, the
     checks and their cases, and the log, then each finding it left open."""
@@ -3717,6 +3850,8 @@ def commit_reports(b: Batch, result: str) -> None:
     rounds += ["", "Fixers stopped as silent:", *stopped] if stopped else []
     held = held_lines(b)
     rounds += ["", "Fixes held back:", *held] if held else []
+    moved = owner_change_lines(b)
+    rounds += ["", "Findings moved from a builder to a fixer:", *moved] if moved else []
     rounds += ["", stamp(b)]  # last, so the first line, the facts and the rounds stay where other tools read them
     (b.reports / "result.md").write_text("\n".join([f"result: {result}", "", *result_summary(b, result), "", *rounds])
                                          + "\n", newline="\n")
@@ -3843,6 +3978,8 @@ def pr_body(b: Batch) -> str:
                                     f"{s['to']}" for s in switches], ""] if switches else []),
         *(["## Fixers stopped as silent", *stopped_lines(b), ""] if stopped_lines(b) else []),
         *(["## Fixes held back", *held_lines(b), ""] if held_lines(b) else []),
+        *(["## Findings moved from a builder to a fixer", *owner_change_lines(b), ""] if owner_change_lines(b)
+          else []),
         "## Removed and weakened tests", *([f"- {line}" for line in removed_tests(b)] or ["None."]), "",
         "## Minutes", minutes_table(minutes), "", priced_use_line(b), "",
         "## Card stats", card_stats(b), "",

@@ -66,7 +66,7 @@ LEAN_PROMPT = ("You are {builder}, on card #{card}, a small card. Start the wait
                "there. When it is done, run `{name} fast-check`, commit, push as `git push -u origin "
                "HEAD:refs/heads/{builder}/{card}`, and post `{name} post {card} lead \"done, {builder}/{card} pushed, "
                "<the fast check's last line>\"`. When a batch sends you this card's findings, fix them on this "
-               "branch, push, and post the done line again.")
+               "branch, push, and post the done line again naming the request id it gives.")
 WARM_PROMPT = ("You open warm, with no card yet: read your role's skill and the project summary, `{name} summary`, "
                "now, then run `{name} intent holding \"warm\"` and wait for a start line. A card then starts in "
                "seconds.")
