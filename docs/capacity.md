@@ -148,6 +148,8 @@ From that it sets what runs at once:
 
 The computer is **busy** while its load per core is at or past `busy_load`, its free memory leaves less than one helper's share, or its free disk is under `keep_free_disk_gb`. While it is busy, no new helper opens here, test runs and builds drop toward 1, and the lead hears one line when it turns busy and one when it has room again. A load that hovers at the limit gives one of each, not a flip on every reading: the room line comes only once the load has stayed 10% under the limit, and the computer otherwise free, for 5 minutes. Both lines go only to a lead with work on this computer: a helper it opened whose wait runs here, or a start of its own, or for a helper of its, waiting in the load queue. A lead with nothing here hears neither.
 
+The **helper cap** holds on every path too: `colony open`, a wave, `colony join`, a researcher or spec agent and a host serving a request each count this computer's helpers before one opens here, and refuse past the cap. A helper Colony opened here counts from the moment it opens, for up to 15 minutes before `claude agents` lists it, as one waiting on Claude Code's trust question isn't listed; `colony stop` frees its slot at once. A resumed session takes the slot it had.
+
 The **memory floor**, `min_free_memory_gb` (3 GB), is read at the moment a helper would open, on every path: a wave, a queued open, `--on` and a host serving a request. Under it nothing opens, and a host replies `not opened` with the memory it has free and the floor, since its status comment may be 5 minutes old.
 
 ### The load limit

@@ -687,9 +687,40 @@ def choose_helper_account(config: dict, args) -> None:
         print(shared_warning(config, args.account, kept[args.account], policy(config)), flush=True)
 
 
-def local_helpers(config: dict, here: list[dict]) -> list[str]:
-    """This computer's running Colony sessions that aren't leads."""
-    return [name for agent in here if (name := short(config, agent)) and not is_lead(name)]
+OPENING = 15 * 60  # a helper opened here counts in this computer's helpers this long before `claude agents` lists it
+
+
+def local_helpers(config: dict, here: list[dict], now: float | None = None) -> list[str]:
+    """This computer's running Colony sessions that aren't leads, and each helper Colony opened here in the last
+    OPENING seconds that `here` doesn't list yet (remember_opened): `claude agents` lists a session only once it
+    started, so in trial 2 six `colony open`s two seconds apart, their helpers each waiting on Claude Code's trust
+    question, saw no helper running, and opened six on a cap of 3."""
+    listed = [name for agent in here if (name := short(config, agent)) and not is_lead(name)]
+    now = time.time() if now is None else now
+    opening = [name for name, entry in read(config["project"]["name"], "opened").items()
+               if isinstance(entry, dict) and entry.get("role") != "lead" and not is_lead(name)
+               and isinstance(entry.get("at"), (int, float)) and 0 <= now - entry["at"] < OPENING
+               and name not in listed]
+    return listed + opening
+
+
+def forget_opening(config: dict, names: list[str]) -> None:
+    """Stop counting the given helpers as opening here (local_helpers), as `colony stop` does for the ones it stops,
+    so their slots free at once."""
+    project = config["project"]["name"]
+    opened = read(project, "opened")
+    if any(isinstance(opened.get(name), dict) and "at" in opened[name] for name in names):
+        for name in names:
+            if isinstance(opened.get(name), dict):
+                opened[name].pop("at", None)
+        wait.write_json(state(project, "opened"), opened)
+
+
+def full_here(config: dict) -> str:
+    """Why this computer opens no more helpers by their count, its helper cap (limits' helpers), or "" while it has a
+    slot. launch asks it before every helper it opens here, unless its caller just counted (args.room_checked)."""
+    room = limits(config, running=len(local_helpers(config, cli.running_sessions(config))))
+    return room_reason({**room, "why": []}) if room["running"] >= room["helpers"] else ""
 
 
 def account_room(config: dict, args, counts: dict[str, set[str]], kept: dict[str, list[str]]) -> int:
@@ -770,7 +801,7 @@ def open_wave(config: dict, args, count: int, taken: set[str]) -> tuple[int, str
         # every wave asks the computer with the most room (hosting.choose), but the fallback for a request no host
         # answered opens here, so it never replays as another open request
         opening = argparse.Namespace(**{**vars(args), "name": name, "here": False, "account": account,
-                                        "hosts": asks, "here_left": here_left,
+                                        "hosts": asks, "here_left": here_left, "room_checked": here_left > 0,
                                         "account_why": why})
         sent = sum(map(len, hosting.planned.values()))
         prompt = (cli.warm_prompt(name, config, orders) if getattr(args, "warm", False)
