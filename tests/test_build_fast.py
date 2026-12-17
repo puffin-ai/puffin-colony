@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from colony import build, cli, fast
+from colony import batch, build, cli, fast
 from test_batch import commit, git
 from test_build import GH_STUB, make_config
 
@@ -300,6 +300,11 @@ def test_three_parts_build_and_review_at_once_and_the_merged_head_is_ready(tmp_p
     assert [c[:3] for c in gh_calls(stubs)] == [["api", "repos/example/demo/pulls", "-X"], ["pr", "view", "7"],
                                                 ["api", "-X", "PATCH"], ["pr", "ready", "7"]]
     assert record["final_head"] == final
+    # The gate record the ready guard reads names the merged head, and no part's head.
+    gates = json.loads(batch.gates_path("demo").read_text())
+    assert final in gates and gates[final]["branch"] == "demo/build-bunch"
+    parts = [git(tmp_path / "wt" / f"demo-build-bunch-p{k}", "rev-parse", "HEAD") for k in (1, 2, 3)]
+    assert not set(parts) & set(gates)
     assert not git(repo, "ls-remote", "origin", "demo/build-bunch-p1").strip()
     assert [p["status"] for p in record["parts"]] == ["reviewed"] * 3
     # Tokens and dollars per role, each session once.
@@ -510,3 +515,13 @@ def test_the_size_rule_gives_a_big_part_two_reviewers_and_never_asks_the_person(
     assert record["reviews"][0]["seats"] == 2 and record["size_rule"] == "[build] fast.size = 'part'"
     code, record = run(make_config(tmp_path, 'fast = { size = "none" }'), tmp_path, repo, plan=plan, name="big2")
     assert record["status"] == build.READY and record["reviews"][0]["seats"] == 1
+
+
+def test_a_name_taken_by_an_earlier_fast_build_names_every_worktree_and_branch_to_remove(tmp_path, repo, stubs):
+    run(make_config(tmp_path), tmp_path, repo)
+    with pytest.raises(cli.ColonyError) as said:
+        build.run_build(make_config(tmp_path), args_for(repo, write(tmp_path)))
+    text = str(said.value)
+    for k in (1, 2, 3):
+        assert f"demo-build-bunch-p{k}" in text and f"git branch -D demo/build-bunch-p{k}" in text
+    assert "git branch -D demo/build-bunch;" in text or text.endswith("git branch -D demo/build-bunch")
