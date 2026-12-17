@@ -1185,3 +1185,17 @@ def test_the_pull_request_lists_each_bug_card_with_its_verdict(repo, config, mon
     b = batch.Batch.from_args(config, batch_args(repo, "13=card/c"))
     b.state["rounds"] = []
     assert "## Bug cards" not in batch.pr_body(b)
+
+
+def test_the_pull_requests_reproduction_lines_read_each_card_side_by_side_and_keep_their_order(monkeypatch, tmp_path):
+    """Trial c-bunchb-1: each round read its six cards' issues one after the other, about 2.5 s a round; they go side
+    by side now, and the lines keep the cards' order. In a plain loop the barrier would break."""
+    both = threading.Barrier(2, timeout=10)
+
+    def verdict(config, root, n, ref):
+        both.wait()
+        return f"verdict of {n}"
+
+    monkeypatch.setattr(checks, "card_reproduction", verdict)
+    assert checks.reproduction_lines({}, tmp_path, {"12": "b/12", "13": "b/13"}) == [
+        "- #12, from `b/12`: verdict of 12", "- #13, from `b/13`: verdict of 13"]

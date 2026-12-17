@@ -1932,14 +1932,18 @@ def refuse_unchecked_cards(b: Batch) -> None:
     is the one on the coordination issue that names its branch (cards.cardless_card)."""
     from colony import wait
 
-    refused = []
-    for card in b.cards:
+    def read(card: str) -> dict | Exception:
         try:
-            found = card_lines.cardless_card(b.config, card) if card_lines.is_cardless(card) else \
+            return card_lines.cardless_card(b.config, card) if card_lines.is_cardless(card) else \
                 json.loads(wait.gh("issue", "view", card, "--repo", b.project["repo"], "--json", "comments") or "{}")
         except (cli.ColonyError, ValueError, OSError) as e:
+            return e
+
+    refused = []
+    for card, found in zip(list(b.cards), wait.side_by_side(read, list(b.cards))):  # the cards' reads at once
+        if isinstance(found, Exception):
             print(f"colony batch {b.name}: card {card_lines.label(card)}'s done line could not be read, so its fast "
-                  f"check goes unchecked: {e}", flush=True)
+                  f"check goes unchecked: {found}", flush=True)
             continue
         line = fast_check_line(found.get("comments") or [])
         why = unchecked(line)
@@ -3123,16 +3127,19 @@ def card_steps(b: Batch) -> list[str]:
 
     if isinstance(b.state.get("steps"), list):
         return b.state["steps"]
-    ids = []
-    for card in b.cards:
-        if card_lines.is_cardless(card):
-            continue
+
+    def read(card: str) -> str | Exception:
         try:
-            body = json.loads(wait.gh("issue", "view", card, "--repo", b.project["repo"], "--json", "body") or
+            return json.loads(wait.gh("issue", "view", card, "--repo", b.project["repo"], "--json", "body") or
                               "{}").get("body") or ""
         except (cli.ColonyError, ValueError, OSError) as e:
+            return e
+
+    ids, numbered = [], [card for card in b.cards if not card_lines.is_cardless(card)]
+    for card, body in zip(numbered, wait.side_by_side(read, numbered)):  # the cards' reads at once
+        if isinstance(body, Exception):
             print(f"colony batch {b.name}: card {card_lines.label(card)} could not be read, so its steps are neither "
-                  f"checked nor walked: {e}", flush=True)
+                  f"checked nor walked: {body}", flush=True)
             continue
         if not cards.elsewhere(b.config, body):
             ids += [i for i in journeys.steps_named(body) or [] if i not in ids]

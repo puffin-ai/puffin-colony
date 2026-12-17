@@ -863,7 +863,8 @@ def stats_table(config: dict, cards: dict[str, str | None], base: str | None = N
     rows, total = [], {"predicted": 0.0, "wall": 0.0, "active": 0.0, "predicted_tokens": 0.0, "tokens": 0}
     from colony import cards as card_lines
 
-    for number, branch in cards.items():
+    def read(pair: tuple[str, str | None]) -> tuple[str | None, Window, Usage | None]:
+        number, branch = pair
         if card_lines.is_cardless(number):  # cardless work, keyed by its branch: its lines on the coordination issue
             branch = branch or number
             card = card_lines.cardless_card(config, branch)
@@ -873,6 +874,10 @@ def stats_table(config: dict, cards: dict[str, str | None], base: str | None = N
         window, used = card_window(card, first_commit(base, branch, root) if branch else None), None
         if window.start is not None:
             used = card_usage(config, window.builder, window.start, window.end or now, homes, root)
+        return branch, window, used
+
+    pairs = list(cards.items())
+    for (number, _), (branch, window, used) in zip(pairs, wait.side_by_side(read, pairs)):  # the cards at once
         wall = ((window.end or now) - window.start).total_seconds() / 60 if window.start else None
         guess = window.prediction
         total["predicted"] += guess.minutes if guess else 0

@@ -65,7 +65,10 @@ print(json.dumps({"type": "result", "total_cost_usd": 0.25, "duration_ms": 90000
 '''
 
 GH_STUB = r'''#!/bin/sh
-printf '%s\n' "$@" >> "$COLONY_GH_LOG"
+call=$(mktemp)
+printf '%s\n' "$@" > "$call"
+cat "$call" >> "$COLONY_GH_LOG"
+rm -f "$call"
 case "$1 $2" in
   "issue view") printf '%s' '{"title": "builder-1: the card", "body": "predicted: S, 20 min", "comments": []}' ;;
   *) echo https://example.test/pull/1 ;;
@@ -521,7 +524,7 @@ def test_a_batch_loops_a_fix_to_its_card_and_opens_the_pr(repo, config, stubs, c
     gh = stubs["gh"].read_text().splitlines()
     create = gh.index("create") - 1  # after the card stats read each card with `gh issue view`
     assert gh[create:create + 3] == ["pr", "create", "--repo"] and "demo/batch-b1" in gh and "main" in gh
-    assert gh[:3] == ["issue", "view", "11"]
+    assert gh[:2] == ["issue", "view"] and gh[2] in ("11", "12")  # the cards' reads go side by side
     # No start line, so the window opens at card/a's first commit, and no done line leaves it open.
     assert "## Card stats\n" in body and "| #11 | builder-1 | S | open | 20 min |" in body
     assert stubs["claude"].read_text().count("You are a fast builder") == 1
@@ -3974,3 +3977,27 @@ def test_4282_a_round_no_computer_can_install_runs_nowhere_and_the_batch_stops_w
     out = capsys.readouterr().out
     assert ("round 1's checks run nowhere: no computer can install the backend area: this one's probe failed; once a "
             "computer can, go on with `colony batch --resume --name b1` and the same cards") in out
+
+
+def test_a_batch_reads_its_cards_done_lines_and_steps_side_by_side(monkeypatch, tmp_path):
+    """Trial c-bunchb-1: the batch read its six cards' issues one after the other, before it assembled and again for
+    their steps, about 2.5 s each time; they go side by side now. In a plain loop the barrier would break."""
+    import threading
+    from types import SimpleNamespace
+
+    both = threading.Barrier(2, timeout=10)
+
+    def gh(*args, **kwargs):
+        both.wait()
+        field = args[-1]
+        return json.dumps({"comments": []} if field == "comments" else {"body": f"Steps: s{args[2]}"})
+
+    monkeypatch.setattr(wait, "gh", gh)
+    b = SimpleNamespace(cards={"11": "card/a", "12": "card/b"}, config={"project": {"repo": "example/demo"}},
+                        project={"repo": "example/demo"}, name="b1", state={}, save=lambda: None)
+    batch.refuse_unchecked_cards(b)  # no done line says a fast check failed: nothing refused
+    from colony import journeys
+
+    monkeypatch.setattr(cards, "elsewhere", lambda config, body: "")
+    monkeypatch.setattr(journeys, "steps_named", lambda body: [body.split(": ")[1]])
+    assert batch.card_steps(b) == ["s11", "s12"]

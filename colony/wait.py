@@ -885,8 +885,9 @@ def side_by_side(work, items) -> list:
 def called_from() -> str:
     """The colony function that asked for a gh call, as module.function, such as `presence.issue_comments`: the
     first frame outside the call's own steps (GH_MACHINERY) and the thin wrappers (GH_WRAPPERS), so a day of the
-    call log says which code spends the login's calls. In side_by_side's threads a lambda is passed by, and a call
-    made in none of the colony functions the thread ran is the one side_by_side's caller asked for."""
+    call log says which code spends the login's calls. In side_by_side's threads a lambda or a function defined inside
+    another is passed by, and a call made in none of the other functions the thread ran is the one side_by_side's
+    caller asked for."""
     asked = getattr(ASKED_BY, "where", None)
     frame = sys._getframe(1)
     while frame is not None:
@@ -895,7 +896,7 @@ def called_from() -> str:
         if asked and module == __name__ and name == "side_thread":
             return asked
         if not (module == __name__ and name in GH_MACHINERY) and where not in GH_WRAPPERS \
-                and not (asked and name == "<lambda>"):
+                and not (asked and ("<locals>" in frame.f_code.co_qualname or name == "<lambda>")):
             return where
         frame = frame.f_back
     return "?"
