@@ -790,11 +790,6 @@ def other_failures(output: str, tests: set[str]) -> list[str]:
     return list(dict.fromkeys(found))
 
 
-def should_walk(settings: dict, rounds: list[dict], changed: list[str], screens: str = "here") -> bool:
-    """Say whether this round walks: when the last walk failed, or the change touches walk_paths (walk_skip)."""
-    return not walk_skip(settings, rounds, changed, screens)
-
-
 def walk_skip(settings: dict, rounds: list[dict], changed: list[str], screens: str = "here") -> str:
     """Why this round skips the walk, or "" when it walks: when the last walk failed, or the change touches
     `[gate] walk_paths`, every path when that is empty. With the person's screen checks `once` (profile.screen_checks),
@@ -2736,8 +2731,8 @@ def gate(b: Batch, r: int, last: bool = False) -> list[Finding]:
     round's change and the guards, beside the fast check, and the tests the round before failed (checks.round_plan);
     `colony batch --full` runs the full suite. A pass the ledger keeps for the same code and command is reused, and
     the first failing line is marked in state.json the moment it streams (checks.watch_log). The review runs when
-    b.review is set, and the walk when should_walk says so. The paid checks run when the checks pass and nothing else
-    is open, or in the `last` round when the checks pass. Once the checks and the review are both done, in either
+    b.review is set, and the walk unless walk_skip gives a reason. The paid checks run when the checks pass and
+    nothing else is open, or in the `last` round when the checks pass. Once the checks and the review are both done, in either
     order, the review report gets the checks' line (checks_line) under its own `## Checks` heading, read after the
     report's open count and findings. The round is done, and the findings empty, when the checks
     pass, the review reports `open: 0` or was skipped, and the walk passed or was skipped.

@@ -72,7 +72,6 @@ RESEARCHER, SPEC = "researcher", "spec"  # the sessions `colony research` and `c
 ROLES = ("lead", "builder", "reviewer", "walker", "fixer")
 # Roles a colony.toml may leave out: each one missing takes the builder's settings.
 BUILDER_LIKE = (RESEARCHER, SPEC)
-FULL = 90.0  # an account at or past this percent of a window has no room, for has_room
 REQUIRED = {
     "project": ("name", "repo", "base", "checks"),
     "gate": ("rubric", "max_rounds", "walk"),
@@ -430,24 +429,6 @@ def read_windows(saved, now: datetime) -> dict[str, tuple[float, datetime | None
     return found
 
 
-def five_hour_usage(config_dir: str) -> float | None:
-    """The account's saved 5-hour usage in percent, 0 once that window has reset, or None when none is saved."""
-    window = usage(config_dir).get("five_hour")
-    return None if window is None else window[0]
-
-
-def fullest(config_dir: str) -> float | None:
-    """The account's binding usage: its fuller window's percent, or None when it has no reading."""
-    windows = usage(config_dir)
-    return max(used for used, _ in windows.values()) if windows else None
-
-
-def has_room(config_dir: str) -> bool:
-    """Whether an account's folder is on this computer and every saved window, if any, is under FULL percent."""
-    used = fullest(config_dir)
-    return Path(config_dir).is_dir() and (used is None or used < FULL)
-
-
 def room_text(name: str, config_dir: str) -> str:
     """One account's room for a status, such as `admin: 5h 40% (resets 23:50 UTC), week 63% (resets Sat 10:00 UTC),
     read 3 min ago`, or `admin: no reading`. The reading's age shows whenever Claude Code saved its time, so an old
@@ -532,12 +513,6 @@ def pick_with_room(config: dict, person: str, now: datetime | None = None, skip=
                 _, _, name, why = ranked[0]
                 return name, config["accounts"][name]["config_dir"], why + (" (last resort)" if names is last else "")
     return None
-
-
-def pick_account(config: dict, person: str) -> tuple[str, str]:
-    """The person's account for a new session, as (name, config_dir) (pick)."""
-    name, folder, _ = pick(config, person)
-    return name, folder
 
 
 def choose_account(config: dict, args) -> tuple[str, str]:
@@ -753,7 +728,7 @@ def launch_path(config: dict, title: str, suffix: str) -> Path:
 
 
 def launch(config: dict, args, session: str, role: str, prompt: str, title: str = "") -> int:
-    """Open one session on --account, else the person's account (pick_account): in cmux, in this terminal, or in the
+    """Open one session on --account, else the person's account (pick): in cmux, in this terminal, or in the
     background.
 
     A background session runs under Remote Control, so the person follows it in the Claude app, or with
@@ -1063,11 +1038,6 @@ def lead_pairs(config: dict, args, name: str, token: str) -> list[tuple[str, str
     from colony import wait
 
     return [(SESSION_ENV, LEAD), (wait.LEAD_ENV, name), (PERSON_ENV, person_of(config, args)), (wait.TOKEN_ENV, token)]
-
-
-def lead_env(config: dict, args, name: str, token: str) -> str:
-    """The env line a claimed lead starts every colony command with."""
-    return env_line(*lead_pairs(config, args, name, token))
 
 
 def claim(config: dict, args) -> int:

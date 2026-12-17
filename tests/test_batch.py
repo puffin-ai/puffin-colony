@@ -1317,11 +1317,11 @@ def test_no_cards_is_the_demo_review_only_in_hack_mode_with_review(repo, config,
 def test_a_round_after_a_passing_walk_walks_only_when_a_screen_file_changes():
     settings = {"walk": True, "walk_paths": ["web/"]}
     passed = [{"walk": "pass"}]
-    assert batch.should_walk(settings, [], ["web/lib/words.ts"])
-    assert not batch.should_walk(settings, passed, ["web/lib/words.ts", "api/app.py"])
-    assert batch.should_walk(settings, passed, ["web/lib/words.ts", "web/panel.tsx"])
-    assert batch.should_walk(settings, [{"walk": "fail"}], ["api/app.py"])
-    assert not batch.should_walk({"walk": False}, [], ["web/panel.tsx"])
+    assert not batch.walk_skip(settings, [], ["web/lib/words.ts"])
+    assert batch.walk_skip(settings, passed, ["web/lib/words.ts", "api/app.py"])
+    assert not batch.walk_skip(settings, passed, ["web/lib/words.ts", "web/panel.tsx"])
+    assert not batch.walk_skip(settings, [{"walk": "fail"}], ["api/app.py"])
+    assert batch.walk_skip({"walk": False}, [], ["web/panel.tsx"])
 
 
 def test_a_round_walks_when_its_change_touches_walk_paths_and_every_round_walks_when_they_are_empty():
@@ -1342,7 +1342,7 @@ def test_once_walks_one_time_and_no_later_round_walks_even_after_a_failed_walk()
     for walked in ("fail", "pass"):
         assert batch.walk_skip(settings, [{"walk": walked}], ["web/panel.tsx"], "once") == \
             "screen checks are once (`colony checks`), and an earlier round walked"
-    assert not batch.should_walk(settings, [{"walk": "skipped"}, {"walk": "fail"}], ["web/panel.tsx"], "once")
+    assert batch.walk_skip(settings, [{"walk": "skipped"}, {"walk": "fail"}], ["web/panel.tsx"], "once")
 
 
 def test_each_walk_skip_reason_names_the_rule_that_gave_it():
@@ -1362,9 +1362,9 @@ def test_each_walk_skip_reason_names_the_rule_that_gave_it():
 
 def test_loop_walks_again_after_each_failed_walk_until_one_passes():
     settings = {"walk": True, "walk_paths": ["web/"]}
-    assert batch.should_walk(settings, [{"walk": "fail"}], ["api/app.py"], "loop")
-    assert batch.should_walk(settings, [{"walk": "fail"}, {"walk": "fail"}], ["api/app.py"], "loop")
-    assert not batch.should_walk(settings, [{"walk": "fail"}, {"walk": "pass"}], ["api/app.py"], "loop")
+    assert not batch.walk_skip(settings, [{"walk": "fail"}], ["api/app.py"], "loop")
+    assert not batch.walk_skip(settings, [{"walk": "fail"}, {"walk": "fail"}], ["api/app.py"], "loop")
+    assert batch.walk_skip(settings, [{"walk": "fail"}, {"walk": "pass"}], ["api/app.py"], "loop")
 
 
 def test_a_batch_whose_cards_change_no_walk_path_skips_the_walk_and_says_so(repo, config, stubs, capsys):

@@ -680,7 +680,7 @@ def test_a_shot_step_asks_the_walker_for_each_size_and_theme_named_by_commit_out
         journeys.shots_folder(RUN_CONFIG, "..")
 
 
-def test_a_step_keeps_the_screenshots_of_its_newest_5_commits_and_opens_the_newest(repo):
+def test_a_step_keeps_the_screenshots_of_its_newest_5_commits_the_newest_first(repo):
     folder = journeys.shots_folder(RUN_CONFIG, "a.b")
     folder.mkdir(parents=True)
     commits, kinds = [f"{n:07x}aa" for n in range(7)], [("phone", "dark"), ("desktop", "light")]  # oldest first
@@ -690,12 +690,12 @@ def test_a_step_keeps_the_screenshots_of_its_newest_5_commits_and_opens_the_newe
             path.write_bytes(b"png")
             os.utime(path, (1000 + at, 1000 + at))
     (folder / "notes.png").write_bytes(b"other")
-    assert journeys.newest_shot(RUN_CONFIG, "a.b") == folder / f"{commits[-1]}-desktop-light.png"
+    assert journeys.kept_shots(RUN_CONFIG, "a.b")[0] == folder / f"{commits[-1]}-desktop-light.png"
     journeys.keep_newest_shots(RUN_CONFIG, ["a.b", "c.d"])
     assert journeys.kept_shots(RUN_CONFIG, "a.b") == [folder / f"{c}-desktop-light.png" for c in reversed(commits[2:])]
     assert sorted(path.name for path in folder.iterdir()) == sorted(
         ["notes.png", *(journeys.shot_name(c, size, theme) for c in commits[2:] for size, theme in kinds)])
-    assert journeys.newest_shot(RUN_CONFIG, "c.d") is None and journeys.newest_shot(RUN_CONFIG, "..") is None
+    assert journeys.kept_shots(RUN_CONFIG, "c.d") == [] and journeys.kept_shots(RUN_CONFIG, "..") == []
 
 
 def test_the_dashboards_step_opens_its_kept_screenshots_and_no_other_file(tracked):

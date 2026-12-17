@@ -200,31 +200,31 @@ def accounts(home, *people):
     return {"accounts": {n: {"config_dir": str(home / n), "person": p} for n, p in zip(names, people)}}
 
 
-def test_pick_account_takes_lowest_saved_usage_and_counts_any(home):
+def test_pick_takes_lowest_saved_usage_and_counts_any(home):
     config = accounts(home, "ana", "ana", "bo", "any")
     write_usage(home / "a", 70, timedelta(hours=2))
     write_usage(home / "b", 20, timedelta(hours=2))
     write_usage(home / "c", 0, timedelta(hours=2))  # another person's account never counts
     write_usage(home / "d", 10, timedelta(hours=2))
-    assert cli.pick_account(config, "ana") == ("d", str(home / "d"))
+    assert cli.pick(config, "ana")[:2] == ("d", str(home / "d"))
 
 
-def test_pick_account_counts_a_reset_window_as_empty(home):
+def test_pick_counts_a_reset_window_as_empty(home):
     config = accounts(home, "ana", "ana")
     write_usage(home / "a", 90, timedelta(hours=-1))
     write_usage(home / "b", 20, timedelta(hours=2))
-    assert cli.pick_account(config, "ana")[0] == "a"
+    assert cli.pick(config, "ana")[0] == "a"
 
 
-def test_pick_account_falls_back_to_first_without_saved_usage(home):
+def test_pick_falls_back_to_first_without_saved_usage(home):
     config = accounts(home, "bo", "ana", "ana")
-    assert cli.pick_account(config, "ana") == ("b", str(home / "b"))
+    assert cli.pick(config, "ana")[:2] == ("b", str(home / "b"))
 
 
-def test_pick_account_prefers_the_folders_this_computer_has(home):
+def test_pick_prefers_the_folders_this_computer_has(home):
     config = accounts(home, "ana", "ana")
     (home / "b").mkdir()
-    assert cli.pick_account(config, "ana")[0] == "b"
+    assert cli.pick(config, "ana")[0] == "b"
 
 
 def usage_stub(home: Path) -> Path:
@@ -288,9 +288,9 @@ def test_refresh_usage_is_off_when_its_env_is_set(home):
     assert not log.exists()
 
 
-def test_pick_account_refuses_an_unknown_person(home):
+def test_pick_refuses_an_unknown_person(home):
     with pytest.raises(cli.ColonyError, match="'zed'"):
-        cli.pick_account(accounts(home, "ana"), "zed")
+        cli.pick(accounts(home, "ana"), "zed")
 
 
 def test_person_comes_from_the_flag_then_the_session_env_then_the_git_user(home, monkeypatch):
@@ -788,7 +788,7 @@ def test_prefer_account_and_drain_are_gone_and_an_old_config_still_loads(host):
     (host / "colony.toml").write_text(CONFIG.replace('checks = "make check"', 'checks = "make check"\n'
                                                                              'prefer_account = "admin"\ndrain = true'))
     config = cli.load_config(host / "colony.toml")  # the live config still has the line, so it must keep loading
-    assert cli.pick_account(config, "ana")[0] == "first"  # and the line no longer steers the pick
+    assert cli.pick(config, "ana")[0] == "first"  # and the line no longer steers the pick
 
 
 def test_a_people_table_must_name_real_accounts(host):

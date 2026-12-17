@@ -208,14 +208,14 @@ def test_a_live_leads_own_account_takes_its_place_in_the_soonest_reset_ranking(h
     leads = capacity.lead_accounts(config, [presence.Status("ana-main-lead", "lead", account="main")])
     assert leads == {"main": ["ana-main-lead"]}
     counts = {"main": set(), "team": set(), "spare": set()}
-    name, _, why = capacity.helper_account(config, ana(), counts, leads)
+    name, _, why = capacity.place(config, ana(), counts, leads)[0]
     assert name == "main" and why.startswith(f"{capacity.SHARED} ana-main-lead") and "helpers 0 of 2" in why, why
     counts["main"] = {"builder-1", "builder-2"}  # the lead's account at its cap one lower: the next soonest reset
-    assert capacity.helper_account(config, ana(), counts, leads)[0] == "team"
+    assert capacity.place(config, ana(), counts, leads)[0][0] == "team"
     counts["main"] = set()
     reading(host.parent / "main", five=5, week=5, week_resets_in=timedelta(days=6, hours=12))
-    assert capacity.helper_account(config, ana(), counts, leads)[0] == "team"  # the lead's resets last now
-    assert capacity.helper_account(config, ana("main"), counts, leads)[0] == "main"  # --account still wins
+    assert capacity.place(config, ana(), counts, leads)[0][0] == "team"  # the lead's resets last now
+    assert capacity.place(config, ana("main"), counts, leads)[0][0] == "main"  # --account still wins
 
 
 def test_when_every_account_runs_a_lead_or_the_orchestrator_a_helper_still_opens_where_there_is_room(host):
@@ -458,7 +458,7 @@ def test_a_helper_that_would_run_an_account_out_before_its_reset_opens_on_anothe
     counts = {"main": {"builder-1", "builder-2"}, "team": set(), "spare": set()}
     fit, why = forecast.fits(config, "main", 3)
     assert not fit and "3 helpers on main would run its 5-hour window out around" in why
-    name, _, why = capacity.helper_account(config, ana(), counts, {})
+    name, _, why = capacity.place(config, ana(), counts, {})[0]
     assert name == "team" and "it lasts to its 5-hour reset" in why
 
 

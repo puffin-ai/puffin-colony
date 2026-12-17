@@ -1481,11 +1481,6 @@ def kept_shots(config: dict, step_id: str) -> list[Path]:
             for paths in _shots_by_commit(config, step_id)]
 
 
-def newest_shot(config: dict, step_id: str) -> Path | None:
-    """The screenshot a step's dashboard control opens: its newest commit's, desktop and light first."""
-    return next(iter(kept_shots(config, step_id)), None)
-
-
 def check_rows(step: Step, runs: dict[str, list[dict]], walks: dict[str, dict]) -> list[dict]:
     """Each of a step's checks as its panel shows it: what it says, how it is proven (a test, a walk, a look, or
     nothing yet), its level of proof in words (PROOFS, run_kind), and its newest result, pass or fail, with when; a

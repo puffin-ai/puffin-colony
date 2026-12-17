@@ -600,12 +600,6 @@ def quality_of(records: list[dict], task: dict) -> dict:
     return found
 
 
-def card_quality(records: list[dict], card: int) -> dict | None:
-    """The quality of the card's newest finished task, or None when the history holds no finished task for it."""
-    tasks = [r for r in records if r["kind"] == "task" and r.get("card") == card]
-    return quality_of(records, tasks[-1]) if tasks else None
-
-
 def quality_words(found: dict | None) -> str:
     """A task's quality in words, such as "2 open in review, 1 fix round, walk failed, reopened, reverted", or "not
     batched yet" when nothing is recorded for it."""
@@ -1634,7 +1628,7 @@ def stats_words(stats: dict | None) -> str:
 class Trend:
     """Each cause of the last round and the one before, against the round before and against the last release, the
     mean a round of the rounds an earlier Colony version ran, so each release is measured against the one before: the
-    table `colony improve` (trend_lines) and the dashboard's Improve panel show."""
+    table `colony improve` (trend_lines_of) and the dashboard's Improve panel show."""
 
     version: str | None
     previous: str | None  # the release before, when its rounds are in the history
@@ -1673,12 +1667,6 @@ def trend(records: list[dict]) -> Trend | None:
             cells.append(f"{verdict(now, then)}: {stats_words(then)}" if then else "new" if now else "none")
         rows.append(cells)
     return Trend(version, previous if release is not None else None, head, rows)
-
-
-def trend_lines(records: list[dict]) -> list[str]:
-    """The trend by cause (trend) as `colony improve`'s Markdown table; [] before the first round that recorded its
-    causes."""
-    return trend_lines_of(trend(records))
 
 
 def trend_lines_of(found: Trend | None) -> list[str]:
@@ -1815,7 +1803,7 @@ def round_words(row: RoundRow) -> str:
 def page_lines(config: dict, now: float, shown: int = 10) -> list[str]:
     """`colony improve`'s text, from report: the last finished tasks with their quality,
     steps and any Colony bug their overrun logged, the overhead, each round's top causes, and the trend by cause
-    (trend_lines). [] with improve off or nothing logged."""
+    (trend_lines_of). [] with improve off or nothing logged."""
     found = report(config, now, shown)
     if found is None:
         return []
