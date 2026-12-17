@@ -68,6 +68,16 @@ A repair release. A batch's result tells the truth, a bug is reproduced before i
 - The watchdog no longer keeps the pinned `Colony: status` issue; `colony watch --page` and `[watch] page` are gone.
 - `colony card new` makes a card in 7 GitHub calls instead of about 15: it finds the board once, reads no board item for an issue it just made, writes Status, Lead, Size and Last update in one GraphQL mutation instead of four `item-edit` calls, and reads the closed cards' medians for its calibration line once an hour on this computer. Every board write of several fields, such as `colony take`'s, is one mutation too. Every check stays: the open-card limit, the duplicate, overlap and reserved-name reads, the folder and bug-card rules. In a trial six cards took 1.9 minutes.
 
+### A batch's fixed cost
+
+- Which project the board is, and its fields, are read once an hour on a computer instead of by every `colony post`, `take`, `card new` and `board set`: 73 of one trial batch's 614 GitHub calls. A field or option the kept list lacks is read again from GitHub, `colony board init` and a failed board write drop the kept copy, and each card's own item is still read before every write.
+- `colony card new` reads the open issues and the board's items side by side instead of one after the other. Every check stays: the open-card limit, the duplicate, overlap and reserved-name reads.
+- A batch reads its cards' issues side by side, up to six at once, wherever it reads one per card: their done lines before it assembles, their steps, their reproduction verdicts each round and their stats for the pull request. One trial batch read the same six issues five times over, one after the other, about 12 seconds.
+- A round waiting on a builder's done line looks for it within a second of the next GitHub write from this computer, as the done line is, and still every 15 seconds otherwise. A look after no write reads the computer's copy, so it costs GitHub nothing. In a trial the batch saw a done line 13 seconds after it was posted.
+- `colony batch` starts the `colony tidy` it ends with in the background, writing to `tidy-<batch>.log` in the project's state folder, and returns once its result and pull request are out. In a trial tidy held the batch's command 13 seconds past its pull request.
+- A builder's done line that takes its next card reads that card once for who holds it and for the take's own checks, instead of twice. The claims after its `took:` line are still read from GitHub.
+- A round waiting on the person's walk looks for `colony walked`'s answer every second instead of every 10: the answer is a file on this computer, so a look costs nothing.
+
 ### What a session reads
 
 - New `colony playbook <role or section>` prints only that part of the playbook, and the session prompts use it. A lead reads about 6,300 words at start instead of 14,400, a builder about 3,100 instead of 13,500.

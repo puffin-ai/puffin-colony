@@ -65,7 +65,10 @@ print(json.dumps({"type": "result", "total_cost_usd": 0.25, "duration_ms": 90000
 '''
 
 GH_STUB = r'''#!/bin/sh
-printf '%s\n' "$@" >> "$COLONY_GH_LOG"
+call=$(mktemp)
+printf '%s\n' "$@" > "$call"
+cat "$call" >> "$COLONY_GH_LOG"
+rm -f "$call"
 case "$1 $2" in
   "issue view") printf '%s' '{"title": "builder-1: the card", "body": "predicted: S, 20 min", "comments": []}' ;;
   *) echo https://example.test/pull/1 ;;
@@ -554,7 +557,7 @@ def test_a_batch_loops_a_fix_to_its_card_and_opens_the_pr(repo, config, stubs, c
     gh = stubs["gh"].read_text().splitlines()
     create = gh.index("create") - 1  # after the card stats read each card with `gh issue view`
     assert gh[create:create + 3] == ["pr", "create", "--repo"] and "demo/batch-b1" in gh and "main" in gh
-    assert gh[:3] == ["issue", "view", "11"]
+    assert gh[:2] == ["issue", "view"] and gh[2] in ("11", "12")  # the cards' reads go side by side
     # No start line, so the window opens at card/a's first commit, and no done line leaves it open.
     assert "## Card stats\n" in body and "| #11 | builder-1 | S | open | 20 min |" in body
     assert stubs["claude"].read_text().count("You are a fast builder") == 1
@@ -1180,6 +1183,30 @@ def test_the_owner_path_nudges_a_builder_whose_wait_stopped_and_looks_for_its_do
     assert looks.count("card") == 2  # once as the round starts (owners), once in the three looks for its done line
 
 
+@pytest.mark.parametrize("shared, write_at, slept", [(True, 3, 3), (True, None, 15), (False, 3, 15)])
+def test_a_round_looks_for_its_builders_done_line_as_soon_as_this_computer_writes_to_github(monkeypatch, shared,
+                                                                                           write_at, slept):
+    """Trial c-bunchb-1: the builder's done line came 49 s after the request, and the batch saw it 13 s later, at
+    its next 15-second look. A write from this computer, as the done line is, now ends the pause at the next second's
+    look; with no write, or without the computer's shared reads, the pause is OWNER_POLL as before, and the pause
+    itself asks GitHub nothing."""
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(wait, "GH_SHARED", shared)
+    clock = [1000.0]
+
+    def sleep(seconds):
+        clock[0] += seconds
+        if write_at is not None and clock[0] - 1000.0 == write_at:
+            wait.gh_wrote()
+
+    monkeypatch.setattr(batch.time, "time", lambda: clock[0])
+    monkeypatch.setattr(batch.time, "sleep", sleep)
+    monkeypatch.setattr(wait, "gh", lambda *args, **kwargs: pytest.fail("the pause reads nothing from GitHub"))
+    batch.owner_pause(SimpleNamespace(stopping=False))
+    assert clock[0] - 1000.0 == slept
+
+
 REPRO_FINDING = Finding("", 0, "#12 is a bug card and its reproduction says no reproduction recorded: no `colony "
                                 "check reproduce` run")
 
@@ -1616,22 +1643,25 @@ def test_a_card_named_by_keep_open_is_referenced_not_closed_and_a_stray_one_is_r
         batch.Batch.from_args(config, args)
 
 
-def test_tidy_at_the_end_runs_colony_tidy_on_the_repo_and_a_failure_never_changes_the_batch(repo, config, capsys,
-                                                                                         monkeypatch):
-    from colony import tidy
-
-    seen = []
-    monkeypatch.setattr(tidy, "run_tidy", lambda config, root: seen.append(root))
+def test_tidy_at_the_end_runs_colony_tidy_on_the_repo_in_the_background_and_a_failure_never_changes_the_batch(
+        repo, config, capsys, monkeypatch):
+    """Trial c-bunch-1: tidy's closes, board reads and branch deletes held `colony batch` 13 s past its pull request,
+    so the lead heard of it 13 s late. Tidy now starts in the background and the batch returns."""
+    started = []
+    monkeypatch.setattr(portable, "start_group", lambda cmd, **kwargs: started.append((cmd, kwargs)))
     b = batch.Batch.from_args(config, batch_args(repo, "11=card/a"))
     batch.tidy_at_end(b)
-    assert seen == [repo]
+    [(cmd, kwargs)] = started
+    assert cmd[1:] == ["-m", "colony", "tidy"] and kwargs["cwd"] == str(repo)
+    assert kwargs["stdout"].name == str(batch.tidy_log(b)) and kwargs["stdin"] == subprocess.DEVNULL
+    assert f"colony tidy runs in the background; its report goes to {batch.tidy_log(b)}" in capsys.readouterr().out
 
-    def broken(config, root):
-        raise cli.ColonyError("gh project list failed")
+    def broken(cmd, **kwargs):
+        raise OSError("no python")
 
-    monkeypatch.setattr(tidy, "run_tidy", broken)
+    monkeypatch.setattr(portable, "start_group", broken)
     batch.tidy_at_end(b)
-    assert "colony batch b1: tidy did not run: gh project list failed" in capsys.readouterr().out
+    assert "colony batch b1: tidy did not run: no python" in capsys.readouterr().out
 
 
 HACK_TOML = '''
@@ -1889,7 +1919,7 @@ def test_colony_walked_walker_ends_the_wait_and_sends_the_walker_within_one_poll
     clock = Clock(lead_hands_it_over)
     monkeypatch.setattr(batch, "time", clock)
     assert batch.walk_round(b, 1, "abc", ["web/panel.tsx"]) == {"role": "walker"}
-    assert walkers == ["walker"] and clock.now <= asked[0] + batch.WALK_POLL
+    assert walkers == ["walker"] and clock.now <= asked[0] + batch.WALK_POLL == asked[0] + 1  # a look is a file's
     [(to, line)] = sent
     assert "or `walker` to send the walker now, else it walks in 30 min" in line
     assert not (b.reports / "walk-1.md").exists()  # the walker writes the round's report, not the person's answer
@@ -4012,3 +4042,27 @@ def test_4282_a_round_no_computer_can_install_runs_nowhere_and_the_batch_stops_w
     out = capsys.readouterr().out
     assert ("round 1's checks run nowhere: no computer can install the backend area: this one's probe failed; once a "
             "computer can, go on with `colony batch --resume --name b1` and the same cards") in out
+
+
+def test_a_batch_reads_its_cards_done_lines_and_steps_side_by_side(monkeypatch, tmp_path):
+    """Trial c-bunchb-1: the batch read its six cards' issues one after the other, before it assembled and again for
+    their steps, about 2.5 s each time; they go side by side now. In a plain loop the barrier would break."""
+    import threading
+    from types import SimpleNamespace
+
+    both = threading.Barrier(2, timeout=10)
+
+    def gh(*args, **kwargs):
+        both.wait()
+        field = args[-1]
+        return json.dumps({"comments": []} if field == "comments" else {"body": f"Steps: s{args[2]}"})
+
+    monkeypatch.setattr(wait, "gh", gh)
+    b = SimpleNamespace(cards={"11": "card/a", "12": "card/b"}, config={"project": {"repo": "example/demo"}},
+                        project={"repo": "example/demo"}, name="b1", state={}, save=lambda: None)
+    batch.refuse_unchecked_cards(b)  # no done line says a fast check failed: nothing refused
+    from colony import journeys
+
+    monkeypatch.setattr(cards, "elsewhere", lambda config, body: "")
+    monkeypatch.setattr(journeys, "steps_named", lambda body: [body.split(": ")[1]])
+    assert batch.card_steps(b) == ["s11", "s12"]

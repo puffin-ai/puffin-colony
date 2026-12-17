@@ -1220,9 +1220,10 @@ def reproduction_lines(config: dict, root: Path, cards: dict[str, str]) -> list[
     after. Cardless work, such as an owner's bug, is listed by its branch when runs were kept under it."""
     from colony import cards as card_lines
 
-    found = []
-    for n, ref in cards.items():
-        if (said := card_reproduction(config, root, n, ref)) is not None:
+    found, pairs = [], list(cards.items())
+    verdicts = wait.side_by_side(lambda pair: card_reproduction(config, root, *pair), pairs)  # each card's read at once
+    for (n, ref), said in zip(pairs, verdicts):
+        if said is not None:
             found.append(f"- `{n}`: {said}" if card_lines.is_cardless(n) else f"- #{n}, from `{ref}`: {said}")
     return found
 

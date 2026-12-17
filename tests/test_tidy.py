@@ -94,6 +94,33 @@ def changes(gh):  # noqa: F811
 # colony card new
 
 
+def test_card_new_reads_the_open_issues_and_the_board_side_by_side(gh, monkeypatch):  # noqa: F811
+    """Trial c-bunchb-1: each `colony card new` read the open issues, then the board's three pages of items, one
+    after the other, about 6 of its 10 seconds. Each read now waits for the other to start: in a plain loop the
+    barrier would break."""
+    import threading
+
+    both = threading.Barrier(2, timeout=10)
+    real_issues, real_board = tidy.open_issues, tidy.board_cards
+
+    def issues(repo, bodies=False):
+        both.wait()
+        return real_issues(repo, bodies)
+
+    def board_cards(config):
+        both.wait()
+        return real_board(config)
+
+    monkeypatch.setattr(tidy, "open_issues", issues)
+    monkeypatch.setattr(tidy, "board_cards", board_cards)
+    quiet(gh, items=[card(1, "In progress")])
+    gh.answer("issue create", "https://github.com/acme/demo/issues/41\n")
+    gh.answer("fields(first", fields_answer(*FULL))
+    gh.answer("project item-add", {"id": "PVTI_41"})
+    number, _ = tidy.new_card(CONFIG, "builder-2: the login form", f"{BODY}\npredicted: M, 60 min", "M", "ana-lead")
+    assert number == 41 and len(gh.called("issue", "create")) == 1
+
+
 def test_card_new_refuses_a_lead_at_its_open_card_limit(gh, capsys):  # noqa: F811
     full = [card(n, "In progress") for n in range(1, 11)] + [card(11, "Done"), card(12, "To do", lead="sam-lead")]
     quiet(gh, items=full)
@@ -192,9 +219,11 @@ def test_card_new_makes_a_card_in_a_handful_of_github_calls(gh, capsys):  # noqa
         assert args.run(CONFIG, args) == 0
         calls = [" ".join(call[:2]) for call in gh.calls()]
         gh.bin.joinpath("calls.jsonl").unlink()
-        reads = ["issue list", "project list", "api graphql", "issue create", "api graphql", "project item-add",
-                 "api graphql"]  # open issues, the board, its items, the issue, the fields, the add, the writes
-        assert calls == reads + (["issue list"] if n == 1 else [])  # the medians, the first card only
+        side = calls[:3]  # the open issues beside the board and its items, in either order (tidy.card_reads)
+        assert sorted(side) == ["api graphql", "issue list", "project list"]
+        assert side.index("project list") < side.index("api graphql")
+        writes = ["issue create", "api graphql", "project item-add", "api graphql"]  # the fields, the add, the writes
+        assert calls[3:] == writes + (["issue list"] if n == 1 else [])  # the medians, the first card only
     assert not gh.called("project", "item-edit")
 
 

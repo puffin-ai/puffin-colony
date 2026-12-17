@@ -850,3 +850,25 @@ def test_only_the_builders_own_question_opens_a_wait():
                  (5, "for builder-1: note (from lead)"),
                  (6, "for lead: done, x pushed, 3 passed (from builder-1)"))
     assert cycle.card_window(lines).blocked == 0
+
+
+def test_stats_read_the_cards_side_by_side_and_keep_their_rows_in_order(gh, tmp_path, monkeypatch):  # noqa: F811
+    """Trial c-bunch-1: the card stats read six issues one after the other before the pull request opened, about 3 s;
+    they go side by side now. In a plain loop the barrier would break."""
+    import threading
+
+    from colony import wait
+
+    both, real = threading.Barrier(2, timeout=10), wait.gh
+
+    def gh_both(*args, **kwargs):
+        if args[:2] == ("issue", "view"):
+            both.wait()
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(wait, "gh", gh_both)
+    gh.answer("issue view 12", card("builder-1: the banner", "predicted: S, 20 min"))
+    gh.answer("issue view 13", card("builder-2: the route", "predicted: M, 40 min"))
+    table = cycle.stats_table(CONFIG, {"12": None, "13": None}, now=T0 + timedelta(minutes=70), homes=[],
+                              root=tmp_path / "repo")
+    assert [line.split("|")[1].strip() for line in table.splitlines()[2:]] == ["#12", "#13", "**total**"]

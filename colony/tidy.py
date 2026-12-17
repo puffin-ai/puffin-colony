@@ -245,24 +245,40 @@ class Duplicate(cli.ColonyError):
         self.number = number
 
 
+def board_cards(config: dict) -> tuple[dict | None, list[dict]]:
+    """The board and its items, which make_card counts the lead's open cards on, or (None, []) with the board off."""
+    found = board.need_board(config) if config.get("features", {}).get("board", True) else None
+    return found, board.items(found) if found else []
+
+
+def card_reads(config: dict, bodies: bool) -> tuple[list[dict], tuple[dict | None, list[dict]]]:
+    """make_card's two reads, the repo's open issues (with their bodies when `bodies`) and the board's cards
+    (board_cards), side by side: one waited on the other, a board of three pages at about 1.5 s each (wait.side_by_side).
+    """
+    issues, held = wait.side_by_side(lambda read: read(), [lambda: open_issues(config["project"]["repo"], bodies),
+                                                          lambda: board_cards(config)])
+    return issues, held
+
+
 def make_card(config: dict, title: str, body: str, size: str, lead: str, capped: bool = True,
-              issues: list[dict] | None = None, kin: str = "") -> int:
+              issues: list[dict] | None = None, kin: str = "", held: tuple | None = None) -> int:
     """Make a card, an issue on the board as To do with its Lead and Size, and return its number. It refuses in hack
     mode, at the lead's `[limits] open_cards_per_lead` when `capped`, and on a duplicate of an open issue (Duplicate).
     `colony batch` makes the findings its last round leaves open uncapped, since they come from finished work.
-    `issues` are the repo's open issues when the caller read them already. An open issue whose title starts with
-    `kin`, a family of cards with one title pattern such as a self-improve round's `Colony fix: <cause>`, counts
-    against the limit but is never taken for a duplicate, since its title differs from this one only by its cause."""
+    `issues` are the repo's open issues when the caller read them already, and `held` the board and its cards
+    (board_cards), read with them (card_reads). An open issue whose title starts with `kin`, a family of cards with
+    one title pattern such as a self-improve round's `Colony fix: <cause>`, counts against the limit but is never
+    taken for a duplicate, since its title differs from this one only by its cause."""
     if wait.hack(config):
         raise cli.ColonyError("hack mode has no cards: hand a task out with a `start:` line on the board")
     repo, lead = config["project"]["repo"], lead.lower()
     if not title or not body.strip():
         raise cli.ColonyError("a card needs a title and a --body")
     limit = limits(config)["open_cards_per_lead"]
-    on_board = bool(config.get("features", {}).get("board", True))
+    if issues is None and held is None:
+        issues, held = card_reads(config, bodies=False)
     issues = open_issues(repo) if issues is None else issues
-    found = board.need_board(config) if on_board else None
-    on = board.items(found) if found else []
+    found, on = held if held is not None else board_cards(config)
     count = len(lead_cards(on, lead)) if found else \
         len([issue for issue in issues if not is_tracking(issue.get("title", ""))])
     if capped and count >= limit:
@@ -343,9 +359,10 @@ def new_card(config: dict, title: str, body: str, size: str, lead: str, summary:
     derived = None if wait.hack(config) or cycle.prediction_of(body or "") else cycle.derived_prediction(config, size)
     if derived:  # a card's predicted minutes and tokens come from its size when its body predicts none
         body = f"{body.rstrip()}\n\n{derived}"
+    held = None
     if issues is None and not wait.hack(config):
-        issues = open_issues(config["project"]["repo"], bodies=True)
-    number = make_card(config, title, body, size, lead, issues=issues, kin=kin)
+        issues, held = card_reads(config, bodies=True)
+    number = make_card(config, title, body, size, lead, issues=issues, kin=kin, held=held)
     lines = [f"#{number} {title} (Status=To do, Lead={lead}, Size={size})"]
     if waits:
         open_numbers = {issue.get("number") for issue in issues or []}

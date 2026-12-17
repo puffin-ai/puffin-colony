@@ -105,7 +105,7 @@ WALK = re.compile(r"walk:\s*(pass|fail)\b", re.I)
 # `taste: <screen> <desktop|phone> — <item> — pass|miss — <reason> — <screenshot> — <likely file>`.
 TASTE = re.compile(r"^\W*taste:.*?\s[—–]\s+.*?\s[—–]\s+\W*(pass|miss)\b", re.I)
 WALK_AFTER = 30  # [gate] walk_after_minutes: how long the person has to walk a changed screen before the walker does
-WALK_POLL = 10  # seconds between looks for the person's answer (colony walked)
+WALK_POLL = 1  # seconds between looks for the person's answer, a file `colony walked` leaves here: a look is free
 WALKED = "walked.md"  # where `colony walked` leaves the person's answer for the round waiting on it (person_walk)
 GUIDE = re.compile(r"^\s*guide:\s*(ready|sign-in)\b[ \t]*(\S*)", re.I)  # a guide report's first line (parse_guide)
 GUIDE_STOP = re.compile(r"^\s*stop:\s*(.+?)\s*$", re.I | re.M)  # the command that stops the guide's stack
@@ -1944,14 +1944,18 @@ def refuse_unchecked_cards(b: Batch) -> None:
     is the one on the coordination issue that names its branch (cards.cardless_card)."""
     from colony import wait
 
-    refused = []
-    for card in b.cards:
+    def read(card: str) -> dict | Exception:
         try:
-            found = card_lines.cardless_card(b.config, card) if card_lines.is_cardless(card) else \
+            return card_lines.cardless_card(b.config, card) if card_lines.is_cardless(card) else \
                 json.loads(wait.gh("issue", "view", card, "--repo", b.project["repo"], "--json", "comments") or "{}")
         except (cli.ColonyError, ValueError, OSError) as e:
+            return e
+
+    refused = []
+    for card, found in zip(list(b.cards), wait.side_by_side(read, list(b.cards))):  # the cards' reads at once
+        if isinstance(found, Exception):
             print(f"colony batch {b.name}: card {card_lines.label(card)}'s done line could not be read, so its fast "
-                  f"check goes unchecked: {e}", flush=True)
+                  f"check goes unchecked: {found}", flush=True)
             continue
         line = fast_check_line(found.get("comments") or [])
         why = unchecked(line)
@@ -3135,16 +3139,19 @@ def card_steps(b: Batch) -> list[str]:
 
     if isinstance(b.state.get("steps"), list):
         return b.state["steps"]
-    ids = []
-    for card in b.cards:
-        if card_lines.is_cardless(card):
-            continue
+
+    def read(card: str) -> str | Exception:
         try:
-            body = json.loads(wait.gh("issue", "view", card, "--repo", b.project["repo"], "--json", "body") or
+            return json.loads(wait.gh("issue", "view", card, "--repo", b.project["repo"], "--json", "body") or
                               "{}").get("body") or ""
         except (cli.ColonyError, ValueError, OSError) as e:
+            return e
+
+    ids, numbered = [], [card for card in b.cards if not card_lines.is_cardless(card)]
+    for card, body in zip(numbered, wait.side_by_side(read, numbered)):  # the cards' reads at once
+        if isinstance(body, Exception):
             print(f"colony batch {b.name}: card {card_lines.label(card)} could not be read, so its steps are neither "
-                  f"checked nor walked: {e}", flush=True)
+                  f"checked nor walked: {body}", flush=True)
             continue
         if not cards.elsewhere(b.config, body):
             ids += [i for i in journeys.steps_named(body) or [] if i not in ids]
@@ -3423,6 +3430,7 @@ OWNER_FIX_MINUTES = 45  # [gate] owner_fix_minutes: how long a round waits for a
 # wait.INTERVAL (15 s), and a look every 60 s left a done line unseen for up to a minute, 18 s on average in a trial.
 OWNER_POLL = 15
 OWNER_LOOK = 60  # seconds between looks at whether the builder still runs, which reads every session's status
+OWNER_TICK = 1  # seconds between looks at this computer's last GitHub write while a round waits (owner_pause)
 # A builder's done line for a request whose findings it finds already fixed, or not its card's: `done <id>, nothing to
 # fix: already fixed at <commit>` or `done <id>, nothing to fix: not this card's` (ask_owner, the builder's playbook).
 NOTHING_TO_FIX = re.compile(r"\bnothing to fix\b", re.I)
@@ -3529,6 +3537,22 @@ def ask_owner(b: Batch, r: int, card: str, items: list[Finding], owner: str, rid
         print(f"colony batch {b.name}: {owner}'s wait isn't running, so it was nudged: {what}" if done else
               f"colony batch {b.name}: {owner}'s wait isn't running, and no nudge reached it: {what}", flush=True)
     return asked
+
+
+def owner_pause(b: Batch) -> None:
+    """Wait for the next look at a builder's done line: OWNER_POLL seconds, or less once this computer wrote to
+    GitHub since the pause began (wait.last_write), as the builder's own done line does, so the look reads it at once
+    instead of up to OWNER_POLL later. Without a write a look reads the computer's copy (wait.cached_read), so the
+    early looks cost GitHub no more than the 15-second ones did; a builder on another computer is still looked for
+    every OWNER_POLL. In trial c-bunchb-1 the batch saw a done line 13 s after it was posted."""
+    from colony import wait
+
+    seen = wait.last_write() if wait.GH_SHARED else None
+    end = time.time() + OWNER_POLL
+    while (left := end - time.time()) > 0 and not b.stopping:
+        time.sleep(min(OWNER_TICK, left))
+        if seen is not None and wait.last_write() != seen:
+            return
 
 
 def owner_request(b, card: str) -> dict | None:
@@ -3667,7 +3691,7 @@ def owner_fix(b: Batch, r: int, card: str, items: list[Finding], head: str, owne
             while not why:
                 if b.stopping:
                     raise Stop("the batch was stopped")
-                time.sleep(OWNER_POLL)
+                owner_pause(b)
                 if said := owner_done(b, card, since):
                     ref, times = new_commits(b, card, tip)
                     if times:
@@ -4503,13 +4527,28 @@ def drop_old_fixes(b: Batch) -> None:
           f"{', '.join(old)}", flush=True)
 
 
-def tidy_at_end(b: Batch) -> None:
-    """Run `colony tidy` once the batch has run. Tidy never changes the batch's result: a failure prints and goes on."""
-    from colony import improve, tidy
+def tidy_log(b: Batch) -> Path:
+    """Where the `colony tidy` a batch ends with writes its report: tidy-<batch>.log in the project's state folder."""
+    from colony import wait
 
+    return wait.state_path(b.project["name"], f"tidy-{b.name}").with_suffix(".log")
+
+
+def tidy_at_end(b: Batch) -> None:
+    """Start `colony tidy` on the repo once the batch has run, in the background, writing to tidy_log, so the batch's
+    result and pull request reach the lead without waiting on it: in a trial tidy's closes, board reads and branch
+    deletes held the batch's command 13 s past its pull request. Tidy never changes the batch's result: one that can't
+    start prints and goes on."""
+    from colony import improve
+
+    log = tidy_log(b)
     try:
-        tidy.run_tidy(b.config, b.root)
-    except (cli.ColonyError, OSError, ValueError, KeyError, subprocess.SubprocessError) as e:
+        log.parent.mkdir(parents=True, exist_ok=True)
+        with open(log, "a") as out:
+            portable.start_group([sys.executable, "-m", cli.NAME, "tidy"], cwd=str(b.root), stdin=subprocess.DEVNULL,
+                                 stdout=out, stderr=out)
+        print(f"colony batch {b.name}: colony tidy runs in the background; its report goes to {log}", flush=True)
+    except (OSError, subprocess.SubprocessError) as e:
         print(f"colony batch {b.name}: tidy did not run: {e}")
     for line in improve.after_batch(b.config, b.name):  # the self-improving agent's round for the batch's bugs
         print(f"colony batch {b.name}: {line}")
@@ -4538,13 +4577,14 @@ def finish(b: Batch, r: int, rounds: int, findings: list[Finding]) -> int:
     url = open_pr(b)
     record_quality(b)
     if not findings:
-        print(f"colony batch {b.name}: done in round {r}. {url} {land(b, url, later_opened(b, url))}".rstrip())
+        print(f"colony batch {b.name}: done in round {r}. {url} {land(b, url, later_opened(b, url))}".rstrip(),
+              flush=True)
         return 0
     waiting = later_opened(b, url)
     left = land(b, url, f"round {r} left {len(findings)} findings open, now cards"
                 + (f", and {waiting}" if waiting else ""))
     print(f"colony batch {b.name}: round {r} of {rounds} left {len(findings)} findings open, now cards "
-          f"the pull request lists. {url} {left}".rstrip())
+          f"the pull request lists. {url} {left}".rstrip(), flush=True)
     return 0
 
 
