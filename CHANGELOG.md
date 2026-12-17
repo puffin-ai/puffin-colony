@@ -19,6 +19,7 @@ A repair release. A batch's result tells the truth, a bug is reproduced before i
 ### Bugs are reproduced first
 
 - `colony card new` refuses a bug card (a title starting `fix:` or `bug:`, or `Kind: bug`) with no `Reproduce:` line: the failing command under the reporter's conditions and what it printed. A lead that could not reproduce it writes `Reproduce: not reproduced: <what it tried>`, and the builder reproduces it first.
+- `colony check reproduce` reads "reproduced and fixed" only when the same command failed earlier in time on an ancestor of the head, before the fix, and then passed at the head. A failure after the pass, or on another branch, leaves it "not reproduced". A command that is not the card's `Reproduce:` line earns at most "evidence incomplete: the command differs". Before, both read as reproduced and fixed.
 - A bug card never starts its builder lean, and carries the reporter's own words as `Report:`, which the reviewer reads before the diff. The walker walks the card's `Reproduce:` conditions before any fresh account.
 - New `colony check reproduce "<command>" [--at REF] [--card N]` runs the reproduction as the builder typed it, never from the card's text, and records it in the checks ledger, here or on the commit before the fix. The done line, the review and the pull request show the verdict: reproduced and fixed, not reproduced (passes, never seen failing), still failing, or no reproduction recorded.
 

@@ -1066,14 +1066,16 @@ def test_a_reproduction_needs_a_card(repo, config, monkeypatch):
         ("pytest -k week", "origin/main", 9)
 
 
-def repro_run(tree, exit, command="pytest -k week", dirty=False, commit="", matches=True):
-    """One reproduction record, as the ledger keeps it."""
+def repro_run(tree, exit, command="pytest -k week", dirty=False, commit="", matches=True, at=None):
+    """One reproduction record, as the ledger keeps it; `at` counts up from the order the records are made."""
+    repro_run.at = at if at is not None else getattr(repro_run, "at", 0) + 1
     return {"kind": "reproduce", "card": 7, "command": command, "tree": tree, "commit": commit or tree * 7,
-            "dirty": dirty, "exit": exit, "matches": matches}
+            "dirty": dirty, "exit": exit, "matches": matches, "at": repro_run.at}
 
 
 def test_the_verdict_counts_a_pass_at_the_head_only_after_a_recorded_failure():
-    verdict = lambda runs: checks.repro_verdict(runs, "h")[0]  # noqa: E731
+    before = lambda commit: commit == "bbbbbbb"  # noqa: E731 - b is an ancestor of the head h, o is not
+    verdict = lambda runs: checks.repro_verdict(runs, "h", before)[0]  # noqa: E731
     assert verdict([repro_run("b", 1), repro_run("h", 0)]) == checks.REPRODUCED == "reproduced and fixed"
     # A pass with no recorded fail before it is not reproduced, never fixed.
     assert verdict([repro_run("h", 0)]) == checks.NEVER_FAILED
@@ -1082,17 +1084,22 @@ def test_the_verdict_counts_a_pass_at_the_head_only_after_a_recorded_failure():
     assert verdict([]) == checks.UNRECORDED == "no reproduction recorded"
     # Dirty runs never count, either way.
     assert verdict([repro_run("b", 1, dirty=True), repro_run("h", 0)]) == checks.NEVER_FAILED
-    assert checks.repro_verdict([repro_run("h", 0, dirty=True)], "h")[:2] == \
+    assert checks.repro_verdict([repro_run("h", 0, dirty=True)], "h", before)[:2] == \
         (checks.UNRECORDED, "it ran only on uncommitted changes, which never count")
     # The failure is of the same command; a run on older code says what the head lacks.
     assert verdict([repro_run("b", 1, command="false"), repro_run("h", 0)]) == checks.NEVER_FAILED
-    assert checks.repro_verdict([repro_run("b", 1)], "h")[:2] == \
+    assert checks.repro_verdict([repro_run("b", 1)], "h", before)[:2] == \
         (checks.UNRECORDED, "its last run was on bbbbbbb, not the head's code")
-    # The newest run on the head's code decides, and the record says when it was not the card's command.
+    # The newest run on the head's code decides.
     assert verdict([repro_run("b", 1), repro_run("h", 0), repro_run("h", 1)]) == checks.STILL_FAILING
-    assert checks.repro_verdict([repro_run("b", 1), repro_run("h", 0, matches=False)], "h") == \
-        (checks.REPRODUCED, "failed at bbbbbbb, passes at hhhhhhh; it is not the card's Reproduce: command",
-         "pytest -k week")
+    # Review of 0.20.0: a failure after the pass, on another branch, or with no ancestry to place it, proves nothing.
+    assert verdict([repro_run("h", 0), repro_run("b", 1)]) == checks.NEVER_FAILED
+    assert verdict([repro_run("o", 1), repro_run("h", 0)]) == checks.NEVER_FAILED
+    assert checks.repro_verdict([repro_run("b", 1), repro_run("h", 0)], "h")[0] == checks.NEVER_FAILED
+    # A command that is not the card's Reproduce: line earns at most evidence incomplete, never the headline.
+    verdict_, why, command = checks.repro_verdict([repro_run("b", 1), repro_run("h", 0, matches=False)], "h", before)
+    assert (verdict_, command) == (checks.INCOMPLETE, "pytest -k week") and not verdict_.startswith(checks.REPRODUCED)
+    assert why.startswith("failed at bbbbbbb, passes at hhhhhhh, but `pytest -k week` is not the card's Reproduce:")
 
 
 def test_a_fail_before_the_fix_and_a_pass_after_read_as_reproduced_and_fixed(bug_card, config, capsys):

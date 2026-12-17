@@ -1115,6 +1115,7 @@ REPRODUCED = "reproduced and fixed"
 NEVER_FAILED = "not reproduced: passes, never seen failing"
 STILL_FAILING = "still failing"
 UNRECORDED = "no reproduction recorded"
+INCOMPLETE = "evidence incomplete: the command differs"  # a fail and a fix shown, by a command not the card's own
 REPRO_TAIL = 10  # the last lines of a reproduction's output its record keeps
 
 
@@ -1126,11 +1127,14 @@ def reproductions(config: dict, card: int) -> list[dict]:
     return sorted(runs, key=lambda e: e.get("at", 0))
 
 
-def repro_verdict(runs: list[dict], head_tree: str | None) -> tuple[str, str, str]:
+def repro_verdict(runs: list[dict], head_tree: str | None, before=None) -> tuple[str, str, str]:
     """Where a card's reproduction stands at the head whose tree is `head_tree`, the gate's rule: reproduced and
-    fixed only when its last run on the head's code passed and the same command failed on other code before; a pass
-    with no recorded fail is not reproduced, never fixed. A run on uncommitted changes never counts. Returns the
-    verdict, why in a few words, and the command that decided it ("" when none did)."""
+    fixed only when its last run on the head's code passed, and the same command failed earlier in time on other code
+    whose commit `before(commit)` says is an ancestor of the head (before_head), so the failure was before the fix and
+    not on another branch or after it; a pass with no such fail is not reproduced, never fixed. A command that is not
+    the card's `Reproduce:` line earns at most "evidence incomplete". A run on uncommitted changes never counts.
+    Without `before` no failure can be placed before the fix. Returns the verdict, why in a few words, and the command
+    that decided it ("" when none did)."""
     counted = [run for run in runs if not run.get("dirty")]
     at_head = [run for run in counted if head_tree and run.get("tree") == head_tree]
     if not at_head:
@@ -1139,14 +1143,37 @@ def repro_verdict(runs: list[dict], head_tree: str | None) -> tuple[str, str, st
                             f"no `{cli.NAME} check reproduce` run"), ""
     last = at_head[-1]
     command, at = last.get("command", ""), last.get("commit", "")[:7]
-    other = "" if last.get("matches") is not False else "; it is not the card's Reproduce: command"
     if last.get("exit") != 0:
+        other = "" if last.get("matches") is not False else "; it is not the card's Reproduce: command"
         return STILL_FAILING, f"exit {last.get('exit')} at {at}{other}", command
     failed = [run for run in counted if run.get("exit") != 0 and run.get("tree") != head_tree
-              and run.get("command") == command]
+              and run.get("command") == command and (run.get("at") or 0) < (last.get("at") or 0)
+              and before is not None and before(run.get("commit", ""))]
     if not failed:
-        return NEVER_FAILED, f"passes at {at} with no recorded failure before the fix{other}", command
-    return REPRODUCED, f"failed at {failed[-1].get('commit', '')[:7]}, passes at {at}{other}", command
+        elsewhere = [run for run in counted if run.get("exit") != 0 and run.get("tree") != head_tree]
+        return NEVER_FAILED, f"passes at {at} with no recorded failure before the fix" + (
+            f" (the failure on {elsewhere[-1].get('commit', '')[:7]} came later, on another branch or of another "
+            f"command)" if elsewhere else ""), command
+    if last.get("matches") is False:
+        return INCOMPLETE, (f"failed at {failed[-1].get('commit', '')[:7]}, passes at {at}, but `{command}` is not the "
+                            f"card's Reproduce: command; run that one with `{cli.NAME} check reproduce` before the "
+                            f"fix (--at) and at the head"), command
+    return REPRODUCED, f"failed at {failed[-1].get('commit', '')[:7]}, passes at {at}", command
+
+
+def before_head(root: Path, head: str):
+    """Whether a commit is an ancestor of `head` in `root`, for repro_verdict: a failure there came before the fix on
+    this branch. Each commit is asked of git once; a commit this clone lacks is never before."""
+    target = batch._git(root, "rev-parse", "--verify", "--quiet", f"{head}^{{commit}}", check=False) or \
+        batch._git(root, "rev-parse", "--verify", "--quiet", f"origin/{head}^{{commit}}", check=False)
+    seen: dict[str, bool] = {}
+
+    def before(commit: str) -> bool:
+        if commit not in seen:
+            seen[commit] = bool(commit and target) and subprocess.run(
+                ["git", "merge-base", "--is-ancestor", commit, target], cwd=root, capture_output=True).returncode == 0
+        return seen[commit]
+    return before
 
 
 def tree_of(root: Path, ref: str) -> str | None:
@@ -1203,7 +1230,7 @@ def reproduction_lines(config: dict, root: Path, cards: dict[str, str]) -> list[
         except (cli.ColonyError, OSError, ValueError):
             wants = bool(runs)
         if wants:
-            verdict, why, command = repro_verdict(runs, tree_of(root, ref))
+            verdict, why, command = repro_verdict(runs, tree_of(root, ref), before_head(root, ref))
             found.append(f"- #{n}, from `{ref}`: {verdict}: {why}" + (f", `{command}`" if command else ""))
     return found
 
@@ -1411,7 +1438,7 @@ def check_reproduce(config: dict, args) -> int:
             print(f"{clock(run.get('at', 0))} on {run.get('commit', '')[:7]}"
                   f"{' with changes, not counted' if run.get('dirty') else ''}: exit {run.get('exit')}: "
                   f"`{run.get('command')}`")
-        verdict, why, _ = repro_verdict(runs, tree_of(root, head))
+        verdict, why, _ = repro_verdict(runs, tree_of(root, head), before_head(root, head))
         print(f"#{card} at {head}: {verdict}: {why}")
         return 0
     try:
@@ -1446,7 +1473,7 @@ def check_reproduce(config: dict, args) -> int:
         if made is not None:
             batch._git(root, "worktree", "remove", "--force", str(made), check=False)
     dirty = ", with uncommitted changes, so it never counts" if run["dirty"] else ""
-    verdict, why, _ = repro_verdict(reproductions(config, card), tree_of(root, "HEAD"))
+    verdict, why, _ = repro_verdict(reproductions(config, card), tree_of(root, "HEAD"), before_head(root, "HEAD"))
     print(f"reproduction: exit {run['exit']} on {run['commit'][:7]}{dirty}, recorded for #{card}; at this head: "
           f"{verdict}: {why}")
     return 0

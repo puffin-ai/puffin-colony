@@ -124,7 +124,8 @@ From the card's runs, Colony reads one verdict at a head, by its code, the way t
 
 | Verdict | When |
 | --- | --- |
-| `reproduced and fixed` | The newest run on the head's code passed, and the same command failed on other code before. |
+| `reproduced and fixed` | The newest run on the head's code passed, and the same command failed before it in time, on other code whose commit is an ancestor of the head: before the fix, on this branch. A failure recorded after the pass, on another branch, or on a commit this clone lacks proves nothing. |
+| `evidence incomplete: the command differs` | As above, but the command is not the card's `Reproduce:` line. Run the card's own command before the fix (`--at`) and at the head. |
 | `not reproduced: passes, never seen failing` | It passes on the head's code, and no failure of that command was recorded. A pass alone is never a fix. |
 | `still failing` | The newest run on the head's code failed. |
 | `no reproduction recorded` | No run on the head's code, or only runs on uncommitted changes, which never count. |
