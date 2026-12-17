@@ -650,7 +650,7 @@ def open_here(config: dict, data: dict, person: str) -> str:
                    f"{room_here['helpers']}"
     args = argparse.Namespace(name=name, person=person, account=str(data.get("account", "")), here=False,
                               dry_run=False, on_host=True, window=True, lead_name=str(data.get("lead", "")),
-                              card=str(data.get("card", "")), room_checked=role != "lead")
+                              card=str(data.get("card", "")))
     try:
         if role == "lead":
             code = cli.launch(config, args, cli.LEAD, "lead", str(data.get("prompt", "")),

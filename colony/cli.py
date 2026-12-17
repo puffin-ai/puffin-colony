@@ -780,9 +780,11 @@ def launch(config: dict, args, session: str, role: str, prompt: str, title: str 
 
         if low := capacity.memory_floor(config):
             raise hosting.NoRoom(low)
-        checked = getattr(args, "room_checked", False) or getattr(args, "resume", "")  # a resume reopens a helper that had a slot
-        if not checked and (full := capacity.full_here(config)):  # whoever asks
-            raise hosting.NoRoom(f"{opened_name(session, title)} did not open: {full}")
+        with capacity.opening_lock(config):  # the count and this helper's note, one open at a time
+            full = "" if getattr(args, "resume", "") else capacity.full_here(config)  # a resume had its slot
+            if full:  # whoever asks
+                raise hosting.NoRoom(f"{opened_name(session, title)} did not open: {full}")
+            capacity.note_opened(config, session, role, account, person, lead)  # it holds its slot from now
     env = session_env(person, session, config_dir, lead, account)
     if computer := os.environ.get(f"{NAME.upper()}_COMPUTER"):  # a test host's sessions keep its name
         env[f"{NAME.upper()}_COMPUTER"] = computer
@@ -817,6 +819,8 @@ def launch(config: dict, args, session: str, role: str, prompt: str, title: str 
         elif untrusted:
             print(f"would wait: {trust_step(title, where, account, refused)}")
         return 0
+    if unanswered or shutil.which("claude") is None:
+        capacity.forget_opening(config, [session])  # it never opened, so its slot frees
     if unanswered:
         raise ColonyError(f"{opened_name(session, title)} not opened: {mcp_step(unanswered, root, account, config_dir)}")
     if shutil.which("claude") is None:
@@ -1832,9 +1836,8 @@ def open_builder(config: dict, args) -> int:
         return capacity.queue_open(config, args, args.name, lead, named_account)
     # never past this computer's slots unless a host takes it; an open here, never a host's, waits past the load limit
     if not args.dry_run and capacity.refuse_past_room(config, args, args.name) is None:
-        waited = capacity.wait_for_room(capacity.load_limit(config), {"pid": os.getpid(), "session": args.name,
-                                                                      "lead": lead, "command": f"{NAME} open {args.name}"})
-        args.room_checked = not waited  # just counted; after a wait in the load queue, launch counts again
+        capacity.wait_for_room(capacity.load_limit(config), {"pid": os.getpid(), "session": args.name, "lead": lead,
+                                                             "command": f"{NAME} open {args.name}"})
     if lead and not args.dry_run:
         wait.expect_status(config["project"]["name"], lead, args.name)
     if last is not None:
@@ -2061,6 +2064,17 @@ def main_root() -> Path | None:
     return Path(common).resolve().parent if common else None
 
 
+RECENT = 10  # seconds a listing of this computer's sessions stays recent enough for a helper's count (recent_sessions)
+_listed: dict[str, tuple[float, list[dict]]] = {}  # each project's last listing in this process, with when
+
+
+def recent_sessions(config: dict) -> list[dict]:
+    """running_sessions, or this process's own listing of them from the last RECENT seconds, so the count launch makes
+    right after its caller's costs no second `claude agents` per account."""
+    held = _listed.get(config["project"]["name"])
+    return held[1] if held and time.monotonic() - held[0] < RECENT else running_sessions(config)
+
+
 def running_sessions(config: dict) -> list[dict]:
     """Every running Colony session of this project on this computer, as `claude agents --json` lists it per
     settings folder (session_folders), background and interactive, a session in a cmux workspace included. Each comes
@@ -2096,6 +2110,7 @@ def running_sessions(config: dict) -> list[dict]:
             if name:
                 found.append({**agent, **extra, "listed": agent.get("name", ""), "name": f"{project}-{name}",
                               "config_dir": folder})
+    _listed[project] = (time.monotonic(), found)
     return found
 
 

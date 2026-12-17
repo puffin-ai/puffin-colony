@@ -129,7 +129,12 @@ def test_stop_of_a_session_the_ledger_shows_ended_here_finds_nothing_to_stop(ses
     recover.update(project, "builder-61", lambda entry: entry.update(name="builder-61", id="s-61", seen=earlier,
                                                                      ended=earlier, reason="other"))
     recover.update(project, "builder-70", lambda entry: entry.update(name="builder-70", id="s-70", seen=earlier))
+    from colony import capacity
+
+    capacity.remember_opened(CONFIG, "builder-8", "builder", "ana", "ana", "")  # it never showed in `claude agents`
+    assert capacity.local_helpers(CONFIG, []) == ["builder-8"]
     assert stop.stop(CONFIG, Namespace(names=["builder-8", "demo-builder-61"], force=False)) == 0
+    assert capacity.local_helpers(CONFIG, []) == []  # a stop of a session already ended frees its slot too
     out = capsys.readouterr().out
     assert "builder-8 already ended on this computer, stopped by ana-legal-lead 72 h ago: nothing to stop" in out
     assert "demo-builder-61 already ended on this computer, ended 72 h ago: nothing to stop" in out

@@ -16,6 +16,48 @@ from colony import capacity, cli, portable, wait
 REAL_FIRST_RUN = cli.first_run
 REAL_READ_LOAD = capacity.read_load
 REAL_CLAIM_FOLDER = wait.claim_folder
+REAL_COLONY = Path.home() / ".colony"  # the real state folder, read before any test moves HOME
+# The projects the tests' configs name. Their folders in the real ~/.colony are the ones a test that leaks writes,
+# and no real session uses them; the rest, such as ~/.colony/gh, a live session on this computer may write meanwhile.
+TEST_PROJECTS = ("demo", "x", "puffin-colony")
+
+
+def colony_files() -> dict[str, int]:
+    """Each file in the test projects' folders under the real ~/.colony, `<name>` or `<name>@<owner>-<repo>`, with
+    the time it last changed."""
+    found = {}
+    tops = [entry for entry in (os.listdir(REAL_COLONY) if REAL_COLONY.is_dir() else [])
+            if entry.partition("@")[0] in TEST_PROJECTS]
+    for folder, _, names in (walked for top in tops for walked in os.walk(REAL_COLONY / top)):
+        for name in names:
+            try:
+                found[os.path.join(folder, name)] = os.stat(os.path.join(folder, name)).st_mtime_ns
+            except OSError:
+                continue
+    return found
+
+
+OUTER_ENV = "PUFFIN_TESTS_OUTER_RUN"  # set by the outermost run, so a test's own pytest run leaves the check to it
+
+
+def pytest_sessionstart(session):
+    if not os.environ.get(OUTER_ENV):
+        os.environ[OUTER_ENV] = "1"
+        session.config.colony_before = colony_files()
+
+
+def pytest_sessionfinish(session, exitstatus):
+    """The suite fails when a test wrote a file under the real ~/.colony (colony_files), which belongs to the person's
+    own sessions: in a live run the batch tests filled the real gate record. Each test keeps its state in its own
+    folder."""
+    before = getattr(session.config, "colony_before", None)
+    if before is None:
+        return
+    written = sorted(path for path, changed in colony_files().items() if before.get(path) != changed)
+    if written:
+        print(f"\nThe tests wrote {len(written)} file(s) under the real {REAL_COLONY}, which no test may touch:",
+              *(f"  {path}" for path in written[:20]), sep="\n")
+        session.exitstatus = pytest.ExitCode.TESTS_FAILED
 
 
 def system_path() -> list[str]:
@@ -211,6 +253,14 @@ def own_later_list(monkeypatch, tmp_path):
     entries or writes the real ~/.colony/<project>/later.json, which a test whose fixtures keep the real home would."""
     from colony import batch
     monkeypatch.setattr(batch, "later_path", lambda config: tmp_path / "colony-later" / f"{batch.LATER}.json")
+
+
+@pytest.fixture(autouse=True)
+def own_gate_record(monkeypatch, tmp_path):
+    """Each test keeps the gate record, the head commits its batches gated, in its own folder, so no test writes the
+    real ~/.colony/<project>/gates.json, which the ready guard reads."""
+    from colony import batch
+    monkeypatch.setattr(batch, "gates_path", lambda project: tmp_path / "colony-gates" / f"{batch.GATES}.json")
 
 
 @pytest.fixture(autouse=True)

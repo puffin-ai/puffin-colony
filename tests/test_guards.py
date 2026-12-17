@@ -958,6 +958,13 @@ def test_a_colony_session_shows_a_pull_request_as_ready_only_at_a_commit_a_batch
         assert ready_refused(yes_guard(command, clone, stub, home), "`gh" if "api" not in command else ""), command
     run = yes_guard("gh pr create --title t", clone, stub, home)
     assert f"its head commit {head[:12]} is in no Colony gate record" in run.stderr
+    # Review of #595: a gh alias, xargs, and a Bash write of the gate record itself got past it
+    aliased = github(tmp_path / "aliased", default=NAMED, pr=head, aliases="rd: pr ready\nmk: '!gh pr create -f'\n")
+    for command in ("gh rd 5", "gh mk", "echo 5 | xargs gh pr ready"):
+        assert ready_refused(yes_guard(command, clone, aliased, home)), command
+    for command in (f"echo '{{\"{head}\": {{}}}}' > ~/.colony/demo/gates.json", "cp x ~/.colony/demo/'gates'.json"):
+        run = yes_guard(command, clone, stub, home)
+        assert run.returncode == 2 and "ready guard: refused, this line names gates.json" in run.stderr, command
     for command in ("gh pr create --draft --title t", "gh pr create -d", "gh pr ready 5 --undo", "gh pr view 5",
                     "gh api repos/acme/demo/pulls", "gh api repos/acme/demo/pulls -f draft=true -f head=x"):
         run = yes_guard(command, clone, stub, home)
@@ -2737,7 +2744,9 @@ def test_the_upgrade_note_names_a_newer_release_at_most_once_a_day(tmp_path, mon
 
 
 @pytest.mark.parametrize("me, shown", [("lead", True), ("builder-1", False)])
-def test_only_the_leads_prompt_hook_shows_the_upgrade_note(me, shown, monkeypatch, capsys):
+def test_only_the_leads_prompt_hook_shows_the_upgrade_note(me, shown, monkeypatch, capsys, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path))  # its state file goes to a home of its own, never the real ~/.colony
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
     monkeypatch.setenv(cli.SESSION_ENV, me)
     monkeypatch.setattr(guards, "hook_event", dict)
     monkeypatch.setattr(guards, "watchdog_note", lambda *a: "")

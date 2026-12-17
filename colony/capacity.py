@@ -406,13 +406,30 @@ def account_line(config: dict, me: str) -> str:
     return ""
 
 
-def remember_opened(config: dict, session: str, role: str, account: str, person: str, lead: str) -> None:
-    """Note a session Colony opened, by its name: its role, account, person and lead, so a restart after a limit or a
-    sleep opens it the same way (restart)."""
+@contextmanager
+def opening_lock(config: dict):
+    """This computer's lock on opened.json: launch holds it from a helper's count of this computer's helpers
+    (full_here) to its note there (note_opened), so two opens at once never both take the last slot, and every write of
+    the file holds it, so no write drops another's entry."""
+    path = state(config["project"]["name"], "opened").with_suffix(".lock")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "a") as handle, portable.lock(handle):
+        yield
+
+
+def note_opened(config: dict, session: str, role: str, account: str, person: str, lead: str) -> None:
+    """remember_opened's write, for a caller that holds opening_lock."""
     project = config["project"]["name"]
     opened = read(project, "opened")
     opened[session] = {"role": role, "account": account, "person": person, "lead": lead, "at": time.time()}
     wait.write_json(state(project, "opened"), opened)
+
+
+def remember_opened(config: dict, session: str, role: str, account: str, person: str, lead: str) -> None:
+    """Note a session Colony opened, by its name: its role, account, person and lead, so a restart after a limit or a
+    sleep opens it the same way (restart)."""
+    with opening_lock(config):
+        note_opened(config, session, role, account, person, lead)
 
 
 # Waves: helpers on accounts under their caps, within this computer's room
@@ -708,18 +725,20 @@ def forget_opening(config: dict, names: list[str]) -> None:
     """Stop counting the given helpers as opening here (local_helpers), as `colony stop` does for the ones it stops,
     so their slots free at once."""
     project = config["project"]["name"]
-    opened = read(project, "opened")
-    if any(isinstance(opened.get(name), dict) and "at" in opened[name] for name in names):
-        for name in names:
-            if isinstance(opened.get(name), dict):
-                opened[name].pop("at", None)
-        wait.write_json(state(project, "opened"), opened)
+    with opening_lock(config):
+        opened = read(project, "opened")
+        if any(isinstance(opened.get(name), dict) and "at" in opened[name] for name in names):
+            for name in names:
+                if isinstance(opened.get(name), dict):
+                    opened[name].pop("at", None)
+            wait.write_json(state(project, "opened"), opened)
 
 
 def full_here(config: dict) -> str:
     """Why this computer opens no more helpers by their count, its helper cap (limits' helpers), or "" while it has a
-    slot. launch asks it before every helper it opens here, unless its caller just counted (args.room_checked)."""
-    room = limits(config, running=len(local_helpers(config, cli.running_sessions(config))))
+    slot. launch asks it under opening_lock before every helper it opens here. The listing may be the one the caller
+    just read (cli.recent_sessions): a helper Colony opened since is in opened.json, which it reads afresh."""
+    room = limits(config, running=len(local_helpers(config, cli.recent_sessions(config))))
     return room_reason({**room, "why": []}) if room["running"] >= room["helpers"] else ""
 
 
@@ -801,7 +820,7 @@ def open_wave(config: dict, args, count: int, taken: set[str]) -> tuple[int, str
         # every wave asks the computer with the most room (hosting.choose), but the fallback for a request no host
         # answered opens here, so it never replays as another open request
         opening = argparse.Namespace(**{**vars(args), "name": name, "here": False, "account": account,
-                                        "hosts": asks, "here_left": here_left, "room_checked": here_left > 0,
+                                        "hosts": asks, "here_left": here_left,
                                         "account_why": why})
         sent = sum(map(len, hosting.planned.values()))
         prompt = (cli.warm_prompt(name, config, orders) if getattr(args, "warm", False)
