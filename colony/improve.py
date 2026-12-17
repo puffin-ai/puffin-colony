@@ -796,17 +796,26 @@ _review: dict = {"at": None, "cards": None}
 
 
 def in_review(config: dict, now: float) -> set | None:
-    """The numbers of the board's In review cards: done-posted and not yet merged, since a merge moves a card to Done.
-    None when the board is off or can't be read, so no card counts as waiting on a guess. Read at most every
-    REVIEW_MINUTES."""
-    from colony import progress
+    """The numbers of the board's open In review cards: done-posted and not yet merged, since a merge moves a card to
+    Done. None when the board is off or can't be read, so no card counts as waiting on a guess. Read at most every
+    REVIEW_MINUTES, from the board's items alone, through gh's shared read copy (wait.gh): never each card's issue,
+    which the progress survey reads and this needs none of."""
+    from colony import board
 
     at = _review["at"]
     if at is not None and 0 <= now - at < REVIEW_MINUTES * 60:
         return _review["cards"]
-    cards, note = progress.cards_or_note(config)
-    _review.update(at=now, cards=None if note else {card.number for card in cards if card.status == "In review"})
-    return _review["cards"]
+    cards = None
+    if config.get("features", {}).get("board", True):
+        try:
+            found = board.find_board(config)
+            cards = None if found is None else {
+                item["number"] for item in board.items(found) if item.get("state") in (None, "", "OPEN")
+                and board.field_value(item, "Status") == "In review"}
+        except (cli.ColonyError, OSError, ValueError, KeyError):
+            cards = None
+    _review.update(at=now, cards=cards)
+    return cards
 
 
 def batch_step(config: dict, card) -> str:
@@ -883,14 +892,15 @@ def running_check(config: dict, now: float | None = None, alive: list | None = N
     step it is stuck in (stuck_step), so a card that never finishes is still a bug; task_done counts it no second time.
     A card done-posted and not merged past it since its done line is one too (waiting_check). Each bug's line goes to
     the live orchestrator, else back to the caller. The live sessions are read only when a task is late. It never
-    raises, and does nothing with improve off."""
+    raises, and does nothing with improve off. With no task opened or done in the last RUNNING_HOURS in this clone's
+    history it reads nothing more, so the watchdog's timer makes no GitHub call for it."""
     from colony import cycle
 
     now = time.time() if now is None else now
     try:
-        if not enabled(config):
-            return []
         records = read()
+        if not open_tasks(records, now) and not done_tasks(records, now) or not enabled(config):
+            return []
         factor = float(settings(config)["bug_factor"])
         late = [(opened, expected_total(opened)) for opened in open_tasks(records, now)
                 if not late_while_running(records, opened)]

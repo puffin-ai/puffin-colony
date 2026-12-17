@@ -983,18 +983,35 @@ def test_the_waiting_line_goes_to_the_orchestrator_and_the_report_until_the_merg
     assert "Waiting past it" not in "\n".join(improve.page_lines(done_card, T0 + 3800))
 
 
-def test_the_board_is_read_at_most_every_few_minutes(repo, monkeypatch):
-    from colony import progress
+def board_items(*cards: tuple[int, str, str]) -> list[dict]:
+    """Board items as board.items gives them: each (number, Status, issue state)."""
+    return [{"number": n, "state": state, "fields": {"status": status}} for n, status, state in cards]
+
+
+def test_the_board_is_read_at_most_every_few_minutes_from_its_items_alone(repo, monkeypatch):
+    from colony import board, progress
 
     reads = []
     monkeypatch.setattr(improve, "_review", {"at": None, "cards": None})
-    monkeypatch.setattr(progress, "cards_or_note", lambda config: reads.append(1) or (
-        [progress.Card(7, "t", "In review"), progress.Card(8, "t", "Done")], None))
-    assert improve.in_review({}, T0) == {7}
+    monkeypatch.setattr(board, "find_board", lambda config: {"id": "P1"})
+    monkeypatch.setattr(board, "items", lambda found: reads.append(1) or board_items(
+        (7, "In review", "OPEN"), (8, "Done", "OPEN"), (9, "In review", "CLOSED")))
+    monkeypatch.setattr(progress, "window_of", lambda *a: pytest.fail("no card's issue is read"))
+    assert improve.in_review({}, T0) == {7}  # a closed card is Done whatever its Status says
     assert improve.in_review({}, T0 + (improve.REVIEW_MINUTES * 60 - 1)) == {7} and len(reads) == 1
     assert improve.in_review({}, T0 + improve.REVIEW_MINUTES * 60) == {7} and len(reads) == 2
-    monkeypatch.setattr(progress, "cards_or_note", lambda config: ([], "Progress: unknown"))
+    monkeypatch.setattr(board, "items", lambda found: (_ for _ in ()).throw(cli.ColonyError("gh failed")))
     assert improve.in_review({}, T0 + 3 * improve.REVIEW_MINUTES * 60) is None
+    assert improve.in_review({"features": {"board": False}}, T0 + 5 * improve.REVIEW_MINUTES * 60) is None
+
+
+def test_the_running_check_reads_nothing_with_no_task_opened_or_done_lately(repo, monkeypatch):
+    config = config_with(repo)
+    for name in ("in_review", "live_sessions", "orchestrator", "enabled"):
+        monkeypatch.setattr(improve, name, lambda *a, name=name: pytest.fail(f"{name} was called"))
+    assert improve.running_check(config, T0) == []
+    improve.append({"kind": "open", "card": 7, "tier": "S", "expected": {"edit": 2.0}, "at": T0 - 49 * 3600})
+    assert improve.running_check(config, T0) == []  # history, older than RUNNING_HOURS
 
 
 def test_the_factor_comes_from_colony_toml(repo):
