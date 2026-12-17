@@ -326,8 +326,17 @@ def test_a_batch_loops_a_fix_to_its_card_and_opens_the_pr(repo, config, stubs, c
     assert "demo/fix-b1-12-r1" in git(repo, "branch", "--list", "demo/fix-*")
     reports = Path(config["project"]["worktrees"]) / "demo-batch-b1" / ".colony" / "reports" / "b1"
     body = (reports / "pr.md").read_text()
+    result = (reports / "result.md").read_text()
+    head = json.loads((reports / "state.json").read_text())["rounds"][-1]["head"]
+    assert result.startswith("result: done\n\n" + "".join(f"- {line}\n" for line in [
+        "batch: finished after round 2, with a pull request into main",
+        f"checks: passed in round 2, `true`, on commit {head[:12]} (checks-2.md)",
+        "review: ran in 2 rounds; round 2 counted 0 open",
+        "walk: skipped in round 2 by rule walk-paths: this change touches none of [gate] walk_paths (web/); no round "
+        "walked", "open: none", "production: not verified by this batch"]) + "\n- Round 1: open 3, walk skipped, ")
+    assert body.startswith(result.split("\n\n- Round 1")[0] + "\n\n## Cards\n")  # the same block tops the PR
     assert "## Open problems by round\n3 → 0\n" in body
-    assert "| 1 | 3 | skipped | pass |" in body and "| 2 | 0 | skipped | pass |" in body
+    assert "| 1 | 3 | skipped (walk-paths) | pass |" in body and "| 2 | 0 | skipped (walk-paths) | pass |" in body
     assert "| review | 2 | 3.0 | $0.50 |" in body and "None." in body
     gh = stubs["gh"].read_text().splitlines()
     create = gh.index("create") - 1  # after the card stats read each card with `gh issue view`
@@ -1168,7 +1177,7 @@ def test_every_batch_that_runs_ends_with_tidy_whether_it_opens_its_pr_or_stops(r
     assert batch.run_batch(config, batch_args(repo, "11=card/a", dry_run=True)) == 0
     assert stubs["tidy"].read_text() == "b1\nb2\n"  # a dry run runs nothing, tidy included
     body = (Path(config["project"]["worktrees"]) / "demo-batch-b1" / ".colony" / "reports" / "b1" / "pr.md").read_text()
-    assert body.startswith("## Cards\n- Closes #11, from `card/a`\n- Closes #12, from `card/b`\n")
+    assert body.startswith("result: done\n") and "\n\n## Cards\n- Closes #11, from `card/a`\n- Closes #12, from `card/b`\n" in body
 
 
 def test_the_pr_lists_tests_a_commit_names_as_removed_or_weakened_and_added_skip_marks(repo, config, stubs):
@@ -1202,8 +1211,8 @@ def test_a_card_named_by_keep_open_is_referenced_not_closed_and_a_stray_one_is_r
     args.keep_open = ["#12"]
     assert batch.run_batch(config, args) == 0
     body = (Path(config["project"]["worktrees"]) / "demo-batch-b1" / ".colony" / "reports" / "b1" / "pr.md").read_text()
-    assert body.startswith("## Cards\n- Closes #11, from `card/a`\n- Refs #12, from `card/b`: it stays open, since "
-                           "a run after the merge decides it\n")
+    assert ("\n\n## Cards\n- Closes #11, from `card/a`\n- Refs #12, from `card/b`: it stays open, since "
+            "a run after the merge decides it\n") in body
     assert cards.finishing([{"body": body, "state": "MERGED"}]).keys() == {11}  # tidy closes #11 alone
     args = batch_args(repo, "11=card/a")
     args.keep_open = ["13"]
@@ -1336,6 +1345,21 @@ def test_once_walks_one_time_and_no_later_round_walks_even_after_a_failed_walk()
     assert not batch.should_walk(settings, [{"walk": "skipped"}, {"walk": "fail"}], ["web/panel.tsx"], "once")
 
 
+def test_each_walk_skip_reason_names_the_rule_that_gave_it():
+    settings = {"walk": True, "walk_paths": ["web/"]}
+    reasons = {"walk-off": batch.walk_skip({"walk": False}, [], ["web/a.tsx"]),
+               "fast": batch.walk_skip({"walk": False, "walk_off": batch.FAST_WALK_OFF}, [], ["web/a.tsx"]),
+               "tiny": batch.walk_skip({"walk": False, "walk_off": batch.TINY_WALK_OFF}, [], ["web/a.tsx"]),
+               "later": batch.walk_skip(settings, [], ["web/a.tsx"], "later"),
+               "once": batch.walk_skip(settings, [{"walk": "fail"}], ["web/a.tsx"], "once"),
+               "no-screen-file": batch.walk_skip(settings, [{"walk": "pass"}], ["web/a.ts"]),
+               "walk-paths": batch.walk_skip(settings, [], ["api/a.py"])}
+    assert {rule: batch.skip_rule(reason) for rule, reason in reasons.items()} == {rule: rule for rule in reasons}
+    assert batch.skip_rule("no walk here") == "other"
+    assert batch.walk_word({"walk": "skipped", "walk_skip": reasons["walk-paths"]}, full=False) == "skipped (walk-paths)"
+    assert batch.walk_word({"walk": "skipped"}) == "skipped"  # a round from before 0.20 keeps no reason
+
+
 def test_loop_walks_again_after_each_failed_walk_until_one_passes():
     settings = {"walk": True, "walk_paths": ["web/"]}
     assert batch.should_walk(settings, [{"walk": "fail"}], ["api/app.py"], "loop")
@@ -1351,7 +1375,11 @@ def test_a_batch_whose_cards_change_no_walk_path_skips_the_walk_and_says_so(repo
     assert "round 2 skips the walk: this change touches none of [gate] walk_paths (web/)" in out
     assert "walker" not in stubs["claude"].read_text().lower()
     body = (Path(config["project"]["worktrees"]) / "demo-batch-b1" / ".colony" / "reports" / "b1" / "pr.md").read_text()
-    assert "| 1 | 3 | skipped |" in body
+    assert "| 1 | 3 | skipped (walk-paths) |" in body
+    result = (Path(config["project"]["worktrees"]) / "demo-batch-b1" / ".colony" / "reports" / "b1" / "result.md")
+    for r, left in ((1, 3), (2, 0)):  # the tracked report keeps each round's rule and reason, which bench reads too
+        assert (f"- Round {r}: open {left}, walk skipped, checks pass; walk skipped by rule walk-paths: this change "
+                "touches none of [gate] walk_paths (web/)\n") in result.read_text()
 
 
 class Clock:
@@ -1750,7 +1778,9 @@ def test_fast_runs_the_fast_check_once_with_no_agents_and_writes_gate_fast_in_th
     assert not stubs["claude"].exists()
     body = (Path(config["project"]["worktrees"]) / "demo-batch-b1" / ".colony" / "reports" / "b1" / "pr.md").read_text()
     assert body.startswith("gate: fast\n")
-    assert "| 1 | skipped | skipped | pass |" in body and "- Round 1: `true` pass" in body
+    assert "| 1 | skipped | skipped (fast) | pass |" in body and "- Round 1: `true` pass" in body
+    assert "walk skipped by rule fast: `colony batch --fast` runs no walk" in \
+        (Path(config["project"]["worktrees"]) / "demo-batch-b1" / ".colony" / "reports" / "b1" / "result.md").read_text()
     assert config["gate"]["walk"] is True and config["gate"]["max_rounds"] == 3  # the default gate is unchanged
 
 
@@ -1768,7 +1798,7 @@ def test_a_tiny_card_gets_the_fast_check_and_one_cheap_reviewer_and_opens_its_ow
     assert "walker" not in claude.lower()
     body = (Path(config["project"]["worktrees"]) / "demo-batch-b1" / ".colony" / "reports" / "b1" / "pr.md").read_text()
     assert body.startswith("gate: tiny\n") and "- Closes #13, from `card/c`" in body
-    assert "- Round 1: `echo quick` pass" in body and "| 1 | 0 | skipped | pass |" in body
+    assert "- Round 1: `echo quick` pass" in body and "| 1 | 0 | skipped (tiny) | pass |" in body
     args.dry_run, args.name = True, "b2"
     assert batch.run_batch(config, args) == 0
     assert "--model m-reviewer --effort low" in capsys.readouterr().out  # the cheap reviewer
@@ -2078,7 +2108,7 @@ def test_a_batch_checks_only_the_areas_its_change_touched_and_minutes_md_shows_w
     reports = wt / "demo-batch-b1" / ".colony" / "reports" / "b1"
     body = (reports / "pr.md").read_text()
     assert "- Round 1: `echo api >> ../areas.txt` pass" in body
-    assert "- Round 2: skipped, the change touches no check area" in body and "| 2 | 0 | skipped | skipped |" in body
+    assert "- Round 2: skipped, the change touches no check area" in body and "| 2 | 0 | skipped (walk-paths) | skipped |" in body
     assert re.search(r"\| saved: checks \| 2 \| (8[01]\.\d|8[12]\.0) \| \$0\.00 \|", body)
     assert "| saved: walk | 2 | 54.0 | $12.00 |" in body
     state = (reports / "state.json").read_text()
@@ -2178,6 +2208,24 @@ def test_a_change_outside_every_area_whose_check_says_not_run_is_taken_by_the_ba
     assert batch.unchecked(f"done, builder-1/7 pushed, {out.splitlines()[-1]}") == "did not run"
 
 
+def test_a_rounds_checks_report_names_its_commit_tree_computer_minutes_count_and_log(repo, config, stubs,
+                                                                                     monkeypatch):
+    monkeypatch.setenv("COLONY_STUB_MODE", "clean")
+    monkeypatch.setenv("COLONY_COMPUTER", "test-mac")
+    config["project"]["checks"] = "echo '==== 3 passed, 1 skipped in 0.20s ===='; echo all done"
+    assert batch.run_batch(config, batch_args(repo, "11=card/a")) == 0
+    wt = Path(config["project"]["worktrees"]) / "demo-batch-b1"
+    reports = wt / ".colony" / "reports" / "b1"
+    head = json.loads((reports / "state.json").read_text())["rounds"][0]["head"]
+    report = (reports / "checks-1.md").read_text()
+    assert report.startswith("checks: pass\n\n`echo '==== 3 passed, 1 skipped in 0.20s ===='; echo all done` exited 0: "
+                             "all done\n")
+    assert f"- commit {head} (tree {git(wt, 'rev-parse', head + '^{tree}')})\n" in report
+    assert re.search(r"^- ran on this computer \(test-mac\) in \d+\.\d minutes$", report, re.M)
+    assert "- tests: 3 passed, 1 skipped in 0.20s\n" in report
+    assert "- log: `checks-1.log` on test-mac, not committed\n" in report
+
+
 def test_a_batch_round_whose_checks_only_say_not_run_reports_not_run_not_pass(repo, config, stubs, tmp_path):
     (tmp_path / "nothing.log").write_text(NOTHING_RAN)
     config["project"]["checks"] = f"cat {(tmp_path / 'nothing.log').as_posix()}"
@@ -2185,7 +2233,7 @@ def test_a_batch_round_whose_checks_only_say_not_run_reports_not_run_not_pass(re
     reports = Path(config["project"]["worktrees"]) / "demo-batch-b1" / ".colony" / "reports" / "b1"
     assert (reports / "checks-1.md").read_text().startswith("checks: not run")
     body = (reports / "pr.md").read_text()
-    assert "| 1 | 3 | skipped | not run |" in body
+    assert "| 1 | 3 | skipped (walk-paths) | not run |" in body
     assert "` not run: its output only says NOT RUN: FAST web passed in 0s." in body
 
 
@@ -2368,6 +2416,9 @@ def test_after_the_last_round_each_open_finding_becomes_a_card_and_the_pr_lists_
     assert made[0] == ("Batch b1 left open: line 1 is wrong — tests — change it", "S", "pat-lead", False)
     body = (Path(config["project"]["worktrees"]) / "demo-batch-b1" / ".colony" / "reports" / "b1" / "pr.md").read_text()
     report = Path(config["project"]["worktrees"]) / "demo-batch-b1" / ".colony" / "reports" / "b1" / "result.md"
+    facts = report.read_text().split("\n\n")[1]
+    assert "- open: 3 findings, now cards #101, #77, #103\n" in facts and "- production: not verified by this batch" in facts
+    assert "- walk: skipped in round 3 by rule walk-paths: " in facts and facts in body
     assert report.read_text().splitlines()[0] == "result: 3 findings open"  # never `done` with findings carried
     assert improve.batch_step(config, 11) == "waiting for the person's merge"
     carried = body.split("## Left open, now cards\n", 1)[1].split("\n\n", 1)[0]
@@ -2405,6 +2456,11 @@ def test_a_walk_that_still_fails_in_the_last_round_stops_the_batch_until_the_per
     assert gh_beyond_done_lines(stubs) == ""  # no push, no pull request
     reports = Path(config["project"]["worktrees"]) / "demo-batch-b1" / ".colony" / "reports" / "b1"
     assert (reports / "result.md").read_text().startswith("result: stopped: walk failing in round 3 of 3")
+    facts = (reports / "result.md").read_text().split("\n\n")[1].splitlines()
+    assert facts[0].startswith("- batch: stopped after round 3: walk failing in round 3 of 3 (form")
+    assert facts[3:] == ["- walk: failed in round 3 (walk-3.md)",
+                         "- open: a failing walk from round 3, not made into cards, since the batch stopped",
+                         "- production: not verified by this batch"]
     reviews = stubs["claude"].read_text().count("You are the fresh batch reviewer")
     monkeypatch.setattr(batch, "_find_reports", lambda config, name, args=None: reports)
     assert batch.walked(config, Namespace(name="b1", result="pass", what=[], repo=str(repo))) == 0

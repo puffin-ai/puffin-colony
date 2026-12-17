@@ -247,6 +247,8 @@ It has one row per card: builder, size, how the card ended, predicted time, wall
 
 `colony stats --steps [--card N …]` prints the self-improving agent's table for the finished tasks in this clone's history: for each step, the expected, ideal and actual time, with a total row per task.
 
+`colony stats --batches` counts, from each batch's committed `.colony/reports/<batch>/result.md` alone, the batches that finished and stopped, those that finished with findings open, and the rounds whose walk passed, failed, was passed by the person, or was skipped, by the rule that skipped it (`walk-paths`, `no-screen-file`, `walk-off`, `fast`, `tiny`, `later`, `once`). A `result.md` from before Colony 0.20 counts too: its skipped walks as `unrecorded`, and a `result: done` whose last round still counted open findings as finished with findings open. `colony retro` puts the same counts for its batch in the retro agent's brief.
+
 ## Self-improve
 
 Colony watches its own speed and files issues against itself. It runs while the person's profile has `improve.enabled` on, which setup asks once, with `on` as the default ([profiles.md](profiles.md)). Its settings are `[improve]` in `colony.toml` ([configuration.md](configuration.md#improve)).
