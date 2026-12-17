@@ -848,21 +848,54 @@ def caller(args: tuple[str, ...] = ()) -> str:
     return f"{who} (status)" if status_write(args) else who
 
 
-GH_MACHINERY = frozenset({"gh", "gh_get", "log_call", "called_from"})  # wait.py's own steps of one gh call
+GH_MACHINERY = frozenset({"gh", "gh_get", "log_call", "called_from",
+                          "side_by_side"})  # wait.py's own steps of one gh call
 # Other modules' thin wrappers around wait.gh, which every call of theirs passes through: the trial of 2026-12-17
 # logged all 351 board calls as `board._gh`, which says nothing of the step that drove them.
 GH_WRAPPERS = frozenset({"board._gh", "board.graphql", "checks._gh", "checks._gh_json", "cli._gh_api"})
 
 
+ASKED_BY = threading.local()  # side_by_side's caller, for the calls its threads make (called_from)
+GH_AT_ONCE = 6  # the most gh calls one command makes side by side (side_by_side)
+
+
+def side_by_side(work, items) -> list:
+    """work(item) for each item, up to GH_AT_ONCE at once on threads, in the items' order: the independent GitHub
+    reads one step makes, such as a batch's read of each card, each about half a second, took that much times the
+    cards. An error in one is raised as from the plain loop, so `work` catches what a card may fail with. Each call
+    is logged as the caller's (called_from), not the thread's."""
+    import concurrent.futures as futures
+
+    items = list(items)
+    if len(items) < 2:
+        return [work(item) for item in items]
+    asked = called_from()
+
+    def side_thread(item):
+        ASKED_BY.where = asked
+        try:
+            return work(item)
+        finally:
+            ASKED_BY.where = None
+
+    with futures.ThreadPoolExecutor(max_workers=min(GH_AT_ONCE, len(items))) as pool:
+        return list(pool.map(side_thread, items))
+
+
 def called_from() -> str:
     """The colony function that asked for a gh call, as module.function, such as `presence.issue_comments`: the
     first frame outside the call's own steps (GH_MACHINERY) and the thin wrappers (GH_WRAPPERS), so a day of the
-    call log says which code spends the login's calls."""
+    call log says which code spends the login's calls. In side_by_side's threads a lambda is passed by, and a call
+    made in none of the colony functions the thread ran is the one side_by_side's caller asked for."""
+    asked = getattr(ASKED_BY, "where", None)
     frame = sys._getframe(1)
     while frame is not None:
         module, name = frame.f_globals.get("__name__", "?"), frame.f_code.co_name
         where = f"{module.removeprefix(cli.NAME + '.')}.{name}"
-        if not (module == __name__ and name in GH_MACHINERY) and where not in GH_WRAPPERS:
+        if asked and module == __name__ and name == "side_thread":
+            return asked
+        if not (module == __name__ and name in GH_MACHINERY) and where not in GH_WRAPPERS \
+                and not (asked and name == "<lambda>"):
             return where
         frame = frame.f_back
     return "?"

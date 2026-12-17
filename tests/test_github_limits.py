@@ -260,6 +260,17 @@ def test_the_call_log_names_the_function_that_asked_for_each_call(shared, monkey
                                                  "board.archive", here]
 
 
+def test_calls_made_side_by_side_are_logged_as_the_function_that_asked_and_come_back_in_order(shared):
+    def read_cards():
+        return wait.side_by_side(lambda n: (wait.gh("issue", "view", str(n), "--repo", "acme/demo"), n)[1], [1, 2, 3])
+
+    assert read_cards() == [1, 2, 3]
+    logged = [json.loads(line) for line in (wait.gh_home() / "calls.jsonl").read_text().splitlines()]
+    assert len(logged) == 3 and {call["from"] for call in logged} == {f"{__name__}.read_cards"}
+    with pytest.raises(cli.ColonyError, match="boom"):  # an error comes back as from the plain loop
+        wait.side_by_side(lambda n: (_ for _ in ()).throw(cli.ColonyError("boom")) if n == 2 else n, [1, 2, 3])
+
+
 @pytest.mark.parametrize("error, hint", [
     (wait.RateLimited("rate-limited, retry after 40 s", 40), False),
     (wait.GhError("gh project list: your token has not been granted the required scopes: read:project"), True),

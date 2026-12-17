@@ -70,6 +70,7 @@ A repair release. A batch's result tells the truth, a bug is reproduced before i
 ### A batch's fixed cost
 
 - Which project the board is, and its fields, are read once an hour on a computer instead of by every `colony post`, `take`, `card new` and `board set`: 73 of one trial batch's 614 GitHub calls. A field or option the kept list lacks is read again from GitHub, `colony board init` and a failed board write drop the kept copy, and each card's own item is still read before every write.
+- `colony card new` reads the open issues and the board's items side by side instead of one after the other. Every check stays: the open-card limit, the duplicate, overlap and reserved-name reads.
 
 ### What a session reads
 
