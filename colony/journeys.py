@@ -31,6 +31,7 @@ import difflib
 import fnmatch
 import hashlib
 import http.client
+import json
 import re
 import subprocess
 import tempfile
@@ -748,12 +749,27 @@ def runs_folder(config: dict) -> Path:
     return checks.colony_home(config) / "journeys"
 
 
-def read_runs(config: dict) -> dict[str, list[dict]]:
-    """Each check's kept runs, oldest first, keyed by its `by`."""
+def read_local_runs(config: dict) -> dict[str, list[dict]]:
+    """Each check's runs this computer kept, oldest first, keyed by its `by`."""
     from colony import wait
 
     found = wait.read_json(runs_folder(config) / "runs.json", {})
     return found if isinstance(found, dict) else {}
+
+
+def read_runs(config: dict) -> dict[str, list[dict]]:
+    """Each check's runs, oldest first, keyed by its `by`: this computer's, and the counted runs of every other
+    computer as the last sync read them from their refs (sync_shared)."""
+    from colony import wait
+
+    found = {by: list(runs) for by, runs in read_local_runs(config).items() if isinstance(runs, list)}
+    shared = wait.read_json(runs_folder(config) / "shared.json", {})
+    for theirs in (shared.values() if isinstance(shared, dict) else ()):
+        for by, runs in (theirs.items() if isinstance(theirs, dict) else ()):
+            if isinstance(runs, list):
+                merged = [*found.get(by, []), *(run for run in runs if isinstance(run, dict))]
+                found[by] = sorted(merged, key=lambda run: run.get("at") or 0)
+    return found
 
 
 def record_runs(config: dict, results: dict[str, dict]) -> None:
@@ -762,11 +778,104 @@ def record_runs(config: dict, results: dict[str, dict]) -> None:
 
     folder = runs_folder(config)
     with checks._locked(folder):
-        found = read_runs(config)
+        found = read_local_runs(config)
         for by, entry in results.items():
             kept = found.get(by) if isinstance(found.get(by), list) else []
             found[by] = [*kept, entry][-RUNS_KEPT:]
         wait.write_json(folder / "runs.json", found)
+
+
+SHARED_REFS = "refs/colony/journeys/"  # one ref per computer, each holding that computer's counted runs
+PUSH_TIMEOUT = 60  # seconds a push or fetch of the shared evidence may take
+
+
+def own_ref() -> str:
+    """This computer's evidence ref, `refs/colony/journeys/<computer>` (presence.computer), in letters git takes."""
+    from colony import presence
+
+    return SHARED_REFS + (re.sub(r"[^A-Za-z0-9_-]+", "-", presence.computer()).strip("-") or "computer")
+
+
+def has_origin(root: Path) -> bool:
+    """Whether the checkout has an `origin` remote to share evidence through."""
+    return not subprocess.run(["git", "remote", "get-url", "origin"], cwd=root, capture_output=True).returncode
+
+
+def publish(config: dict, root: Path) -> None:
+    """Write this computer's counted runs, those on a committed, clean tree, to its own ref (own_ref) as one commit
+    of `runs.json` and the file lists its runs name under `files/`, and push that ref to origin. Each computer writes
+    only its own ref, so two never conflict, and a person without Colony reads them with git. A push origin refuses,
+    or a checkout without origin, leaves the evidence on this computer alone, with a note for the refusal."""
+    from colony import freeze
+
+    def blob(text: str) -> str:
+        return freeze._git(root, "hash-object", "-w", "--stdin", text=text).stdout.strip()
+
+    counted = {by: [{k: v for k, v in run.items() if k != "log"} for run in runs if not run.get("dirty")]
+               for by, runs in read_local_runs(config).items() if isinstance(runs, list)}
+    counted = {by: runs for by, runs in counted.items() if runs}
+    if not counted:
+        return
+    keys = sorted({run[key] for runs in counted.values() for run in runs for key in ("files", "inputs")
+                   if run.get(key)})
+    rows = [f"100644 blob {blob(chr(10).join(files_of(config, key)) + chr(10))}\t{key}.txt" for key in keys]
+    rows.append(f"100644 blob {blob(json.dumps(counted, indent=1, sort_keys=True))}\truns.json")
+    if keys:
+        folder = freeze._git(root, "mktree", text="\n".join(rows[:-1]) + "\n").stdout.strip()
+        rows[:-1] = [f"040000 tree {folder}\tfiles"]
+    tree = freeze._git(root, "mktree", text="\n".join(rows) + "\n").stdout.strip()
+    made = freeze._git(root, "commit-tree", tree, "-m", f"colony journeys evidence from {own_ref()[len(SHARED_REFS):]}")
+    if made.returncode or not tree:
+        print(f"journeys run: the shared copy of the evidence was not made: {made.stderr.strip()[:200]}", flush=True)
+        return
+    sha = made.stdout.strip()
+    freeze._git(root, "update-ref", own_ref(), sha)
+    if not has_origin(root):
+        return
+    try:
+        push = subprocess.run(["git", "push", "--porcelain", "--force", "origin", f"{sha}:{own_ref()}"], cwd=root,
+                              capture_output=True, text=True, timeout=PUSH_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        push = subprocess.CompletedProcess([], 1, "", f"git push ran past {PUSH_TIMEOUT} s")
+    if push.returncode:
+        print(f"journeys run: origin refused the shared copy of the evidence, so only this computer reads these runs: "
+              f"{freeze.refusal(push)}. Origin must let your login push {SHARED_REFS}*", flush=True)
+
+
+def sync_shared(config: dict, root: Path) -> None:
+    """Fetch every computer's evidence ref from origin, when the checkout has one, and keep the other computers'
+    counted runs in `shared.json` and their file lists in `files/`, for read_runs. A fetch that fails keeps the copies
+    already here, with a note; this computer's own ref is never read back, since its runs.json holds more."""
+    from colony import checks, wait
+
+    if has_origin(root):
+        try:
+            fetched = subprocess.run(["git", "fetch", "-q", "--no-tags", "origin", f"+{SHARED_REFS}*:{SHARED_REFS}*"],
+                                     cwd=root, capture_output=True, text=True, timeout=PUSH_TIMEOUT)
+            why = fetched.stderr.strip()[-200:] if fetched.returncode else ""
+        except subprocess.TimeoutExpired:
+            why = f"git fetch ran past {PUSH_TIMEOUT} s"
+        if why:
+            print(f"journeys: the other computers' evidence was not fetched, so the last copy stands: {why}",
+                  flush=True)
+    refs = subprocess.run(["git", "for-each-ref", "--format=%(refname)", SHARED_REFS], cwd=root, capture_output=True,
+                          text=True).stdout.split()
+    shared, folder = {}, runs_folder(config)
+    for ref in (ref for ref in refs if ref != own_ref()):
+        def show(path: str) -> str:
+            return subprocess.run(["git", "show", f"{ref}:{path}"], cwd=root, capture_output=True, text=True).stdout
+        try:
+            runs = json.loads(show("runs.json") or "{}")
+        except ValueError:
+            continue
+        shared[ref[len(SHARED_REFS):]] = runs if isinstance(runs, dict) else {}
+        listed = subprocess.run(["git", "ls-tree", "--name-only", f"{ref}:files"], cwd=root, capture_output=True,
+                                text=True).stdout.split()
+        for name in (name for name in listed if not (folder / "files" / name).exists()):
+            (folder / "files").mkdir(parents=True, exist_ok=True)
+            (folder / "files" / name).write_text(show(f"files/{name}"), encoding="utf-8", newline="\n")
+    with checks._locked(folder):
+        wait.write_json(folder / "shared.json", shared)
 
 
 TRACE_OUT_ENV = "COLONY_TRACE_OUT"  # where the Python tracer writes each process's files
@@ -844,7 +953,6 @@ def executed_files(config: dict, root: Path, folder: Path) -> list[str]:
     """The repo files a traced run (traced_env) executed, from Node's coverage and the Python tracer's lists: only
     files git tracks in `root` count, so dependencies, build output and other ignored folders drop out, and so do the
     `[project] generated` globs."""
-    import json
     import urllib.request
 
     seen: set[str] = set()
@@ -997,14 +1105,30 @@ def run_checks(config: dict, root: Path, steps: list[Step]) -> dict[str, dict]:
             with log.open("wb") as out:
                 code = subprocess.run(args, shell=shell, cwd=root, env=env, stdout=out,
                                       stderr=subprocess.STDOUT).returncode
-            files = keep_files(config, executed_files(config, root, Path(trace)))
+            executed = executed_files(config, root, Path(trace))
         result = "pass" if code == 0 else "fail"
         for by in named:
             print(f"journeys run: {result} {by}" + ("" if code == 0 else f" (its output: {log})"), flush=True)
             results[by] = {"result": result, "commit": commit, "tree": tree, "dirty": dirty, "at": time.time(),
-                           "log": str(log), "files": files, "kind": kinds[by]}
+                           "log": str(log), "files": keep_files(config, executed), "kind": kinds[by],
+                           **inputs_of(config, root, [s for s in steps if any(c.by == by for c in s.checks)], by,
+                                       executed)}
     record_runs(config, results)
+    publish(config, root)
     return results
+
+
+def inputs_of(config: dict, root: Path, steps: list[Step], by: str, executed: list[str]) -> dict[str, str]:
+    """A run's inputs as the index held them when it ran: `inputs`, the list of files (keep_files) its steps'
+    `files` globs match, its test file and the files it executed, and `inputs_tree`, a digest of each one's path and
+    blob. Anyone can tell nothing relevant changed since the run's commit with `git diff --quiet <commit> HEAD --`
+    and that list."""
+    specs = [*(f":(glob){glob}" for step in steps for glob in step.files), f":(literal){by.split('::', 1)[0].strip()}",
+             *(f":(literal){path}" for path in executed)]
+    staged = subprocess.run(["git", "ls-files", "-s", "--", *specs], cwd=root, capture_output=True,
+                            text=True).stdout
+    paths = sorted({line.split("\t", 1)[1] for line in staged.splitlines() if "\t" in line})
+    return {"inputs": keep_files(config, paths), "inputs_tree": hashlib.sha256(staged.encode()).hexdigest()[:16]}
 
 
 def dirty_code(root: Path) -> bool:
@@ -1389,6 +1513,7 @@ def run(config: dict, args) -> int:
     --changed's ref, naming the changed product source no step covers (uncovered_line), or --all built steps, and
     fail when a check fails."""
     repo = cli.repo_root()
+    sync_shared(config, repo)
     journeys = map_or_refuse(config, repo)
     if args.steps:
         ids = [i for i in re.split(r"[,\s]+", args.steps) if i]
@@ -1412,8 +1537,10 @@ def run(config: dict, args) -> int:
 
 
 def show(config: dict, args) -> int:
-    """`colony journeys show`: each journey's steps with their state, last run and count of checks."""
+    """`colony journeys show`: each journey's steps with their state, last run and count of checks, after reading
+    the other computers' evidence (sync_shared)."""
     repo = cli.repo_root()
+    sync_shared(config, repo)
     journeys = map_or_refuse(config, repo)
     counted = {name: 0 for name in STATES}
     for journey, found in rows(config, repo, journeys):

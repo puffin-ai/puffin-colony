@@ -901,3 +901,70 @@ def test_a_run_records_its_kind_and_show_prints_it_beside_the_state(tracked, cap
     journeys.show(RUN_CONFIG, Namespace())
     assert any(line.startswith("  verified       student.berkeley.sources ") and
                ", proof: browser run on a local stack" in line for line in capsys.readouterr().out.splitlines())
+
+
+# Evidence every computer can read
+
+def as_computer(monkeypatch, tmp: Path, name: str) -> None:
+    """Act as the computer `name`: its own Colony home, beside `tmp`, outside the repo, and its own name."""
+    monkeypatch.setattr(checks, "HOME", tmp.parent / f"{tmp.name}-home-{name}")
+    monkeypatch.setenv("COLONY_COMPUTER", name)
+
+
+@pytest.fixture
+def two(tracked, tmp_path_factory):
+    """The map's repo as computer A's clone of a bare origin, and computer B's own clone of it, both outside it."""
+    outside = tmp_path_factory.mktemp("elsewhere")
+    origin, other = outside / "origin.git", outside / "b"
+    git(outside, "clone", "-q", "--bare", str(tracked), str(origin))
+    git(tracked, "remote", "add", "origin", str(origin))
+    git(outside, "clone", "-q", str(origin), str(other))
+    return tracked, other, origin
+
+
+def test_counted_runs_reach_every_computer_through_their_own_refs_and_a_person_reads_them_with_git(two, tmp_path,
+                                                                                                    monkeypatch):
+    a, b, origin = two
+    as_computer(monkeypatch, tmp_path, "ana-laptop")
+    [entry] = journeys.run_checks(RUN_CONFIG, a, [berkeley(a)]).values()
+    as_computer(monkeypatch, tmp_path, "bo-desk")
+    assert journeys.read_runs(RUN_CONFIG) == {}  # a fresh computer sees nothing until it syncs
+    journeys.sync_shared(RUN_CONFIG, b)
+    [theirs] = journeys.read_runs(RUN_CONFIG)[f"{TEST}::shows the title"]
+    assert (theirs["result"], theirs["commit"]) == ("pass", entry["commit"])
+    assert theirs["inputs_tree"] == entry["inputs_tree"]
+    rows = journeys.rows(RUN_CONFIG, b, journeys.load(RUN_CONFIG, b))
+    assert next(r["colour"] for _, found in rows for r in found if r["id"] == "student.berkeley.sources") == "verified"
+    journeys.run_checks(RUN_CONFIG, b, [berkeley(b)])  # both write at once, each its own ref, so neither conflicts
+    refs = git(origin, "for-each-ref", "--format=%(refname)", "refs/colony/journeys/").split()
+    assert refs == ["refs/colony/journeys/ana-laptop", "refs/colony/journeys/bo-desk"]
+    # A person without Colony: the runs, the commit and the files each was proven on, with git alone.
+    shown = json.loads(git(origin, "show", "refs/colony/journeys/ana-laptop:runs.json"))
+    [run] = shown[f"{TEST}::shows the title"]
+    assert "log" not in run and run["kind"] == "unit"
+    listed = git(origin, "show", f"refs/colony/journeys/ana-laptop:files/{run['inputs']}.txt").split("\n")
+    assert listed == [TEST]
+    commit(a, {"notes.txt": "unrelated\n"}, "an unrelated change")
+    assert git(a, "diff", "--quiet", run["commit"], "HEAD", "--", *listed) == ""  # nothing relevant changed
+    commit(a, {TEST: "test('shows the title') // edited\n"}, "the test changed")
+    with pytest.raises(Exception):
+        git(a, "diff", "--quiet", run["commit"], "HEAD", "--", *listed)
+
+
+def test_a_refused_push_keeps_the_evidence_on_this_computer_and_old_runs_stay_readable(two, tmp_path, monkeypatch,
+                                                                                       capsys):
+    from conftest import HOLDS_REFUSAL, refuse_holds
+
+    a, _, origin = two
+    as_computer(monkeypatch, tmp_path, "ana-laptop")
+    old = {"result": "pass", "commit": "c0", "tree": "t0", "at": 1.0, "log": ""}  # a run from before 0.20
+    journeys.record_runs(RUN_CONFIG, {f"{TEST}::shows the title": old})
+    refuse_holds(origin)
+    journeys.run_checks(RUN_CONFIG, a, [berkeley(a)])
+    out = capsys.readouterr().out
+    assert "origin refused the shared copy of the evidence, so only this computer reads these runs" in out
+    assert HOLDS_REFUSAL.split(": ", 1)[1] in out
+    kept = journeys.read_runs(RUN_CONFIG)[f"{TEST}::shows the title"]
+    assert [run["commit"] for run in kept] == ["c0", git(a, "rev-parse", "HEAD")]
+    assert git(origin, "for-each-ref", "refs/colony/journeys/") == ""
+    assert git(a, "for-each-ref", "--format=%(refname)", "refs/colony/journeys/") == "refs/colony/journeys/ana-laptop"

@@ -138,7 +138,26 @@ A card that adds a screen adds its step to the map in the same branch, and names
 
 Each `by` test's file picks its runner, the first glob that matches. Colony fills the runner's `{path}` and `{name}` in, each quoted as one word for the shell that runs it, so `-t {name}` takes a test name with spaces, commas and quotes whole. A runner with `{name}` runs one test per command. A runner without it runs a test file once, and its result stands for every check that names a test in that file. A `walk` or `look` check runs no command here. A check whose test file is missing, or that no runner matches, runs no command: it is recorded as `blocked`, and the run prints what is missing, such as `journeys run: blocked web/a.test.tsx::signs up (not run: the test file web/a.test.tsx is missing)`. A check whose test file does not hold its test name, as `colony journeys check` fails it, runs no command either: it is recorded as failed, so its step is failing.
 
-Colony records each check's result, pass, fail or blocked, with its level of proof (see [A step's state](#a-steps-state)), the commit, the git tree of the files as they were, uncommitted changes included, whether there were uncommitted changes, and the time, in `journeys/runs.json` beside the checks ledger under `~/.colony/<project>/`. It keeps the last 10 runs of each check, and each command's last output in `journeys/logs/`. The run ends on `journeys run: <n> check(s) of <n> step(s) passed`, or names the count that failed or was blocked and exits 1.
+Colony records each check's result, pass, fail or blocked, with its level of proof (see [A step's state](#a-steps-state)), the commit, the git tree of the files as they were, uncommitted changes included, whether there were uncommitted changes, and the time, in `journeys/runs.json` beside the checks ledger under `~/.colony/<project>/`. It keeps the last 10 runs of each check, and each command's last output in `journeys/logs/`. Each run also names its inputs: `inputs`, the list of files its steps' `files` match, its test file and the files it executed, and `inputs_tree`, a digest of each one's path and content as the commit held them.
+
+### Evidence every computer reads
+
+After each run Colony also writes this computer's counted runs, those on a committed, clean tree, to a ref of its own on origin, `refs/colony/journeys/<computer>`: one commit of `runs.json` and, under `files/`, the file lists its runs name. A run's log stays on the computer that ran it. Each computer writes only its own ref, so two computers writing at once never conflict, and nothing lands on a branch or in a pull request. `colony journeys show`, `colony journeys run` and `colony release` first fetch every computer's ref and read the other computers' runs beside this computer's own, so a fresh clone, another computer or CI sees the same states.
+
+A ref under `refs/colony/` is the shared copy rather than a tracked file, because a run that writes a tracked file leaves the checkout dirty, so its own runs would count for nothing, and two computers committing one file would conflict in every merge. `colony freeze` keeps its holds the same way, in `refs/colony/holds`.
+
+When origin refuses the push, as a code host's rule over `refs/colony/*` does, the run says so once, `journeys run: origin refused the shared copy of the evidence, so only this computer reads these runs: <origin's reason>`, and the runs stay in `runs.json` on this computer as before. A checkout without origin keeps the ref locally. A run from before Colony 0.20 reads as it always did.
+
+A person without Colony reads the evidence with git:
+
+```sh
+git fetch origin 'refs/colony/journeys/*:refs/colony/journeys/*'
+git show refs/colony/journeys/<computer>:runs.json
+git show refs/colony/journeys/<computer>:files/<inputs>.txt   # the files a run was proven on
+git diff --quiet <commit> HEAD -- $(git show refs/colony/journeys/<computer>:files/<inputs>.txt) && echo unchanged
+```
+
+The last line tells whether anything the run depended on changed since its commit. The run ends on `journeys run: <n> check(s) of <n> step(s) passed`, or names the count that failed or was blocked and exits 1.
 
 ### What a run records
 
