@@ -520,12 +520,56 @@ def latest_release() -> str | None:
 
 
 UPGRADE_EVERY = 24 * 3600  # the lead's note on a newer release shows at most once a day
-UPGRADE_TIMEOUT = 5  # seconds the note may spend asking GitHub for the tags
+UPGRADE_TIMEOUT = 5  # seconds the background read may spend asking GitHub for the tags
+RELEASES = "newest-release.txt"  # in wait.gh_home(): the newest release tag the background read found, or nothing
 
 
-def upgrade_note(config: dict, now: float | None = None, latest=latest_release) -> str:
+def known_release(now: float | None = None) -> str | None:
+    """The newest release tag as the background read (keep_releases) found it under UPGRADE_EVERY ago, "" when it
+    found none or couldn't reach GitHub, or None when there is no such read yet: then it starts one, which the prompt
+    hook never waits for."""
+    from colony import wait
+
+    path = wait.gh_home() / RELEASES
+    try:
+        if (time.time() if now is None else now) - path.stat().st_mtime < UPGRADE_EVERY:
+            return path.read_text(encoding="utf-8").strip()
+    except OSError:
+        pass
+    detach("keep_releases")
+    return None
+
+
+def keep_releases() -> None:
+    """The background half of the lead's upgrade note: ask GitHub for the newest release tag (latest_release) and keep
+    it, or nothing, for known_release."""
+    from colony import wait
+
+    tag = latest_release() or ""
+    path = wait.gh_home() / RELEASES
+    path.parent.mkdir(parents=True, exist_ok=True)
+    part = path.with_name(f".{path.name}.{os.getpid()}")
+    part.write_text(tag + "\n", newline="\n")
+    os.replace(part, path)
+
+
+def detach(function: str) -> None:
+    """Run one of this module's functions in a process of its own that the hook never waits for, in its own session
+    with no output: the network half of a hook's work. A failure to start it says so on stderr."""
+    package = str(Path(__file__).resolve().parent.parent)
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(filter(None, [package, os.environ.get("PYTHONPATH")]))}
+    try:
+        portable.start_group([sys.executable, "-c", f"from colony import guards; guards.{function}()"],
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env)
+    except OSError as e:
+        print(f"{cli.NAME}: {function} did not start: {e}", file=sys.stderr)
+
+
+def upgrade_note(config: dict, now: float | None = None, latest=None) -> str:
     """The lead's line when a newer Colony release than the running one, the repo's pin, exists, with a link to what
-    changed, at most once a day per project, else an empty string. The day counts from the last check."""
+    changed, at most once a day per project, else an empty string. The day counts from the last check. The tag comes
+    from `latest`, else from the background read (known_release): while that runs, the note waits for a later
+    prompt, so the prompt hook never asks GitHub itself."""
     from colony import wait
 
     now = time.time() if now is None else now
@@ -533,8 +577,10 @@ def upgrade_note(config: dict, now: float | None = None, latest=latest_release) 
     last = wait.read_json(path, 0)
     if isinstance(last, (int, float)) and now - last < UPGRADE_EVERY:
         return ""
+    tag = latest() if latest else known_release()
+    if tag is None:
+        return ""
     wait.write_json(path, now)
-    tag = latest()
     if not tag or version_of(tag) <= version_of(f"v{__version__}"):
         return ""
     return (f"{cli.DISPLAY} {tag} is out, and this repo pins v{__version__}; what changed: {GITHUB}/blob/{tag}/"
@@ -639,9 +685,11 @@ def outbox_path(config: dict) -> Path:
 
 
 @contextmanager
-def outbox_lock(config: dict, block: bool = True):
-    """Hold the outbox's file lock, and yield whether it is held: a flush that finds another one running skips."""
-    path = outbox_path(config).with_suffix(".lock")
+def outbox_lock(config: dict, block: bool = True, suffix: str = ".lock"):
+    """Hold the outbox's flush lock, and yield whether it is held: a flush that finds another one running skips. With
+    suffix `.edit.lock`, the lock on the file's contents, which only a read and write of the file holds, never a
+    post, so a hook that keeps a line never waits on GitHub behind a flush."""
+    path = outbox_path(config).with_suffix(suffix)
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "a") as handle, portable.lock(handle, block) as got:
         yield got
@@ -674,7 +722,8 @@ POST_FAILURES = (OSError, ValueError, KeyError, subprocess.SubprocessError)
 
 def flush_outbox(config: dict) -> int:
     """Post the outbox's lines, oldest first, and return how many posted. The first that fails again stays, with every
-    later one, for the next hook run or wait poll. It never raises, and skips while another flush runs."""
+    later one, for the next hook run or wait poll. It never raises, and skips while another flush runs. A line kept
+    while it posts stays, after the ones it didn't post."""
     from colony import transport, wait
 
     try:
@@ -696,7 +745,9 @@ def flush_outbox(config: dict) -> int:
                 except cli.ColonyError as e:
                     print(f"{cli.NAME}: an outbox line can never post, and is dropped: {e}", file=sys.stderr)
                 sent += 1
-            write_outbox(config, items[sent:])
+            with outbox_lock(config, suffix=".edit.lock"):
+                done = items[:sent]
+                write_outbox(config, [item for item in read_outbox(config) if item not in done])
             return sent
     except (OSError, ValueError, KeyError) as e:
         print(f"{cli.NAME}: the outbox was not read: {e}", file=sys.stderr)
@@ -707,7 +758,7 @@ def keep_in_outbox(config: dict, to: str, line: str, card: int | None = None) ->
     """Add a line to the end of the outbox, for issue `card`, or for the coordination issue or board when None
     (transport.send)."""
     item = {"to": to, "line": line, "at": time.time(), **({"card": int(card)} if card is not None else {})}
-    with outbox_lock(config):
+    with outbox_lock(config, suffix=".edit.lock"):
         write_outbox(config, [*read_outbox(config), item])
 
 

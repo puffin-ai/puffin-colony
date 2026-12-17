@@ -2176,6 +2176,36 @@ def test_the_ledger_hooks_never_ask_github(slow_github, run, monkeypatch):
     assert code == 0 and took < 1.0
 
 
+def test_keeping_a_line_never_waits_on_a_flush_that_posts(posted, monkeypatch):
+    guards.write_outbox(CONFIG, [{"to": "lead", "line": "for lead: first (from builder-1)"}])
+    with guards.outbox_lock(CONFIG):  # a flush posting now holds the flush lock, not the file's
+        guards.keep_in_outbox(CONFIG, "lead", "for lead: second (from builder-1)")
+    assert guards.flush_outbox(CONFIG) == 2
+    assert [call[-1] for call in posted] == ["for lead: first (from builder-1)", "for lead: second (from builder-1)"]
+
+
+def test_a_line_kept_while_a_flush_posts_stays_for_the_next(posted, monkeypatch):
+    guards.write_outbox(CONFIG, [{"to": "lead", "line": "for lead: first (from builder-1)"}])
+
+    def send(*args):
+        guards.keep_in_outbox(CONFIG, "lead", "for lead: during (from builder-2)")
+        posted.append(args)
+        return ""
+    monkeypatch.setattr(wait, "gh", send)
+    assert guards.flush_outbox(CONFIG) == 1
+    assert [item["line"] for item in guards.read_outbox(CONFIG)] == ["for lead: during (from builder-2)"]
+
+
+def test_the_upgrade_note_reads_the_tags_in_the_background_and_shows_on_a_later_prompt(posted, monkeypatch):
+    started = []
+    monkeypatch.setattr(guards, "detach", started.append)
+    monkeypatch.setattr(guards, "latest_release", lambda: "v99.0.0")
+    assert guards.upgrade_note(CONFIG) == "" and started == ["keep_releases"]  # nothing asked in the hook itself
+    getattr(guards, started[0])()  # what the background process runs
+    assert guards.upgrade_note(CONFIG).startswith("Puffin Colony v99.0.0 is out")
+    assert guards.upgrade_note(CONFIG) == "" and started == ["keep_releases"]  # once a day
+
+
 def hook_process(repo: Path, home: Path, *argv: str, event: dict, session: str = "builder-2", **env):
     """Run one hook as Claude Code does: a new colony process in `repo`, its event on stdin, with the stubs in
     home/bin first on PATH."""
@@ -2212,7 +2242,7 @@ def test_the_prompt_hook_process_ends_inside_its_budget_with_github_hanging(hook
 def test_a_hook_stuck_on_something_else_ends_itself_past_its_budget(hook_repo):
     repo, home = hook_repo
     (home / "bin" / "gh").write_text("#!/bin/sh\necho 'gh: connection refused' >&2\nexit 1\n")
-    lock = home / ".colony" / "demo" / "outbox.lock"
+    lock = home / ".colony" / "demo" / "outbox.edit.lock"
     lock.parent.mkdir(parents=True)
     with open(lock, "a") as handle, portable.lock(handle):  # another process holds the outbox for ever
         took, run = timed(lambda: hook_process(repo, home, "hooks", "stopped", event={"error": "server_error"}))

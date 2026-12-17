@@ -686,13 +686,12 @@ def last_handover(config: dict, name: str) -> dict | None:
 def team_comments(config: dict, number: int) -> list[dict]:
     """The comments on issue `number` that the team wrote, oldest first: by one of [people] logins, or, with none set,
     by someone GitHub says has access to the repo, as status comments are read (presence.by_team). An outsider's
-    comment on a public repo never reaches a session's prompt this way."""
+    comment on a public repo never reaches a session's prompt this way. They come from the waits' shared copy when it
+    holds them (presence.issue_comments), so the briefing seldom asks GitHub for them."""
     from colony import presence
 
-    out = wait.gh("api", "--paginate", f"repos/{config['project']['repo']}/issues/{number}/comments?per_page=100",
-                  "--jq", ".[]")
     logins = frozenset(str(login).lower() for login in config.get("people", {}).get("logins", []))
-    comments = [json.loads(line) for line in out.splitlines() if line.strip()]
+    comments = presence.issue_comments(config["project"]["repo"], number)
     return [comment for comment in comments if isinstance(comment, dict) and presence.by_team(comment, logins)]
 
 
