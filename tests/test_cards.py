@@ -97,7 +97,7 @@ def test_a_new_cards_board_step_tries_once_more_when_github_itself_fails(monkeyp
     tries = []
 
     def set_fields(*failures):
-        def run(config, number, pairs):
+        def run(config, number, pairs, found=None, new=False):
             tries.append(number)
             if len(tries) <= len(failures):
                 raise failures[len(tries) - 1]

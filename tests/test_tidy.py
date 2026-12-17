@@ -87,7 +87,8 @@ def changes(gh):  # noqa: F811
     """The calls that change something on GitHub."""
     writes = (["issue", "close"], ["issue", "create"], ["issue", "comment"], ["project", "item-archive"],
               ["project", "item-add"], ["project", "item-edit"])
-    return [call for call in gh.calls() if call[:2] in writes or "PATCH" in call]
+    return [call for call in gh.calls() if call[:2] in writes or "PATCH" in call
+            or any(arg.startswith("query=mutation") for arg in call)]
 
 
 # colony card new
@@ -169,13 +170,32 @@ def test_card_new_makes_the_issue_and_puts_it_on_the_board_as_to_do_with_its_lea
     derived = "predicted: M, 3 min, 8.0M tokens (from its size: the M default minutes, the M default tokens)"
     assert gh.called("issue", "create") == [["issue", "create", "--repo", "acme/demo", "--title",
                                              "builder-2: the login form", "--body", f"{BODY}\n\n{derived}"]]
-    head = ["project", "item-edit", "--project-id", "PVT_3", "--id", "PVTI_41", "--field-id"]
-    assert gh.called("project", "item-edit") == [head + ["F2", "--single-select-option-id", "F2-0"],
-                                                 head + ["F3", "--text", "ana-lead"],
-                                                 head + ["F5", "--single-select-option-id", "F5-1"],
-                                                 head + ["F6", "--text", "2026-11-05 14:05 UTC"]]
+    assert gh.edits() == [["F2", "--single-select-option-id", "F2-0"], ["F3", "--text", "ana-lead"],
+                          ["F5", "--single-select-option-id", "F5-1"], ["F6", "--text", "2026-11-05 14:05 UTC"]]
     assert capsys.readouterr().out.strip().splitlines() == [
         "#41 builder-2: the login form (Status=To do, Lead=ana-lead, Size=M)", derived, NO_ASKED]
+
+
+def test_card_new_makes_a_card_in_a_handful_of_github_calls(gh, capsys):  # noqa: F811
+    """Trial c-bunch-1: six `colony card new` calls took 1.9 minutes, about 15 GitHub calls each: the board found
+    twice, the new issue's board item read though it can be on no board, four `item-edit` writes, and the closed
+    cards' medians read again for every card. A card now finds the board once, reads no item for a new issue, writes
+    its four fields in one mutation, and reads the medians once an hour. Every check stays: the open-card limit, the
+    duplicate and overlap reads, the reserved names."""
+    quiet(gh, items=[card(1, "In progress")])
+    gh.answer("issue create", "https://github.com/acme/demo/issues/41\n")
+    gh.answer("fields(first", fields_answer(*FULL))
+    gh.answer("project item-add", {"id": "PVTI_41"})
+    for n in (1, 2):
+        args = parse("card", "new", f"builder-2: the login form {n}", "--body", f"{BODY}\npredicted: M, 60 min",
+                     "--size", "M")
+        assert args.run(CONFIG, args) == 0
+        calls = [" ".join(call[:2]) for call in gh.calls()]
+        gh.bin.joinpath("calls.jsonl").unlink()
+        reads = ["issue list", "project list", "api graphql", "issue create", "api graphql", "project item-add",
+                 "api graphql"]  # open issues, the board, its items, the issue, the fields, the add, the writes
+        assert calls == reads + (["issue list"] if n == 1 else [])  # the medians, the first card only
+    assert not gh.called("project", "item-edit")
 
 
 def test_card_new_warns_the_lead_about_a_word_take_reads_as_no_path(gh, capsys, tmp_path, monkeypatch):  # noqa: F811

@@ -1,6 +1,7 @@
 """Tests for `colony board`: init and set build the right gh calls, against a stand-in gh on PATH."""
 import argparse
 import json
+import re
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -40,13 +41,35 @@ class Gh:
     def __init__(self, bin_dir: Path):
         self.bin = bin_dir
 
-    def answer(self, match: str, out="", code: int = 0, once: bool = False) -> None:
-        """Answer each later call whose words hold `match` with `out` (a dict or list is JSON) and exit `code`."""
+    def answer(self, match: str, out="", code: int = 0, once: bool = False, default: bool = False) -> None:
+        """Answer each later call whose words hold `match` with `out` (a dict or list is JSON) and exit `code`. A
+        `default` answer stays behind every other, so a test's own answer for the same call comes first."""
         path = self.bin / "answers.json"
         answers = json.loads(path.read_text()) if path.exists() else []
         text = out if isinstance(out, str) else json.dumps(out)
-        answers.append({"match": match, "out": text, "code": code, "once": once})
+        entry = {"match": match, "out": text, "code": code, "once": once, "default": default}
+        at = len(answers) if default else next((i for i, a in enumerate(answers) if a.get("default")), len(answers))
+        answers.insert(at, entry)
         path.write_text(json.dumps(answers))
+
+    def edits(self) -> list[list[str]]:
+        """Each board field write, as the end of a `gh project item-edit`: [field id, --text or
+        --single-select-option-id, value] or [--field-id, field id, --clear], whether it went alone or with others in
+        one mutation (board.edits_mutation)."""
+        found = []
+        for call in self.calls():
+            if call[:2] == ["project", "item-edit"]:
+                found.append(call[-3:])
+            for query in (arg for arg in call if arg.startswith("query=mutation { f0: ")):
+                for kind, field, given in re.findall(r"(update|clear)ProjectV2ItemFieldValue\(input: \{[^}]*?"
+                                                     r'fieldId: "([^"]+)"(?:, value: \{(\w+: "[^"]*")\})?', query):
+                    if kind == "clear":
+                        found.append(["--field-id", field, "--clear"])
+                        continue
+                    name, value = given.split(": ", 1)
+                    flag = "--single-select-option-id" if name == "singleSelectOptionId" else "--text"
+                    found.append([field, flag, json.loads(value)])
+        return found
 
     def calls(self) -> list[list[str]]:
         """Each call's arguments, in order."""
@@ -69,7 +92,9 @@ def gh(tmp_path, monkeypatch):
     monkeypatch.setenv("PATH", stub_path(bin_dir))
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.setattr(board, "utcnow", lambda: NOW)
-    return Gh(bin_dir)
+    found = Gh(bin_dir)
+    found.answer("mutation { f0: ", {"data": {}}, default=True)  # several field writes, one mutation (edits_mutation)
+    return found
 
 
 def field(id, name, data_type="TEXT", options=None):
@@ -146,12 +171,11 @@ def test_set_adds_the_card_and_sets_each_field_and_stamps_last_update(gh, capsys
 
     assert gh.called("project", "item-add") == [["project", "item-add", "3", "--owner", "acme", "--url",
                                                  "https://github.com/acme/demo/issues/12", "--format", "json"]]
-    edits = gh.called("project", "item-edit")
-    head = ["project", "item-edit", "--project-id", "PVT_3", "--id", "PVTI_12", "--field-id"]
-    assert edits == [head + ["F2", "--single-select-option-id", "F2-1"],
-                     head + ["F4", "--text", "builder-2"],
-                     head + ["F5", "--single-select-option-id", "F5-1"],
-                     head + ["F6", "--text", "2026-11-05 14:05 UTC"]]
+    assert gh.edits() == [["F2", "--single-select-option-id", "F2-1"], ["F4", "--text", "builder-2"],
+                          ["F5", "--single-select-option-id", "F5-1"], ["F6", "--text", "2026-11-05 14:05 UTC"]]
+    [mutation] = [call for call in gh.calls() if call[:2] == ["api", "graphql"] and "mutation" in " ".join(call)]
+    assert 'projectId: "PVT_3", itemId: "PVTI_12"' in " ".join(mutation)  # four writes, one request
+    assert not gh.called("project", "item-edit")
     assert capsys.readouterr().out.strip() == ("#12 Status=in progress, Helper=builder-2, Size=m, "
                                                "Last update=2026-11-05 14:05 UTC")
 
@@ -175,9 +199,7 @@ def test_set_on_a_card_already_on_the_board_adds_nothing_and_writes_only_the_fie
     args = parse("board", "set", "12", "Status=In progress", "Helper=builder-2", "Size=M", "Lead=")
     assert args.run(CONFIG, args) == 0
     assert not gh.called("project", "item-add")
-    head = ["project", "item-edit", "--project-id", "PVT_3", "--id", "PVTI_12", "--field-id"]
-    assert gh.called("project", "item-edit") == [head + ["F5", "--single-select-option-id", "F5-1"],
-                                                 head + ["F6", "--text", "2026-11-05 14:05 UTC"]]
+    assert gh.edits() == [["F5", "--single-select-option-id", "F5-1"], ["F6", "--text", "2026-11-05 14:05 UTC"]]
     assert "Status=In progress, Helper=builder-2, Size=M, Lead=(cleared)" in capsys.readouterr().out
 
 
@@ -189,8 +211,7 @@ def test_set_adds_a_card_that_is_only_in_the_boards_archive(gh):
     args = parse("board", "set", "12", "Helper=builder-2")
     assert args.run(CONFIG, args) == 0
     assert len(gh.called("project", "item-add")) == 1
-    assert [edit[-3:] for edit in gh.called("project", "item-edit")] == [["F4", "--text", "builder-2"],
-                                                                         ["F6", "--text", "2026-11-05 14:05 UTC"]]
+    assert gh.edits() == [["F4", "--text", "builder-2"], ["F6", "--text", "2026-11-05 14:05 UTC"]]
 
 
 def test_set_clears_a_field_given_no_value_and_stamps_last_update_on_now(gh):
@@ -199,10 +220,7 @@ def test_set_clears_a_field_given_no_value_and_stamps_last_update_on_now(gh):
     gh.answer("project item-add", {"id": "PVTI_4"})
     args = parse("board", "set", "4", "Helper=", "last_update=now")
     args.run(CONFIG, args)
-    edits = gh.called("project", "item-edit")
-    assert edits[0][-3:] == ["--field-id", "F4", "--clear"]
-    assert edits[1][-2:] == ["--text", "2026-11-05 14:05 UTC"]
-    assert len(edits) == 2
+    assert gh.edits() == [["--field-id", "F4", "--clear"], ["F6", "--text", "2026-11-05 14:05 UTC"]]
 
 
 @pytest.mark.parametrize("pair, message", [("Colour=red", "no field 'Colour'"),
@@ -228,8 +246,7 @@ def test_set_takes_a_status_word_the_board_names_otherwise_and_says_which_option
     gh.answer("project item-add", {"id": "PVTI_12"})
     args = parse("board", "set", "12", f"Status={word}")
     assert args.run(CONFIG, args) == 0
-    edits = gh.called("project", "item-edit")
-    assert edits[0][-3:] == ["F2", "--single-select-option-id", option]
+    assert gh.edits()[0] == ["F2", "--single-select-option-id", option]
     out, err = capsys.readouterr()
     assert f"Status={board.STATUS[int(option[-1])]}" in out
     assert f"the board has no Status '{word}', so it sets {board.STATUS[int(option[-1])]}" in err
@@ -252,7 +269,7 @@ def test_set_puts_a_to_do_word_in_progress_when_the_same_call_gives_the_card_a_h
     gh.answer("project item-add", {"id": "PVTI_12"})
     args = parse("board", "set", "12", "Status=Ready", "Helper=builder-2")
     assert args.run(CONFIG, args) == 0
-    assert gh.called("project", "item-edit")[0][-3:] == ["F2", "--single-select-option-id", "F2-1"]
+    assert gh.edits()[0] == ["F2", "--single-select-option-id", "F2-1"]
     out, err = capsys.readouterr()
     assert "Status=In progress" in out
     assert "the board has no Status 'Ready', so it sets In progress, since the same call gives the card a helper" in err
@@ -262,7 +279,7 @@ def test_set_prints_the_status_note_only_once_the_writes_went_through(gh, capsys
     gh.answer("project list", LISTED)
     gh.answer("fields(first", fields_answer(*FULL))
     gh.answer("project item-add", {"id": "PVTI_12"})
-    gh.answer("project item-edit", "", code=1)
+    gh.answer("mutation { f0: ", "", code=1)
     args = parse("board", "set", "12", "Status=Blocked")
     with pytest.raises(cli.ColonyError):
         args.run(CONFIG, args)

@@ -63,6 +63,7 @@ A repair release. A batch's result tells the truth, a bug is reproduced before i
 - The call log names the Colony function behind each call, past thin wrappers such as `board._gh`, which named all 351 board calls of one trial batch.
 - Every hook keeps a time budget of a few seconds, 8 for session start. It never waits on GitHub, a rate limit or a lock past it, and says in one line when what it shows is over a minute old.
 - The watchdog no longer keeps the pinned `Colony: status` issue; `colony watch --page` and `[watch] page` are gone.
+- `colony card new` makes a card in 7 GitHub calls instead of about 15: it finds the board once, reads no board item for an issue it just made, writes Status, Lead, Size and Last update in one GraphQL mutation instead of four `item-edit` calls, and reads the closed cards' medians for its calibration line once an hour on this computer. Every board write of several fields, such as `colony take`'s, is one mutation too. Every check stays: the open-card limit, the duplicate, overlap and reserved-name reads, the folder and bug-card rules. In a trial six cards took 1.9 minutes.
 
 ### What a session reads
 

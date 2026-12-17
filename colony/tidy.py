@@ -284,7 +284,8 @@ def make_card(config: dict, title: str, body: str, size: str, lead: str, capped:
     if found:
         for again in (True, False):  # each board write is safe to repeat, so GitHub's own failure gets one more try
             try:
-                board.set_fields(config, number, [("Status", "To do"), ("Lead", lead), ("Size", size)])
+                board.set_fields(config, number, [("Status", "To do"), ("Lead", lead), ("Size", size)], found=found,
+                                 new=again)  # a retry reads the item: the first try may have added it
                 break
             except cli.ColonyError as e:
                 if not (again and isinstance(e, wait.GhError) and wait.GH_DOWN.search(str(e))):

@@ -37,6 +37,7 @@ import shlex
 import statistics
 import subprocess
 import sys
+import time
 from collections import Counter
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
@@ -904,13 +905,28 @@ def stats_card(value: str) -> tuple[str, str | None]:
 
 CALIBRATE_CARDS = 30
 CALIBRATE_LISTED = 100  # closed issues read to find the last CALIBRATE_CARDS measured cards among them
+CALIBRATE_KEPT = 3600  # seconds this computer keeps the medians: one heavy read served every new card for an hour
 
 
 def calibration(config: dict) -> dict[str, tuple[float, int]]:
     """The median actual minutes per size, {size: (median, cards)}, over the last CALIBRATE_CARDS closed cards with a
     prediction and a done line. A card's actual minutes are its wall minutes, from the start line to the done line,
     less the minutes its builder waited on an answer (Window.blocked). Active minutes from the builder's transcripts
-    (measure) would be closer, but the transcripts live only on the computer that ran the builder."""
+    (measure) would be closer, but the transcripts live only on the computer that ran the builder. The medians are
+    kept on this computer for CALIBRATE_KEPT seconds, since they move with whole cards closing and every `colony card
+    new` prints one: the read of 100 closed issues with their comments was the heaviest call of making a card."""
+    path = wait.state_path(config["project"]["name"], "calibration")
+    kept = wait.read_json(path, {})
+    if isinstance(kept, dict) and isinstance(kept.get("at"), (int, float)) and \
+            0 <= time.time() - kept["at"] < CALIBRATE_KEPT and isinstance(kept.get("sizes"), dict):
+        return {size: (float(pair[0]), int(pair[1])) for size, pair in kept["sizes"].items()}
+    found = measured_sizes(config)
+    wait.write_json(path, {"at": time.time(), "sizes": {size: list(pair) for size, pair in found.items()}})
+    return found
+
+
+def measured_sizes(config: dict) -> dict[str, tuple[float, int]]:
+    """calibration's medians, read from GitHub: the last CALIBRATE_LISTED closed issues with their comments."""
     listed = json.loads(wait.gh("issue", "list", "--repo", config["project"]["repo"], "--state", "closed", "--json",
                                 "number,title,body,comments", "--limit", str(CALIBRATE_LISTED)) or "[]")
     sizes: dict[str, list[float]] = {}

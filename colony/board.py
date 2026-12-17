@@ -275,10 +275,31 @@ def edit_args(board: dict, item: str, field: dict, value: str) -> list[str]:
     raise cli.ColonyError(f"{field['name']} is a {field.get('dataType')} field; {cli.NAME} sets text and options")
 
 
-def set_fields(config: dict, card: int, pairs: list[tuple[str, str]]) -> list[tuple[str, str]]:
+def edits_mutation(board: dict, item: str, writes: list[tuple[dict, str]]) -> str:
+    """One GraphQL mutation that sets or clears each of an item's fields in `writes`, one aliased field each, so a
+    card's Status, Lead, Size and Last update cost GitHub one request instead of four `gh project item-edit` calls."""
+    head = f"projectId: {json.dumps(board['id'])}, itemId: {json.dumps(item)}"
+    parts = []
+    for i, (field, value) in enumerate(writes):
+        target = f"{head}, fieldId: {json.dumps(field['id'])}"
+        if not value:
+            parts.append(f"f{i}: clearProjectV2ItemFieldValue(input: {{{target}}}) {{ projectV2Item {{ id }} }}")
+            continue
+        args = edit_args(board, item, field, value)
+        given = f"singleSelectOptionId: {json.dumps(args[-1])}" if args[-2] == "--single-select-option-id" else \
+            f"text: {json.dumps(args[-1])}"
+        parts.append(f"f{i}: updateProjectV2ItemFieldValue(input: {{{target}, value: {{{given}}}}}) "
+                     "{ projectV2Item { id } }")
+    return "mutation { " + " ".join(parts) + " }"
+
+
+def set_fields(config: dict, card: int, pairs: list[tuple[str, str]], found: dict | None = None,
+               new: bool = False) -> list[tuple[str, str]]:
     """Add the card's issue to the board and set each field, Last update to now unless given; return what was set.
 
-    Every name and value is checked before the first write, so a typo changes nothing.
+    Every name and value is checked before the first write, so a typo changes nothing. `found` is the board when the
+    caller read it already, and `new` says the issue was made a moment ago, so it is on no board and its item is not
+    read first. One field that changes is one `gh project item-edit`; several go in one mutation (edits_mutation).
     """
     now = utcnow()
     helper = any(squash(field) == "helper" and value for field, value in pairs)
@@ -297,7 +318,7 @@ def set_fields(config: dict, card: int, pairs: list[tuple[str, str]]) -> list[tu
     unknown = [field for field, _ in pairs if squash(field) not in known]
     if unknown:
         raise cli.ColonyError(f"the board has no field {unknown[0]!r}: choose from {', '.join(FIELDS)}")
-    board = need_board(config)
+    board = found or need_board(config)
     have = fields(board)
     missing = [field for field, _ in pairs if squash(field) not in have]
     if missing:
@@ -306,14 +327,16 @@ def set_fields(config: dict, card: int, pairs: list[tuple[str, str]]) -> list[tu
     checked = [(have[squash(field)], value) for field, value in pairs]
     for field, value in checked:
         edit_args(board, "", field, value)
-    item, held = card_item(config, board, card)
+    item, held = ("", None) if new else card_item(config, board, card)
     if not item:  # an added item may be one the archive gives back with its old values, so each field is written
         item = json.loads(_gh("project", "item-add", str(board["number"]), "--owner", owner(config), "--url", url,
                               "--format", "json"))["id"]
-    for field, value in checked:
-        args = edit_args(board, item, field, value)
-        if held is None or held.get(field["id"], "") != (args[-1] if value else ""):
-            _gh(*args)
+    writes = [(field, value) for field, value in checked if held is None
+              or held.get(field["id"], "") != (edit_args(board, item, field, value)[-1] if value else "")]
+    if len(writes) == 1:
+        _gh(*edit_args(board, item, *writes[0]))
+    elif writes:
+        graphql(edits_mutation(board, item, writes))
     for note in notes:  # only once every write went through, so a refused call never claims to have set a Status
         print(f"{cli.NAME}: {note}", file=sys.stderr)
     return [(field["name"], value) for field, value in checked]
