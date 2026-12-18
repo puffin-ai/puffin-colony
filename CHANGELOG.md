@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.19.6, 2026-12-17
+
+One computer's `colony host` can serve the whole team. 0.19.5 with this change alone, ahead of 0.20.0, which carries it too.
+
+- `[pool] shared_hosts = true` makes every host serve every person on the team, not only its own person. A host takes open, stop, check and preview requests from any team login, `[people] logins` and each `[people.<person>] login`, offers every account signed in on it, and opens a teammate's session as that person. Leads read a host's replies from any team login too. A host's own status still counts only from its person's logins, and no login outside the team reaches it. Before, a host took only its own person's requests, so a teammate could not use it even on accounts the two share (#600).
+
 ## 0.19.5, 2026-12-12
 
 `colony take` works while the hour's GitHub writes are spent, and a live lead no longer reads as gone while its wait waits on GitHub. A batch stops repeating a fix that doesn't hold, a builder picks up its last conversation instead of starting afresh, and the dashboard's step panel shows Verification, Validation and Cards apart.
