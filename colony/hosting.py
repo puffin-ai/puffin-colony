@@ -30,7 +30,7 @@ stops a session it runs the same way. One that names a lead comes from closing t
 led_elsewhere), and stops only a helper this host's own records give that lead. Each `report` pass also stops this
 host's own helpers whose lead has shown no live status for [watch] orphan_minutes (stop_orphans). A check request runs a batch round's checks here (remote_checks).
 A preview request starts the `[preview]` stack here with a done screen card's branch, and its reply, once the run ends,
-carries the result (preview.py).
+carries the result (preview.py). A build request runs a whole `colony build` here (remote_build.py).
 
 `colony open`, every wave of `colony helpers --open`, queued ones (capacity.open_later) included, and a group lead's
 open post an open request when a host has more room; the fallback for a request no host answered opens on this
@@ -67,7 +67,7 @@ from colony import cli, portable, wait
 SERVE_EVERY = 30  # seconds between a host's passes over the requests
 PATIENCE = 3 * 60  # seconds a host has to take a request; one taken later is skipped
 MARK = {"open": f"{cli.NAME}-host-open", "stop": f"{cli.NAME}-host-stop", "check": f"{cli.NAME}-host-check",
-        "preview": f"{cli.NAME}-host-preview", "reply": f"{cli.NAME}-host-reply"}
+        "preview": f"{cli.NAME}-host-preview", "build": f"{cli.NAME}-host-build", "reply": f"{cli.NAME}-host-reply"}
 HIDDEN = re.compile(rf"<!--\s*({'|'.join(MARK.values())})\s+(\{{.*?\}})\s*-->", re.S)
 PENDING = "host-requests"  # the lead's requests no reply answered yet, under ~/.colony/<project>/
 planned: dict[str, list[float]] = {}  # when this process sent each computer a session, which its picks count (room)
@@ -214,6 +214,9 @@ def body(kind: str, data: dict) -> str:
     elif kind == "preview":
         cards = ", ".join("#" + str(card["card"]) for card in data["cards"])
         line = f"preview request: {cards} ({data['lead']}) on {data['to']}, with {len(data['branches'])} branches"
+    elif kind == "build":
+        line = f"build request: {data['name']} for {data['person']} on {data['to']}, account {data['account']}, " \
+               f"into {data['base']}"
     else:
         line = data["text"]
     return f"{line}\n\n<!-- {MARK[kind]} {json.dumps(data, separators=(',', ':'))} -->"
@@ -232,11 +235,18 @@ def parse(text: str) -> tuple[str, dict] | None:
     return (kind, data) if isinstance(data, dict) and isinstance(data.get("id"), str) else None
 
 
-def post(config: dict, text: str) -> None:
-    """Post one comment on the coordination issue (presence.where)."""
+def post(config: dict, text: str) -> int | None:
+    """Post one comment on the coordination issue (presence.where), and return its id, which a build's "taken" reply
+    is edited by (remote_build.replies), or None when GitHub's answer names none."""
     from colony import presence
 
-    wait.gh("api", f"repos/{config['project']['repo']}/issues/{presence.where(config)}/comments", "-f", f"body={text}")
+    out = wait.gh("api", f"repos/{config['project']['repo']}/issues/{presence.where(config)}/comments", "-f",
+                  f"body={text}")
+    try:
+        found = json.loads(out or "{}")
+    except ValueError:
+        return None
+    return found.get("id") if isinstance(found, dict) and isinstance(found.get("id"), int) else None
 
 
 def pending_path(config: dict):
@@ -627,7 +637,7 @@ def serve(config: dict, person: str, comments: list[dict] | None = None, alive: 
     to it. A check request runs in the background (remote_checks.take), which replies when it ends; so does a preview
     request (preview.take_request), whose reply this pass posts once its run has ended (preview.replies). Returns the
     lines."""
-    from colony import presence, preview, remote_checks
+    from colony import presence, preview, remote_build, remote_checks
 
     now = time.time() if now is None else now
     here = presence.computer()
@@ -640,6 +650,8 @@ def serve(config: dict, person: str, comments: list[dict] | None = None, alive: 
     seen = known(config, comments)  # a request's lead with no status here yet counts as live (known)
     lines = []
     for kind, data in found:
+        if kind == "build":
+            continue  # remote_build.serve takes build requests, by the host's own logins and accepted people alone
         if data.get("to") != here or data["id"] in answered or now - float(data.get("at") or 0) > PATIENCE:
             continue
         lead = str(data.get("lead") or "")
@@ -665,7 +677,7 @@ def serve(config: dict, person: str, comments: list[dict] | None = None, alive: 
         post(config, body("reply", {"id": data["id"], "text": text}))
         answered.add(data["id"])
         lines.append(text)
-    return lines + preview.replies(config)
+    return lines + remote_build.serve(config, person, comments, now) + preview.replies(config)
 
 
 def known(config: dict, comments: list[dict]) -> set[str]:
