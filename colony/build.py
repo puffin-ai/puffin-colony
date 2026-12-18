@@ -84,7 +84,9 @@ RISK = {"kinds": ["migrations", "auth", "payments", "deletion"], "lines": 200}
 # large modules held about 17 minutes of one agent's module work (the plain session's sub-agents took 1.7 to 5.9
 # minutes each) and gained from fanning out, while the medium six took one plain session 1.5 minutes in all.
 LARGE = {"cards": 3, "minutes": 15}
-DEFAULTS = {"builders": "panes", "review": "session", "slim": True, "walk": True, "risk": RISK, "large": LARGE}
+# setup: run the map's browser checks on the base before the builder (preflight), a pass reused for setup_minutes.
+DEFAULTS = {"builders": "panes", "review": "session", "slim": True, "walk": True, "risk": RISK, "large": LARGE,
+            "setup": True, "setup_minutes": 60}
 BUILDERS = ("panes", "headless")
 PLACEMENTS = ("session", "subagent")
 # The context cuts measured in trial 3's preflight: a first turn of 9,180 tokens against 31,135 without them, with
@@ -144,6 +146,11 @@ def settings(config: dict) -> dict:
         raise cli.ColonyError(f'[build] builders is "panes" or "headless", not {found["builders"]!r}')
     if found["review"] not in PLACEMENTS:
         raise cli.ColonyError(f'[build] review is "session" or "subagent", not {found["review"]!r}')
+    if not isinstance(found["setup"], bool):
+        raise cli.ColonyError("[build] setup is true or false")
+    minutes = found["setup_minutes"]
+    if isinstance(minutes, bool) or not isinstance(minutes, (int, float)) or minutes < 0:
+        raise cli.ColonyError("[build] setup_minutes is the minutes a setup check's pass is reused, 0 or more")
     risk = found["risk"]
     if not isinstance(risk.get("kinds"), list) or not isinstance(risk.get("lines"), int) or risk["lines"] < 1:
         raise cli.ColonyError("[build] risk is { kinds = [<risk list kinds>], lines = <changed code lines> }")
@@ -568,6 +575,7 @@ class Build(batch.Batch):
         self.branch = f"{self.tag}/build-{self.name}"
         self.wt = self.worktrees / f"{self.tag}-build-{self.name}"
         self.walk_wt = self.worktrees / f"{self.tag}-build-{self.name}-walk"
+        self.base_wt = self.worktrees / f"{self.tag}-build-{self.name}-base"  # the setup check's (base_checkout)
         self.reports = self.worktrees / f"{self.tag}-build-{self.name}-reports"
         self.redesign = False  # a plan has no issue to read a `Redesign:` line from (batch.has_redesign)
         self.started = self.started or time.monotonic()
@@ -762,7 +770,7 @@ def taken(b: Build) -> str:
     for what, there in ((b.wt, b.wt.exists()), (b.reports, b.reports.exists()),
                         (b.branch, bool(batch._git(b.root, "branch", "--list", b.branch, check=False)))):
         if there:
-            steps = [f"git worktree remove --force {shlex.quote(str(path))}" for path in (b.wt, b.walk_wt)
+            steps = [f"git worktree remove --force {shlex.quote(str(path))}" for path in (b.wt, b.walk_wt, b.base_wt)
                      if path.exists()]
             steps += [f"rm -r {shlex.quote(str(b.reports))}"] if b.reports.exists() else []
             steps += [f"git branch -D {b.branch}"]
@@ -888,7 +896,9 @@ def run_checks(b: Build, n: int) -> dict:
     """Run the scoped checks on the head, as a batch round runs them: the check `[checks] scope` plans for the change
     (checks.round_plan) with the cards' own checks after it, a pass the ledger keeps for the same code reused, the
     batch's slots, cap and reruns (batch.run_checks), the result kept in the ledger; then, once they pass, the checks
-    of the Journey steps the change feeds (batch.journey_checks). Returns the run's entry, which the record keeps."""
+    of the Journey steps the change feeds (batch.journey_checks). A plan's own area check the planned run covers is
+    left out (subsumed); a failing browser check that fails on the base too ends the build blocked on the setup
+    (base_fails). Returns the run's entry, which the record keeps."""
     from colony import checks
 
     head = b.head()
@@ -896,9 +906,14 @@ def run_checks(b: Build, n: int) -> dict:
     areas = batch.areas_of(b.config, changed, checked=True) if batch.check_areas(b.config) else None
     plan_steps(b, changed)
     planned = checks.round_plan(b, changed, areas)
-    steps = [cmd for cmd in [planned.cmd, *card_checks(b)] if cmd]
+    own = card_checks(b)
+    dropped = [cmd for cmd in own if planned.cmd and subsumed(b.config, cmd, planned.cmd, areas)]
+    steps = [cmd for cmd in [planned.cmd, *(c for c in own if c not in dropped)] if cmd]
     cmd = checks.compose(list(dict.fromkeys(steps))) if steps else ""
     entry = {"run": n, "head": head, "cmd": cmd, "at": b.seconds(), "reused": False, "findings": []}
+    if dropped:
+        entry["dropped"] = dropped  # the plan's own area checks the planned run already covers (subsumed)
+    journey: list[Finding] = []  # the failing Journey step checks, once the scoped checks pass
     with b.step(f"checks-{n}"):
         if not cmd:
             entry.update(result="skipped", line=f"skipped: {batch.NO_CHECK_AREA}, and the plan names no check")
@@ -927,6 +942,11 @@ def run_checks(b: Build, n: int) -> dict:
     entry["findings"] = [list(f) for f in entry["findings"]]
     b.record["checks"].append(entry)
     b.save_record()
+    if journey and (failing := base_fails(b, journey)):
+        b.record["setup"] = {"head": b.base_sha, "failing": failing, "after": n}
+        b.save_record()
+        raise SetupBroken(f"the browser checks that fail on {head[:12]} fail on the base {b.base_sha[:12]} too, "
+                          f"so they are not the change's: {setup_text(failing)}")
     return entry
 
 
@@ -1315,7 +1335,172 @@ def fix_round(b: Build, r: int, items: list[dict]) -> dict[str, dict]:
     return answers
 
 
+# The test setup, told apart from the change
+#
+# A build's browser checks and walk run on a local stack whose faults are not the change's: a sign-in code that never
+# arrives, a seeded persona on the wrong step, a leftover worker, a used-up sign-in limit. Sent to the builder as
+# findings, each such fault cost a rebuild and a fresh walk, and five of them surfaced one at a time over a night
+# (Calendar, 2026-12-18: 7 of 14 feature builds stopped on the setup, not their code). So, as Anthropic's harness for
+# long-running agents smoke-tests the app before each session's work, a build first runs the map's browser checks on
+# its base (setup_check); a failing browser check on the change is run again on the base (base_fails), since a check
+# that fails there too is not the change's to fix; and a walker that cannot reach a flow for the setup says
+# `walk: blocked`. Each ends the build blocked on the setup (SetupBroken), with no builder round spent on it.
+
+
+class SetupBroken(Stop):
+    """The test setup fails apart from the change: on the base, or where the walker could not reach a flow."""
+
+
+SETUP_NEXT = ("tell the person the test setup is broken, with the failures above; fix the setup on the base first, "
+              "then run `colony build` again under a new --name: no builder round can fix it")
+BLOCKED_WALK = re.compile(r"walk:\s*blocked\b", re.I)
+BLOCKED_LINE = re.compile(r"^\W*blocked:\s*(.+)", re.I | re.M)
+
+
+def next_line(record: dict, status: str) -> str:
+    """What the lead does next: SETUP_NEXT for a build the setup stopped, else the status's NEXT."""
+    return SETUP_NEXT if record.get("setup_broken") else NEXT[status]
+
+
+def setup_steps(b: Build, root: Path) -> list:
+    """The built steps of the map in `root` with a browser check (journeys.proof_kind) that a `[journeys.runners]`
+    glob runs, the local walk the setup check runs; none without a map or with `[build] setup = false`. A check no
+    runner runs is left to the change's own Journey checks, so a map with no runner never blocks every build."""
+    from colony import journeys
+
+    if not settings(b.config)["setup"] or (mapped := journeys.load(b.config, root)) is None:
+        return []
+    found = journeys.read_settings(b.config)
+    return [step for journey in mapped for step in journey.steps if step.status == "built" and any(
+        is_browser(found, c) for c in step.checks)]
+
+
+def is_browser(found, check) -> bool:
+    """Whether a Journey check is a browser test a runner runs."""
+    from colony import journeys
+
+    return bool(check.test_path and (runner := journeys.runner_for(found, check.test_path))
+                and journeys.proof_kind(check.test_path, runner) == "browser")
+
+
+def setup_check(b: Build, root: Path, reuse: bool = True, only: set[str] | None = None) -> dict[str, dict]:
+    """Run the setup's checks (setup_steps) in `root`, one build at a time on this computer, and return the ones that
+    did not pass, by their `by`; with `only`, the steps that hold those checks, and those checks' results alone. With
+    `reuse`, a check run on the same tree is not run again when it passed within `[build] setup_minutes`, or ended
+    either way while this build waited for the check, so builds started together share one run; an older failure is
+    never reused, as Bazel caches only passes: the setup may have been fixed since."""
+    from colony import capacity, journeys
+
+    steps = [step for step in setup_steps(b, root) if only is None or any(c.by in only for c in step.checks)]
+    if not steps:
+        return {}
+    tree = batch._git(root, "rev-parse", "HEAD^{tree}")
+    window, asked = settings(b.config)["setup_minutes"] * 60, time.time()
+    with capacity.hold(f"{b.tag}-setup-check", 1, None, {"session": b.name, "command": "colony build setup check"}):
+        runs = journeys.read_local_runs(b.config)  # this computer's: another's pass says nothing of this setup
+
+        def kept(by: str) -> dict | None:
+            same = [run for run in runs.get(by, []) if run.get("tree") == tree and not run.get("dirty")]
+            newest = max(same, key=lambda run: run.get("at", 0), default=None)
+            if not reuse or newest is None:
+                return None
+            if newest.get("at", 0) >= asked or newest.get("result") == "pass" and time.time() - newest["at"] < window:
+                return newest
+            return None
+
+        results = {c.by: run for step in steps for c in step.checks if c.test_path and (run := kept(c.by))}
+        todo = [step for step in steps if not all(c.by in results for c in step.checks if c.test_path)]
+        results.update(journeys.run_checks(b.config, root, todo) if todo else {})
+    return {by: entry for by, entry in results.items() if entry["result"] != "pass" and (only is None or by in only)}
+
+
+def setup_text(failing: dict[str, dict]) -> str:
+    """The setup's failing checks in one line, each with its result, why and log."""
+    return "; ".join(f"{by} {entry['result']}" + "".join(f" ({part})" for part in (entry.get("why"), entry.get("log"))
+                                                       if part) for by, entry in failing.items())
+
+
+def base_checkout(b: Build) -> Path:
+    """The build's own worktree of the base, made and installed the first time, so the base is checked on the base's
+    packages and the walk's worktree never moves off the change."""
+    if not b.base_wt.exists():
+        batch.add_worktree(b.root, b.base_wt, "--detach", start=b.base_sha)
+        b.install(b.base_wt, here=True)
+    return b.base_wt
+
+
+def preflight(b: Build) -> None:
+    """Before the builder starts: run the setup check on the base, in the build's own worktree while it still stands
+    at the base, else in a worktree of the base (base_checkout). A failure ends the build before any session is
+    spent."""
+    with b.step("setup"):
+        root = b.wt if b.head() == b.base_sha else None  # a --from branch: check the base itself
+        if root is None and not setup_steps(b, b.wt):
+            return
+        failing = setup_check(b, root or base_checkout(b))
+    b.record["setup"] = {"head": b.base_sha, "failing": failing}
+    b.save_record()
+    if failing:
+        raise SetupBroken(f"the browser checks fail on the base {b.base_sha[:12]} before any change: "
+                          f"{setup_text(failing)}")
+
+
+def base_fails(b: Build, failing: list[Finding]) -> dict[str, dict]:
+    """When browser checks failed on the change, run those same checks again on the base, never reusing a pass, since
+    the setup can break during a build; return the ones that fail there too. A check the base does not have, or whose
+    test it does not hold, is new with the change, so its failure is the change's; so is a unit check's."""
+    from colony import journeys
+
+    found = journeys.read_settings(b.config)
+    named = {c.by for step in setup_steps(b, b.wt) for c in step.checks if is_browser(found, c)
+             and any(f"journey check {c.by};" in f.text for f in failing)}
+    if not named:
+        return {}
+    with b.step("setup-base"):
+        root = base_checkout(b)
+        mapped = journeys.load(b.config, root) or []
+        held = {c.by for journey in mapped for step in journey.steps for c in step.checks if c.by in named
+                and (root / c.test_path).is_file() and journeys.holds_name(root, c)}
+        return setup_check(b, root, reuse=False, only=held) if held else {}
+
+
+def subsumed(config: dict, cmd: str, planned: str, areas: list[str] | None) -> bool:
+    """Whether a plan's check is the project's own area check (`[project] fast_check` or `checks` with `{areas}`) for
+    some areas, while the planned run already runs that check for every area the change touches. Run alone, it
+    narrows the areas, and a check script that refuses a change outside them fails in no time: Calendar's refused
+    `backend --fast` on a change to web and ops, and the builder spent 8 to 22 minutes on it (2026-12-18)."""
+    every, word = set(batch.check_areas(config)), config.get("checks", {}).get("all") or ""
+    covered = set(areas or ())
+    if word and covered == every:
+        covered.add(word)  # the planned run named them all as `[checks] all` (batch.check_command)
+    for template in (config["project"].get("fast_check"), config["project"].get("checks")):
+        prefix = template.split("{areas}")[0] if template and "{areas}" in template else ""
+        if not prefix.strip() or batch.check_command(config, template, areas) not in planned:
+            continue
+        pattern = re.escape(template).replace(re.escape("{areas}"), r"(?P<areas>\S+(?:\s+\S+)*?)")
+        if (found := re.fullmatch(pattern, cmd.strip())) and set(found["areas"].split()) <= covered:
+            return True
+    return False
+
+
 # The walk
+
+
+# What the build adds to the batch's walker prompt: a flow the setup keeps out of reach is blocked, never failed, so
+# it ends the build on the setup instead of going to the builder as a fix (pstack's verification skills: an
+# unreachable feature is reported with its missing prerequisite, never as a pass).
+WALK_BLOCKED = """
+
+When the local setup, not this change, keeps a flow out of reach (the stack does not start, a sign-in code or email
+never arrives, a persona link lands on another step, a service the app needs is down, a rate limit is used up), the
+first line is `walk: blocked` instead, and each cause gets its own line `blocked: <what is missing> — <how you
+know>`. Use it only for the setup: a screen of this change that is wrong, broken or missing is `walk: fail`."""
+
+
+def walk_result(text: str) -> str | None:
+    """A walk report's result: `walk: blocked` on its first line (WALK_BLOCKED), else batch.parse_walk's pass or
+    fail."""
+    return "blocked" if BLOCKED_WALK.match(batch._first_line(text)) else batch.parse_walk(text)
 
 
 def walk(b: Build, n: int, head: str) -> dict | None:
@@ -1332,15 +1517,21 @@ def walk(b: Build, n: int, head: str) -> dict | None:
     with b.step(f"walk-{n}"):
         batch.walk_checkout(b, head)
         report = b.reports / f"walk-{n}.md"
-        batch.run_agent(b, "walker", batch.walker_prompt(b, n, head, changed), b.walk_wt, f"walk-r{n}", report,
-                        batch.parse_walk, add_dirs=[b.reports], model=batch.walk_model(b))
+        batch.run_agent(b, "walker", batch.walker_prompt(b, n, head, changed) + WALK_BLOCKED, b.walk_wt,
+                        f"walk-r{n}", report, walk_result, add_dirs=[b.reports], model=batch.walk_model(b))
         batch.record_step_walks(b, n)
     text = report.read_text(errors="replace") if report.exists() else ""
     for path in b.reports.glob(f"walk-r{n}*.jsonl"):
         if path.name not in b.sessions_seen:
             b.sessions_seen.add(path.name)
             b.record["sessions"].append(session_entry(path, "walker", "new"))
-    result = batch.parse_walk(text) or "fail"
+    result = walk_result(text) or "fail"
+    if result == "blocked":
+        why = "; ".join(BLOCKED_LINE.findall(text)) or f"the walker gave no reason; read {report}"
+        b.record["walks"].append({"run": n, "head": head, "steps": fed, "result": result, "findings": [],
+                                  "blocked": why})
+        b.save_record()
+        raise SetupBroken(f"the walker could not reach the flows on the local setup: {why}")
     entry = {"run": n, "head": head, "steps": fed, "result": result,
              "findings": [list(f) for f in batch.parse_walk_failures(text)] if result != "pass" else []}
     if result != "pass" and not entry["findings"]:
@@ -1507,7 +1698,7 @@ def evidence(b: Build, status: str, why: str, answers: dict[str, dict], flags: l
     review and walk with the head it covers, every finding with the builder's answer, and the measurements."""
     final = b.head() if b.wt.exists() else ""
     rec = b.record
-    lines = [f"status: {status}: {why}", "", f"next: {NEXT[status]}", "",
+    lines = [f"status: {status}: {why}", "", f"next: {next_line(b.record, status)}", "",
              *[f"> {line}" for line in b.plan.request.splitlines()], "", "## Cards"]
     lines += [f"- {c.title}" + (f" (Closes #{c.issue})" if c.issue else "") for c in b.plan.cards]
     lines += ["", f"## Proof at the final head `{final[:12]}`", "", "| Step | Range or head | Result |",
@@ -1633,7 +1824,7 @@ def finish(b: Build, status: str, why: str, answers: dict[str, dict], flags: lis
                 b.record["ready_seconds"] = None
     elif status == READY:  # no pull request to mark: nothing is ready
         status, why, b.record["ready_seconds"] = BLOCKED, "no pull request was opened", None
-    b.record.update(status=status, why=why, next=NEXT[status], ended=now(), seconds=b.seconds(),
+    b.record.update(status=status, why=why, next=next_line(b.record, status), ended=now(), seconds=b.seconds(),
                     totals=session_totals(b.record["sessions"]),
                     final_head=b.head() if b.wt.exists() else "",
                     interventions_note=INTERVENTIONS_NOTE)
@@ -1698,6 +1889,7 @@ def run(b: Build) -> str:
     answers: dict[str, dict] = {}
     try:
         prepare(b)
+        preflight(b)
         (b.plan,) = split(b.plan)  # one builder for the whole plan: the seam for a parallel path (split)
         report = builder(b)
         commit_leftovers(b, "edits the builder left uncommitted")
@@ -1718,6 +1910,9 @@ def run(b: Build) -> str:
             answers = review_loop(b, flags)
         status, why = verdict(b, flags, answers)
         return finish(b, status, why, answers, b.record.get("risk") or flags)
+    except SetupBroken as e:
+        b.record["setup_broken"] = str(e)
+        return finish(b, BLOCKED, f"the test setup is broken, not the change: {e}", answers, flags)
     except (Stop, cli.ColonyError) as e:
         return finish(b, BLOCKED, f"stopped: {e}", answers, flags)
     except Exception as e:  # anything else still ends the record, so --status and --follow see the build ended
@@ -1968,7 +2163,7 @@ def run_build(config: dict, args) -> int:
         restore()
     pr = (b.record.get("pr") or {}).get("url", "")
     print(f"colony build {b.name}: {status}: {b.record['why']}." + (f" {pr}" if pr else "")
-          + f"\nNext: {NEXT[status]}.\nRecord: {b.reports / 'record.json'}", flush=True)
+          + f"\nNext: {next_line(b.record, status)}.\nRecord: {b.reports / 'record.json'}", flush=True)
     return EXIT[status]
 
 
