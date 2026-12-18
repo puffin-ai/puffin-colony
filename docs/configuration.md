@@ -229,6 +229,7 @@ Optional. It turns on `colony build`, the default path's pilot: one headless bui
 | `large` | no | `{ cards = 3, minutes = 15 }` | Large separable work: at least `cards` cards, each with its own `files` that no other card's touch and its own `checks`, whose `minutes` add up to at least `minutes`. Its builder keeps the sub-agent tool and its brief lets it fan out, one sub-agent per card on the files that card owns; any other plan's builder gets the slim profile, with no sub-agent tool. The example is the default: trial 4's six large modules held about 17 minutes of one agent's work and gained from fanning out, while the medium six took one plain session 1.5 minutes in all. |
 | `slim` | no | `false` | Whether each builder and reviewer session starts with its context cut: only its role's tools, no MCP servers, no skill listing. Default `true`. |
 | `walk` | no | `false` | Whether a build walks the Journey steps its change feeds, by `[journeys]`. Default `true`; with no map nothing is walked, and the record says so. |
+| `hosts` | no | `true` | Whether `colony build` may run a whole build on a live `colony host` with more room, by the rules a lead's opens use: the account first, then the computer with the most room where it is signed in, `[pool] prefer_hosts` first. Default `false`: the build runs here unless `--on <computer>` names a host, and nothing reads the coordination issue. See [capacity.md](capacity.md#a-build-on-a-host). |
 
 ## `[placement]`
 

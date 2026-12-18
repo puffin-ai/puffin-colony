@@ -318,6 +318,17 @@ The core and the stop list are instructions, not locks: a model can still get on
 
 A `colony host` opens and stops sessions only on requests one of the person's own logins wrote, `[people.<person>] login` or the host's own `gh` login, for a lead that is live, and under 3 minutes old. It never reads a request from another person's login, and the lead reads replies from the same logins only. A request carries a session's name, its lead, role, card and account, never a token or a `.env` value. Approvals stay per computer ([decisions.md](decisions.md)): a host opens with its own approvals, never one from the lead's computer, and it answers no Claude Code prompt.
 
+**A build on a host.** A build request carries a whole plan, and its cards' check commands run on the host, as the project's install does. So a build request is a bigger thing to accept than an open request. A host takes one only from its own person's logins, or, with `[pool] shared_hosts`, from a teammate's login ([capacity.md](capacity.md#a-build-on-a-host)). The plan's text then comes from a GitHub comment, which is why only those logins count.
+
+**Another person's build runs as the host owner's user.** On a shared host, a teammate's build uses a Claude account of the teammate's own or a shared one, never the host person's own. But every session and check command it runs is a process of the host owner's operating-system user, the one `colony host` runs as. Those processes can read and change whatever that user can on that computer: the owner's files and other clones, the owner's `gh` login, which opens and readies the pull request, the settings folders of the owner's Claude accounts, and anything else in the owner's home folder. The builder and reviewer have Bash, and the build denies them only `gh pr`, `gh api`, `gh issue`, `git push` and `gh workflow` by prefix rules, which a determined session can get around. What Colony narrows:
+
+- the build runs for the person whose login asked, and only on an account offered to that person, never in the host person's settings folder;
+- it builds in a worktrees folder of its own, `<worktrees>/teammates/<person>`;
+- a plan whose files or checks name a path outside the repo, starting with `/`, `~` or a drive letter, or climbing out with `..`, is refused;
+- the pull request's body says who asked, from which computer, and on which account.
+
+None of these stops a session, or a check command that names no such path, such as a script in the repo, from reaching outside the repo. `[pool] shared_hosts` lives in `colony.toml`, so anyone who can change that file on the base branch can turn it on for every host that pulls it. Turn on shared hosts only for teammates you would hand that computer to. For more distance, run the host as a separate operating-system user or on a separate computer that holds none of your own logins.
+
 ## Accounts
 
 Colony uses your Claude Code login. Most teams list one account per person in `colony.toml`. Spreading one person's work across several seats may conflict with [Anthropic's terms](https://www.anthropic.com/legal), so check them before you list more than one for yourself.
