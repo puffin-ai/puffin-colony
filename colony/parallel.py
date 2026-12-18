@@ -139,7 +139,6 @@ class Run:
     parts: list[Part]
     wt_lock: threading.Lock = field(default_factory=threading.Lock)  # the integration worktree, one user at a time
     draft_job: Job | None = None
-    fetch_job: Job | None = None  # every branch of origin, fetched while the parts build (fetch_all)
 
     def event(self, what: str, **more) -> None:
         """A moment into the record, seconds from the request, such as a part's first commit."""
@@ -158,8 +157,6 @@ class Run:
         is recorded, and the draft is tried again once the final head is pushed."""
         b = self.b
         try:
-            if self.fetch_job is not None:
-                self.fetch_job.result()  # no push while the fetch writes the remote-tracking refs
             with self.wt_lock:
                 b.git("merge", "--ff-only", "-q", sha)
                 build.push(b)
@@ -220,7 +217,10 @@ def prepare(run: Run) -> Job:
     parts' at once. The build's own worktree installs on a thread, which the final checks wait for."""
     b = run.b
     with b.step("worktree"):
-        batch._git(b.root, "fetch", "origin", b.project["base"], check=False)
+        # The pull request's base and the repo's own base, as normal mode fetches them (build.prepare): a check script
+        # such as Calendar's agent_checks.py compares with origin/<its base>.
+        bases = dict.fromkeys([b.project["base"], getattr(b, "home_base", "") or b.project["base"]])
+        batch._git(b.root, "fetch", "origin", *bases, check=False)
         b.reports.mkdir(parents=True)
         b.state["pid"] = os.getpid()
         b.save()
@@ -230,23 +230,12 @@ def prepare(run: Run) -> Job:
             batch.add_worktree(b.root, part.wt, "--no-track", "-b", part.branch, start=b.base_sha)
         b.record.update(base=b.base_sha, branch=b.branch, worktree=str(b.wt), reports=str(b.reports),
                         account=b.account[0])
-    run.fetch_job = Job(fetch_all, b)
     with b.step("install"):
         jobs = [Job(b.install, part.wt, here=True) for part in run.parts]
         for job in jobs:
             job.result()
     return Job(b.install, b.wt, here=True)
 
-
-def fetch_all(b: build.Build) -> None:
-    """Fetch every branch of origin, on a thread while the parts build, so the project's own checks on the final head
-    find the refs a person's checkout has. In the one live run the project's check compared with `origin/dev`, which
-    the build's clone, made from one branch, lacked: it exited 2 and the build ended blocked on a head whose every
-    task check passed. A failed fetch is recorded, never fatal."""
-    started = time.monotonic()
-    got = batch._run(["git", "fetch", "--quiet", "origin"], b.root, check=False)
-    b.record["fetch_all"] = {"seconds": round(time.monotonic() - started, 1), "exit": got.returncode,
-                             "error": (got.stderr or "").strip()[-300:] if got.returncode else ""}
 
 
 # One part's pipeline
@@ -483,6 +472,21 @@ def fix(run: Run, part: Part, r: int, items: list[dict], prompt: str = "") -> di
     return answers
 
 
+def undo_probes(run: Run, part: Part, label: str) -> None:
+    """Put back anything a reviewer's probe left in the part's checkout (prompts/build-review.md), as normal mode does
+    (build.undo_probes), once the part's builder has ended, so no builder edit is lost: uncommitted changes and
+    untracked files go, the head stays. A leftover the builder committed before this is a change like any other, and
+    the next round's review or the coverage rule must read it."""
+    left = part.git("status", "--porcelain", check=False)
+    if not left:
+        return
+    part.git("reset", "-q", "--hard", "HEAD")
+    part.git("clean", "-fdq")
+    with run.b.lock:
+        run.b.record.setdefault("reviewer_leftovers", []).append(
+            {"round": label, "part": part.k, "at": run.b.seconds(), "files": left.splitlines()[:20]})
+
+
 def check_items(entry: dict, head: str) -> list[dict]:
     """A failing check run on `head` as blocking items for the builder."""
     if entry.get("head") != head or entry.get("result") != "fail":
@@ -519,6 +523,7 @@ def run_part(run: Run, part: Part) -> None:
                 job = None
             checked = part_checks(run, part)
             x = reading.result()
+            undo_probes(run, part, x["round"])
             if x["why"]:
                 part.status, part.why = BLOCKED, f"part {k}'s review {x['round']} is not proven: {x['why']}"
                 return
@@ -807,8 +812,6 @@ def run(run_: Run) -> str:
             if x["why"]:
                 return build.finish(b, BLOCKED, f"the review of {', '.join(paths[:5])}, which two parts both "
                                                  f"changed, is not proven: {x['why']}", all_answers(run_), flags)
-        if run_.fetch_job is not None:
-            run_.fetch_job.result()
         pushing = Job(build.push, b)
         name_failing_steps(b, build.run_checks(b, len(b.record["checks"]) + 1))
         pushing.result()
@@ -893,6 +896,9 @@ def run_parallel(config: dict, args, started: float) -> int:
         return 0
     if why := taken(b, len(run_.parts)):
         raise cli.ColonyError(f"colony build {b.name}: {why}")
+    print(f"colony build {b.name} --parallel: started, {len(run_.parts)} parts at once. This command prints one more "
+          "line when it ends, ready, blocked or needs the person, usually in 3 to 5 minutes: wait for it and read "
+          f"nothing in between. `colony build --status {b.name}` says where it stands, if the person asks.", flush=True)
     restore = batch.stop_on_signal(b) if threading.current_thread() is threading.main_thread() else (lambda: None)
     try:
         status = run(run_)

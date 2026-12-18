@@ -204,7 +204,7 @@ def write(tmp_path, text=THREE, name="bunch.toml") -> Path:
 
 def args_for(repo: Path, plan: Path | None = None, **more) -> Namespace:
     values = {"plan": str(plan) if plan else None, "request": None, "base": None, "parallel": True, "name": None,
-              "review": None,
+              "review": None, "last_request": False,
               "from_branch": None, "person": None, "account": None, "status": None, "follow": None, "pause": None,
               "go_on": None, "stop": None, "dry_run": False, "repo": str(repo)}
     return Namespace(**{**values, **more})
@@ -320,11 +320,13 @@ def test_three_parts_build_and_review_at_once_and_the_merged_head_is_ready(tmp_p
                                     git=lambda *a, check=True: git(tmp_path / "wt" / "demo-build-bunch", *a),
                                     project={}),
                           record["reviews"], final) == []
-    # GitHub: the draft, the evidence record and the ready mark, nothing else; only the build's branch is pushed.
-    # GitHub: the draft, a read of its head (it must be the final head), the evidence record and the ready mark.
-    assert [c[:3] for c in gh_calls(stubs)] == [["api", "repos/example/demo/pulls", "-X"], ["pr", "view", "7"],
-                                                ["api", "-X", "PATCH"], ["pr", "ready", "7"]]
-    assert record["final_head"] == final
+    # GitHub: the draft, a read of its head (it must be the final head), the evidence record, the review status on
+    # the merged head and the ready mark, nothing else; only the build's branch is pushed, never a part's.
+    gh = gh_calls(stubs)
+    assert [c[:3] for c in gh] == [["api", "repos/example/demo/pulls", "-X"], ["pr", "view", "7"],
+                                   ["api", "-X", "PATCH"], ["api", "-X", "POST"], ["pr", "ready", "7"]]
+    assert record["final_head"] == final and gh[3][3] == f"repos/example/demo/statuses/{final}"
+    assert f"context={build.REVIEW_CONTEXT}" in gh[3] and record["review_status"]["sha"] == final
     # The gate record the ready guard reads names the merged head, and no part's head.
     gates = json.loads(batch.gates_path("demo").read_text())
     assert final in gates and gates[final]["branch"] == "demo/build-bunch"
@@ -563,18 +565,18 @@ ORIGIN_DEV_CHECK = ("git rev-parse -q --verify origin/dev >/dev/null || "
                     "{ echo 'the base origin/dev names no commit here'; exit 2; }")
 
 
-def test_the_projects_check_finds_the_origin_branches_a_persons_checkout_has(tmp_path, repo, stubs):
-    """Live run m-fast, when this mode was called fast: the project's check compared with origin/dev, which the
-    build's clone, made from one branch, lacked. It exited 2, the task checks after it printed OK, and the build
-    ended `blocked: the checks fail on the
-    final head: OK`. Parallel mode now fetches every branch of origin while the parts build."""
+def test_the_projects_check_finds_the_repos_own_base_when_the_pull_request_goes_elsewhere(tmp_path, repo, stubs):
+    """Live run m-fast, when this mode was called fast: the project's check compared with origin/dev, the repo's
+    own base, which the build's clone, made from one branch, lacked. It exited 2, the task checks after it printed
+    OK, and the build ended `blocked: the checks fail on the final head: OK`. Parallel mode fetches the repo's own
+    base beside the pull request's, as normal mode does."""
     git(tmp_path, "--git-dir", str(tmp_path / "origin.git"), "branch", "dev", "main")  # never fetched by the clone
     assert not git(repo, "branch", "-r", "--list", "origin/dev").strip()
     config = make_config(tmp_path)
-    config["project"]["checks"] = ORIGIN_DEV_CHECK
-    code, record = run(config, tmp_path, repo)
+    config["project"].update(base="dev", checks=ORIGIN_DEV_CHECK)  # the repo's own base; this pull request: main
+    code, record = run(config, tmp_path, repo, base="main")
     assert (code, record["status"]) == (0, build.READY), record["why"]
-    assert record["fetch_all"]["exit"] == 0 and record["checks"][-1]["result"] == "pass"
+    assert record["checks"][-1]["result"] == "pass"
     assert set(record["coverage"]) == {"m1.py", "m2.py", "m3.py"}
     assert all(v.startswith(f"p{k}-1 ") for k, v in zip((1, 2, 3), (record["coverage"][f"m{n}.py"]
                                                                    for n in (1, 2, 3))))
@@ -618,3 +620,21 @@ def test_a_plan_with_fewer_independent_groups_runs_that_many_parts(tmp_path, rep
     assert build.run_build(make_config(tmp_path), args_for(repo, plan, dry_run=True)) == 0
     out = capsys.readouterr().out
     assert "2 at once: [build] parallel.parts asks 3, the plan has 2 independent group(s)" in out
+
+
+def test_the_persons_last_message_starts_a_parallel_build_word_for_word(tmp_path, repo, stubs, monkeypatch):
+    from colony import watch
+
+    words = "Two modules, word for word.\n\n## One\nFix `m1.py`.\n\n## Two\nFix `m2.py`.\n"
+    transcript = tmp_path / "session.jsonl"
+    transcript.write_text("\n".join(json.dumps(e) for e in [
+        {"type": "user", "message": {"role": "user", "content": "hi"}},
+        {"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": words}]}},
+        {"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "content": "x"}]}}]) + "\n")
+    monkeypatch.setattr(watch, "transcript", lambda *a, **k: transcript)
+    code = build.run_build(make_config(tmp_path), args_for(repo, None, last_request=True, name="last"))
+    record = json.loads((tmp_path / "wt" / "demo-build-last-reports" / "record.json").read_text())
+    assert (code, record["status"]) == (0, build.READY), record["why"]
+    assert record["from_request"] and [p["cards"] for p in record["parts"]] == [["One"], ["Two"]]
+    for c in calls(stubs):
+        assert words.strip() in Path(c["prompt"].split(" at ", 1)[1].split(" and follow")[0]).read_text()

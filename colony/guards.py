@@ -320,11 +320,14 @@ GITHUB = "https://github.com/puffin-ai/puffin-colony"
 
 
 BUILD_NOTE_MARK = "colony-build-note"  # finds the hook in a settings file
-BUILD_NOTE = ("This repo builds every change through Colony's code, not in this session: do not edit code, commit, push "
-              "or open a pull request here. For the person's request, run `colony build --request \"<their words, "
-              "exactly>\"` once, in the background, and wait for its last line: ready, blocked or needs the person. "
-              "For several tasks with their own checks, write a plan file first (`colony playbook build`) and run "
-              "`colony build <plan.toml>`.")
+BUILD_NOTE = ("The person set this repo up so that Colony builds and reviews every change: `colony build` runs a "
+              "builder, the checks and an independent reviewer, and opens the pull request. Do not edit code, commit, "
+              "push or open a pull request in this session. For the person's request, run `colony build "
+              "--last-request` once, as a background command, and wait for its last line: ready, blocked or needs "
+              "the person. Colony reads the person's message itself, word for word, and fetches the base itself: "
+              "write no plan and retype nothing. Add `--base <branch>` only when the person names the branch the pull "
+              "request goes into. If a permission check refuses the command, do not retry it or work around it: "
+              "show the person the exact command and ask them to run it themselves by typing it after `!`.")
 
 
 def build_note_command() -> str:
@@ -1190,7 +1193,8 @@ def ruleset(config: dict, reviews: int) -> dict:
     """The GitHub ruleset that locks the branches the merge guard protects: the default branch, the base, [safety]
     protect and the project's other long-lived branches, [project] integration and release and [release] long_lived
     (branches.py). It refuses a deletion and a force push, and asks for a pull request for every change, with
-    `reviews` approvals from someone other than its author. It never covers what Colony itself pushes for a release:
+    `reviews` approvals from someone other than its author. Under `[build] builders = "headless"` it also requires
+    `colony build`'s review status (build.REVIEW_CONTEXT) on the pull request's exact head, which a later push lacks. It never covers what Colony itself pushes for a release:
     the freeze's holds, `refs/colony/holds`, which no branch ruleset reaches, and the branches of its own a partial
     release and a branch sync push, `<project>/release-*` and `<project>/sync-*` (release.py, branches.py), which a
     broad pattern in [safety] protect would otherwise lock."""
@@ -1202,10 +1206,15 @@ def ruleset(config: dict, reviews: int) -> dict:
     review = {"required_approving_review_count": reviews, "dismiss_stale_reviews_on_push": False,
               "require_code_owner_review": False, "require_last_push_approval": False,
               "required_review_thread_resolution": False}
+    rules = [{"type": "deletion"}, {"type": "non_fast_forward"}, {"type": "pull_request", "parameters": review}]
+    from colony import build
+
+    if build.headless_on(config):  # every change comes through `colony build`: its review status, on the exact head
+        rules.append({"type": "required_status_checks", "parameters": {
+            "strict_required_status_checks_policy": False,
+            "required_status_checks": [{"context": build.REVIEW_CONTEXT}]}})
     return {"name": RULESET, "target": "branch", "enforcement": "active",
-            "conditions": {"ref_name": {"include": include, "exclude": exclude}},
-            "rules": [{"type": "deletion"}, {"type": "non_fast_forward"},
-                      {"type": "pull_request", "parameters": review}]}
+            "conditions": {"ref_name": {"include": include, "exclude": exclude}}, "rules": rules}
 
 
 def protect(config: dict, args) -> int:
@@ -1219,6 +1228,10 @@ def protect(config: dict, args) -> int:
                          for name in body["conditions"]["ref_name"]["include"])
     print(f"ruleset {RULESET!r} on {repo}: {branches}. It refuses a direct push, a force push and a deletion, and "
           f"asks for a pull request with {args.reviews} approval{'s' if args.reviews != 1 else ''} from someone else.")
+    if any(rule["type"] == "required_status_checks" for rule in body["rules"]):
+        print("It also requires the colony/review status `colony build` posts on the exact commit it had reviewed, so a "
+              "push after the review blocks the merge until a new build proves the new head. A pull request no "
+              "build made cannot merge without an admin's bypass.")
     if not args.reviews:
         print("A team where someone else reviews should add --reviews 1: GitHub never counts an author's own approval, "
               "and agents act with their person's login.")
