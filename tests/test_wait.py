@@ -607,6 +607,29 @@ def test_a_helpers_wait_takes_its_own_leads_and_persons_lines_and_sends_another_
     assert wait.read_json(wait.state_path("demo", "builder-4"), {})["redirects"] == []  # sent once
 
 
+def test_a_session_with_a_leads_name_sends_no_line_for_it_back(gh, capsys, monkeypatch):
+    """#580: an orchestrator reopened as its own helper sent each card another lead moved to it back as `urgent:
+    redirected:`, and that line woke the other lead for nothing, about 300K tokens an hour. A line another lead sent
+    a session with a lead's name is meant for it, so it goes back to no one; a builder's still does."""
+    from colony import transport
+
+    monkeypatch.setenv(wait.LEAD_ENV, "ana-orchestrator")
+    sent = []
+    monkeypatch.setattr(transport, "send", lambda config, to, line, card=None: sent.append((to, line, card)))
+    gh.answer(ok(comment(1, "for ana-orchestrator: moved: #31 is yours now, from ana-web-lead (from ana-web-lead)",
+                         issue=31),
+                 comment(2, "for ana-orchestrator: go (from ana-orchestrator)")))
+    me = wait.builder_session(CONFIG, "ana-orchestrator", "ana")
+    redirect = functools.partial(wait.send_redirects, CONFIG, "ana-orchestrator", "ana-orchestrator")
+    assert wait.wait("acme/demo", "demo", me, clock=Clock(), redirect=redirect) == 0
+    assert sent == []
+    assert wait.strays("for ana-orchestrator: x (from ben-web-lead)", me) == []
+    assert wait.strays("for ana-web-lead: x (from ben-web-lead)", wait.builder_session(CONFIG, "ana-web-lead")) == []
+    builder = wait.builder_session(CONFIG, "builder-4")
+    assert wait.strays("for builder-4: x (from ben-web-lead)", builder) == [("ben-web-lead",
+                                                                            "for builder-4: x (from ben-web-lead)")]
+
+
 def test_a_redirect_that_failed_to_send_waits_for_the_next_poll(monkeypatch):
     from colony import transport
 

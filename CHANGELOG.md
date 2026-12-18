@@ -9,6 +9,7 @@
 - Reviewers probe the change at the request's edges, and code puts back anything a probe leaves in the checkout. A bug's reproduction and the edges found become tests.
 - Under headless builds, `colony hooks install` allows `Bash(colony build:*)`, so auto mode never holds the lead's one command; the builders and reviewers still run in auto mode. A session told to build that is refused shows the person the command to run after `!`.
 - The guards keep the deadline's reason when a GitHub read times out at the deadline.
+- A session with a lead's name, such as an orchestrator a reopen started as its own helper, no longer sends another lead's line for it back as `urgent: redirected:`. Each card a lead moved to its orchestrator came back so, and woke that lead for nothing: about 300K tokens an hour on idle wakes (#580).
 
 ### Fixes from trial 2
 
