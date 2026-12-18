@@ -1330,6 +1330,7 @@ def test_a_build_group_runs_from_the_plan_with_nothing_retyped_and_a_talk_group_
     from colony import boot
 
     held = {"lead": "ana-orchestrator", "request": "Ship the notes and agree the new menu", "shape": "orchestrator",
+            "asked": {"words": "Ship the notes and agree the new menu", "status": "unverified"},
             "groups": [{"name": "notes", "folders": ["web/"], "done": ["notes save", "notes list"], "helpers": 2},
                        {"name": "menu", "folders": ["menu/"], "done": ["the person agrees"], "helpers": 2,
                         "talk": True}]}
@@ -1339,7 +1340,8 @@ def test_a_build_group_runs_from_the_plan_with_nothing_retyped_and_a_talk_group_
     monkeypatch.setattr(boot, "write_plan", lambda config, lead, plan: written.update(plan=plan))
     args = Namespace(group="notes", name=None, dry_run=False, person=None)
     words = build.group_request(config, args)
-    assert words.startswith("Ship the notes and agree the new menu")
+    assert words.startswith("Ship the notes and agree the new menu")  # the title's line, never `Asked …`
+    assert "Asked" in words.split("\n\n")[-1]
     assert "Build task group notes of that request alone, in web/. Done when: 1) notes save 2) notes list" in words
     assert args.name == "notes" and written["plan"]["groups"][0]["build"] == "notes"
     with pytest.raises(cli.ColonyError, match="is a talk with the person"):

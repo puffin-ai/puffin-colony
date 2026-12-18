@@ -290,8 +290,9 @@ def group_request(config: dict, args) -> str:
         boot.write_plan(config, lead, held)
     done = " ".join(f"{n}) {text}" for n, text in enumerate(group["done"], 1))
     record = "\n".join(boot.record_lines(held))
-    return ((f"{record}\n\n" if record else "") + f"{held['request']}\n\nBuild task group {group['name']} of that "
-            f"request alone, in {', '.join(group['folders'])}. Done when: {done}")
+    # The request first: the pull request's title comes from the first line, which `Asked (unverified): …` once took
+    return (f"{held['request']}\n\nBuild task group {group['name']} of that request alone, in "
+            f"{', '.join(group['folders'])}. Done when: {done}" + (f"\n\n{record}" if record else ""))
 
 
 def waiting_on(config: dict, name: str):
