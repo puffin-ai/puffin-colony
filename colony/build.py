@@ -75,6 +75,7 @@ NEXT = {READY: "give the person the pull request; the merge is theirs",
                  "`colony build` again under a new --name",
         PERSON: "ask the person the one decision above; on their yes to risk-flagged work they mark the pull request "
                 "ready, and on a disputed finding their answer goes into a new plan"}
+REVIEW_CONTEXT = "colony/review"  # the commit status a ready build posts on the reviewed head (review_status)
 MAX_ROUNDS = 2  # review rounds: a full review, then one read of the fix; a third is the person's call
 # The review's depth and the person's yes, as data. A change on the risk list (cycle.risks_of) under one of `kinds`
 # gets two reviewers at once, the walk and the person's yes. At least `lines` changed lines of code (cycle.counts:
@@ -170,9 +171,9 @@ def entry_line(config: dict) -> str:
             return ""
     except cli.ColonyError:
         return ""
-    return (f"This repo builds with `{cli.NAME} build <plan>` ([build] builders = \"headless\"): write one plan file "
-            f"with the person's words and the cards, run `{cli.NAME} build <plan>` once in the background, and wait "
-            "for ready, blocked or needs the person. Open no helper and make no card for that work; "
+    return (f"This repo builds with `{cli.NAME} build` ([build] builders = \"headless\"): run `{cli.NAME} build "
+            "--last-request` once in the background, which reads the person's message word for word, and wait for "
+            "ready, blocked or needs the person. Open no helper and make no card for that work; "
             f"`{cli.NAME} playbook build` says how.")
 
 
@@ -699,8 +700,43 @@ def request_plan(words: str) -> Plan:
     return Plan(words, [], [Card(title if len(title) <= 70 else title[:69].rstrip() + "…", words)], Path("request"))
 
 
+def last_request(path: Path | None = None) -> str:
+    """The person's last message in the session that runs `colony build --last-request`, read from its own Claude
+    Code transcript (watch.transcript), word for word: the lead never retypes it. Trial 5's lead rewrote a 4,289
+    character request into 3,859 characters of its own, and its hand-written plan was the launch auto mode refused.
+    Tool results, hook context, command output and meta entries are not the person's words and are skipped."""
+    from colony import watch
+
+    path = path or watch.transcript()
+    if path is None:
+        raise cli.ColonyError("`colony build --last-request` reads this session's transcript, and none was found: "
+                              "pass the person's words with --request instead")
+    found = ""
+    with path.open(encoding="utf-8", errors="replace") as lines:
+        for raw in lines:
+            try:
+                entry = json.loads(raw)
+            except ValueError:
+                continue
+            if not isinstance(entry, dict) or entry.get("type") != "user" or entry.get("isMeta"):
+                continue
+            content = (entry.get("message") or {}).get("content")
+            if isinstance(content, list):
+                if any(isinstance(part, dict) and part.get("type") == "tool_result" for part in content):
+                    continue
+                content = "\n".join(part.get("text", "") for part in content
+                                    if isinstance(part, dict) and part.get("type") == "text")
+            if isinstance(content, str) and content.strip() and not content.lstrip().startswith("<"):
+                found = content
+    if not found:
+        raise cli.ColonyError(f"no message from the person in {path}: pass their words with --request instead")
+    return found
+
+
 def make(config: dict, args) -> Build:
     """The Build for the command line: its plan, name, account (batch._account), person, placement and start."""
+    if getattr(args, "last_request", False):
+        args.request = last_request()
     if getattr(args, "request", None):
         plan = request_plan(args.request)
         if not getattr(args, "name", None):
@@ -708,6 +744,7 @@ def make(config: dict, args) -> Build:
     else:
         plan = read_plan(Path(args.plan).expanduser())
     placement = getattr(args, "review", None) or settings(config)["review"]
+    home = config["project"]["base"]  # the repo's own base, which its check scripts may compare with (prepare)
     if getattr(args, "base", None):  # the branch the pull request goes into, when it is not [project] base
         config = {**config, "project": {**config["project"], "base": args.base}}
     account = batch._account(config, args)
@@ -717,6 +754,7 @@ def make(config: dict, args) -> Build:
               bool(getattr(args, "dry_run", False)), True, person=batch._person(config, args, account[0]),
               plan=plan, placement=placement)
     b.cards = dict.fromkeys(labels, b.branch)
+    b.home_base = home
     b.size, why = sizing(config, plan)
     b.record.update(size=b.size, size_why=why)
     b.screens, b.walks = "away", "once"  # the walker walks: no line asks the person, and nothing waits on GitHub
@@ -744,7 +782,10 @@ def prepare(b: Build) -> None:
     """Fetch the base, make the branch in its own worktree, install there, and note the base commit every range starts
     from."""
     with b.step("worktree"):
-        batch._git(b.root, "fetch", "origin", b.project["base"], check=False)
+        # The repo's own base too, when --base names another: a check script such as Calendar's agent_checks.py
+        # compares with origin/<its base>, and trial 5's clone without it failed every check with "OK" in its log.
+        bases = dict.fromkeys([b.project["base"], getattr(b, "home_base", "") or b.project["base"]])
+        batch._git(b.root, "fetch", "origin", *bases, check=False)
         b.reports.mkdir(parents=True)
         b.state["pid"] = os.getpid()
         b.save()
@@ -1087,6 +1128,7 @@ def review_round(b: Build, r: int, base: str, head: str, earlier: list[dict], an
 
     with b.step(f"review-{r}"), futures.ThreadPoolExecutor(max_workers=len(letters)) as pool:
         seats_done = list(pool.map(seat, letters))
+    undo_probes(b, head, r)
     entry = {"round": r, "placement": "session", "base": base, "head": head, "seats": len(letters),
              "diff_sha256": hashlib.sha256(diff.read_bytes()).hexdigest(), "findings": [], "verdicts": [],
              "sessions": [s[3] for s in seats_done], "accounts": [s[4] for s in seats_done],
@@ -1098,6 +1140,20 @@ def review_round(b: Build, r: int, base: str, head: str, earlier: list[dict], an
     b.record["reviews"].append(entry)
     b.save_record()
     return entry
+
+
+def undo_probes(b: Build, head: str, r: int) -> None:
+    """A reviewer may run probes in the checkout (prompts/build-review.md), never change it: put back anything a probe
+    left, a moved head, an edited file or a new one that git would commit, and note it in the record, so no reviewer's
+    leftover reaches a commit."""
+    moved = b.head() != head
+    left = b.git("status", "--porcelain", check=False)
+    if not moved and not left:
+        return
+    b.git("reset", "-q", "--hard", head)
+    b.git("clean", "-fdq")
+    b.record.setdefault("reviewer_leftovers", []).append(
+        {"round": r, "at": b.seconds(), "moved_head": moved, "files": left.splitlines()[:20]})
 
 
 def tool_text(content) -> str:
@@ -1577,6 +1633,7 @@ def finish(b: Build, status: str, why: str, answers: dict[str, dict], flags: lis
                      f"body={body.read_text()}")
                 if status == READY:
                     batch.record_gate(b)  # the gate record the ready guard reads, at the exact reviewed head
+                    review_status(b, final, pr)
                     b.gh("pr", "ready", str(pr["number"]), "--repo", b.project["repo"])
                     b.record["ready_at"] = now()
                 elif not held.get("isDraft", True):  # marked ready by anything but code: take it back
@@ -1596,6 +1653,17 @@ def finish(b: Build, status: str, why: str, answers: dict[str, dict], flags: lis
     b.save()
     b.save_record()
     return status
+
+
+def review_status(b: Build, sha: str, pr: dict) -> None:
+    """Post REVIEW_CONTEXT as a success on the exact commit code checked and had reviewed. GitHub binds a commit status
+    to its commit, so any later push leaves the pull request's new head without it: with REVIEW_CONTEXT required on
+    the base (`colony safety protect`), GitHub itself refuses the merge until a new build proves the new head, with no
+    one running `--status`."""
+    b.gh("api", "-X", "POST", f"repos/{b.project['repo']}/statuses/{sha}", "-f", "state=success",
+         "-f", f"context={REVIEW_CONTEXT}", "-f", f"target_url={pr.get('url') or ''}",
+         "-f", "description=checks and an independent review cover this exact commit")
+    b.record["review_status"] = {"context": REVIEW_CONTEXT, "sha": sha, "at": now()}
 
 
 INTERVENTIONS_NOTE = ("counts only what reached `colony build` (--pause, --go-on, --stop); what the person says to the "
@@ -1910,7 +1978,7 @@ def run_build(config: dict, args) -> int:
         from colony import remote_build
 
         return remote_build.run_hosted(config, args)
-    if not getattr(args, "plan", None) and not getattr(args, "request", None):
+    if not getattr(args, "plan", None) and not getattr(args, "request", None) and not getattr(args, "last_request", False):
         raise cli.ColonyError(f"`{cli.NAME} build` needs a plan file, `{cli.NAME} build <plan.toml>`, or the person's "
                               f"words, `{cli.NAME} build --request \"<their words>\"`")
     if not headless_on(config):
@@ -1928,6 +1996,11 @@ def run_build(config: dict, args) -> int:
         return remote_build.ask(config, args, b, host)
     if why := taken(b):
         raise cli.ColonyError(f"colony build {b.name}: {why}")
+    # A lead that saw no output read the build's empty log, `which colony` and `colony --help` while it waited (live
+    # run m-n3: 3,654 output tokens against 639). One line at once says there is nothing to poll.
+    print(f"colony build {b.name}: started. This command prints one more line when it ends, ready, blocked or needs "
+          "the person, usually in 4 to 8 minutes: wait for it and read nothing in between. `colony build --status "
+          f"{b.name}` says where it stands, if the person asks.", flush=True)
     status = run_local(b)
     pr = (b.record.get("pr") or {}).get("url", "")
     print(f"colony build {b.name}: {status}: {b.record['why']}." + (f" {pr}" if pr else "")
@@ -1942,6 +2015,9 @@ def register(sub) -> None:
     p.add_argument("plan", nargs="?", help="the plan file: the person's words and the cards with their checks")
     p.add_argument("--request", metavar="WORDS", help="the person's words, exactly, as a plan of one card, in place of "
                                                      "a plan file")
+    p.add_argument("--last-request", action="store_true", help="the person's last message in this session, read "
+                                                                 "word for word from its transcript, as a plan of "
+                                                                 "one card: the normal way a lead starts a build")
     p.add_argument("--name", help="the build's name, the plan file's name by default")
     p.add_argument("--review", choices=PLACEMENTS, help="where the reviewer runs: a fresh session code starts "
                                                         "(session, the default) or a sub-agent inside the builder's "
