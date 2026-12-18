@@ -803,7 +803,8 @@ def plan_lines(held: dict) -> list[str]:
             where = f"queued for room, place {queue.index(group['name']) + 1} of {len(queue)}"
         if group.get("draft") and not group.get("approved"):
             where += ", the draft waits for the person's yes"
-        owner = f", lead {group['lead']}" if group.get("lead") else ""
+        owner = (f", lead {group['lead']}" if group.get("lead") else f", build {group['build']}" if group.get("build")
+                 else ", a talk" if group.get("talk") else "")
         lines.append(f"{group['name']} ({where}{owner}): folders {', '.join(group['folders'])}; done when "
                      f"{'; '.join(group['done'])}")
     return lines
@@ -908,7 +909,8 @@ def plan_group(config: dict, args, lead: str) -> int:
              if presence.overlaps(mine, theirs)]
     if clash:
         raise cli.ColonyError(f"two groups never share a folder: {'; '.join(clash)}")
-    group = {"name": name, "folders": folders, "done": done, "helpers": helpers, "draft": args.draft}
+    group = {"name": name, "folders": folders, "done": done, "helpers": helpers, "draft": args.draft,
+             **({"talk": True} if getattr(args, "talk", False) else {})}
     names = [g["name"] for g in held["groups"]]
     if name in names:  # a group changed keeps its place, and where it stands
         old = held["groups"][names.index(name)]
@@ -916,7 +918,11 @@ def plan_group(config: dict, args, lead: str) -> int:
     else:
         held["groups"].append(group)
     write_plan(config, lead, held)
-    print(f"Task group {name}: folders {', '.join(folders)}; done when {'; '.join(done)}; {helpers} helpers"
+    from colony import build
+
+    how = ("a talk with the person first" if group.get("talk") else f"built with `{cli.NAME} build --group {name}`"
+           if build.entry_line(config) else f"{helpers} helpers")
+    print(f"Task group {name}: folders {', '.join(folders)}; done when {'; '.join(done)}; {how}"
           + ("; drafted first" if args.draft else "") + ".")
     return 0
 
@@ -1220,6 +1226,20 @@ def lead_brief(config: dict, held: dict, group: dict) -> str:
              else "")
     record = (f"Put these lines first on each card you make, which the reviewer reads first: "
               f"{' | '.join(record_lines(held))}. " if held.get("asked") else "")
+    from colony import build
+
+    if build.entry_line(config):  # headless builds: the lead talks, then builds with `colony build`, with no helper
+        work = (f" This group is a talk with the person first: agree it with them, then build what they agree with "
+                f"`{cli.NAME} build --last-request` once, in the background, after they state the whole request in "
+                f"one message, or `{cli.NAME} build --request \"<their words, exactly>\"`. Open no helper and make no "
+                "card.")
+        return (f"You lead one task group of {orchestrator}'s plan. First run `{cli.NAME} claim {group['name']} "
+                f"{' '.join(group['folders'])}` inside this session, then run `{cli.NAME} playbook build`. "
+                f"{study_step(config, group['folders'])} The request: \"{held['request']}\". Your group: "
+                f"{group['name']}, in {', '.join(group['folders'])}. Done when: {done}.{draft}{work} Report to "
+                f"{orchestrator} with `{cli.NAME} say {orchestrator} \"{group['name']}: <what>\"` when the person "
+                f"agrees, when a build ends and when you are blocked. `{cli.NAME} plan show --of {orchestrator} "
+                f"--group {group['name']}` shows your group again.")
     return (f"You lead one task group of {orchestrator}'s plan. First run `{cli.NAME} claim {group['name']} "
             f"{' '.join(group['folders'])}` inside this session, then run `{cli.NAME} playbook lead`, and "
             f"start. {study_step(config, group['folders'])} The request: \"{held['request']}\". {record}Your group: "
@@ -1254,7 +1274,11 @@ def plan_start(config: dict, args, lead: str) -> int:
     waiting = [g for g in held["groups"] if not g.get("started") and not g.get("done_at")]
     if waiting and not held.get("started"):
         print(f"Tell the person, as the first sentence of your reply: {confirmation(held)}")
-    if held["shape"] == "orchestrator":
+    from colony import build
+
+    if build.entry_line(config):  # headless builds: `colony build` per build group, a lead only for a talk
+        start_headless(config, args, held, lead, waiting)
+    elif held["shape"] == "orchestrator":
         reopened = reopen_groups(config, args, held, lead)  # a started group whose lead never claimed, or died
         for group in waiting:  # every group joins the plan's queue now, in plan order (open_groups opens it)
             group.setdefault("queued", time.time())
@@ -1285,6 +1309,40 @@ def plan_start(config: dict, args, lead: str) -> int:
         post_plan(config, held)
         publish_quietly(config)
     return 0
+
+
+def start_headless(config: dict, args, held: dict, lead: str, waiting: list[dict]) -> None:
+    """`plan start` where the repo builds with `colony build`: each build group is one `colony build --group <name>`
+    the caller runs in the background, with no lead, helper or card; a talk group, a conversation with the person
+    such as a design to agree, gets a lead under an orchestrator, which builds the same way once the talk turns into
+    work, and is the lead's own talk under a lead. The caller writes the plan."""
+    builds = [g for g in waiting if not g.get("talk")]
+    talks = [g for g in waiting if g.get("talk")]
+    for group in builds:
+        if group.get("draft") and not group.get("approved"):
+            print(f"Task group {group['name']} is drafted first: show the person its draft, and on their yes run "
+                  f"`{cli.NAME} plan approve {group['name']} \"<their yes>\"`, then its build below.")
+    ready = [g for g in builds if not (g.get("draft") and not g.get("approved"))]
+    if ready:
+        print("Run each as its own background command, and wait for its one last line, ready, blocked or needs the "
+              "person; open no helper and make no card for them:")
+        for group in ready:
+            print(f"  {cli.NAME} build --group {group['name']}")
+    if talks and held["shape"] == "orchestrator":
+        reopen_groups(config, args, held, lead)
+        for group in talks:
+            group.setdefault("queued", time.time())
+        opened = open_groups(config, args, held, lead)
+        print(f"Opened {opened} lead{'s' if opened != 1 else ''} for the talk group"
+              f"{'s' if len(talks) != 1 else ''} {', '.join(g['name'] for g in talks)}: each talks with the person, "
+              f"builds with `{cli.NAME} build` once the talk turns into work, and reports to {lead}.")
+    elif talks:
+        for group in talks:
+            group["started"] = group.get("started") or (None if args.dry_run else time.time())
+        print(f"Talk with the person about {', '.join(g['name'] for g in talks)} first; once they agree, build it "
+              f"with `{cli.NAME} build --last-request` after they state it in one message.")
+    if builds or talks:
+        print(f"Mark a finished group with `{cli.NAME} plan done <group>`.")
 
 
 def queued_groups(held: dict) -> list[dict]:
@@ -1351,7 +1409,7 @@ def reopen_groups(config: dict, args, held: dict, lead: str) -> int:
     """Open again the lead of each started group, not done, whose lead isn't live: it never claimed, such as when
     its open failed, or it has gone. A live lead is left alone, and so is one opened under LEAD_CLAIM_SECONDS ago,
     which may still be starting: `colony open <its name>` opens it at once. Returns how many opened."""
-    started = [g for g in held["groups"] if g.get("started") and not g.get("done_at")]
+    started = [g for g in held["groups"] if g.get("started") and not g.get("done_at") and not g.get("build")]
     if not started:
         return 0
     alive = live_leads(config)
@@ -2125,11 +2183,15 @@ def register(sub) -> None:
     a.add_argument("--done", action="append", metavar="RESULT", help="a done-when result; up to 3")
     a.add_argument("--helpers", type=int, help="how many helpers its lead runs")
     a.add_argument("--draft", action="store_true", help="draft it first, and build only after the person's yes")
+    a.add_argument("--talk", action="store_true", help="a talk with the person first, such as a design to agree: it "
+                                                       "gets a lead, which builds once the talk turns into work")
     a = actions.add_parser("show", help="the plan and where each group stands")
     a.add_argument("--of", metavar="LEAD", help="another lead's plan on this computer, such as your orchestrator's")
     a.add_argument("--group", help="one group alone")
     a.add_argument("--json", action="store_true", help="print it as JSON")
-    a = actions.add_parser("start", help="start the groups: one lead each for an orchestrator, cards for a lead")
+    a = actions.add_parser("start", help="start the groups: where the repo builds with `colony build`, one build "
+                                         "per build group and a lead per talk group; else one lead each for an "
+                                         "orchestrator, cards for a lead")
     a.add_argument("--approved", metavar="WORDS", help="the person's yes, word for word, when it is shown first")
     a.add_argument("--dry-run", action="store_true", help="print what it would open, and run nothing")
     a = actions.add_parser("done", help="mark a task group done, and close its lead and helpers")

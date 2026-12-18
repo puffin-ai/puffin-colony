@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### `colony build` is the route for all build work
+
+- **New repos build with `colony build`.** Setup writes `[build] builders = "headless"`. A repo set up before turns it on with one command, `colony build --use headless`, which also installs the note that sends a request to `colony build` and the allow rule for it. `colony build --use panes` goes back to cards and helpers. Commit `.colony/colony.toml` after either.
+- **An orchestrator builds a build group with `colony build --group <name>`,** which reads the plan's request and the group's folders and done-when results, so nothing is retyped. It opens no lead, helper or card. Only a group that is a talk with the person, `colony plan group <name> … --talk`, such as a design to agree, gets a lead, and that lead builds with `colony build` once the talk turns into work. `colony plan start` prints one `colony build --group` per build group.
+- **The old route refuses where headless builds are on.** `colony helpers`, `colony open` for a helper, `colony card new` and a lead's `colony post` to a helper print the command that builds instead. `--fallback` takes the old route anyway, for work that must run on another computer until puffin-colony#603 lands. Each use is recorded, and `colony build --fallbacks` counts them, so the old route can be deleted on evidence. Its code is unchanged.
+- **The playbook has one route for building.** The cards, helpers, posts and polling are in a marked Fallback section, which `colony playbook lead` prints only under `[build] builders = "panes"`.
+- **A lead waiting on `colony build` makes no idle turns (#580).** The build marks the session that started it as waiting on it, so its `colony wait` no longer wakes it with an `urgent:` idle line every 20 minutes, and puts the session's intent back when it ends.
+
 ### `colony build`, the normal mode (opt in with `[build] builders = "headless"`)
 
 - One command from the lead's session, `colony build --last-request`, takes the person's message word for word from the session's own record, starts one headless builder, runs the checks, opens a draft, has a fresh reviewer read it, sends the findings back to the same builder, has the reviewer read the fix, and marks the pull request ready only when the checks and a proven review cover its final head. It ends on one line: ready, blocked or needs the person. Live, on trial 5's six medium tasks: ready in 341 and 342 seconds from the request with no intervention, against 968 for the old path.

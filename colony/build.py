@@ -35,6 +35,7 @@ the lead runs cards and `colony batch` with pane builders as before (headless_on
 
 from __future__ import annotations
 
+import argparse
 import contextlib
 import hashlib
 import io
@@ -168,6 +169,149 @@ def entry_line(config: dict) -> str:
             "--last-request` once in the background, which reads the person's message word for word, and wait for "
             "ready, blocked or needs the person. Open no helper and make no card for that work; "
             f"`{cli.NAME} playbook build` says how.")
+
+
+FALLBACK_WHEN = ("work that must run on another computer, until a whole build can run on a host (puffin-colony#603)")
+
+
+def fallback_path(config: dict) -> Path:
+    """Where each use of the old route's --fallback is kept, one JSON line each, so the route can be deleted on
+    evidence: ~/.colony/<project>/build-fallback.jsonl."""
+    from colony import wait
+
+    return wait.state_path(config["project"]["name"], "build-fallback").with_suffix(".jsonl")
+
+
+def old_route(config: dict, args, what: str) -> None:
+    """The gate on the old route's commands (`colony helpers`, `colony open` for a helper, `colony card new` and
+    `colony post` to a helper): where headless builds are on, refuse with the command that builds instead, unless
+    --fallback, which is recorded in fallback_path and goes on. With pane builders it does nothing."""
+    line = entry_line(config)
+    if not line:
+        return
+    if not getattr(args, "fallback", False):
+        raise cli.ColonyError(f"{what} is the old card-and-helper route, refused here. {line} The old route is only "
+                              f"for {FALLBACK_WHEN}: for that, run it again with --fallback, which is recorded")
+    path = fallback_path(config)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8", newline="\n") as fh:
+        fh.write(json.dumps({"at": now(), "what": what, "session": os.environ.get(cli.SESSION_ENV, ""),
+                             "argv": sys.argv[1:]}) + "\n")
+    print(f"{cli.NAME}: note: {what} --fallback goes on by the old route, recorded in {path}", file=sys.stderr)
+
+
+def gated(run, what: str, applies=None):
+    """`run`, one of the old route's commands, as the command line runs it: old_route first, when `applies(config,
+    args)` says this call is the old route (always, with none). Colony's own calls of the same function, such as a
+    helper reopened for a lead already on the fallback, go straight to `run`."""
+    def gated_run(config: dict, args) -> int:
+        if applies is None or applies(config, args):
+            old_route(config, args, what)
+        return run(config, args)
+    gated_run.__doc__ = run.__doc__
+    return gated_run
+
+
+def lead_to_helper(config: dict, args) -> bool:
+    """Whether a `colony post` hands work to a helper: a lead's line (no $COLONY_SESSION, or the lead's) for a session
+    that is no lead, orchestrator, person or everyone. A helper's own lines, such as its done line, go on."""
+    sender = os.environ.get(cli.SESSION_ENV, "").lower()
+    to = str(getattr(args, "to", "") or "").lower()
+    return sender in ("", cli.LEAD) and bool(to) and not (
+        to == cli.LEAD or to.startswith("@") or to.endswith(f"-{cli.LEAD}") or to.endswith("-orchestrator"))
+
+
+def fallbacks(config: dict) -> int:
+    """`colony build --fallbacks`: how often each old-route command ran with --fallback, from fallback_path."""
+    path = fallback_path(config)
+    seen = Counter()
+    for raw in path.read_text(encoding="utf-8").splitlines() if path.exists() else []:
+        with contextlib.suppress(ValueError, AttributeError):
+            seen[json.loads(raw).get("what", "?")] += 1
+    if not seen:
+        print(f"No --fallback use recorded on this computer ({path}).")
+        return 0
+    print(f"{sum(seen.values())} --fallback use{'s' if sum(seen.values()) != 1 else ''} recorded ({path}): "
+          + ", ".join(f"{what} {n}" for what, n in seen.most_common()) + ".")
+    return 0
+
+
+def use(config: dict, how: str) -> int:
+    """`colony build --use headless|panes`: write `[build] builders` in .colony/colony.toml, keeping every other line,
+    and with headless run `colony hooks install`, which adds the note that sends a request to `colony build` and the
+    allow rule for it. `--use panes` goes back to the old route."""
+    path = cli.repo_root() / cli.DIR / cli.CONFIG_NAME
+    text = path.read_text(encoding="utf-8")
+    line = f'builders = "{how}"'
+    table = re.search(r"(?m)^\[build\][^\n]*\n((?:(?!\[)[^\n]*\n?)*)", text)
+    if table is None:
+        text = text.rstrip("\n") + f"\n\n[build]\n{line}\n"
+    elif re.search(r"(?m)^builders\s*=.*$", table[1]):
+        body = re.sub(r"(?m)^builders\s*=.*$", line, table[1], count=1)
+        text = text[:table.start(1)] + body + text[table.end(1):]
+    else:
+        text = text[:table.start(1)] + line + "\n" + text[table.start(1):]
+    tomllib.loads(text)
+    path.write_text(text, encoding="utf-8", newline="\n")
+    print(f"[build] builders = \"{how}\" in {path}: commit it so every computer builds the same way.")
+    if how == "headless":
+        from colony import guards
+
+        return guards.install({**config, "build": {**(config.get("build") or {}), "builders": how}},
+                              argparse.Namespace(dry_run=False))
+    print(f"Back on the old route: leads hand out cards to helpers and run `{cli.NAME} batch`. "
+          f"`{cli.NAME} build --use headless` comes back.")
+    return 0
+
+
+def group_request(config: dict, args) -> str:
+    """`colony build --group <name>`: the words for one build group of this session's plan, its request word for word
+    then the group's folders and done-when results, and the group marked started under the build's name, so the
+    orchestrator retypes nothing. A group that is a talk with the person is refused: its lead talks first."""
+    from colony import boot
+
+    lead = boot.lead_of(config, args)
+    held = boot.read_plan(config, lead) if lead else None
+    group = next((g for g in (held or {}).get("groups", []) if g["name"] == args.group.lower()), None)
+    if group is None:
+        raise cli.ColonyError(f"no task group {args.group!r} in {lead or 'this session'}'s plan: `{cli.NAME} plan "
+                              "show` lists them")
+    if group.get("talk"):
+        raise cli.ColonyError(f"task group {group['name']} is a talk with the person: its lead talks first, and "
+                              f"runs `{cli.NAME} build` itself once the talk turns into work")
+    if group.get("draft") and not group.get("approved"):
+        raise cli.ColonyError(f"task group {group['name']} is drafted first: `{cli.NAME} plan approve "
+                              f"{group['name']} \"<their yes>\"` before it builds")
+    if group.get("done_at"):
+        raise cli.ColonyError(f"task group {group['name']} is done already")
+    args.name = getattr(args, "name", None) or group["name"]
+    if not getattr(args, "dry_run", False):
+        group.update(started=group.get("started") or time.time(), build=args.name)
+        boot.write_plan(config, lead, held)
+    done = " ".join(f"{n}) {text}" for n, text in enumerate(group["done"], 1))
+    record = "\n".join(boot.record_lines(held))
+    return ((f"{record}\n\n" if record else "") + f"{held['request']}\n\nBuild task group {group['name']} of that "
+            f"request alone, in {', '.join(group['folders'])}. Done when: {done}")
+
+
+def waiting_on(config: dict, name: str):
+    """While the build runs, the session that started it waits on it on purpose (watch.set_intent), so its wait wakes
+    it for nothing: a lead with no busy helper and no reason given got an `urgent:` idle line every 20 minutes, the
+    idle wakes of puffin-colony#580. Returns what puts the intent back."""
+    from colony import watch
+
+    try:
+        me, project = watch.session_name(), config["project"]["name"]
+        before = watch.read_intent(project, me)
+        watch.set_intent(project, me, "waiting", f"colony build {name}", config=config)
+    except (cli.ColonyError, OSError, KeyError, ValueError):
+        return lambda: None
+
+    def back() -> None:
+        with contextlib.suppress(cli.ColonyError, OSError, KeyError, ValueError):
+            watch.set_intent(project, me, before.get("intent", ""), before.get("why", ""),
+                             float(before.get("until") or 0), before.get("on", ""), config=config)
+    return back
 
 
 def now() -> str:
@@ -730,6 +874,8 @@ def make(config: dict, args) -> Build:
     """The Build for the command line: its plan, name, account (batch._account), person, placement and start."""
     if getattr(args, "last_request", False):
         args.request = last_request()
+    if getattr(args, "group", None):
+        args.request = group_request(config, args)
     if getattr(args, "request", None):
         plan = request_plan(args.request)
         if not getattr(args, "name", None):
@@ -1943,7 +2089,11 @@ def run_build(config: dict, args) -> int:
     EXIT[status]."""
     if any(getattr(args, key, None) for key in ("status", "follow", "pause", "go_on", "stop")):
         return control(config, args)
-    if not getattr(args, "plan", None) and not getattr(args, "request", None) and not getattr(args, "last_request", False):
+    if getattr(args, "use", None):
+        return use(config, args.use)
+    if getattr(args, "fallbacks", False):
+        return fallbacks(config)
+    if not any(getattr(args, key, None) for key in ("plan", "request", "last_request", "group")):
         raise cli.ColonyError(f"`{cli.NAME} build` needs a plan file, `{cli.NAME} build <plan.toml>`, or the person's "
                               f"words, `{cli.NAME} build --request \"<their words>\"`")
     if not headless_on(config):
@@ -1962,9 +2112,11 @@ def run_build(config: dict, args) -> int:
           "the person, usually in 4 to 8 minutes: wait for it and read nothing in between. `colony build --status "
           f"{b.name}` says where it stands, if the person asks.", flush=True)
     restore = batch.stop_on_signal(b) if threading.current_thread() is threading.main_thread() else (lambda: None)
+    back = waiting_on(config, b.name)
     try:
         status = run(b)
     finally:
+        back()
         restore()
     pr = (b.record.get("pr") or {}).get("url", "")
     print(f"colony build {b.name}: {status}: {b.record['why']}." + (f" {pr}" if pr else "")
@@ -1982,6 +2134,8 @@ def register(sub) -> None:
     p.add_argument("--last-request", action="store_true", help="the person's last message in this session, read "
                                                                  "word for word from its transcript, as a plan of "
                                                                  "one card: the normal way a lead starts a build")
+    p.add_argument("--group", metavar="NAME", help="one build group of this session's plan (`colony plan`): its "
+                                                   "request word for word, its folders and done-when results")
     p.add_argument("--name", help="the build's name, the plan file's name by default")
     p.add_argument("--review", choices=PLACEMENTS, help="where the reviewer runs: a fresh session code starts "
                                                         "(session, the default) or a sub-agent inside the builder's "
@@ -2001,5 +2155,10 @@ def register(sub) -> None:
     watching.add_argument("--go-on", dest="go_on", metavar="NAME", help="let a paused build's agents go on")
     watching.add_argument("--stop", metavar="NAME", help="stop a running build and every agent it runs, and print "
                                                          "the command that takes its builder over")
+    watching.add_argument("--use", choices=BUILDERS, help="turn this repo's builds to headless, `colony build` for "
+                                                          "every change, which also installs its note and allow rule, "
+                                                          "or back to panes, the old card-and-helper route")
+    watching.add_argument("--fallbacks", action="store_true", help="how often the old route ran with --fallback on "
+                                                                   "this computer")
     p.add_argument("--dry-run", action="store_true", help="print the plan and the sessions' commands, run nothing")
     p.set_defaults(run=run_build)

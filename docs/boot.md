@@ -79,7 +79,9 @@ You say what you want in one sentence. The lead turns it into a plan, with `colo
 2. The lead splits it into task groups. Each has a short name, the folders it owns, which no other group shares, up to 3 done-when results, and how many helpers it runs: `colony plan group web --folders web/ --done "the screen loads" --helpers 2`.
 3. `colony plan start` starts the work. It shows you the plan first only when you asked for that in the request, such as "show me the plan first", or your orders or mode say `intake.plan = "show"`. Then it starts on your yes, kept word for word: `colony plan start --approved "<your words>"`.
 
-What starting means depends on `team.shape`:
+Where the repo builds with `colony build`, `[build] builders = "headless"`, a group is build work or a talk with you. Each build group is one `colony build --group <name>`, which `colony plan start` prints and the lead or orchestrator runs in the background, with no lead, helper or card. A talk group, made with `colony plan group <name> … --talk`, such as a design to agree with you, gets a lead under an orchestrator, and that lead builds with `colony build` once the talk turns into work.
+
+With `[build] builders = "panes"`, what starting means depends on `team.shape`:
 
 - **A lead** gets one card per group, which it hands to its helpers.
 - **An orchestrator** opens one lead per group, as its own session named `<project>-<group>-lead`. Each claims its group's folders, studies its area before it writes a card, from the code in those folders and the pages that decide it, runs its own helpers, builds nothing itself, and reports to the orchestrator with `colony say`. Every group starts with the plan: at most `team.max_leads` leads run at once, and the rest are queued for room in plan order, shown with their place in `colony plan` and `colony progress`. `colony plan done <group>` opens the next queued group in the lead slot it frees, with no second `colony plan start`. A group lead whose open failed, so it never claimed, or that has gone, opens again two ways:

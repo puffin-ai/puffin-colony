@@ -2771,8 +2771,11 @@ def add_commands(sub, wait_parser) -> None:
     p.add_argument("--shots", nargs="+", metavar="FILE",
                    help="a UI card's screenshots on its done line, each named by its width and theme, such as "
                         "list-desktop-light.png: one at desktop and phone, in light and dark, saved on card/<n>")
+    p.add_argument("--fallback", action="store_true", help="where this repo builds with `colony build`, take the old route anyway, for work that must run on another computer; each use is recorded")
     line_options(p)
-    p.set_defaults(run=post)
+    from colony import build
+
+    p.set_defaults(run=build.gated(post, f"`{cli.NAME} post` to a helper", build.lead_to_helper))
 
 
 def line_options(p) -> None:

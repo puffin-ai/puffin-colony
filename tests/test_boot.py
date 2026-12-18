@@ -1219,3 +1219,62 @@ def test_the_lead_batches_a_done_card_at_once_as_leads_do():
     """70% of batches hold one card, so "every 3 to 5 done cards" told leads to wait for cards they never waited for."""
     lead = section("Lead")
     assert "Every 3 to 5 done cards" not in lead and "most batches hold one card" in lead
+
+
+# Where the repo builds with colony build
+
+
+HEADLESS = {**CONFIG, "build": {"builders": "headless"}}
+
+
+def run_headless(capsys, *argv: str) -> tuple[int, str]:
+    args = cli.build_parser().parse_args(list(argv))
+    return args.run(HEADLESS, args), capsys.readouterr().out
+
+
+def test_an_orchestrator_builds_a_build_group_with_colony_build_and_opens_a_lead_only_for_a_talk(repo, capsys,
+                                                                                                 launched, monkeypatch):
+    """Live on 0.20.0, an orchestrator asked to start two groups proposed `colony plan start`, one lead per group
+    with helpers, the old route, and switched to `colony build` only when the person asked. A build group is one
+    `colony build --group`, with no lead, helper or card; a talk with the person still gets a lead, which builds
+    with `colony build` once the talk turns into work."""
+    personal('mode = "orchestrator"\n')
+    run_headless(capsys, "plan", "new", "Ship the notes, and agree the new menu with me")
+    code, out = run_headless(capsys, "plan", "group", "notes", "--folders", "web/", "--done", "notes save")
+    assert "built with `colony build --group notes`" in out and "helpers" not in out
+    code, out = run_headless(capsys, "plan", "group", "menu", "--folders", "api/", "--done", "I agree", "--talk")
+    assert "a talk with the person first" in out
+    code, out = run_headless(capsys, "plan", "start")
+    assert code == 0 and "  colony build --group notes" in out and "open no helper and make no card" in out
+    [(session, role, title, prompt)] = launched  # one lead, the talk group's
+    assert (role, title) == ("lead", "demo-menu-lead")
+    assert "a talk with the person first" in prompt and "colony build --last-request" in prompt
+    assert "Open no helper and make no card" in prompt and "helpers" not in prompt.replace("no helper", "")
+    held = boot.read_plan(HEADLESS, "ana-main-lead")
+    notes = next(g for g in held["groups"] if g["name"] == "notes")
+    assert not notes.get("started") and not notes.get("lead")  # it starts with its build, never as a lead
+    # run again, it opens no lead for the build group, started by its build, nor a second one for the talk
+    notes.update(started=time.time() - 3600, build="notes")
+    boot.write_plan(HEADLESS, "ana-main-lead", held)
+    from colony import presence
+
+    monkeypatch.setattr(presence, "everyone", lambda config: (
+        [presence.Status("ana-menu-lead", "lead", at=time.time())], [], ""))
+    launched.clear()
+    code, out = run_headless(capsys, "plan", "start")
+    assert launched == [] and "Reopened" not in out
+
+
+def test_a_lead_with_pane_builders_still_gets_cards_and_helpers(repo, capsys, launched):
+    run(capsys, "plan", "new", "Ship the notes")
+    run(capsys, "plan", "group", "notes", "--folders", "web/", "--done", "notes save")
+    code, out = run(capsys, "plan", "start")
+    assert "colony card new 'builder-1: notes'" in out and "colony helpers 2" in out and "colony build" not in out
+
+
+def test_a_lead_under_headless_builds_prints_builds_and_no_card(repo, capsys, launched):
+    run_headless(capsys, "plan", "new", "Ship the notes")
+    run_headless(capsys, "plan", "group", "notes", "--folders", "web/", "--done", "notes save")
+    code, out = run_headless(capsys, "plan", "start")
+    assert "  colony build --group notes" in out and "card new" not in out and "colony helpers" not in out
+    assert launched == []

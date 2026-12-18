@@ -1240,3 +1240,139 @@ def test_a_build_says_at_once_that_there_is_nothing_to_poll(tmp_path, repo, conf
     run(config, tmp_path, repo)
     first = capsys.readouterr().out.splitlines()[0]
     assert first.startswith("colony build bunch: started.") and "read nothing in between" in first
+
+
+# colony build is the route for all build work
+
+
+@pytest.mark.parametrize("argv,what", [(["helpers", "2"], "`colony helpers`"),
+                                       (["open", "builder-2"], "`colony open` for a helper"),
+                                       (["card", "new", "builder-1: x", "--body", "x", "--size", "S"], "`colony card new`"),
+                                       (["post", "41", "builder-2", "start: this card"], "`colony post` to a helper")])
+def test_the_old_routes_commands_refuse_under_headless_builds_and_a_fallback_goes_on_recorded(
+        tmp_path, config, monkeypatch, capsys, argv, what):
+    from colony import boot
+
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.delenv(cli.SESSION_ENV, raising=False)
+    monkeypatch.setattr(boot, "plan_group_of", lambda config, name: None)
+    args = cli.build_parser().parse_args(argv)
+    with pytest.raises(cli.ColonyError, match="old card-and-helper route, refused here") as refused:
+        args.run(config, args)
+    assert "colony build --last-request" in str(refused.value) and "--fallback" in str(refused.value)
+    assert not build.fallback_path(config).exists()
+    build.old_route({**config, "build": {"builders": "panes"}}, args, what)  # pane builders: the route itself
+    assert not build.fallback_path(config).exists()
+    args = cli.build_parser().parse_args([*argv, "--fallback"])
+    build.old_route(config, args, what)  # goes on, recorded for `colony build --fallbacks`
+    assert "goes on by the old route, recorded" in capsys.readouterr().err
+    [entry] = [json.loads(line) for line in build.fallback_path(config).read_text().splitlines()]
+    assert entry["what"] == what
+    assert build.fallbacks(config) == 0 and f"1 --fallback use recorded" in capsys.readouterr().out
+
+
+def test_only_a_leads_post_to_a_helper_is_the_old_route(monkeypatch):
+    def handing(to: str, sender: str = "") -> bool:
+        monkeypatch.setenv(cli.SESSION_ENV, sender) if sender else monkeypatch.delenv(cli.SESSION_ENV, raising=False)
+        return build.lead_to_helper({}, Namespace(to=to))
+
+    assert handing("builder-2") and handing("builder-2", "lead")
+    assert not handing("lead", "builder-2")  # a helper's own done line goes on
+    assert not handing("ana-web-lead") and not handing("ana-orchestrator") and not handing("@ana")
+    assert not handing("builder-3", "builder-2")
+
+
+def test_opening_a_task_groups_lead_is_never_the_old_route(tmp_path, config, monkeypatch):
+    from colony import boot
+
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setattr(boot, "plan_group_of", lambda config, name: ("ana-orchestrator", {}, {"name": "design"}))
+    args = cli.build_parser().parse_args(["open", "ana-design-lead"])
+    opened = []
+    monkeypatch.setattr(boot, "open_plan_lead", lambda config, args, found: opened.append(found) or 0)
+    assert args.run(config, args) == 0 and opened and not build.fallback_path(config).exists()
+
+
+def test_use_turns_headless_builds_on_with_their_note_and_back_off_keeping_every_other_line(tmp_path, monkeypatch,
+                                                                                            capsys):
+    from colony import guards
+
+    repo = headless_repo(tmp_path / "repo", "panes")
+    (repo / ".colony" / "colony.local.toml").unlink()
+    toml = repo / ".colony" / "colony.toml"
+    make_config(tmp_path)
+    full = (tmp_path / "colony.toml").read_text()
+    toml.write_text(full.replace('[build]\nbuilders = "headless"\n', '[build]\nreview = "session"   # keep me\n'))
+    monkeypatch.chdir(repo)
+    installed = []
+    monkeypatch.setattr(guards, "install", lambda config, args: installed.append(config["build"]["builders"]) or 0)
+    config = cli.load_config(toml)
+    assert build.run_build(config, Namespace(use="headless", status=None, follow=None, pause=None, go_on=None,
+                                             stop=None)) == 0
+    text = toml.read_text()
+    assert 'builders = "headless"' in text and 'review = "session"   # keep me' in text and "max_rounds = 3" in text
+    assert build.headless_on(cli.load_config(toml)) and installed == ["headless"]
+    assert build.use(cli.load_config(toml), "panes") == 0
+    assert not build.headless_on(cli.load_config(toml)) and text.replace('builders = "headless"', 'builders = "panes"') == toml.read_text()
+    toml.write_text(full.replace('[build]\nbuilders = "headless"\n', ''))  # no [build] table: one is added
+    build.use(cli.load_config(toml), "headless")
+    assert build.headless_on(cli.load_config(toml))
+
+
+def test_a_new_install_builds_with_colony_build_by_default():
+    example = cli.load_config(Path(cli.__file__).parent / "colony.toml.example")
+    assert build.headless_on(example)
+    assert 'builders = "headless"' in cli.package_file("prompts", "setup.md")
+
+
+def test_a_build_group_runs_from_the_plan_with_nothing_retyped_and_a_talk_group_is_refused(tmp_path, config,
+                                                                                           monkeypatch):
+    from colony import boot
+
+    held = {"lead": "ana-orchestrator", "request": "Ship the notes and agree the new menu", "shape": "orchestrator",
+            "groups": [{"name": "notes", "folders": ["web/"], "done": ["notes save", "notes list"], "helpers": 2},
+                       {"name": "menu", "folders": ["menu/"], "done": ["the person agrees"], "helpers": 2,
+                        "talk": True}]}
+    written = {}
+    monkeypatch.setattr(boot, "lead_of", lambda config, args=None: "ana-orchestrator")
+    monkeypatch.setattr(boot, "read_plan", lambda config, lead: held)
+    monkeypatch.setattr(boot, "write_plan", lambda config, lead, plan: written.update(plan=plan))
+    args = Namespace(group="notes", name=None, dry_run=False, person=None)
+    words = build.group_request(config, args)
+    assert words.startswith("Ship the notes and agree the new menu")
+    assert "Build task group notes of that request alone, in web/. Done when: 1) notes save 2) notes list" in words
+    assert args.name == "notes" and written["plan"]["groups"][0]["build"] == "notes"
+    with pytest.raises(cli.ColonyError, match="is a talk with the person"):
+        build.group_request(config, Namespace(group="menu", name=None, dry_run=False, person=None))
+
+
+def test_the_session_that_starts_a_build_waits_on_it_while_it_runs_and_gets_its_intent_back(
+        tmp_path, repo, config, stubs, monkeypatch):
+    from colony import watch
+
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv(cli.SESSION_ENV, "builder-7")
+    watch.set_intent("demo", "builder-7", "working", "#41")
+    seen = []
+    real = build.run
+    monkeypatch.setattr(build, "run", lambda b: seen.append(watch.read_intent("demo", "builder-7")) or real(b))
+    code, record = run(config, tmp_path, repo)
+    assert record["status"] == build.READY, record["why"]
+    assert (seen[0]["intent"], seen[0]["why"]) == ("waiting", "colony build bunch")
+    after = watch.read_intent("demo", "builder-7")
+    assert (after["intent"], after["why"]) == ("working", "#41")
+
+
+def test_the_lead_playbook_has_one_route_and_the_old_one_only_as_a_marked_fallback(tmp_path, config, monkeypatch,
+                                                                                   capsys):
+    monkeypatch.chdir(headless_repo(tmp_path / "repo"))  # no installed copy: the package's playbook
+    _, parts = cli.playbook_parts(cli.package_file("playbook.md"))
+    lead, fallback = parts["lead"], parts["fallback"]
+    for old in ("colony helpers <n>", 'colony card new "<builder>', "colony card next --start", "colony batch --name"):
+        assert old not in lead and old in fallback
+    assert "Every change goes through `colony build`" in lead
+    assert "must run on another computer" in fallback and "--fallback" in fallback and "#603" in fallback
+    cli.playbook(config, Namespace(names=["lead"]))
+    assert "## Fallback" not in capsys.readouterr().out  # headless builds: the old route isn't printed
+    cli.playbook({**config, "build": {"builders": "panes"}}, Namespace(names=["lead"]))
+    assert "## Fallback" in capsys.readouterr().out  # pane builders: it is their route
