@@ -22,7 +22,7 @@ Work only in {checkout}, on its branch `{branch}`, which starts at {base_sha} (`
 
 ## How to work
 
-1. Read the files your cards name and the code around them first, in as few turns as you can, then make the changes, several edits a turn where they are independent.
+1. Read the files your cards name and the code around them first, in as few turns as you can, then make the changes, several edits a turn where they are independent. Change files only with the Edit and Write tools: Colony's guard refuses a file written through the shell, such as `python3 - <<'EOF'` or `cat > file`, so write each edit with those tools from the start.
    {fan_out}
 2. Run each of your cards' checks until they pass. Write a test for each done-when result the repo's tests can show, and no more.
 3. Make one commit on `{branch}` once your cards' checks pass, its message ending with the line `{trailer}`, then end at once with your report. Leave nothing uncommitted. Do not re-read your diff, push or open a pull request: a fresh reviewer that code starts reads your commit the moment it lands, code runs the checks again and opens the pull request, and the reviewer's findings come back to this same session.{no_agents}

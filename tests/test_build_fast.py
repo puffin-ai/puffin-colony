@@ -281,6 +281,7 @@ def test_three_parts_build_and_review_at_once_and_the_merged_head_is_ready(tmp_p
         brief = Path(c["prompt"].split(" at ", 1)[1].split(" and follow")[0]).read_text()
         assert "make m1, m2 and m3 right, and keep the old behaviour for empty input" in brief
         assert brief.count("Files it owns:") == 1 and "Start no agent of any kind" in brief
+        assert "Change files only with the Edit and Write tools" in brief  # the guard refuses shell writes
         argv = c["argv"]
         assert argv[argv.index("--tools") + 1] == "Bash,Read,Edit,Write"
     # Each reviewer read its own part's range, the whole request in its brief.
@@ -525,3 +526,36 @@ def test_a_name_taken_by_an_earlier_fast_build_names_every_worktree_and_branch_t
     for k in (1, 2, 3):
         assert f"demo-build-bunch-p{k}" in text and f"git branch -D demo/build-bunch-p{k}" in text
     assert "git branch -D demo/build-bunch;" in text or text.endswith("git branch -D demo/build-bunch")
+
+
+# The one live run's false `blocked`
+
+
+ORIGIN_DEV_CHECK = ("git rev-parse -q --verify origin/dev >/dev/null || "
+                    "{ echo 'the base origin/dev names no commit here'; exit 2; }")
+
+
+def test_the_projects_check_finds_the_origin_branches_a_persons_checkout_has(tmp_path, repo, stubs):
+    """Live run m-fast: the project's check compared with origin/dev, which the build's clone, made from one branch,
+    lacked. It exited 2, the task checks after it printed OK, and the build ended `blocked: the checks fail on the
+    final head: OK`. Fast mode now fetches every branch of origin while the parts build."""
+    git(tmp_path, "--git-dir", str(tmp_path / "origin.git"), "branch", "dev", "main")  # never fetched by the clone
+    assert not git(repo, "branch", "-r", "--list", "origin/dev").strip()
+    config = make_config(tmp_path)
+    config["project"]["checks"] = ORIGIN_DEV_CHECK
+    code, record = run(config, tmp_path, repo)
+    assert (code, record["status"]) == (0, build.READY), record["why"]
+    assert record["fetch_all"]["exit"] == 0 and record["checks"][-1]["result"] == "pass"
+    assert set(record["coverage"]) == {"m1.py", "m2.py", "m3.py"}
+    assert all(v.startswith(f"p{k}-1 ") for k, v in zip((1, 2, 3), (record["coverage"][f"m{n}.py"]
+                                                                   for n in (1, 2, 3))))
+
+
+def test_a_failing_final_check_is_named_by_its_own_step_never_by_a_later_steps_ok(tmp_path, repo, stubs):
+    config = make_config(tmp_path)
+    config["project"]["checks"] = "echo 'starting'; echo 'boom: the real failure'; exit 3"
+    plan = write(tmp_path, THREE.replace('checks = ["test -f m3.py"]', 'checks = ["echo OK"]'), "named.toml")
+    code, record = run(config, tmp_path, repo, plan=plan, name="named")
+    assert (code, record["status"]) == (1, build.BLOCKED)
+    assert "exited 3" in record["why"] and "boom: the real failure" in record["why"]
+    assert not record["why"].endswith(": OK")

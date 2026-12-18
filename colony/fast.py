@@ -28,6 +28,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import os
+import re
 import shlex
 import subprocess
 import threading
@@ -136,6 +137,7 @@ class Run:
     parts: list[Part]
     wt_lock: threading.Lock = field(default_factory=threading.Lock)  # the integration worktree, one user at a time
     draft_job: Job | None = None
+    fetch_job: Job | None = None  # every branch of origin, fetched while the parts build (fetch_all)
 
     def event(self, what: str, **more) -> None:
         """A moment into the record, seconds from the request, such as a part's first commit."""
@@ -154,6 +156,8 @@ class Run:
         is recorded, and the draft is tried again once the final head is pushed."""
         b = self.b
         try:
+            if self.fetch_job is not None:
+                self.fetch_job.result()  # no push while the fetch writes the remote-tracking refs
             with self.wt_lock:
                 b.git("merge", "--ff-only", "-q", sha)
                 build.push(b)
@@ -211,11 +215,23 @@ def prepare(run: Run) -> Job:
             batch.add_worktree(b.root, part.wt, "--no-track", "-b", part.branch, start=b.base_sha)
         b.record.update(base=b.base_sha, branch=b.branch, worktree=str(b.wt), reports=str(b.reports),
                         account=b.account[0])
+    run.fetch_job = Job(fetch_all, b)
     with b.step("install"):
         jobs = [Job(b.install, part.wt, here=True) for part in run.parts]
         for job in jobs:
             job.result()
     return Job(b.install, b.wt, here=True)
+
+
+def fetch_all(b: build.Build) -> None:
+    """Fetch every branch of origin, on a thread while the parts build, so the project's own checks on the final head
+    find the refs a person's checkout has. In the one live run the project's check compared with `origin/dev`, which
+    the build's clone, made from one branch, lacked: it exited 2 and the build ended blocked on a head whose every
+    task check passed. A failed fetch is recorded, never fatal."""
+    started = time.monotonic()
+    got = batch._run(["git", "fetch", "--quiet", "origin"], b.root, check=False)
+    b.record["fetch_all"] = {"seconds": round(time.monotonic() - started, 1), "exit": got.returncode,
+                             "error": (got.stderr or "").strip()[-300:] if got.returncode else ""}
 
 
 # One part's pipeline
@@ -605,6 +621,27 @@ def uncovered(b: build.Build, reviews: list[dict], final: str) -> list[str]:
             if not generated(b, p) and not covered(p, blob(final, p), frozenset())]
 
 
+def coverage(b: build.Build, reviews: list[dict], final: str) -> dict[str, str]:
+    """For the record, each path the final head changes and the review whose read covers its content there (the
+    newest proven or exempt review that read the path and whose head holds that exact content), or "generated"; a path
+    uncovered reports names none."""
+    found = {}
+    for path in changed(b, b.base_sha, final):
+        if generated(b, path):
+            found[path] = "generated: no review reads it"
+            continue
+        want = batch._run(["git", "rev-parse", "-q", "--verify", f"{final}:{path}"], b.wt, check=False).stdout.strip()
+        for x in reversed(reviews):
+            if x.get("why") or path not in (x["paths"] if "paths" in x else reviewable(b, x["base"], x["head"])):
+                continue
+            there = batch._run(["git", "rev-parse", "-q", "--verify", f"{x['head']}:{path}"], b.wt,
+                               check=False).stdout.strip()
+            if there == want:
+                found[path] = f"{x['round']} ({x['base'][:12]}..{x['head'][:12]})"
+                break
+    return found
+
+
 def changed(b: build.Build, base: str, head: str) -> list[str]:
     """The paths a range changes, a rename as its two paths."""
     return b.git("-c", "core.quotePath=false", "diff", "--name-only", "--no-renames", base, head,
@@ -617,6 +654,33 @@ def integration_review(run: Run, paths: list[str]) -> dict:
     final = b.head()
     with b.step("integration-review"):
         return review(run, None, 1, b.base_sha, final, [], paths)
+
+
+STEP = re.compile(r"\( (.+?) \) \|\| rc=\$\?;")  # one step of a command checks.compose made
+
+
+def name_failing_steps(b: build.Build, entry: dict) -> dict:
+    """When the checks on the final head fail with no failing test read from their output, run each step of the
+    composed command again on its own and name the ones that fail, with their own first and last lines. The live
+    run's checks failed on the project's check, which exited 2, and the build said "the checks fail: OK", the last
+    line of a task check that passed after it."""
+    if entry.get("result") != "fail" or any(f[0] for f in entry.get("findings") or []):
+        return entry
+    steps = STEP.findall(entry.get("cmd") or "") or [entry.get("cmd") or ""]
+    failed = []
+    for step in steps:
+        command, shell, env = portable.shell(step, b.check_env())
+        got = subprocess.run(command, shell=shell, cwd=b.wt, env=env, capture_output=True, text=True,
+                             stdin=subprocess.DEVNULL, timeout=batch.round_cap(b) or None)
+        if got.returncode:
+            lines = [line.strip() for line in (got.stdout + got.stderr).splitlines() if line.strip()] or ["no output"]
+            said = lines[0] if len(lines) == 1 else f"{lines[0]} … {lines[-1]}"
+            failed.append(f"`{step}` exited {got.returncode}: {said[:240]}")
+    if failed:
+        entry.update(line="; ".join(failed)[:600],
+                     findings=[["", 0, f"checks failed: {text}", "checks", ""] for text in failed])
+        b.save_record()
+    return entry
 
 
 def verdict(run: Run, flags: list[str]) -> tuple[str, str]:
@@ -724,13 +788,16 @@ def run(run_: Run) -> str:
             if x["why"]:
                 return build.finish(b, BLOCKED, f"the review of {', '.join(paths[:5])}, which two parts both "
                                                  f"changed, is not proven: {x['why']}", all_answers(run_), flags)
+        if run_.fetch_job is not None:
+            run_.fetch_job.result()
         pushing = Job(build.push, b)
-        build.run_checks(b, len(b.record["checks"]) + 1)
+        name_failing_steps(b, build.run_checks(b, len(b.record["checks"]) + 1))
         pushing.result()
         if not (b.record.get("pr") or {}).get("number"):
             build.open_draft(b)
         build.walk(b, 1, b.head())
         record_parts(run_)
+        b.record["coverage"] = coverage(b, b.record["reviews"], b.head())  # each file's covering review, readable
         status, why = verdict(run_, flags)
         return build.finish(b, status, why, all_answers(run_), flags)
     except (Stop, cli.ColonyError) as e:
