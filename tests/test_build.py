@@ -403,8 +403,12 @@ def test_a_clean_build_is_ready_with_a_draft_first_one_evidence_record_and_no_is
     # GitHub: one draft, one evidence record as the body, the ready mark, and nothing else.
     gh = gh_calls(stubs)
     assert [call[:3] for call in gh] == [["api", "repos/example/demo/pulls", "-X"], ["pr", "view", "7"],
-                                         ["api", "-X", "PATCH"], ["pr", "ready", "7"]]
+                                         ["api", "-X", "PATCH"], ["api", "-X", "POST"], ["pr", "ready", "7"]]
     assert "draft=true" in gh[0]
+    # The review status, on the exact commit reviewed: a later push leaves the new head without it.
+    assert gh[3][3] == f"repos/example/demo/statuses/{record['final_head']}"
+    assert "state=success" in gh[3] and f"context={build.REVIEW_CONTEXT}" in gh[3]
+    assert record["review_status"]["sha"] == record["final_head"]
     body = next(arg for arg in gh[2] if arg.startswith("body="))
     assert body.startswith("body=status: ready: ") and "| review 1 (1 reviewer(s)) |" in body
     assert no_issue_comments(stubs)
@@ -414,7 +418,7 @@ def test_a_clean_build_is_ready_with_a_draft_first_one_evidence_record_and_no_is
     assert [s["role"] for s in record["sessions"]] == ["builder", "reviewer"]
     assert record["sessions"][0]["tokens"] == {"input": 10, "output": 300, "cache_read": 9000, "cache_write": 2000}
     assert record["sessions"][0]["dollars"] == 0.25 and record["pushes"] == 1 and record["retries"] == 0
-    assert sum(c["write"] for c in record["github"]) == 3 and len(record["github"]) == 4
+    assert sum(c["write"] for c in record["github"]) == 4 and len(record["github"]) == 5
     assert {s["step"] for s in record["steps"]} >= {"worktree", "build", "checks-1", "draft", "review-1", "evidence"}
     assert record["checks"][0]["result"] == "pass" and "test -f feature.txt" in record["checks"][0]["cmd"]
 
@@ -1078,7 +1082,7 @@ def test_every_session_in_a_headless_repo_is_told_to_build_with_colony_build_but
 
     out = json.loads(said({}))["hookSpecificOutput"]
     assert out["hookEventName"] == "SessionStart" and 'colony build --request' in out["additionalContext"]
-    assert "do not edit code" in out["additionalContext"]
+    assert "Do not edit code" in out["additionalContext"]
     assert said({cli.BUILD_ENV: "bunch"}) == ""  # Colony's own builder and reviewers
     assert said({}, headless_repo(tmp_path / "panes", "panes")) == ""
     assert any(marker == guards.BUILD_NOTE_MARK for _, _, _, marker in guards.hook_entries())
@@ -1178,3 +1182,23 @@ def test_the_playbook_tells_the_lead_to_predict_minutes_small_and_when_base_and_
     _, parts = cli.playbook_parts(cli.package_file("playbook.md"))
     assert "Predict them small" in parts["build"] and "--base <branch>" in parts["build"]
     assert "Use `--from <branch>` only to build on another branch's unmerged work" in parts["build"]
+
+
+def test_a_reviewers_probe_leftovers_are_put_back_before_anything_commits(tmp_path, repo, config, stubs):
+    """A reviewer may run probes in the checkout, never change it: a file it edits or leaves, or a commit it makes, is
+    undone at the reviewed head and noted, so commit_leftovers never commits a reviewer's scratch."""
+    b = build.make(config, args_for(write_plan(tmp_path), repo))
+    build.prepare(b)
+    head = b.head()
+    (b.wt / "probe.py").write_text("print(1)\n")
+    build.undo_probes(b, head, 1)
+    assert not b.git("status", "--porcelain") and b.head() == head
+    assert b.record["reviewer_leftovers"][0]["files"] == ["?? probe.py"]
+    build.undo_probes(b, head, 2)  # a clean checkout notes nothing
+    assert len(b.record["reviewer_leftovers"]) == 1
+
+
+def test_the_review_brief_asks_for_probes_at_the_edges_and_the_builder_keeps_found_cases_as_tests():
+    review = cli.package_file("prompts", "build-review.md")
+    assert "edges first" in review and "$TMPDIR" in review and "Run no build" not in review
+    assert "become tests in the repo's suite" in cli.package_file("prompts", "build-brief.md")
