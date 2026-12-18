@@ -1924,7 +1924,8 @@ def test_merging_the_hooks_keeps_the_hooks_and_settings_already_there(tmp_path):
     assert '.colony/bin/colony" hooks prompted' in prompted["hooks"][0]["command"]
     assert "matcher" not in data["hooks"]["StopFailure"][0]
     assert '.colony/bin/colony" hooks stopped' in commands(data, "StopFailure")[0]
-    assert "CLAUDE_ENV_FILE" in commands(data, "SessionStart")[1]
+    assert any("CLAUDE_ENV_FILE" in command for command in commands(data, "SessionStart"))
+    assert any(guards.BUILD_NOTE_MARK in command for command in commands(data, "SessionStart"))
 
 
 def test_merging_again_changes_nothing_and_brings_an_old_colony_hook_up_to_date(tmp_path):
@@ -3000,6 +3001,25 @@ def test_the_ruleset_never_locks_what_colony_itself_pushes_for_a_release():
     own = ["refs/heads/demo/release-2026-11-24-2", f"refs/heads/{branches.sync_prefix(config, 'prod', 'dev')}-0942"]
     assert all(any(fnmatch.fnmatchcase(ref, pattern) for pattern in exclude) for ref in own)
     assert not any(fnmatch.fnmatchcase("refs/heads/demo/feature", pattern) for pattern in exclude)
+
+
+def test_the_ruleset_requires_the_build_review_status_only_where_colony_build_is_on():
+    """Trial 5: a push after the review left the pull request ready until someone ran `colony build --status`. With
+    headless builds on, the ruleset requires the review status code posts on the exact reviewed commit, so GitHub
+    itself holds the merge of any newer head."""
+    from colony import build
+
+    config = {"project": {"name": "demo", "base": "dev"}}
+    assert "required_status_checks" not in [rule["type"] for rule in guards.ruleset(config, 0)["rules"]]
+    config["build"] = {"builders": "headless"}
+    rule = next(rule for rule in guards.ruleset(config, 0)["rules"] if rule["type"] == "required_status_checks")
+    assert rule["parameters"]["required_status_checks"] == [{"context": build.REVIEW_CONTEXT}]
+
+
+def test_the_build_note_tells_a_refused_session_to_hand_the_command_to_the_person():
+    """Trial 5: auto mode's classifier refused a lead's background `colony build`. The note has it show the person the
+    command to run after `!`, never retry it or work around it."""
+    assert "do not retry it or work around it" in guards.BUILD_NOTE and "after `!`" in guards.BUILD_NOTE
 
 
 def test_safety_protect_makes_the_ruleset_once_then_brings_it_up_to_date(tmp_path, monkeypatch, capsys):

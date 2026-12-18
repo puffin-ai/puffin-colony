@@ -217,6 +217,51 @@ These keys make checks proportional, fast and never repeated. [checks.md](checks
 | `failure` | no | `'^BROKEN: '` | A regular expression for the repo's own failure line, beside the ones Colony knows, so its first failure shows at once. |
 | `locks` | no | `["test-db"]` | Locks every check run holds a slot of while it runs, besides `tests`, for things only one run can use at a time, such as a shared test database. `[locks.<name>] slots` sets how many runs share each. See [checks.md](checks.md#every-check-fast-or-in-the-background). |
 
+## `[build]`
+
+Optional. It turns on `colony build`, the default path's pilot: one headless builder for the lead's plan, the checks, a fresh review run by code, fixes by the same builder session, and one pull request ([commands.md](commands.md#the-cycle)).
+
+| Key | Required | Example | What it does |
+| --- | --- | --- | --- |
+| `builders` | no | `"headless"` | `"headless"` turns `colony build` on, and the lead's playbook follows its Build section. `"panes"`, the default, keeps today's pane builders: cards, `colony card next --start` and `colony batch`. |
+| `review` | no | `"subagent"` | Where the reviewer runs: `"session"`, the default, a fresh session code starts with the diff as a file; or `"subagent"`, a sub-agent inside the builder's own session. Either way code proves the review from the session's own stream and checks that it covers the final head. `--review` overrides it for one build. |
+| `risk` | no | `{ kinds = ["migrations", "auth", "payments", "deletion"], lines = 200 }` | A change on the risk list (`colony tier`) under one of `kinds` gets two reviewers at once and the walk, and ends on `needs the person` for the person's yes. At least `lines` changed lines of code, tests, lockfiles and generated files left out, raise the review to two reviewers and nothing more. Risk is read again at the final head, after every fix. A read of a fix resumes each seat's reviewer session. The example is the default. |
+| `large` | no | `{ cards = 3, minutes = 15 }` | Large separable work: at least `cards` cards, each with its own `files` that no other card's touch and its own `checks`, whose `minutes` add up to at least `minutes`. Its builder keeps the sub-agent tool and its brief lets it fan out, one sub-agent per card on the files that card owns; any other plan's builder gets the slim profile, with no sub-agent tool. The example is the default: trial 4's six large modules held about 17 minutes of one agent's work and gained from fanning out, while the medium six took one plain session 1.5 minutes in all. |
+| `slim` | no | `false` | Whether each builder and reviewer session starts with its context cut: only its role's tools, no MCP servers, no skill listing. Default `true`. |
+| `walk` | no | `false` | Whether a build walks the Journey steps its change feeds, by `[journeys]`. Default `true`; with no map nothing is walked, and the record says so. |
+| `mode` | no | `"parallel"` | `"normal"`, the default, runs the path above. `"parallel"` runs every build as `colony build --parallel` does. See [Normal or parallel](#normal-or-parallel) below. |
+| `parallel` | no | `{ parts = 3, size = "part" }` | `parts`: how many parts a parallel build runs at once, 1 to 6, 3 by default. Each part is one builder and then its reviewer, one helper's worth. `size`: how the size rule in `risk.lines` applies: `"part"`, the default, weighs each part's own changed code lines, what its one reviewer reads, and gives a part past the threshold two reviewers, never the person's yes; `"none"` lets the split into parts stand in for the second reviewer. A place on the risk list of a named kind always gets two reviewers and the person's yes. |
+
+### Normal or parallel
+
+**Normal mode is the everyday one, and light on your accounts' limits:** one builder and one reviewer per build, two sessions. **Parallel mode spends more sessions and tokens to finish sooner.** Use it on days when using up the accounts' limits is acceptable, for work whose cards split into separate files.
+
+Parallel mode builds and reviews each part at once:
+
+- The cards are split into parts by the files they own. Cards whose `files` overlap stay in one part.
+- Each part gets its own worktree, branch, builder and reviewer. The reviewer starts the moment its part's first commit lands.
+- Code merges the parts. Every file the final head changes must hold exactly the content a proven review read; a file two parts changed gets one more review of its merged content.
+- One part's failure leaves the whole change not ready.
+
+**How many parts it runs.** The fewest of:
+
+- `parallel.parts`, 3 by default;
+- the plan's independent groups of cards, by the files they own;
+- the cap, which is the lower of the account's `max_busy` (how many helpers it runs at once) and this computer's helper limit, set by its cores and memory and `[machine] max_helpers`.
+
+More parts than the cap is refused with a message that names the cap; Colony never runs quietly with fewer. `colony build --parallel <plan> --dry-run` prints the parts and why there are that many.
+
+**What one live run measured,** on the six medium bench tasks with 3 parts:
+
+- ready at 193.6 s from the request;
+- 6 top-level sessions;
+- 38,861 output tokens across roles, about twice a normal build's;
+- 4 of 5 defect checks passed.
+
+This is one run, not a settled figure. Its record and the reasons it was slower than predicted are in the trial notes.
+
+**The caveat:** each reviewer sees only its own part's change, besides the whole request. A defect that lives between two parts, in files neither shares, is read by no single reviewer. The merged head's checks are the guard there.
+
 ## `[placement]`
 
 Optional. It keeps an area's cards on the systems that can build it, such as a backend whose lockfile leaves Windows out. Each key is a `[checks] areas` name, and its value lists the systems its cards run on, from `windows`, `darwin` (macOS) and `linux`:

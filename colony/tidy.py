@@ -319,6 +319,10 @@ def card_new(config: dict, args) -> int:
     names each open card that plans to touch the same folders or files, and with --waits-for writes the card's `Waits
     for:` line, so the card starts once those land. --summary writes a `Summary:` line first, the plain words the
     dashboard shows for the card (progress.summary_of)."""
+    from colony import build
+
+    if note := build.entry_line(config):
+        print(f"{cli.NAME}: note: {note}", file=sys.stderr)
     from colony import asked, boot
 
     lead = (args.lead or wait.lead_name(config, args)).lower()

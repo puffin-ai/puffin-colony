@@ -274,6 +274,7 @@ def hook_entries(plugin: bool = False) -> list[tuple[str, str | None, dict, str]
          "hooks stopped"),
         ("UserPromptSubmit", None, unread_hook, "hooks unread"),
         ("SessionStart", None, dict(unread_hook), "hooks unread"),
+        ("SessionStart", None, {"type": "command", "command": build_note_command()}, BUILD_NOTE_MARK),
         ("SessionEnd", None, {"type": "command", "command": quiet_command("ended", program), "timeout": HOOK_TIMEOUT},
          "hooks ended"),
         ("Stop", None, {"type": "command", "command": quiet_command("tasks", program), "timeout": HOOK_TIMEOUT},
@@ -316,6 +317,30 @@ UV_INSTALL = (f"if command -v curl >/dev/null 2>&1; then curl -LsSf {UV_INSTALLE
               "2>/dev/null | sh >/dev/null 2>&1")
 PACKAGE = "puffin-colony"
 GITHUB = "https://github.com/puffin-ai/puffin-colony"
+
+
+BUILD_NOTE_MARK = "colony-build-note"  # finds the hook in a settings file
+BUILD_NOTE = ("The person set this repo up so that Colony builds and reviews every change: `colony build` runs a "
+              "builder, the checks and an independent reviewer, and opens the pull request. Do not edit code, commit, "
+              "push or open a pull request in this session. For the person's request, run `colony build "
+              "--last-request` once, as a background command, and wait for its last line: ready, blocked or needs "
+              "the person. Colony reads the person's message itself, word for word, and fetches the base itself: "
+              "write no plan and retype nothing. Add `--base <branch>` only when the person names the branch the pull "
+              "request goes into. If a permission check refuses the command, do not retry it or work around it: "
+              "show the person the exact command and ask them to run it themselves by typing it after `!`.")
+
+
+def build_note_command() -> str:
+    """The SessionStart hook that tells every session in a repo with `[build] builders = "headless"` that changes go
+    through `colony build`, the person's own included, since a session given a task does it itself otherwise and
+    Colony's briefing comes only after `colony` runs. Colony's own build sessions ($COLONY_BUILD) skip it. The local
+    file's `builders` wins over the tracked one's. A plain shell check, so it costs no Python start."""
+    event = {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": BUILD_NOTE}}
+    key = "^[[:space:]]*builders[[:space:]]*="
+    return (f'[ -n "${cli.BUILD_ENV}" ] && exit 0; cd "$CLAUDE_PROJECT_DIR" 2>/dev/null || exit 0; '
+            f'f={cli.DIR}/colony.local.toml; grep -qsE "{key}" "$f" || f={cli.DIR}/colony.toml; '
+            f'grep -qsE "{key}[[:space:]]*[\\"\']headless" "$f" || exit 0; '
+            f"printf '%s\\n' {shlex.quote(json.dumps(event))}; exit 0 # {BUILD_NOTE_MARK}")
 
 
 def first_run_command() -> str:
@@ -869,7 +894,26 @@ def ended(config: dict, args) -> int:
     event = hook_event()
     with hook_budget("ended", "hooks", "ended"):
         keep_ledger("ended", lambda: recover.note_end(config, event))
+        release_ended_lead(event)
     return 0
+
+
+PERSON_ENDS = ("prompt_input_exit", "logout")  # SessionEnd reasons that mean the person ended the session
+
+
+def release_ended_lead(event: dict) -> None:
+    """When the person ends a lead's session, drop its claim from this clone's registry, so a lead opened with "hi"
+    holds no folders after it ends; its status ages out as any gone session's does. A compaction, a clear or a crash
+    keeps the claim for the session that carries on."""
+    from colony import folders, wait
+
+    name = os.environ.get(wait.LEAD_ENV, "").lower()
+    if os.environ.get(cli.SESSION_ENV, "").lower() != cli.LEAD or not name or event.get("reason") not in PERSON_ENDS:
+        return
+    try:
+        folders.release(name)
+    except (OSError, ValueError, cli.ColonyError) as e:
+        print(f"{cli.NAME} hooks ended: the lead {name} was not released: {e}", file=sys.stderr)
 
 
 def tasks(config: dict, args) -> int:
@@ -1149,7 +1193,8 @@ def ruleset(config: dict, reviews: int) -> dict:
     """The GitHub ruleset that locks the branches the merge guard protects: the default branch, the base, [safety]
     protect and the project's other long-lived branches, [project] integration and release and [release] long_lived
     (branches.py). It refuses a deletion and a force push, and asks for a pull request for every change, with
-    `reviews` approvals from someone other than its author. It never covers what Colony itself pushes for a release:
+    `reviews` approvals from someone other than its author. Under `[build] builders = "headless"` it also requires
+    `colony build`'s review status (build.REVIEW_CONTEXT) on the pull request's exact head, which a later push lacks. It never covers what Colony itself pushes for a release:
     the freeze's holds, `refs/colony/holds`, which no branch ruleset reaches, and the branches of its own a partial
     release and a branch sync push, `<project>/release-*` and `<project>/sync-*` (release.py, branches.py), which a
     broad pattern in [safety] protect would otherwise lock."""
@@ -1161,10 +1206,15 @@ def ruleset(config: dict, reviews: int) -> dict:
     review = {"required_approving_review_count": reviews, "dismiss_stale_reviews_on_push": False,
               "require_code_owner_review": False, "require_last_push_approval": False,
               "required_review_thread_resolution": False}
+    rules = [{"type": "deletion"}, {"type": "non_fast_forward"}, {"type": "pull_request", "parameters": review}]
+    from colony import build
+
+    if build.headless_on(config):  # every change comes through `colony build`: its review status, on the exact head
+        rules.append({"type": "required_status_checks", "parameters": {
+            "strict_required_status_checks_policy": False,
+            "required_status_checks": [{"context": build.REVIEW_CONTEXT}]}})
     return {"name": RULESET, "target": "branch", "enforcement": "active",
-            "conditions": {"ref_name": {"include": include, "exclude": exclude}},
-            "rules": [{"type": "deletion"}, {"type": "non_fast_forward"},
-                      {"type": "pull_request", "parameters": review}]}
+            "conditions": {"ref_name": {"include": include, "exclude": exclude}}, "rules": rules}
 
 
 def protect(config: dict, args) -> int:
@@ -1178,6 +1228,10 @@ def protect(config: dict, args) -> int:
                          for name in body["conditions"]["ref_name"]["include"])
     print(f"ruleset {RULESET!r} on {repo}: {branches}. It refuses a direct push, a force push and a deletion, and "
           f"asks for a pull request with {args.reviews} approval{'s' if args.reviews != 1 else ''} from someone else.")
+    if any(rule["type"] == "required_status_checks" for rule in body["rules"]):
+        print("It also requires the colony/review status `colony build` posts on the exact commit it had reviewed, so a "
+              "push after the review blocks the merge until a new build proves the new head. A pull request no "
+              "build made cannot merge without an admin's bypass.")
     if not args.reviews:
         print("A team where someone else reviews should add --reviews 1: GitHub never counts an author's own approval, "
               "and agents act with their person's login.")
