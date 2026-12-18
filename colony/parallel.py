@@ -1,10 +1,11 @@
-"""colony build --fast: the same plan, proof and statuses as colony build, with the waits on its critical path taken off
-or overlapped (the design and its measured stage budget: reset/notes/slim/trial5/FAST-DESIGN.md).
+"""colony build --parallel: the same plan, proof and statuses as colony build, with the waits on its critical path
+taken off or overlapped (the design, its measured stage budget and its one live run: reset/notes/slim/trial5/
+FAST-DESIGN.md, written while this mode was called fast).
 
-`--fast`, or `[build] mode = "fast"`, turns it on; the serial path stays the default. Code:
+`--parallel`, or `[build] mode = "parallel"`, turns it on; normal mode stays the default. Code:
 
 1. reads the plan, or makes one from the person's words alone (`--request`, build.request_plan), with no model turn;
-2. splits the cards into at most `[build] fast.parts` parts (parts_of): cards whose files overlap stay together;
+2. splits the cards into at most `[build] parallel.parts` parts (parts_of): cards whose files overlap stay together;
 3. runs one pipeline per part at once (run_part), each in its own worktree on its own branch: a slim builder with the
    whole request and its part's cards; its reviewer starts the moment the part's first commit lands, not when the
    builder's session ends; the part's checks run on a thread beside the review; findings and failing checks go back to
@@ -20,7 +21,7 @@ or overlapped (the design and its measured stage budget: reset/notes/slim/trial5
    not ready, whatever the others did (verdict).
 
 Each stage's start and seconds from the request, each part's commit, the draft and ready times, and every session's
-tokens and dollars, once per session across resumes, per role, go into record.json as on the serial path.
+tokens and dollars, once per session across resumes, per role, go into record.json as in normal mode.
 """
 
 from __future__ import annotations
@@ -33,6 +34,7 @@ import shlex
 import subprocess
 import threading
 import time
+import traceback
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -78,7 +80,7 @@ def parts_of(plan: build.Plan, most: int) -> list[list[int]]:
 
 @dataclass
 class Part:
-    """One part of a fast build: its cards, branch and worktree, its builder's and reviewers' sessions, its reviews,
+    """One part of a parallel build: its cards, branch and worktree, its builder's and reviewers' sessions, its reviews,
     the builder's answers, its checks, its risk flags, and its own status, "" while nothing failed."""
 
     k: int
@@ -131,7 +133,7 @@ class Job:
 
 @dataclass
 class Run:
-    """One fast build: the Build it records into, its parts, and the draft that opens on a thread."""
+    """One parallel build: the Build it records into, its parts, and the draft that opens on a thread."""
 
     b: build.Build
     parts: list[Part]
@@ -190,9 +192,22 @@ def taken(b: build.Build, count: int) -> str:
     return ""
 
 
+def part_cap(b: build.Build) -> tuple[int, str]:
+    """The most parts this build may run at once, and what sets it: each part is one helper's worth of sessions, a
+    builder and then its reviewer, so the account's cap of busy helpers (capacity.cap, `max_busy`) and this
+    computer's (capacity.limits, by its cores and memory and `[machine] max_helpers`) both bound it."""
+    from colony import capacity
+
+    account = capacity.cap(b.config, b.account[0], capacity.policy(b.config))
+    here = capacity.limits(b.config)["helpers"]
+    if account <= here:
+        return account, f"the account {b.account[0]} runs at most {account} helpers at once (max_busy)"
+    return here, f"this computer runs at most {here} helpers at once, by its cores, memory and [machine] max_helpers"
+
+
 def make_parts(b: build.Build) -> list[Part]:
-    """The build's parts, by parts_of over `[build] fast.parts`."""
-    most = build.settings(b.config)["fast"]["parts"]
+    """The build's parts, by parts_of over `[build] parallel.parts`."""
+    most = build.settings(b.config)["parallel"]["parts"]
     found = []
     for k, idx in enumerate(parts_of(b.plan, most), 1):
         branch, wt = part_names(b, k)
@@ -239,7 +254,7 @@ def fetch_all(b: build.Build) -> None:
 
 def brief(run: Run, part: Part) -> Path:
     """Write a part's builder brief (prompts/build-part.md): the whole request word for word, the constraints, its own
-    cards, the others' titles, and the fast rules: one commit, end at once, no self-review."""
+    cards, the others' titles, and the parallel mode's rules: one commit, end at once, no self-review."""
     b = run.b
     sub = build.Plan(b.plan.request, b.plan.constraints, part.cards, b.plan.path)
     others = [f"- {card.title}" + (f" (files: {', '.join(card.files)})" if card.files else "")
@@ -361,7 +376,7 @@ def review_brief(run: Run, part: Part | None, base: str, head: str, diff: Path, 
 
 def review(run: Run, part: Part | None, r: int, base: str, head: str, earlier: list[dict],
            paths: list[str] = ()) -> dict:
-    """One review round of `base`..`head`, proven as on the serial path (build.session_review_proof), with one
+    """One review round of `base`..`head`, proven as in normal mode (build.session_review_proof), with one
     reviewer, two for risk-flagged work, each tried once more when its proof falls short. A part's later round
     resumes the same reviewer session; a failed proof's second try is a fresh one. A change the rule exempts
     (build.exemption) records the exemption instead. Returns the round's entry, added to the part's reviews and the
@@ -417,7 +432,7 @@ def review(run: Run, part: Part | None, r: int, base: str, head: str, earlier: l
 
 
 def generated(b: build.Build, path: str) -> bool:
-    """Whether a path is one `[project] generated` names, which no review reads, on the serial path either."""
+    """Whether a path is one `[project] generated` names, which no review reads, in normal mode either."""
     return batch.matches(path, b.project.get("generated", []))
 
 
@@ -428,10 +443,10 @@ def reviewable(b: build.Build, base: str, head: str) -> list[str]:
 
 def two_seats(b: build.Build, flags: list[str]) -> bool:
     """Whether a part's round gets two reviewers: a place on the risk list of a named kind (build.needs_yes), or a
-    size flag, which `[build] fast.size` weighs (FAST_SIZE)."""
+    size flag, which `[build] parallel.size` weighs (PARALLEL)."""
     if build.needs_yes(flags):
         return True
-    return any(build.SIZE_FLAG in flag for flag in flags) and build.settings(b.config)["fast"]["size"] == "part"
+    return any(build.SIZE_FLAG in flag for flag in flags) and build.settings(b.config)["parallel"]["size"] == "part"
 
 
 def keep_review(run: Run, part: Part | None, entry: dict) -> dict:
@@ -524,8 +539,12 @@ def run_part(run: Run, part: Part) -> None:
                                             "head": new, "exempt": why, "findings": [], "verdicts": [], "why": ""})
                     return
             base, head, r = head, new, r + 1
+    except (Stop, cli.ColonyError) as e:
+        part.status, part.why = BLOCKED, f"part {k} stopped: {e}"
     except Exception as e:  # noqa: BLE001 - any failure leaves this part, and so the change, not ready
         part.status, part.why = BLOCKED, f"part {k} stopped: {type(e).__name__}: {e}"
+        with b.lock:
+            b.record.setdefault("part_tracebacks", {})[str(k)] = traceback.format_exc()[-4000:]
 
 
 # The whole change
@@ -762,7 +781,7 @@ def record_parts(run: Run) -> None:
 
 
 def run(run_: Run) -> str:
-    """Run one fast build to one of build.STATUSES, recording every step."""
+    """Run one parallel build to one of build.STATUSES, recording every step."""
     b = run_.b
     flags: list[str] = []
     try:
@@ -803,7 +822,7 @@ def run(run_: Run) -> str:
     except (Stop, cli.ColonyError) as e:
         return build.finish(b, BLOCKED, f"stopped: {e}", all_answers(run_), flags)
     except Exception as e:  # noqa: BLE001 - anything else still ends the record, so --status and --follow see it end
-        return build.finish(b, BLOCKED, f"{type(e).__name__}: {e}", all_answers(run_), flags)
+        return build.finish(b, BLOCKED, build.crashed(b, e), all_answers(run_), flags)
     finally:
         with b.lock:
             b.state["running"] = {}
@@ -813,17 +832,19 @@ def run(run_: Run) -> str:
 
 
 def plan_text(run_: Run) -> str:
-    """A dry run's description of a fast build: the parts with their cards, files and checks, and each role's
+    """A dry run's description of a parallel build: the parts with their cards, files and checks, and each role's
     command."""
     b = run_.b
     flags = build.session_flags(b.config, "builder", build.REPORT_SCHEMA, subagent=b.size == "large")
     show = lambda cmd: shlex.join([p if len(p) < 120 else p[:60] + "…" for p in cmd])  # noqa: E731
-    lines = [f"colony build {b.name} --fast: dry run, nothing runs. Sessions run as {b.account[0]}.", "",
+    lines = [f"colony build {b.name} --parallel: dry run, nothing runs. Sessions run as {b.account[0]}.", "",
              "  plan     " + (f"made by code from the words in {b.plan.path}" if b.record.get("from_request")
                                  else str(b.plan.path)),
              f"  size     {b.size}: {b.record.get('size_why', '')}",
-             f"  parts    {len(run_.parts)} at once, at most {build.settings(b.config)['fast']['parts']} "
-             "([build] fast.parts), cards grouped by the files they own"]
+             f"  parts    {len(run_.parts)} at once: [build] parallel.parts asks {b.record.get('parts_asked')}, "
+             "the plan "
+             f"has {b.record.get('independent_groups')} independent group(s) of cards by the files they own, and "
+             f"the cap is {b.record.get('parts_cap')} ({b.record.get('parts_cap_why')})"]
     for part in run_.parts:
         lines.append(f"  part {part.k}   {part.branch}, in {part.wt}")
         for card in part.cards:
@@ -844,19 +865,28 @@ def plan_text(run_: Run) -> str:
     return "\n".join(lines)
 
 
-def run_fast(config: dict, args, started: float) -> int:
-    """`colony build --fast`: make the build and its parts, then run it (run) or print its dry run, and print its
-    final line, as the serial path does."""
+def run_parallel(config: dict, args, started: float) -> int:
+    """`colony build --parallel`: make the build and its parts, then run it (run) or print its dry run, and print its
+    final line, as normal mode does."""
     if getattr(args, "from_branch", None):
         # Every range here starts at the build's base, so a from-branch's own commits would reach the pull request
         # into the project's base unreviewed (REVIEW-preview.md, B1).
-        raise cli.ColonyError(f"`{cli.NAME} build --fast` builds from origin's base only: drop --from, or run the "
-                              "serial path")
+        raise cli.ColonyError(f"`{cli.NAME} build --parallel` builds from origin's base only: drop --from, or run "
+                              "the build in normal mode")
     b = build.make(config, args, started)
-    b.placement = "session"  # the fast mode's reviewers are sessions code starts, proven from their own streams
-    b.record.update(mode="fast", placement="session", from_request=bool(getattr(args, "request", None)),
-                    size_rule=f"[build] fast.size = {build.settings(config)['fast']['size']!r}")
+    b.placement = "session"  # the parallel mode's reviewers are sessions code starts, proven from their own streams
+    b.record.update(mode="parallel", placement="session", from_request=bool(getattr(args, "request", None)),
+                    size_rule=f"[build] parallel.size = {build.settings(config)['parallel']['size']!r}")
     run_ = Run(b, make_parts(b))
+    asked = build.settings(b.config)["parallel"]["parts"]
+    most, why = part_cap(b)
+    b.record.update(parts_asked=asked, parts_cap=most, parts_cap_why=why,
+                    independent_groups=len(parts_of(b.plan, len(b.plan.cards))))
+    if len(run_.parts) > most:  # refused, never run quietly with fewer parts than asked
+        raise cli.ColonyError(f"colony build {b.name} --parallel would run {len(run_.parts)} parts at once, each a "
+                              f"builder and then its reviewer, but {why}: set "
+                              f"`[build] parallel = {{ parts = {most} }}` "
+                              "or fewer, or raise that cap")
     b.record["parts"] = [{"part": p.k, "cards": [c.title for c in p.cards], "branch": p.branch} for p in run_.parts]
     if b.dry:
         print(plan_text(run_))

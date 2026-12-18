@@ -83,19 +83,20 @@ RISK = {"kinds": ["migrations", "auth", "payments", "deletion"], "lines": 200}
 # large modules held about 17 minutes of one agent's module work (the plain session's sub-agents took 1.7 to 5.9
 # minutes each) and gained from fanning out, while the medium six took one plain session 1.5 minutes in all.
 LARGE = {"cards": 3, "minutes": 15}
-# The fast mode (colony/fast.py): cards split into at most `parts` parts by the files they own, one builder and one
-# reviewer per part at once. 3: this Mac's cap of three helper sessions; 6 at most, one task per builder.
-FAST = {"parts": 3, "size": "part"}
-# `size`: how the size rule (RISK["lines"]) applies in fast mode, where each part has its own reviewer. "part", the
+# The parallel mode (colony/parallel.py): cards split into at most `parts` parts by the files they own, one builder
+# and one reviewer per part at once. 3: a computer's usual cap of three helper sessions; 6 at most, one task per
+# builder. Parts past the account's or this computer's cap are refused, never quietly fewer (parallel.part_cap).
+PARALLEL = {"parts": 3, "size": "part"}
+# `size`: how the size rule (RISK["lines"]) applies in parallel mode, where each part has its own reviewer. "part", the
 # default, weighs each part's own changed code lines, what one reviewer reads, and gives that part two reviewers past
 # the threshold; "none" lets the parts' split stand in for the second reviewer. A risk-list place of a named kind
 # always gets two reviewers, the walk and the person's yes. Two reviewers for every part would double a medium run's
 # sessions, from 6 to 12, for work no reviewer reads more than a third of.
-FAST_SIZES = ("part", "none")
+PARALLEL_SIZES = ("part", "none")
 DEFAULTS = {"builders": "panes", "review": "session", "slim": True, "walk": True, "risk": RISK, "large": LARGE,
-            "mode": "serial", "fast": FAST}
+            "mode": "normal", "parallel": PARALLEL}
 BUILDERS = ("panes", "headless")
-MODES = ("serial", "fast")
+MODES = ("normal", "parallel")
 PLACEMENTS = ("session", "subagent")
 # The context cuts measured in trial 3's preflight: a first turn of 9,180 tokens against 31,135 without them, with
 # the tool definitions, MCP servers and skill listing gone (research-context.md, cuts 1, 2, 3, 7 and 8).
@@ -145,14 +146,14 @@ def settings(config: dict) -> dict:
     found = {**DEFAULTS, **(config.get("build") or {})}
     found["risk"] = {**RISK, **(found.get("risk") or {})}
     found["large"] = {**LARGE, **(found.get("large") or {})}
-    found["fast"] = {**FAST, **(found.get("fast") or {})}
-    parts = found["fast"]["parts"]
+    found["parallel"] = {**PARALLEL, **(found.get("parallel") or {})}
+    parts = found["parallel"]["parts"]
     if isinstance(parts, bool) or not isinstance(parts, int) or not 1 <= parts <= 6:
-        raise cli.ColonyError("[build] fast is { parts = <1 to 6 builders at once> }")
-    if found["fast"]["size"] not in FAST_SIZES:
-        raise cli.ColonyError(f'[build] fast.size is "part" or "none", not {found["fast"]["size"]!r}')
+        raise cli.ColonyError("[build] parallel is { parts = <1 to 6 builders at once> }")
+    if found["parallel"]["size"] not in PARALLEL_SIZES:
+        raise cli.ColonyError(f'[build] parallel.size is "part" or "none", not {found["parallel"]["size"]!r}')
     if found["mode"] not in MODES:
-        raise cli.ColonyError(f'[build] mode is "serial" or "fast", not {found["mode"]!r}')
+        raise cli.ColonyError(f'[build] mode is "normal" or "parallel", not {found["mode"]!r}')
     large = found["large"]
     if any(isinstance(large.get(k), bool) or not isinstance(large.get(k), (int, float)) or large[k] < 1
            for k in ("cards", "minutes")):
@@ -290,18 +291,22 @@ def request_sections(text: str) -> list[tuple[str, str]]:
     return found
 
 
-def request_plan(path: Path, root: Path, ref: str) -> Plan:
+def request_plan(words, root: Path, ref: str) -> Plan:
     """A plan made by code from the person's words alone, with no model turn: the request word for word, one card per
     section (request_sections), each card's files the backticked paths it names that exist at `ref` or whose folder
     does, and its checks the backticked commands on its `Check:`, `Verify:`, `Test:` or `Run:` lines or on a line that
     says the command passes. When most sections are numbered, an unnumbered one, such as closing notes, is no card: it
-    stays in the request every role reads whole. A request file is the person's own local words, like a lead's plan: never a line read from an issue."""
+    stays in the request every role reads whole. `words` is the person's words, or a file that holds them; either way
+    they are their own local words, like a lead's plan: never a line read from an issue. Words with no sections are
+    one card, whose title is their first line."""
+    path = Path(str(words)).expanduser() if len(str(words)) < 1024 and "\n" not in str(words) else None
     try:
-        text = Path(path).read_text()
+        text = path.read_text() if path is not None and path.is_file() else str(words)
     except OSError as e:
         raise cli.ColonyError(f"the request {path} does not read: {e}") from None
     if not text.strip():
-        raise cli.ColonyError(f"the request {path} is empty: it is the person's words, word for word")
+        raise cli.ColonyError("`colony build --request` needs the person's words")
+    path = path if path is not None and path.is_file() else Path("request")
     files = set(batch._git(root, "ls-tree", "-r", "--name-only", ref, check=False).splitlines())
     dirs = {parent.as_posix() for f in files for parent in Path(f).parents if parent.as_posix() != "."}
 
@@ -502,6 +507,15 @@ def session_flags(config: dict, role: str, schema: dict | None = None, resume: s
                     "--disallowedTools", *deny]
 
 
+def parts_of(data: dict) -> list[dict]:
+    """An event's message parts, the mappings in its `message.content`, and nothing else: a real stream's events carry
+    `message` in more than one shape, such as `system/permission_denied`, whose `message` is the refusal's text, and
+    a user message whose content is one string."""
+    message = data.get("message")
+    content = message.get("content") if isinstance(message, dict) else None
+    return [part for part in content if isinstance(part, dict)] if isinstance(content, list) else []
+
+
 def read_stream(path: Path) -> list[dict]:
     """The JSON events of a headless session's stream log, skipping any line that isn't one."""
     events = []
@@ -577,9 +591,9 @@ def subagent_usage(events: list[dict], times: list[float | None] | None = None) 
     times = times or [None] * len(events)
     for at, data in zip(times, events):
         parent = data.get("parent_tool_use_id")
-        message = data.get("message") or {}
-        for part in message.get("content") or []:
-            if not isinstance(part, dict) or parent:
+        message = data.get("message") if isinstance(data.get("message"), dict) else {}
+        for part in parts_of(data):
+            if parent:
                 continue
             kind = (data.get("type"), part.get("type"))
             if kind == ("assistant", "tool_use") and part.get("name") in SUBAGENT_TOOLS:
@@ -593,8 +607,7 @@ def subagent_usage(events: list[dict], times: list[float | None] | None = None) 
         if data.get("type") != "assistant" or not parent:
             continue
         entry = found.setdefault(parent, {"tokens": usage_of({}), "messages": 0, "tool_calls": 0, "seconds": None})
-        entry["tool_calls"] += sum(1 for part in message.get("content") or []
-                                   if isinstance(part, dict) and part.get("type") == "tool_use")
+        entry["tool_calls"] += sum(1 for part in parts_of(data) if part.get("type") == "tool_use")
         mid = message.get("id")
         if mid and mid in seen:
             continue
@@ -752,7 +765,7 @@ class Build(batch.Batch):
         if not isinstance(data.get("structured_output"), dict):  # the schema's tool call, when the result lacks it
             logs = sorted(self.reports.glob(f"{step}*.jsonl"), key=lambda p: p.stat().st_mtime)
             found = [part.get("input") for e in read_stream(logs[-1]) if logs and e.get("type") == "assistant"
-                     and not e.get("parent_tool_use_id") for part in (e.get("message") or {}).get("content") or []
+                     and not e.get("parent_tool_use_id") for part in parts_of(e)
                      if isinstance(part, dict) and part.get("name") == "StructuredOutput"] if logs else []
             if found and isinstance(found[-1], dict):
                 data = {**data, "structured_output": found[-1]}
@@ -779,12 +792,16 @@ def make(config: dict, args, started: float = 0.0) -> Build:
     """The Build for the command line: its plan, the lead's file or one code makes from the person's words
     (`--request`, request_plan), name, account (batch._account), person, placement and start. `started` is the clock
     at the request, when the caller took it first."""
+    if getattr(args, "base", None):  # the branch the pull request goes into, when it is not [project] base
+        config = {**config, "project": {**config["project"], "base": args.base}}
     start = getattr(args, "from_branch", None) or f"origin/{config['project']['base']}"
     if getattr(args, "request", None):
         root = batch._root(config, args)
-        plan = request_plan(Path(args.request).expanduser(), root,
+        plan = request_plan(args.request, root,
                             start if batch._git(root, "rev-parse", "--verify", "--quiet", start, check=False)
                             else "HEAD")
+        if not getattr(args, "name", None):
+            args.name = f"request-{time.strftime('%m%d-%H%M%S')}"
     else:
         plan = read_plan(Path(args.plan).expanduser())
     placement = getattr(args, "review", None) or settings(config)["review"]
@@ -1111,7 +1128,7 @@ def read_the_diff(events: list[dict], diff: Path, base: str, head: str) -> bool:
     for data in events:
         if data.get("type") != "assistant" or data.get("parent_tool_use_id"):
             continue
-        for part in (data.get("message") or {}).get("content") or []:
+        for part in parts_of(data):
             if isinstance(part, dict) and part.get("type") == "tool_use":
                 said = json.dumps(part.get("input") or {})
                 if diff.name in said or ("git" in said and "diff" in said and (base[:7] in said or head[:7] in said)):
@@ -1205,7 +1222,7 @@ def subagent_proofs(events: list[dict]) -> list[dict]:
     used = Counter()
     for data in events:
         parent = data.get("parent_tool_use_id")
-        for part in (data.get("message") or {}).get("content") or []:
+        for part in parts_of(data):
             if not isinstance(part, dict):
                 continue
             if data.get("type") == "assistant" and part.get("type") == "tool_use":
@@ -1692,6 +1709,23 @@ def read_interventions(b: Build) -> list[dict]:
         return []
 
 
+def crashed(b: Build, error: Exception) -> str:
+    """For an exception no step expected: keep its traceback in crash.txt beside the record and in the record, and
+    say where, and where the builder's work stays: code removes nothing, so its branch and worktree keep every
+    commit."""
+    import traceback
+
+    text = "".join(traceback.format_exception(type(error), error, error.__traceback__))
+    path = b.reports / "crash.txt"
+    with contextlib.suppress(OSError):
+        b.reports.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, newline="\n")
+    b.record["traceback"] = text
+    kept = f"the builder's work stays on {b.branch} in {b.wt}" if b.wt.exists() else "no worktree was made yet"
+    return (f"Colony itself failed: {type(error).__name__}: {error}; its traceback is in {path}, and {kept}. This is "
+            "a Colony bug, not the work's")
+
+
 def run(b: Build) -> str:
     """Run one build from its plan to one of STATUSES, recording every step; see the module's docstring."""
     flags: list[str] = []
@@ -1721,7 +1755,7 @@ def run(b: Build) -> str:
     except (Stop, cli.ColonyError) as e:
         return finish(b, BLOCKED, f"stopped: {e}", answers, flags)
     except Exception as e:  # anything else still ends the record, so --status and --follow see the build ended
-        return finish(b, BLOCKED, f"{type(e).__name__}: {e}", answers, flags)
+        return finish(b, BLOCKED, crashed(b, e), answers, flags)
     finally:
         with b.lock:
             b.state["running"] = {}
@@ -1754,7 +1788,7 @@ def resume_line(config: dict, folder: Path) -> str:
     record = {}
     with contextlib.suppress(OSError, ValueError):
         record = json.loads((folder / "record.json").read_text())
-    if record.get("parts"):  # the fast mode: one builder per part, each in its own worktree
+    if record.get("parts"):  # the parallel mode: one builder per part, each in its own worktree
         lines = [f"part {p['part']}: {p['resume']}" for p in record["parts"] if p.get("resume")]
         return "; ".join(lines) or "no part's builder has started yet"
     sid = record.get("builder_session") or session_id(read_stream(folder / "build.jsonl"))
@@ -1835,7 +1869,7 @@ def shown_line(label: str, line: str) -> str:
     who = f"{label}{' (sub-agent)' if data.get('parent_tool_use_id') else ''}"
     if data.get("type") == "assistant":
         parts = []
-        for part in (data.get("message") or {}).get("content") or []:
+        for part in parts_of(data):
             if isinstance(part, dict) and part.get("type") == "tool_use":
                 args = part.get("input") or {}
                 parts.append(f"{part.get('name')}: {str(args.get('command') or args.get('file_path') or '')[:100]}")
@@ -1949,17 +1983,17 @@ def run_build(config: dict, args) -> int:
     started = time.monotonic()  # the request: every step's seconds count from here
     if not getattr(args, "plan", None) and not getattr(args, "request", None):
         raise cli.ColonyError(f"`{cli.NAME} build` needs a plan file, `{cli.NAME} build <plan.toml>`, or the person's "
-                              f"words, `{cli.NAME} build --request <words.md>`")
+                              f"words, `{cli.NAME} build --request \"<their words>\"`")
     if getattr(args, "plan", None) and getattr(args, "request", None):
         raise cli.ColonyError(f"`{cli.NAME} build` takes a plan file or --request, not both")
     if not headless_on(config):
         raise cli.ColonyError('`colony build` runs headless builders, a pilot: set [build] builders = "headless" in '
                               f"{cli.DIR}/{cli.CONFIG_NAME} or {cli.DIR}/colony.local.toml to use it. With pane "
                               "builders the lead hands out cards and runs `colony batch`, as before")
-    if getattr(args, "fast", False) or settings(config)["mode"] == "fast":
-        from colony import fast
+    if getattr(args, "parallel", False) or settings(config)["mode"] == "parallel":
+        from colony import parallel
 
-        return fast.run_fast(config, args, started)
+        return parallel.run_parallel(config, args, started)
     b = make(config, args, started)
     if b.dry:
         print(plan_text(b))
@@ -1982,16 +2016,22 @@ def register(sub) -> None:
     p = sub.add_parser("build", help="the default path: one headless builder for a plan, checks, a fresh review run "
                                      "by code, fixes by the same builder, one pull request, and one of three statuses")
     p.add_argument("plan", nargs="?", help="the plan file: the person's words and the cards with their checks")
-    p.add_argument("--request", metavar="FILE", help="the person's words instead of a plan: code splits them into "
-                                                     "cards by their headings or numbered items, word for word")
-    p.add_argument("--fast", action="store_true", help="the fast mode ([build] mode = \"fast\"): the cards split "
-                                                       "by the files they own, a builder and a reviewer per part at "
-                                                       "once, each review starting as its part's commit lands")
+    p.add_argument("--request", metavar="WORDS", help="the person's words, exactly, or a file that holds them, in "
+                                                     "place of a plan file: code splits them into cards by their "
+                                                     "headings or numbered items, word for word")
+    p.add_argument("--parallel", action="store_true", help="the parallel mode ([build] mode = \"parallel\"): the "
+                                                           "cards split by the files they own, a builder and a "
+                                                           "reviewer per part at once, each review starting as its "
+                                                           "part's commit lands")
     p.add_argument("--name", help="the build's name, the plan file's name by default")
     p.add_argument("--review", choices=PLACEMENTS, help="where the reviewer runs: a fresh session code starts "
                                                         "(session, the default) or a sub-agent inside the builder's "
                                                         "session (subagent), proven either way")
-    p.add_argument("--from", dest="from_branch", metavar="BRANCH", help="build on this branch instead of origin/<base>")
+    p.add_argument("--base", metavar="BRANCH", help="the branch the pull request goes into, and the builder starts "
+                                                     "from, when it is not [project] base")
+    p.add_argument("--from", dest="from_branch", metavar="BRANCH",
+                   help="start the builder from another branch's unmerged work; its commits go into the pull request "
+                        "with the builder's, and code checks and reviews them all")
     p.add_argument("--person", help="whose accounts the sessions use")
     p.add_argument("--account", metavar="NAME", help="the account the sessions run on, instead of the pick")
     watching = p.add_mutually_exclusive_group()

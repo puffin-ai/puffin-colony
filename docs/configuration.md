@@ -229,8 +229,38 @@ Optional. It turns on `colony build`, the default path's pilot: one headless bui
 | `large` | no | `{ cards = 3, minutes = 15 }` | Large separable work: at least `cards` cards, each with its own `files` that no other card's touch and its own `checks`, whose `minutes` add up to at least `minutes`. Its builder keeps the sub-agent tool and its brief lets it fan out, one sub-agent per card on the files that card owns; any other plan's builder gets the slim profile, with no sub-agent tool. The example is the default: trial 4's six large modules held about 17 minutes of one agent's work and gained from fanning out, while the medium six took one plain session 1.5 minutes in all. |
 | `slim` | no | `false` | Whether each builder and reviewer session starts with its context cut: only its role's tools, no MCP servers, no skill listing. Default `true`. |
 | `walk` | no | `false` | Whether a build walks the Journey steps its change feeds, by `[journeys]`. Default `true`; with no map nothing is walked, and the record says so. |
-| `mode` | no | `"fast"` | `"serial"`, the default, runs the path above. `"fast"` runs every build as `colony build --fast` does: the cards split into parts by the files they own, a builder and a reviewer per part at once, each review starting at its part's first commit, the draft opened on a thread, the fix read by the same reviewer session resumed, and coverage of the final head checked per file, by content. See [commands.md](commands.md#the-cycle). |
-| `fast` | no | `{ parts = 3, size = "part" }` | How many parts, each one builder and one reviewer, a fast build runs at once: 1 to 6. Cards whose `files` overlap stay in one part. The default, 3, keeps to a computer's cap of three helper sessions; one run uses two top-level sessions per part, plus their resumes. `size` is how the size rule in `risk.lines` applies: `"part"`, the default, weighs each part's own changed code lines, what its one reviewer reads, and gives a part past the threshold two reviewers, never the person's yes; `"none"` lets the split into parts stand in for the second reviewer. A place on the risk list of a named kind always gets two reviewers and the person's yes. |
+| `mode` | no | `"parallel"` | `"normal"`, the default, runs the path above. `"parallel"` runs every build as `colony build --parallel` does. See [Normal or parallel](#normal-or-parallel) below. |
+| `parallel` | no | `{ parts = 3, size = "part" }` | `parts`: how many parts a parallel build runs at once, 1 to 6, 3 by default. Each part is one builder and then its reviewer, one helper's worth. `size`: how the size rule in `risk.lines` applies: `"part"`, the default, weighs each part's own changed code lines, what its one reviewer reads, and gives a part past the threshold two reviewers, never the person's yes; `"none"` lets the split into parts stand in for the second reviewer. A place on the risk list of a named kind always gets two reviewers and the person's yes. |
+
+### Normal or parallel
+
+**Normal mode is the everyday one, and light on your accounts' limits:** one builder and one reviewer per build, two sessions. **Parallel mode spends more sessions and tokens to finish sooner.** Use it on days when using up the accounts' limits is acceptable, for work whose cards split into separate files.
+
+Parallel mode builds and reviews each part at once:
+
+- The cards are split into parts by the files they own. Cards whose `files` overlap stay in one part.
+- Each part gets its own worktree, branch, builder and reviewer. The reviewer starts the moment its part's first commit lands.
+- Code merges the parts. Every file the final head changes must hold exactly the content a proven review read; a file two parts changed gets one more review of its merged content.
+- One part's failure leaves the whole change not ready.
+
+**How many parts it runs.** The fewest of:
+
+- `parallel.parts`, 3 by default;
+- the plan's independent groups of cards, by the files they own;
+- the cap, which is the lower of the account's `max_busy` (how many helpers it runs at once) and this computer's helper limit, set by its cores and memory and `[machine] max_helpers`.
+
+More parts than the cap is refused with a message that names the cap; Colony never runs quietly with fewer. `colony build --parallel <plan> --dry-run` prints the parts and why there are that many.
+
+**What one live run measured,** on the six medium bench tasks with 3 parts:
+
+- ready at 193.6 s from the request;
+- 6 top-level sessions;
+- 38,861 output tokens across roles, about twice a normal build's;
+- 4 of 5 defect checks passed.
+
+This is one run, not a settled figure. Its record and the reasons it was slower than predicted are in the trial notes.
+
+**The caveat:** each reviewer sees only its own part's change, besides the whole request. A defect that lives between two parts, in files neither shares, is read by no single reviewer. The merged head's checks are the guard there.
 
 ## `[placement]`
 

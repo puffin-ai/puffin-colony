@@ -5,6 +5,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 from argparse import Namespace
@@ -61,6 +62,10 @@ def subagent_review(checkout, base, head, tool_id, findings=()):
         {"type": "tool_result", "tool_use_id": tool_id, "content": [{"type": "text", "text": json.dumps(reply)}]}]}})
 
 
+# Real streams hold events whose `message` is no mapping, as Claude Code 2.1.309 writes a refused call
+out({"type": "system", "subtype": "permission_denied", "tool_name": "Bash", "tool_use_id": "denied-1",
+     "decision_reason_type": "subcommandResults", "message": "Permission to use Bash with command cat x has been denied."})
+out({"type": "user", "message": {"role": "user", "content": "a prompt given as one string"}})
 role, reply = "builder", {}
 if prompt.startswith("Read your brief at"):
     brief = Path(prompt.split(" at ", 1)[1].split(" and follow")[0]).read_text()
@@ -147,6 +152,9 @@ for data in events:
     print(json.dumps({**data, "session_id": sid}))
 print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "session_id": sid, "num_turns": 3,
                   "duration_ms": 1500, "total_cost_usd": 0.25 * runs, "result": "done", "structured_output": reply,
+                  "permission_denials": [{"tool_name": "Bash", "tool_use_id": "denied-1", "tool_input": {}}],
+                  "subagent_stats": {"spawned": 0, "completed": 0}, "terminal_reason": "completed",
+                  "model_usage_since_last_result": {"m-stub": {"outputTokens": 1000}},
                   "modelUsage": {"m-stub": {"inputTokens": 10 * runs, "outputTokens": 1000 * runs,
                                             "cacheReadInputTokens": 9000 * runs,
                                             "cacheCreationInputTokens": 2000 * runs}},
@@ -206,6 +214,9 @@ def own_home(tmp_path, monkeypatch):
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("USERPROFILE", str(home))
+    for key, value in {"GIT_AUTHOR_NAME": "Test", "GIT_AUTHOR_EMAIL": "test@example.test",
+                       "GIT_COMMITTER_NAME": "Test", "GIT_COMMITTER_EMAIL": "test@example.test"}.items():
+        monkeypatch.setenv(key, value)  # git's own identity, which a home of its own lacks
     return home
 
 
@@ -296,7 +307,7 @@ def write_plan(tmp_path, check: str = "test -f feature.txt", extra: str = "") ->
 
 
 def args_for(plan: Path, repo: Path, **more) -> Namespace:
-    values = {"plan": str(plan), "name": None, "review": None, "from_branch": None, "person": None, "account": None,
+    values = {"plan": str(plan) if plan else None, "request": None, "base": None, "name": None, "review": None, "from_branch": None, "person": None, "account": None,
               "status": None, "follow": None, "pause": None, "go_on": None, "stop": None, "dry_run": False,
               "repo": str(repo)}
     return Namespace(**{**values, **more})
@@ -1040,3 +1051,130 @@ def test_size_alone_gets_two_reviewers_resumed_on_the_fix_and_no_wait_for_the_pe
     reviewers = [c for c in claude_calls(stubs) if c["role"] == "reviewer"]
     assert sorted(c["resume"] for c in reviewers[2:]) == sorted(first["sessions"])
     assert [c["resume"] for c in reviewers[:2]] == ["", ""]
+
+
+# A session given a task in a repo that builds with colony build
+
+
+def headless_repo(folder: Path, builders: str = "headless") -> Path:
+    (folder / ".colony").mkdir(parents=True)
+    (folder / ".colony" / "colony.toml").write_text('[project]\nname = "demo"\nbase = "main"\n')
+    (folder / ".colony" / "colony.local.toml").write_text(f'[build]\nbuilders = "{builders}"\n')
+    git(folder.parent, "init", "-q", "-b", "main", str(folder))
+    commit(folder, {"a.txt": "a\n"}, "base")
+    return folder
+
+
+@pytest.mark.skipif(shutil.which("sh") is None, reason="the hook is a POSIX shell line")
+def test_every_session_in_a_headless_repo_is_told_to_build_with_colony_build_but_a_build_session_is_not(tmp_path):
+    from colony import guards
+
+    repo = headless_repo(tmp_path / "repo")
+    env = {k: v for k, v in os.environ.items() if k != cli.BUILD_ENV}
+
+    def said(extra: dict, folder: Path = repo) -> str:
+        return subprocess.run(["sh", "-c", guards.build_note_command()], capture_output=True, text=True,
+                              env={**env, "CLAUDE_PROJECT_DIR": str(folder), **extra}).stdout
+
+    out = json.loads(said({}))["hookSpecificOutput"]
+    assert out["hookEventName"] == "SessionStart" and 'colony build --request' in out["additionalContext"]
+    assert "do not edit code" in out["additionalContext"]
+    assert said({cli.BUILD_ENV: "bunch"}) == ""  # Colony's own builder and reviewers
+    assert said({}, headless_repo(tmp_path / "panes", "panes")) == ""
+    assert any(marker == guards.BUILD_NOTE_MARK for _, _, _, marker in guards.hook_entries())
+
+
+def test_a_plain_session_in_a_headless_repo_may_not_open_a_pull_request_that_is_no_draft(tmp_path):
+    repo = headless_repo(tmp_path / "repo")
+    script = Path(cli.__file__).parent / "hooks" / "wait_guard.py"
+    env = {k: v for k, v in os.environ.items() if not k.startswith("COLONY_")}
+    env.update(HOME=str(tmp_path), USERPROFILE=str(tmp_path), CLAUDE_PROJECT_DIR=str(repo))
+
+    def guard(command: str, folder: Path = repo) -> subprocess.CompletedProcess:
+        call = json.dumps({"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(folder)})
+        return subprocess.run([sys.executable, str(script)], input=call, capture_output=True, text=True,
+                              env={**env, "CLAUDE_PROJECT_DIR": str(folder)})
+
+    refused = guard('gh pr create --title "six tasks" --body x')
+    assert refused.returncode == 2 and "colony build" in refused.stderr
+    assert guard('gh pr create --draft --title "six tasks" --body x').returncode == 0
+    assert guard('gh pr create --title x --body x', headless_repo(tmp_path / "panes", "panes")).returncode == 0
+
+
+def test_a_build_from_the_persons_words_alone_is_one_card(tmp_path, repo, config, stubs):
+    words = "add the feature, and keep the old behaviour for empty input"
+    code = build.run_build(config, args_for(None, repo, request=words, name="words"))
+    record = json.loads((tmp_path / "wt" / "demo-build-words-reports" / "record.json").read_text())
+    assert (code, record["status"]) == (0, build.READY), record["why"]
+    brief = (tmp_path / "wt" / "demo-build-words-reports" / "brief.md").read_text()
+    assert words in brief and "### 1. add the feature" in brief
+
+
+# The live benchmark's crash, and what it showed
+
+
+REAL_STREAM = Path(__file__).parent / "data" / "build-stream-claude-code-2.1.309.jsonl"
+
+
+def test_a_real_builder_stream_reads_whole_its_permission_refusals_included(tmp_path):
+    """The live run's builder stream, Claude Code 2.1.309, trimmed: a `system/permission_denied` event's `message`
+    is the refusal's text, which every reader took for a mapping, so the build crashed after a DONE builder."""
+    path = tmp_path / "build.jsonl"
+    path.write_text(REAL_STREAM.read_text())
+    events = build.read_stream(path)
+    assert any(e.get("subtype") == "permission_denied" and isinstance(e.get("message"), str) for e in events)
+    entry = build.session_entry(path, "builder", "new")
+    assert entry["session_tokens"]["output"] == 13479 and entry["dollars"] == 0.7858 and entry["turns"] == 25
+    assert entry["subagents"] == {} and not entry["error"]
+    assert build.subagent_proofs(events) == [] and build.subagent_reviews(Namespace(), events, "x")[0] == []
+    report = build.reply_of(batch._result(path.read_text()))
+    assert report["status"] == "DONE" and len(report["commits"]) == 6
+    assert all(isinstance(part, dict) for e in events for part in build.parts_of(e))
+
+
+def test_an_unexpected_failure_keeps_its_traceback_and_the_builders_work(tmp_path, repo, config, stubs, monkeypatch):
+    def broken(b, n):
+        raise RuntimeError("a field in a shape no fake had")
+
+    monkeypatch.setattr(build, "run_checks", broken)
+    code, record = run(config, tmp_path, repo)
+    assert record["status"] == build.BLOCKED and "Colony itself failed: RuntimeError" in record["why"]
+    crash = tmp_path / "wt" / "demo-build-bunch-reports" / "crash.txt"
+    assert "Traceback" in crash.read_text() and "a field in a shape no fake had" in record["traceback"]
+    assert str(crash) in record["why"] and "the builder's work stays on demo/build-bunch" in record["why"]
+    wt = tmp_path / "wt" / "demo-build-bunch"
+    assert git(wt, "log", "-1", "--format=%s") == "build: the feature"
+
+
+def test_base_names_the_branch_the_pull_request_goes_into(tmp_path, repo, config, stubs):
+    git(repo, "checkout", "-q", "-b", "bench")
+    commit(repo, {"bench.txt": "the bench's own base\n"}, "bench base")
+    git(repo, "push", "-q", "origin", "bench")
+    bench = git(repo, "rev-parse", "HEAD")
+    git(repo, "checkout", "-q", "main")
+    code, record = run(config, tmp_path, repo, base="bench")
+    assert record["status"] == build.READY and record["base"] == bench
+    post = next(call for call in gh_calls(stubs) if call[:1] == ["api"] and "POST" in call)
+    assert "base=bench" in post
+    diff = (tmp_path / "wt" / "demo-build-bunch-reports" / "review-1.diff").read_text()
+    assert "feature.txt" in diff and "bench.txt" not in diff
+
+
+def test_a_lead_the_person_ended_gives_up_its_claim(monkeypatch):
+    from colony import folders, guards, wait
+
+    released = []
+    monkeypatch.setattr(folders, "release", released.append)
+    monkeypatch.setenv(cli.SESSION_ENV, cli.LEAD)
+    monkeypatch.setenv(wait.LEAD_ENV, "pat-main-lead")
+    guards.release_ended_lead({"reason": "clear"})
+    guards.release_ended_lead({"reason": "prompt_input_exit"})
+    monkeypatch.setenv(cli.SESSION_ENV, "builder-1")
+    guards.release_ended_lead({"reason": "prompt_input_exit"})
+    assert released == ["pat-main-lead"]
+
+
+def test_the_playbook_tells_the_lead_to_predict_minutes_small_and_when_base_and_from_apply():
+    _, parts = cli.playbook_parts(cli.package_file("playbook.md"))
+    assert "Predict them small" in parts["build"] and "--base <branch>" in parts["build"]
+    assert "Use `--from <branch>` only to build on another branch's unmerged work" in parts["build"]
