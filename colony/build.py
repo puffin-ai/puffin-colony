@@ -164,9 +164,9 @@ def entry_line(config: dict) -> str:
             return ""
     except cli.ColonyError:
         return ""
-    return (f"This repo builds with `{cli.NAME} build <plan>` ([build] builders = \"headless\"): write one plan file "
-            f"with the person's words and the cards, run `{cli.NAME} build <plan>` once in the background, and wait "
-            "for ready, blocked or needs the person. Open no helper and make no card for that work; "
+    return (f"This repo builds with `{cli.NAME} build` ([build] builders = \"headless\"): run `{cli.NAME} build "
+            "--last-request` once in the background, which reads the person's message word for word, and wait for "
+            "ready, blocked or needs the person. Open no helper and make no card for that work; "
             f"`{cli.NAME} playbook build` says how.")
 
 
@@ -693,8 +693,43 @@ def request_plan(words: str) -> Plan:
     return Plan(words, [], [Card(title if len(title) <= 70 else title[:69].rstrip() + "…", words)], Path("request"))
 
 
+def last_request(path: Path | None = None) -> str:
+    """The person's last message in the session that runs `colony build --last-request`, read from its own Claude
+    Code transcript (watch.transcript), word for word: the lead never retypes it. Trial 5's lead rewrote a 4,289
+    character request into 3,859 characters of its own, and its hand-written plan was the launch auto mode refused.
+    Tool results, hook context, command output and meta entries are not the person's words and are skipped."""
+    from colony import watch
+
+    path = path or watch.transcript()
+    if path is None:
+        raise cli.ColonyError("`colony build --last-request` reads this session's transcript, and none was found: "
+                              "pass the person's words with --request instead")
+    found = ""
+    with path.open(encoding="utf-8", errors="replace") as lines:
+        for raw in lines:
+            try:
+                entry = json.loads(raw)
+            except ValueError:
+                continue
+            if not isinstance(entry, dict) or entry.get("type") != "user" or entry.get("isMeta"):
+                continue
+            content = (entry.get("message") or {}).get("content")
+            if isinstance(content, list):
+                if any(isinstance(part, dict) and part.get("type") == "tool_result" for part in content):
+                    continue
+                content = "\n".join(part.get("text", "") for part in content
+                                    if isinstance(part, dict) and part.get("type") == "text")
+            if isinstance(content, str) and content.strip() and not content.lstrip().startswith("<"):
+                found = content
+    if not found:
+        raise cli.ColonyError(f"no message from the person in {path}: pass their words with --request instead")
+    return found
+
+
 def make(config: dict, args) -> Build:
     """The Build for the command line: its plan, name, account (batch._account), person, placement and start."""
+    if getattr(args, "last_request", False):
+        args.request = last_request()
     if getattr(args, "request", None):
         plan = request_plan(args.request)
         if not getattr(args, "name", None):
@@ -702,6 +737,7 @@ def make(config: dict, args) -> Build:
     else:
         plan = read_plan(Path(args.plan).expanduser())
     placement = getattr(args, "review", None) or settings(config)["review"]
+    home = config["project"]["base"]  # the repo's own base, which its check scripts may compare with (prepare)
     if getattr(args, "base", None):  # the branch the pull request goes into, when it is not [project] base
         config = {**config, "project": {**config["project"], "base": args.base}}
     account = batch._account(config, args)
@@ -711,6 +747,7 @@ def make(config: dict, args) -> Build:
               bool(getattr(args, "dry_run", False)), True, person=batch._person(config, args, account[0]),
               plan=plan, placement=placement)
     b.cards = dict.fromkeys(labels, b.branch)
+    b.home_base = home
     b.size, why = sizing(config, plan)
     b.record.update(size=b.size, size_why=why)
     b.screens, b.walks = "away", "once"  # the walker walks: no line asks the person, and nothing waits on GitHub
@@ -738,7 +775,10 @@ def prepare(b: Build) -> None:
     """Fetch the base, make the branch in its own worktree, install there, and note the base commit every range starts
     from."""
     with b.step("worktree"):
-        batch._git(b.root, "fetch", "origin", b.project["base"], check=False)
+        # The repo's own base too, when --base names another: a check script such as Calendar's agent_checks.py
+        # compares with origin/<its base>, and trial 5's clone without it failed every check with "OK" in its log.
+        bases = dict.fromkeys([b.project["base"], getattr(b, "home_base", "") or b.project["base"]])
+        batch._git(b.root, "fetch", "origin", *bases, check=False)
         b.reports.mkdir(parents=True)
         b.state["pid"] = os.getpid()
         b.save()
@@ -1903,7 +1943,7 @@ def run_build(config: dict, args) -> int:
     EXIT[status]."""
     if any(getattr(args, key, None) for key in ("status", "follow", "pause", "go_on", "stop")):
         return control(config, args)
-    if not getattr(args, "plan", None) and not getattr(args, "request", None):
+    if not getattr(args, "plan", None) and not getattr(args, "request", None) and not getattr(args, "last_request", False):
         raise cli.ColonyError(f"`{cli.NAME} build` needs a plan file, `{cli.NAME} build <plan.toml>`, or the person's "
                               f"words, `{cli.NAME} build --request \"<their words>\"`")
     if not headless_on(config):
@@ -1934,6 +1974,9 @@ def register(sub) -> None:
     p.add_argument("plan", nargs="?", help="the plan file: the person's words and the cards with their checks")
     p.add_argument("--request", metavar="WORDS", help="the person's words, exactly, as a plan of one card, in place of "
                                                      "a plan file")
+    p.add_argument("--last-request", action="store_true", help="the person's last message in this session, read "
+                                                                 "word for word from its transcript, as a plan of "
+                                                                 "one card: the normal way a lead starts a build")
     p.add_argument("--name", help="the build's name, the plan file's name by default")
     p.add_argument("--review", choices=PLACEMENTS, help="where the reviewer runs: a fresh session code starts "
                                                         "(session, the default) or a sub-agent inside the builder's "

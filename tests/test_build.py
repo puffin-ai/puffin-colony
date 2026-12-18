@@ -1005,7 +1005,7 @@ def test_the_running_colony_tells_the_lead_this_repo_builds_with_colony_build(tm
     from colony import boot
 
     line = build.entry_line(config)
-    assert "colony build <plan>" in line and "Open no helper" in line
+    assert "colony build --last-request" in line and "Open no helper" in line
     assert build.entry_line({**config, "build": {"builders": "panes"}}) == ""
     # An installed playbook from before the Build section still prints it, from the package.
     (repo / ".colony").mkdir(exist_ok=True)
@@ -1081,7 +1081,7 @@ def test_every_session_in_a_headless_repo_is_told_to_build_with_colony_build_but
                               env={**env, "CLAUDE_PROJECT_DIR": str(folder), **extra}).stdout
 
     out = json.loads(said({}))["hookSpecificOutput"]
-    assert out["hookEventName"] == "SessionStart" and 'colony build --request' in out["additionalContext"]
+    assert out["hookEventName"] == "SessionStart" and 'colony build --last-request' in out["additionalContext"]
     assert "Do not edit code" in out["additionalContext"]
     assert said({cli.BUILD_ENV: "bunch"}) == ""  # Colony's own builder and reviewers
     assert said({}, headless_repo(tmp_path / "panes", "panes")) == ""
@@ -1156,8 +1156,11 @@ def test_base_names_the_branch_the_pull_request_goes_into(tmp_path, repo, config
     git(repo, "push", "-q", "origin", "bench")
     bench = git(repo, "rev-parse", "HEAD")
     git(repo, "checkout", "-q", "main")
+    git(repo, "update-ref", "-d", "refs/remotes/origin/main")  # a clone that has never fetched the repo's own base
     code, record = run(config, tmp_path, repo, base="bench")
     assert record["status"] == build.READY and record["base"] == bench
+    # The repo's own base is fetched too, for check scripts that compare with it (trial 5's false "fail: OK").
+    assert git(repo, "rev-parse", "--verify", "-q", "refs/remotes/origin/main").strip()
     post = next(call for call in gh_calls(stubs) if call[:1] == ["api"] and "POST" in call)
     assert "base=bench" in post
     diff = (tmp_path / "wt" / "demo-build-bunch-reports" / "review-1.diff").read_text()
@@ -1180,7 +1183,7 @@ def test_a_lead_the_person_ended_gives_up_its_claim(monkeypatch):
 
 def test_the_playbook_tells_the_lead_to_predict_minutes_small_and_when_base_and_from_apply():
     _, parts = cli.playbook_parts(cli.package_file("playbook.md"))
-    assert "Predict them small" in parts["build"] and "--base <branch>" in parts["build"]
+    assert "colony build --last-request" in parts["build"] and "--base <branch>" in parts["build"]
     assert "Use `--from <branch>` only to build on another branch's unmerged work" in parts["build"]
 
 
@@ -1202,3 +1205,31 @@ def test_the_review_brief_asks_for_probes_at_the_edges_and_the_builder_keeps_fou
     review = cli.package_file("prompts", "build-review.md")
     assert "edges first" in review and "$TMPDIR" in review and "Run no build" not in review
     assert "become tests in the repo's suite" in cli.package_file("prompts", "build-brief.md")
+
+
+def test_last_request_reads_the_persons_own_words_and_skips_what_they_did_not_type(tmp_path):
+    """Trial 5: the lead rewrote the person's 4,289 characters into 3,859 of its own in its plan, and auto mode
+    refused the launch of that hand-written plan twice. `--last-request` takes the words from the transcript."""
+    said = "Here are six tasks.\n\n## 1. parse\n\nDone when:\n1. `python3 -m check` passes."
+    lines = [{"type": "user", "message": {"content": "an earlier request"}},
+             {"type": "user", "isMeta": True, "message": {"content": "hook context"}},
+             {"type": "user", "message": {"content": [{"type": "text", "text": said}]}},
+             {"type": "assistant", "message": {"content": [{"type": "text", "text": "on it"}]}},
+             {"type": "user", "message": {"content": [{"type": "tool_result", "content": "output"}]}},
+             {"type": "user", "message": {"content": "<local-command-stdout>x</local-command-stdout>"}}]
+    path = tmp_path / "s.jsonl"
+    path.write_text("\n".join(json.dumps(line) for line in lines) + "\nnot json\n")
+    assert build.last_request(path) == said
+    plan = build.request_plan(build.last_request(path))
+    assert plan.request == said and len(plan.cards) == 1
+    (tmp_path / "none.jsonl").write_text(json.dumps(lines[4]) + "\n")
+    with pytest.raises(cli.ColonyError, match="--request instead"):
+        build.last_request(tmp_path / "none.jsonl")
+    assert cli.build_parser().parse_args(["build", "--last-request"]).last_request
+
+
+def test_the_lead_is_told_to_pass_the_persons_words_by_reference_not_by_retyping():
+    from colony import guards
+
+    assert "--last-request" in guards.BUILD_NOTE and "retype nothing" in guards.BUILD_NOTE
+    assert "--last-request" in build.entry_line({"build": {"builders": "headless"}})
