@@ -90,7 +90,8 @@ def read(project: str, name: str) -> dict:
 
 ORDERS = ("pace", "reset", "listed")
 POOL_KEYS = ("order", "out_at", "near_at", "near_hours", "reserve", "max_busy", "wave", "wave_seconds", "stale_minutes",
-             "share_lead_accounts", "helper_rate", "scan_folders", "warm", "prefer_hosts", "answer_trust")
+             "share_lead_accounts", "helper_rate", "scan_folders", "warm", "prefer_hosts", "answer_trust",
+             "shared_hosts")
 SCAN_FOLDERS = ("~/.claude", "~/.claude-*", "~/.claude_*")  # where `colony accounts scan` looks for settings folders
 
 
@@ -114,6 +115,7 @@ class Policy:
     warm: int = 0  # helpers a lead keeps open, idle and primed, so a card starts in seconds (warm_helpers)
     prefer_hosts: tuple = ()  # computers a new session opens on first, highest first, while one has room (hosting.choose)
     answer_trust: bool = True  # false: the repo says no to Colony answering Claude Code's trust question (trust.consent)
+    shared_hosts: bool = False  # True: every host serves every person on the team, not only its own (hosting.shared)
 
 
 def number(table: dict, key: str, default, low: float, high: float | None = None, whole: bool = False,
@@ -155,7 +157,10 @@ def policy(config: dict) -> Policy:
     answer_trust = table.get("answer_trust", True)
     if not isinstance(answer_trust, bool):
         raise cli.ColonyError(f"{cli.CONFIG_NAME}: [pool] answer_trust is true or false, not {answer_trust!r}")
-    scan = table.get("scan_folders", list(SCAN_FOLDERS))
+    shared_hosts = table.get("shared_hosts", False)
+    if not isinstance(shared_hosts, bool):
+        raise cli.ColonyError(f"{cli.CONFIG_NAME}: [pool] shared_hosts is true or false, not {shared_hosts!r}")
+    scan =table.get("scan_folders", list(SCAN_FOLDERS))
     if not isinstance(scan, list) or not all(isinstance(item, str) and item.strip() for item in scan):
         raise cli.ColonyError(f"{cli.CONFIG_NAME}: [pool] scan_folders is a list of folders, such as "
                               '["~/.claude", "~/.claude-*"]')
@@ -172,7 +177,8 @@ def policy(config: dict) -> Policy:
                   stale_minutes=number(table, "stale_minutes", 15, cli.USAGE_STALE / 60),
                   share_lead_accounts=share, helper_rate=number(table, "helper_rate", 10, 0, 100),
                   scan_folders=tuple(scan), warm=number(table, "warm", 0, 0, whole=True),
-                  prefer_hosts=tuple(item.strip() for item in prefer), answer_trust=answer_trust)
+                  prefer_hosts=tuple(item.strip() for item in prefer), answer_trust=answer_trust,
+                  shared_hosts=shared_hosts)
 
 
 def cap(config: dict, name: str, pool: Policy) -> int:
