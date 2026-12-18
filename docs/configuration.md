@@ -217,6 +217,19 @@ These keys make checks proportional, fast and never repeated. [checks.md](checks
 | `failure` | no | `'^BROKEN: '` | A regular expression for the repo's own failure line, beside the ones Colony knows, so its first failure shows at once. |
 | `locks` | no | `["test-db"]` | Locks every check run holds a slot of while it runs, besides `tests`, for things only one run can use at a time, such as a shared test database. `[locks.<name>] slots` sets how many runs share each. See [checks.md](checks.md#every-check-fast-or-in-the-background). |
 
+## `[build]`
+
+Optional. It turns on `colony build`, the default path's pilot: one headless builder for the lead's plan, the checks, a fresh review run by code, fixes by the same builder session, and one pull request ([commands.md](commands.md#the-cycle)).
+
+| Key | Required | Example | What it does |
+| --- | --- | --- | --- |
+| `builders` | no | `"headless"` | `"headless"` turns `colony build` on, and the lead's playbook follows its Build section. `"panes"`, the default, keeps today's pane builders: cards, `colony card next --start` and `colony batch`. |
+| `review` | no | `"subagent"` | Where the reviewer runs: `"session"`, the default, a fresh session code starts with the diff as a file; or `"subagent"`, a sub-agent inside the builder's own session. Either way code proves the review from the session's own stream and checks that it covers the final head. `--review` overrides it for one build. |
+| `risk` | no | `{ kinds = ["migrations", "auth", "payments", "deletion"], lines = 200 }` | A change on the risk list (`colony tier`) under one of `kinds` gets two reviewers at once and the walk, and ends on `needs the person` for the person's yes. At least `lines` changed lines of code, tests, lockfiles and generated files left out, raise the review to two reviewers and nothing more. Risk is read again at the final head, after every fix. A read of a fix resumes each seat's reviewer session. The example is the default. |
+| `large` | no | `{ cards = 3, minutes = 15 }` | Large separable work: at least `cards` cards, each with its own `files` that no other card's touch and its own `checks`, whose `minutes` add up to at least `minutes`. Its builder keeps the sub-agent tool and its brief lets it fan out, one sub-agent per card on the files that card owns; any other plan's builder gets the slim profile, with no sub-agent tool. The example is the default: trial 4's six large modules held about 17 minutes of one agent's work and gained from fanning out, while the medium six took one plain session 1.5 minutes in all. |
+| `slim` | no | `false` | Whether each builder and reviewer session starts with its context cut: only its role's tools, no MCP servers, no skill listing. Default `true`. |
+| `walk` | no | `false` | Whether a build walks the Journey steps its change feeds, by `[journeys]`. Default `true`; with no map nothing is walked, and the record says so. |
+
 ## `[placement]`
 
 Optional. It keeps an area's cards on the systems that can build it, such as a backend whose lockfile leaves Windows out. Each key is a `[checks] areas` name, and its value lists the systems its cards run on, from `windows`, `darwin` (macOS) and `linux`:

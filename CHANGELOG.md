@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### `colony build`, the normal mode (opt in with `[build] builders = "headless"`)
+
+- One command from the lead's session, `colony build --last-request`, takes the person's message word for word from the session's own record, starts one headless builder, runs the checks, opens a draft, has a fresh reviewer read it, sends the findings back to the same builder, has the reviewer read the fix, and marks the pull request ready only when the checks and a proven review cover its final head. It ends on one line: ready, blocked or needs the person. Live, on trial 5's six medium tasks: ready in 341 and 342 seconds from the request with no intervention, against 968 for the old path.
+- A ready build posts the `colony/review` commit status on the exact commit it had reviewed; any later push leaves the new head without it. Under headless builds, `colony safety protect` adds a second ruleset that requires it on `[project] base`, with an admin bypass.
+- Reviewers probe the change at the request's edges, and code puts back anything a probe leaves in the checkout. A bug's reproduction and the edges found become tests.
+- Under headless builds, `colony hooks install` allows `Bash(colony build:*)`, so auto mode never holds the lead's one command; the builders and reviewers still run in auto mode. A session told to build that is refused shows the person the command to run after `!`.
+- The guards keep the deadline's reason when a GitHub read times out at the deadline.
+
 ### Fixes from trial 2
 
 - Colony takes an account's trust of a folder from the closest folder whose entry holds an answer, as Claude Code asks: a trusted `/` no longer counts under a home folder marked not trusted, so `colony open` answers the trust question or tells the lead, instead of leaving a helper waiting on it.
@@ -9,6 +17,9 @@
 - `colony stop` stops only the sessions of the clone it runs in, its main checkout or a worktree of it, never another checkout's sessions of the same names.
 - `[limits] tidy_writes = 0` makes `colony tidy` change nothing on GitHub, a rotation of a full issue included.
 - The ready guard: a Colony session may open a draft pull request, but one that is no draft, or `gh pr ready`, only at a head commit a batch gated, which `colony batch` notes in `~/.colony/<project>/gates.json`. Builders' work reaches a pull request only through the batch.
+### The default path, a pilot
+
+- `colony build <plan>` takes the lead's plan, the person's words and the cards with their checks, to one pull request with no model polling and nothing passed through GitHub comments: one headless builder with a brief file and its context cut, the checks through the ledger, a draft pull request, a fresh reviewer run by code with the request's words and the diff as a file, findings back to the same builder session, a read of the fix alone, two review rounds at most, a walk of the Journey steps the change feeds, one evidence record, and one of three statuses: ready, blocked, needs the person. The pull request is marked ready only when the checks and a proven review cover its final head. `[build] builders = "headless"` turns it on; pane builders and `colony batch` stay the default. The lead's playbook has a Build section for it. A plan of large, separable cards (`[build] large`) gets a builder that may fan out to sub-agents by file ownership; others get the slim builder. The record takes each session's last reported cost and tokens, which are the whole session's, so a build and its resume are never added together, and counts each sub-agent's tokens and time.
 
 ## 0.20.0, 2026-12-16
 

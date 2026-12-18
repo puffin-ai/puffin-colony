@@ -1902,6 +1902,9 @@ def briefing(config: dict, args=None, offline: bool = False, deadline: float = D
     stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     mode = f"Mode: {setting.value} (from {setting.source})." if setting else "Mode: none (`colony mode` lists them)."
     lines = [f"{cli.DISPLAY} briefing for {lead or 'this lead'}, {stamp}. {mode}"]
+    from colony import build  # a repo that builds with `colony build` says so first, from the running Colony
+
+    lines += [line] if (line := build.entry_line(config)) else []
     autonomy = merged.value("decisions.autonomy", "routine")
     count = len(profile.order_lines(merged, "lead"))
     lines.append(f"Orders: {count} in force; decisions: {autonomy}"
