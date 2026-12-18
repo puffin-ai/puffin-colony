@@ -891,7 +891,26 @@ def ended(config: dict, args) -> int:
     event = hook_event()
     with hook_budget("ended", "hooks", "ended"):
         keep_ledger("ended", lambda: recover.note_end(config, event))
+        release_ended_lead(event)
     return 0
+
+
+PERSON_ENDS = ("prompt_input_exit", "logout")  # SessionEnd reasons that mean the person ended the session
+
+
+def release_ended_lead(event: dict) -> None:
+    """When the person ends a lead's session, drop its claim from this clone's registry, so a lead opened with "hi"
+    holds no folders after it ends; its status ages out as any gone session's does. A compaction, a clear or a crash
+    keeps the claim for the session that carries on."""
+    from colony import folders, wait
+
+    name = os.environ.get(wait.LEAD_ENV, "").lower()
+    if os.environ.get(cli.SESSION_ENV, "").lower() != cli.LEAD or not name or event.get("reason") not in PERSON_ENDS:
+        return
+    try:
+        folders.release(name)
+    except (OSError, ValueError, cli.ColonyError) as e:
+        print(f"{cli.NAME} hooks ended: the lead {name} was not released: {e}", file=sys.stderr)
 
 
 def tasks(config: dict, args) -> int:
