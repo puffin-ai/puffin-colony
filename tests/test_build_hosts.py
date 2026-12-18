@@ -155,7 +155,26 @@ def test_a_build_runs_whole_on_the_host_through_one_request_and_one_reply(
     assert record["status"] == build.READY and record["hosted"]["asked_by"] == "pat-gh"
     assert not (tmp_path / "lead-wt").exists()  # the lead's computer made nothing
     assert any(call[:2] == ["pr", "ready"] for call in gh_calls(stubs))
+    head = record["final_head"]  # the review status goes on the exact reviewed head, from the host
+    assert any(f"repos/example/demo/statuses/{head}" in call and "context=colony/review" in call
+               for call in gh_calls(stubs))
+    assert record["review_status"]["sha"] == head
     assert any("took build bunch for pat, account one" in line for line in lines)
+
+
+def test_the_persons_last_message_goes_to_the_host_word_for_word(
+        tmp_path, repo, team, wire, stubs, clock, monkeypatch, capsys):  # noqa: F811
+    words = "Add the feature.\n\nKeep the old behaviour for empty input, exactly as it is."
+    monkeypatch.setattr(build, "last_request", lambda path=None: words)  # read from the lead's own transcript
+    lead_on(monkeypatch, wire, team(), clock, [])
+    lead(wire)
+    code = build.run_build(team(worktrees="lead-wt"), args_for(None, repo, last_request=True, name="words", on="PC",
+                                                                person="pat", account="one"))
+    assert code == 0, capsys.readouterr().out
+    request = next(data for _, kind, data in wire.kinds() if kind == "build")
+    assert request["request"] == words and request["plan"] == ""
+    brief = (tmp_path / "wt" / "demo-build-words-reports" / "brief.md").read_text()
+    assert words in brief  # the host's builder reads the person's words as they wrote them
 
 
 def test_a_teammates_build_runs_on_their_own_account_never_the_hosts(
