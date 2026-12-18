@@ -1099,9 +1099,13 @@ def section(name: str) -> str:
 
 
 def test_the_lead_does_hands_on_work_only_under_small_self_and_an_orchestrator_runs_one_lead_per_group():
+    assert ("You write no code yourself, besides one exception: under the person's `colony small self`, the "
+            "default, a TINY change, as `colony tier` reads it, you write yourself") in section("Lead")
+    assert "Every change goes through `colony build`" in section("Lead")
+    # the old route, cards and helpers, is the Fallback section's (under pane builders, the route itself)
     assert ("You do no hands-on work yourself, besides one exception: under the person's `colony small self`, the "
-            "default, a TINY change, as `colony tier` reads it (") in section("Lead")
-    assert "All other design, writing and code go to helpers as cards." in section("Lead")
+            "default, a TINY change, as `colony tier` reads it (") in section("Fallback")
+    assert "All other design, writing and code go to helpers as cards." in section("Fallback")
     hack = section("Hack")
     assert "Do a small task yourself" not in hack
     assert "Hand every task to a builder, besides a change of about 30 lines under `colony small self`" in hack
@@ -1120,7 +1124,7 @@ def test_one_builder_owns_a_card_to_merged_and_the_leads_hand_off_is_four_steps(
     """colony.md sections 3 and 4: about 14 lead steps and 12 builder steps to land one small change, and 43% of
     cards fixed by a cold fixer session after the builder's done. The builder owns its card, findings included, and
     the lead hands a task off in four steps; the target is at most about twice a plain session."""
-    lead = section("Lead")
+    lead = section("Lead") + section("Fallback")  # the old route moved to Fallback
     for part in ("costs at most about twice what one plain session would spend on it",
                  "your hand-off is four steps: the card, `colony card next --start`, `colony batch` on its done line",
                  "sends each card's findings back to the builder that owns it", "Keep a builder open while a batch",
@@ -1138,7 +1142,7 @@ def test_one_builder_owns_a_card_to_merged_and_the_leads_hand_off_is_four_steps(
 def test_a_bug_is_reproduced_under_the_reporters_conditions_before_anyone_fixes_it():
     """instructions.md section 6: seven fixes for one onboarding bug, each verified on a fresh account, while the
     failure lived on the reporter's existing account with real data. No role was told to reproduce it."""
-    lead = section("Lead")
+    lead = section("Lead") + section("Fallback")  # the old route moved to Fallback
     for part in ("A bug report is the exception for diagnosis", "under the reporter's conditions",
                  "as its `Reproduce:` line", "`Report:` line with the reporter's own words",
                  "the `Reproduce:` command fails before the fix and passes after",
@@ -1217,7 +1221,7 @@ def test_the_docs_name_every_command_of_this_workstream():
 
 def test_the_lead_batches_a_done_card_at_once_as_leads_do():
     """70% of batches hold one card, so "every 3 to 5 done cards" told leads to wait for cards they never waited for."""
-    lead = section("Lead")
+    lead = section("Lead") + section("Fallback")  # the old route moved to Fallback
     assert "Every 3 to 5 done cards" not in lead and "most batches hold one card" in lead
 
 

@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import functools
 import hashlib
 import io
 import json
@@ -204,11 +205,11 @@ def gated(run, what: str, applies=None):
     """`run`, one of the old route's commands, as the command line runs it: old_route first, when `applies(config,
     args)` says this call is the old route (always, with none). Colony's own calls of the same function, such as a
     helper reopened for a lead already on the fallback, go straight to `run`."""
+    @functools.wraps(run)  # its __wrapped__ is the command itself
     def gated_run(config: dict, args) -> int:
         if applies is None or applies(config, args):
             old_route(config, args, what)
         return run(config, args)
-    gated_run.__doc__ = run.__doc__
     return gated_run
 
 
