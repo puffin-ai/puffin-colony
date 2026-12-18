@@ -106,7 +106,8 @@ def test_post_is_a_command_on_the_command_line(gh, tmp_path):
                          capture_output=True, text=True, cwd=host, env=env)
     assert bad.returncode == 2 and "another session's name" in bad.stderr
     args = cli.build_parser().parse_args(["post", "41", "lead", "main is red", "--urgent"])
-    assert (args.card, args.to, args.sentence, args.urgent, args.run) == (41, "lead", "main is red", True, wait.post)
+    assert (args.card, args.to, args.sentence, args.urgent, args.run.__wrapped__) == (41, "lead", "main is red", True,
+                                                                                  wait.post)
 
 
 def test_the_limit_counts_the_sentence_alone_not_the_lines_wrapper(gh, sized_card, monkeypatch):

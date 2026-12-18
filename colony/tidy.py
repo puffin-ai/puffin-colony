@@ -319,10 +319,6 @@ def card_new(config: dict, args) -> int:
     names each open card that plans to touch the same folders or files, and with --waits-for writes the card's `Waits
     for:` line, so the card starts once those land. --summary writes a `Summary:` line first, the plain words the
     dashboard shows for the card (progress.summary_of)."""
-    from colony import build
-
-    if note := build.entry_line(config):
-        print(f"{cli.NAME}: note: {note}", file=sys.stderr)
     from colony import asked, boot
 
     lead = (args.lead or wait.lead_name(config, args)).lower()
@@ -1574,6 +1570,8 @@ def relax_batch(sub) -> None:
 
 def add_commands(sub) -> None:
     """cli.py's route to this module: `colony tidy`, `colony idea` and `colony card new`."""
+    from colony import build
+
     p = sub.add_parser("tidy", help="close stale cards, rotate long issues, archive done items, remove finished "
                                     "clean worktrees and delete merged branches; prints the counts before and after")
     p.add_argument("--dry-run", action="store_true", help="print the plan and the other worktrees' sizes and "
@@ -1604,7 +1602,8 @@ def add_commands(sub) -> None:
     q.add_argument("--asked", metavar="WORDS", help="the person's own words for this work, quoted as they typed "
                                                     "them: the card's first line, `Asked:`, which the reviewer reads "
                                                     "first")
-    q.set_defaults(run=card_new)
+    q.add_argument("--fallback", action="store_true", help="where this repo builds with `colony build`, take the old route anyway, for work that must run on another computer; each use is recorded")
+    q.set_defaults(run=build.gated(card_new, f"`{cli.NAME} card new`"))
     from colony import cards
 
     cards.add_card_commands(card_sub)

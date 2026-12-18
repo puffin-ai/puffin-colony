@@ -143,7 +143,7 @@ One person on a small project: one lead and builders, with the checks and a revi
 
 - **Step 1:** skip the docs folders, the project scope and the tools list.
 - **Step 2:** ask only these 2 questions, numbered, in one message, each with its default, and show no yes-or-no list: which branch PRs go to (default: the default branch), and which rules, `lean` (the default), `puffin` or `own`.
-- **Step 3:** write only these keys. In `[project]`: `mode = "solo"`, the name, repo, base branch, `preset`, worktrees, fast and full checks, install command, and the generated paths and regen command when step 1 found them. Then one `[accounts.<login>]` table with `config_dir = "~/.claude"`, and a table for another settings folder only when the person names it, `[gate] rules`, and `[cycle]` when step 1 found something its defaults miss. Write no `[knowledge]` or `[board]` table.
+- **Step 3:** write only these keys. In `[project]`: `mode = "solo"`, the name, repo, base branch, `preset`, worktrees, fast and full checks, install command, and the generated paths and regen command when step 1 found them. Then one `[accounts.<login>]` table with `config_dir = "~/.claude"`, and a table for another settings folder only when the person names it, `[gate] rules`, `[cycle]` when step 1 found something its defaults miss, and the example's `[build]` table, `builders = "headless"`. Write no `[knowledge]` or `[board]` table.
 - **Step 4:** as written, with the rules from question 2.
 - **Step 5:** copy the playbook, and skip the spec and researcher briefs.
 - **Step 6:** skip it.

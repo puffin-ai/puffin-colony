@@ -25,6 +25,10 @@ release = ""                       # optional: the branch `colony release` relea
                                    # default branch when empty and it differs from the integration branch
 deploy_workflow = ""               # optional: the workflow `colony release --after` watches, such as deploy.yml
 
+[build]
+builders = "headless"              # every change goes through `colony build`: one builder, checks, a fresh review,
+                                   # fixes, a re-review and a ready pull request; "panes" goes back to cards and helpers
+
 # One table per Claude Code settings folder. person = "any" shares an account with everyone. A session opens on
 # --account, else the first of its person's [people.<person>] accounts with room (the most weekly room an hour first),
 # else an account of theirs with no reading, else a last_resort account.

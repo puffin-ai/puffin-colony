@@ -1755,6 +1755,8 @@ def playbook(config: dict, args) -> int:
                 if name not in parts and name in packaged:
                     parts[name] = packaged[name]
                     added.append(name)
+        if word in ("lead", "orchestrator") and not line:  # pane builders: the old route is the route
+            names.append("fallback")  # only a copy that has it: an older one keeps those steps in its Lead
         names = [name for name in names if name in parts]
         if word in PLAYBOOK_ROLES and intro not in out:
             out.append(intro)
@@ -1814,10 +1816,7 @@ def open_builder(config: dict, args) -> int:
     its status comment (wait.expect_status). A task group's lead name opens that group's lead instead, or refuses
     (boot.open_plan_lead). A builder whose last session for this lead stopped with its context under half full
     continues that conversation on its account instead of starting afresh (recover.continuable)."""
-    from colony import build, wait
-
-    if note := build.entry_line(config):
-        print(f"{NAME}: note: {note}", file=sys.stderr)
+    from colony import wait
 
     from colony import recover
 
@@ -1940,10 +1939,6 @@ def helpers(config: dict, args) -> int:
     the next default, in .colony/local.toml. `--open` opens them in waves, each on an account under its cap of busy
     helpers, while this computer has room (capacity.open_helpers). The question names the account the first would
     open on now (capacity.place), never a live lead's own unless the rule for it allows."""
-    from colony import build
-
-    if note := build.entry_line(config):
-        print(f"{NAME}: note: {note}", file=sys.stderr)
     from colony import wait
 
     lead = wait.lead_name(config, args)
@@ -2860,7 +2855,7 @@ QUEUE_HELP = ("when the computer has no free slot, wait in the background for it
 def build_parser() -> argparse.ArgumentParser:
     """The command line: no command for setup or the lead, then the sessions (join, open, research, spec), the lines
     (wait, say, post), the gate (batch, status, merge), the cycle's, the board, check-docs, the guards', and tools."""
-    from colony import board, cycle, guards, presence, release, tidy, vault
+    from colony import board, boot, build, cycle, guards, presence, release, tidy, vault
     parser = argparse.ArgumentParser(prog=NAME, description=f"{DISPLAY}: run with no command to open your lead "
                                      f"(or to set up the repo, the first time).")
     parser.add_argument("--version", action="version", version=f"{DISPLAY} {__version__}")
@@ -2891,8 +2886,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--card", type=int, metavar="N",
                    help="the card it opens for: a small card's builder starts lean, its first prompt carrying the "
                         "card, its paths and their rule lines")
+    p.add_argument("--fallback", action="store_true", help="where this repo builds with `colony build`, take the old route anyway, for work that must run on another computer; each use is recorded")
     p.add_argument("--dry-run", action="store_true", help="print the command and the env names, and run nothing")
-    p.set_defaults(run=open_builder)
+    p.set_defaults(run=build.gated(open_builder, f"`{NAME} open` for a helper",
+                                   lambda config, args: boot.plan_group_of(config, args.name) is None))
     p = sub.add_parser("helpers", help="the lead needs n helpers: ask open-or-paste with the last answer as the "
                                        "default, then --open them here or --paste join lines")
     p.add_argument("count", type=int, nargs="?", help="how many helpers")
@@ -2907,8 +2904,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--on", metavar="COMPUTER", help="open every wave on this live host, or on this computer by its "
                                                     "name, never on another")
     p.add_argument("--queue", action="store_true", help=QUEUE_HELP)
+    p.add_argument("--fallback", action="store_true", help="where this repo builds with `colony build`, take the old route anyway, for work that must run on another computer; each use is recorded")
     p.add_argument("--dry-run", action="store_true", help="print the commands and the env names, and run nothing")
-    p.set_defaults(run=helpers)
+    p.set_defaults(run=build.gated(helpers, f"`{NAME} helpers`"))
     p = sub.add_parser("view", help="open a cmux workspace for every running Colony session on this computer")
     p.add_argument("--dry-run", action="store_true", help="print the cmux commands, and run nothing")
     p.set_defaults(run=view)

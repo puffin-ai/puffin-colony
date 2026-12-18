@@ -1121,7 +1121,7 @@ def test_tidy_and_card_are_commands_on_the_command_line():
     args = cli.build_parser().parse_args(["tidy", "--dry-run"])
     assert args.run is tidy.tidy and args.dry_run
     args = cli.build_parser().parse_args(["card", "new", "t", "--body", "b", "--size", "L", "--lead", "ana-lead"])
-    assert (args.run, args.size, args.lead) == (tidy.card_new, "L", "ana-lead")
+    assert (args.run.__wrapped__, args.size, args.lead) == (tidy.card_new, "L", "ana-lead")  # behind the old-route gate
     assert cli.build_parser().parse_args(["idea", "dark mode"]).run is tidy.idea
     assert cli.build_parser().parse_args(["batch", "--name", "demo", "--review"]).card is None
 

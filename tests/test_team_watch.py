@@ -347,3 +347,25 @@ def test_the_leads_wait_lets_helper_chatter_wait_for_its_digest(home, monkeypatc
     assert code == 0 and clock.naps  # it waited for the digest instead of printing at once
     assert out == ("chatter: builder-1 and builder-2 said they have nothing to do (2 lines folded; `colony watch "
                    "--folded` shows them)\n")
+
+
+def test_a_lead_waiting_on_colony_build_is_never_woken_idle_and_is_again_once_the_build_ends(home, monkeypatch):
+    """puffin-colony#580: a lead's idle wakes spent as many tokens as its work. A lead that runs `colony build` and
+    has no helper was woken by its own wait every 20 minutes with an `urgent:` idle line. While the build runs, the
+    lead waits on it on purpose: its wait finds nothing to wake it for, so the lead makes no model turn."""
+    from colony import build
+
+    monkeypatch.setenv("COLONY_LEAD", "ana-main-lead")
+    monkeypatch.setenv("COLONY_SESSION", "lead")
+    transcript(home, monkeypatch, quiet_for=40 * 60)
+    check, state = watch.lead_watch(CONFIG, "ana-main-lead"), {}
+    check(state)
+    back = build.waiting_on(CONFIG, "bunch")
+    for _ in range(3):  # an hour of looks while the build runs
+        state["watch"]["at"] = 0
+        assert check(state) == [] and not state.get("pending")
+    lead = watch.local_members(CONFIG)["ana-main-lead"]
+    assert watch.standing(lead, S, time.time()) == ("waiting", "colony build bunch")
+    back()  # the build ended: the lead's intent is what it was, none, and an idle lead is woken again
+    state["watch"]["at"] = 0
+    assert check(state) == [watch.lead_idle_line(40 * 60)]
