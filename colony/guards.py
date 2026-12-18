@@ -489,6 +489,23 @@ def merge_hooks(path: Path) -> tuple[list[str], list[str]]:
     return list(dict.fromkeys(added)), list(dict.fromkeys(updated))  # SessionStart carries two of Colony's hooks
 
 
+# Under headless builds, the lead's one command, which auto mode's classifier refused in two live runs of trial 5
+# (an agent-written plan) and allowed in two (`--last-request`): with this narrow rule, set up by the person who turns
+# headless builds on, it never waits on that judgement. The builders and reviewers it starts still run in auto mode.
+BUILD_ALLOW = "Bash(colony build:*)"
+
+
+def allow_build(path: Path) -> bool:
+    """Add BUILD_ALLOW to the settings file's permissions.allow, keeping everything else; False when it was there."""
+    data = json.loads(path.read_text()) if path.exists() else {}
+    allow = data.setdefault("permissions", {}).setdefault("allow", [])
+    if BUILD_ALLOW in allow:
+        return False
+    allow.append(BUILD_ALLOW)
+    path.write_text(json.dumps(data, indent=2) + "\n", newline="\n")
+    return True
+
+
 def install(config: dict, args) -> int:
     """`colony hooks install`: merge Colony's hooks into .claude/settings.json, copy the wait guard and the subagent
     guard into .colony/hooks/, and write the launcher, .colony/bin/colony, pinned to this version. Every mode gets the
@@ -511,6 +528,10 @@ def install(config: dict, args) -> int:
         print("Nothing ran.")
         return 0
     added, updated = merge_hooks(settings)
+    from colony import build
+
+    if build.headless_on(config) and allow_build(settings):
+        added.append(f"permissions.allow {BUILD_ALLOW}")
     agents = root / cli.DIR / "hooks" / AGENT_GUARD
     for path, text in ((guard, resources.files(__package__).joinpath("hooks", GUARD).read_text()),
                        (agents, resources.files(__package__).joinpath("hooks", AGENT_GUARD).read_text()),
@@ -1193,8 +1214,7 @@ def ruleset(config: dict, reviews: int) -> dict:
     """The GitHub ruleset that locks the branches the merge guard protects: the default branch, the base, [safety]
     protect and the project's other long-lived branches, [project] integration and release and [release] long_lived
     (branches.py). It refuses a deletion and a force push, and asks for a pull request for every change, with
-    `reviews` approvals from someone other than its author. Under `[build] builders = "headless"` it also requires
-    `colony build`'s review status (build.REVIEW_CONTEXT) on the pull request's exact head, which a later push lacks. It never covers what Colony itself pushes for a release:
+    `reviews` approvals from someone other than its author. It never covers what Colony itself pushes for a release:
     the freeze's holds, `refs/colony/holds`, which no branch ruleset reaches, and the branches of its own a partial
     release and a branch sync push, `<project>/release-*` and `<project>/sync-*` (release.py, branches.py), which a
     broad pattern in [safety] protect would otherwise lock."""
@@ -1207,15 +1227,29 @@ def ruleset(config: dict, reviews: int) -> dict:
               "require_code_owner_review": False, "require_last_push_approval": False,
               "required_review_thread_resolution": False}
     rules = [{"type": "deletion"}, {"type": "non_fast_forward"}, {"type": "pull_request", "parameters": review}]
-    from colony import build
-
-    if build.headless_on(config):  # every change comes through `colony build`: its review status, on the exact head
-        rules.append({"type": "required_status_checks", "parameters": {
-            "strict_required_status_checks_policy": False,
-            "required_status_checks": [{"context": build.REVIEW_CONTEXT}]}})
     return {"name": RULESET, "target": "branch", "enforcement": "active",
             "conditions": {"ref_name": {"include": include, "exclude": exclude}}, "rules": rules}
 
+
+REVIEW_RULESET = f"{cli.DISPLAY}: reviewed builds"  # the second ruleset, under headless builds (review_ruleset)
+
+
+def review_ruleset(config: dict) -> dict | None:
+    """Under `[build] builders = "headless"`, the ruleset that requires `colony build`'s review status
+    (build.REVIEW_CONTEXT) on a pull request's exact head, on `[project] base` alone: a push after the review leaves
+    the new head without it, so GitHub holds the merge. Only the base: a release pull request from the integration
+    branch carries a merge commit no build reviewed. The repo's admins may bypass it for a pull request, such as a hand
+    -made one. None when headless builds are off."""
+    from colony import build
+
+    if not build.headless_on(config):
+        return None
+    return {"name": REVIEW_RULESET, "target": "branch", "enforcement": "active",
+            "conditions": {"ref_name": {"include": [f"refs/heads/{config['project']['base']}"], "exclude": []}},
+            "bypass_actors": [{"actor_id": 5, "actor_type": "RepositoryRole", "bypass_mode": "pull_request"}],
+            "rules": [{"type": "required_status_checks", "parameters": {
+                "strict_required_status_checks_policy": False,
+                "required_status_checks": [{"context": build.REVIEW_CONTEXT}]}}]}
 
 def protect(config: dict, args) -> int:
     """`colony safety protect [--reviews N] [--dry-run]`: the person turns on the code host's own lock, which no agent
@@ -1228,24 +1262,33 @@ def protect(config: dict, args) -> int:
                          for name in body["conditions"]["ref_name"]["include"])
     print(f"ruleset {RULESET!r} on {repo}: {branches}. It refuses a direct push, a force push and a deletion, and "
           f"asks for a pull request with {args.reviews} approval{'s' if args.reviews != 1 else ''} from someone else.")
-    if any(rule["type"] == "required_status_checks" for rule in body["rules"]):
-        print("It also requires the colony/review status `colony build` posts on the exact commit it had reviewed, so a "
-              "push after the review blocks the merge until a new build proves the new head. A pull request no "
-              "build made cannot merge without an admin's bypass.")
+    if extra := review_ruleset(config):
+        print(f"ruleset {REVIEW_RULESET!r} on {repo}: {config['project']['base']} only. It requires the colony/review "
+              "status `colony build` posts on the exact commit it had reviewed, so a push after the review blocks the "
+              "merge until a new build proves the new head. A pull request no build made merges only by an admin's "
+              "bypass.")
     if not args.reviews:
         print("A team where someone else reviews should add --reviews 1: GitHub never counts an author's own approval, "
               "and agents act with their person's login.")
     if cli.mode(config) == "hack" and config.get("gate", {}).get("merge_after_fast_check"):
         print(f"Hack: `{cli.NAME} merge` pushes the base, which this ruleset refuses. Set [gate] "
               "merge_after_fast_check = false, so it opens pull requests instead.")
+    bodies = [body] + ([extra] if extra else [])
     if args.dry_run:
-        print(json.dumps(body, indent=2))
+        for one in bodies:
+            print(json.dumps(one, indent=2))
         print("Nothing ran.")
         return 0
+    return max(put_ruleset(repo, one) for one in bodies)
+
+
+def put_ruleset(repo: str, body: dict) -> int:
+    """Make the ruleset named body["name"] on GitHub, or bring the one there up to date; 1 when GitHub refuses."""
     from colony import wait
 
+    name = body["name"]
     try:
-        found = wait.gh("api", f"repos/{repo}/rulesets", "--jq", f'.[] | select(.name == "{RULESET}") | .id').split()
+        found = wait.gh("api", f"repos/{repo}/rulesets", "--jq", f'.[] | select(.name == "{name}") | .id').split()
     except wait.GhError as e:
         print(f"{cli.NAME} safety protect: GitHub's rulesets were not read: {e}", file=sys.stderr)
         return 1
@@ -1254,7 +1297,7 @@ def protect(config: dict, args) -> int:
         wait.gh("api", "-X", method, path, "--input", "-", input_text=json.dumps(body))
     except wait.GhError as e:
         said = str(e).split(" failed: ", 1)[-1]  # gh's own words, without wait.gh's "gh api -X failed: "
-        print(f"{cli.NAME} safety protect: GitHub refused the ruleset: {said}", file=sys.stderr)
+        print(f"{cli.NAME} safety protect: GitHub refused the ruleset {name!r}: {said}", file=sys.stderr)
         return 1
-    print(f"{'updated' if found else 'made'} the ruleset: https://github.com/{repo}/rules")
+    print(f"{'updated' if found else 'made'} the ruleset {name!r}: https://github.com/{repo}/rules")
     return 0
