@@ -178,6 +178,17 @@ The host writes its own log, `~/.colony/<project>/host.log`, on every system: a 
 
 **A prompt bypassPermissions still shows reaches the lead at once.** Claude Code can still ask in `bypassPermissions`. On 2026-12-02 a helper on Zerzar, launched in that mode, waited about 5 minutes on `git -C <repo> worktree add <folder> && cd <folder> && colony check-docs`, a compound command that `cd`s into another directory beside `git`, a form Claude Code's permission docs say prompts. So the PermissionRequest hook, `colony hooks prompted`, posts `urgent: <helper> waits for a person's approval on <computer>` for the helper's lead as the prompt opens. The line goes to `$COLONY_LEAD`, the name a named lead's wait answers to. The Notification hook, `colony hooks asking`, covers a Claude Code without PermissionRequest, and one prompt posts one line. A helper avoids such prompts by giving git the folder with `git -C <folder>` in place of a `cd`, or by running the `cd` in a call of its own.
 
+### Hosts the team shares
+
+By default a host serves its own person alone: it acts only on requests their own login wrote, and its lead reads replies only from it. `[pool] shared_hosts = true` makes every host serve the whole team. Ana's computer then hosts Ben's helpers too:
+
+- The host takes a request from any team login, `[people] logins` and each `[people.<person>] login`. Anyone else's is still ignored, and with no logins named, only the person's own count.
+- It lists every account signed in on it, not only its person's, so a teammate's lead can place a session on a shared account there.
+- It opens the session as the person the request names, so Ben's helper runs as Ben, under his lead's standing orders, when Ben is on the team. A request that names no one on the team opens as the host's own person.
+- A lead reads a host's replies from any team login, since Ana's host replies on her login.
+
+A host's own status still counts only when its person's login wrote it, so no teammate can make a host look free. Set `shared_hosts` on every computer, best in the team's `colony.toml`: the lead's computer needs it to read the replies, and the host's to take the requests.
+
 ## Opening on a host
 
 When a `colony host` runs on another computer, the lead's opens, `colony helpers <n> --open`, `colony open <name>` and an orchestrator's group lead, pick the computer for each session. The account comes first, under its one cap across computers. Then the session goes to the live computer with the most room where that account is signed in, by one rule. A host counts only while it has a free slot and its load per core is under `[machine] busy_load`:
@@ -190,7 +201,7 @@ A host opens no helper past its own helper cap, whichever computer asked: it rep
 
 So computers fill in step with their size: a 4-helper laptop with 2 slots free and an 8-helper host with 4 free both have half free, and the lower load per core takes the next session. The lead counts the sessions it sent a host until that host's next status shows them, so one wave never sends all its helpers to one host on one reading. Each line says where it opens. A person's `colony join` always opens here. With no live host, everything opens here as before.
 
-For a host, the lead posts an open request on the coordination issue: the session's name, its lead, the role, the card and the account. The host reads the requests every 30 seconds and acts on one only when it names this computer, one of the person's own logins wrote it, it is under 3 minutes old, no reply answers it yet, and the lead it names is live.
+For a host, the lead posts an open request on the coordination issue: the session's name, its lead, the role, the card and the account. The host reads the requests every 30 seconds and acts on one only when it names this computer, one of the person's own logins wrote it, or any team login with [shared hosts](#hosts-the-team-shares), it is under 3 minutes old, no reply answers it yet, and the lead it names is live.
 
 A lead with no status on the issue at all counts as live, since its fresh request is its newest word. Right after the coordination issue moves, a lead's request can reach the new issue before the lead's status does. When the lead's status is stale or was cleared by `colony stop`, the host opens nothing and replies "not opened <name> on <computer>: its lead <lead> shows no live status here", or "can't run here: ..." to a check request. The asking lead's wait shows that reply as its line, and for a helper named for a card, the card gets the not-opened line too, so the lead hears at once rather than at the fallback.
 

@@ -11,9 +11,12 @@ picked across computers under its one cap (capacity.place). For a host, `request
 on the coordination issue: the session's name, its lead, the role, the card and the account, as a hidden JSON copy.
 
 The host's loop runs `serve` each pass. It acts on a request only when it names this computer, its author is one of
-the person's own logins, it is younger than PATIENCE, no reply answers it yet, and the lead it names is live or has no
+the person's own logins (own_logins), it is younger than PATIENCE, no reply answers it yet, and the lead it names is live or has no
 status on the issue yet: right after the coordination issue moves, a lead's request may reach the new issue before its
-status does (known). A request whose lead's status is stale or cleared gets a reply that says so. It opens
+status does (known). A request whose lead's status is stale or cleared gets a reply that says so. With [pool]
+shared_hosts, a host serves the whole team: a request or reply from any team login counts (team_logins), the host
+offers every account signed in here (host_accounts), and it opens the session as the team person the request names
+(asker), while its own status still counts only from its own person's logins (presence.read). It opens
 the session with `colony open`'s own rules (cli.launch: the account's cap, the trust-question check and answer, the
 lead's published standing orders, the launchers' permission mode and allow list), in a new window: Windows Terminal or a
 console window on Windows, cmux on macOS. The window (open_window) or the cmux workspace (open_cmux) runs
@@ -551,11 +554,54 @@ def _number(value) -> float:
 
 
 def own_logins(config: dict, person: str) -> frozenset[str]:
-    """The person's own logins: `[people.<person>] login` and this computer's gh login, which the host runs as."""
+    """The logins whose requests and replies count for the person: `[people.<person>] login` and this computer's gh
+    login, which the host runs as. With [pool] shared_hosts, every team login too (team_logins), so a teammate's lead
+    reaches this person's host, and reads the replies a host on a teammate's login writes."""
     table = config.get("people", {}).get(person, {})
     given = table.get("login", "") if isinstance(table, dict) else ""
     logins = {str(item).lower() for item in (given if isinstance(given, list) else [given]) if item}
+    logins |= team_logins(config) if shared(config) else set()
     return frozenset(logins | ({login} if (login := cli.gh_login()) else set()))
+
+
+def shared(config: dict) -> bool:
+    """Whether every computer's `colony host` serves every person on the team, not only its own: [pool] shared_hosts."""
+    from colony import capacity
+
+    return capacity.policy(config).shared_hosts
+
+
+def team_logins(config: dict) -> frozenset[str]:
+    """The team's logins: `[people] logins` and each `[people.<person>] login`. Empty when colony.toml names none, so
+    shared hosts never take a request from someone who merely has access to the repo."""
+    people = config.get("people", {})
+    found = {str(login).lower() for login in people.get("logins", []) if login}
+    for table in people.values():
+        if isinstance(table, dict):
+            given = table.get("login", "")
+            found |= {str(item).lower() for item in (given if isinstance(given, list) else [given]) if item}
+    return frozenset(found)
+
+
+def host_accounts(config: dict, person: str) -> list[tuple[str, str]]:
+    """The accounts a host offers, each with its folder here: the person's own and the shared ones
+    (presence.accounts_here), and with [pool] shared_hosts every account whose folder is here, since a teammate's lead
+    may place a session on any of the team's accounts."""
+    from colony import presence
+
+    if not shared(config):
+        return presence.accounts_here(config, person)
+    return [(name, account["config_dir"]) for name, account in config.get("accounts", {}).items()
+            if account.get("config_dir") and Path(account["config_dir"]).expanduser().is_dir()]
+
+
+def asker(config: dict, data: dict, person: str) -> str:
+    """Whose session an open request opens: with [pool] shared_hosts, the team person the request names, so the
+    session runs under the asking lead's person; else, and for a name no one on the team has, the host's own."""
+    from colony import accounts
+
+    named = str(data.get("person") or "").lower()
+    return named if shared(config) and named in accounts.team_people(config) else person
 
 
 def requests(config: dict, comments: list[dict], logins: frozenset[str]) -> tuple[list[tuple[str, dict]], set[str]]:
@@ -614,7 +660,8 @@ def serve(config: dict, person: str, comments: list[dict] | None = None, alive: 
             if taken := preview.take_request(config, data):
                 lines.append(taken)
             continue
-        text = (open_here if kind == "open" else stop_here)(config, data, person)
+        text = open_here(config, data, asker(config, data, person)) if kind == "open" else \
+            stop_here(config, data, person)
         post(config, body("reply", {"id": data["id"], "text": text}))
         answered.add(data["id"])
         lines.append(text)
@@ -639,7 +686,7 @@ def open_here(config: dict, data: dict, person: str) -> str:
     if not cli.SESSION_NAME.fullmatch(name):
         return f"not opened {name!r} on {here}: that is not a session's name"
     account = str(data.get("account", ""))
-    have = [found for found, folder in presence.accounts_here(config, person) if cli.signed_in(folder)]
+    have = [found for found, folder in host_accounts(config, person) if cli.signed_in(folder)]
     if account and account not in have:  # never open it on another account than the lead placed it on
         return f"not opened {name} on {here}: account {account} is not signed in here; this host has " \
                f"{', '.join(have) or 'no signed-in account'}"

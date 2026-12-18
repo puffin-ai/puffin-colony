@@ -218,6 +218,58 @@ def test_the_host_ignores_another_logins_request_and_a_dead_leads(monkeypatch, s
     assert hosting.serve(CONFIG, "ana", comments, [lead], now=1010.0) == []
 
 
+# Hosts the whole team shares: [pool] shared_hosts. On 2026-12-17 Serdar's cofounder Burak wanted to use Zerzar, Serdar's
+# host, for his own leads' helpers, on accounts the two share; Zerzar's host took only Serdar's own login's requests.
+
+def team(shared=True):
+    """Ana's and Ben's team: one account each, with Ana's host on her computer."""
+    return {**CONFIG, "accounts": {"a": {"person": "ana"}, "b": {"person": "ben"}},
+            "people": {"logins": ["ana-gh", "ben-gh"], "ana": {"login": "ana-gh"}, "ben": {"login": "ben-gh"}},
+            "pool": {"shared_hosts": shared}}
+
+
+def test_a_shared_host_opens_a_teammates_helper_as_that_person(monkeypatch, setting):
+    opened = []
+    monkeypatch.setattr(hosting, "open_here",
+                        lambda config, data, person: opened.append((data["name"], person)) or "opened")
+    request = dict(to=HERE, role="builder", lead="ben-main-lead", account="b", person="ben", at=1000.0)
+    lead = presence.Status("ben-main-lead", "lead")
+    comments = [comment("ben-gh", "open", id="x1", name="builder-3", **request),
+                comment("mallory", "open", id="x2", name="builder-4", **request),
+                comment("ben-gh", "open", id="x3", name="builder-5", **{**request, "person": "mallory"})]
+    assert hosting.serve(team(shared=False), "ana", comments, [lead], now=1010.0) == [] and opened == []
+    assert hosting.serve(team(), "ana", comments, [lead], now=1010.0) == ["opened", "opened"]
+    # Ben's helper opens as Ben; an outsider's request opens nothing; a person no one on the team is opens as Ana
+    assert opened == [("builder-3", "ben"), ("builder-5", "ana")]
+    assert [hosting.parse(text)[1]["id"] for text in setting] == ["x1", "x3"]
+
+
+def test_a_teammates_lead_reads_the_reply_a_shared_host_wrote_on_its_own_login(monkeypatch):
+    monkeypatch.setattr(hosting.cli, "gh_login", lambda: "ben-gh")  # Ben's computer
+    replies = [comment("ana-gh", "reply", id="x1", text="opened builder-3 on Zerzar, account b"),
+               comment("mallory", "reply", id="x2", text="opened builder-4 on Zerzar, account b")]
+    assert hosting.reply_to(replies, "x1", hosting.own_logins(team(shared=False), "ben")) is None
+    assert hosting.reply_to(replies, "x1", hosting.own_logins(team(), "ben")) == "opened builder-3 on Zerzar, account b"
+    assert hosting.reply_to(replies, "x2", hosting.own_logins(team(), "ben")) is None  # never an outsider's
+
+
+def test_a_shared_host_offers_every_team_account_signed_in_here(tmp_path):
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    config = team()
+    config["accounts"] = {"a": {"person": "ana", "config_dir": str(tmp_path / "a")},
+                          "b": {"person": "ben", "config_dir": str(tmp_path / "b")},
+                          "gone": {"person": "ben", "config_dir": str(tmp_path / "gone")}}  # not on this computer
+    assert [name for name, _ in hosting.host_accounts({**config, "pool": {}}, "ana")] == ["a"]
+    assert [name for name, _ in hosting.host_accounts(config, "ana")] == ["a", "b"]
+
+
+def test_shared_hosts_is_true_or_false():
+    assert capacity.policy(team()).shared_hosts and not capacity.policy(CONFIG).shared_hosts
+    with pytest.raises(hosting.cli.ColonyError, match="shared_hosts is true or false"):
+        capacity.policy({**CONFIG, "pool": {"shared_hosts": "yes"}})
+
+
 def test_an_untaken_request_falls_back_to_the_wave_queue(monkeypatch, setting):
     spawned = []
     monkeypatch.setattr(capacity, "spawn", lambda argv, log: spawned.append(argv))

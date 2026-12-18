@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### `colony build`, the normal mode (opt in with `[build] builders = "headless"`)
+
+- One command from the lead's session, `colony build --last-request`, takes the person's message word for word from the session's own record, starts one headless builder, runs the checks, opens a draft, has a fresh reviewer read it, sends the findings back to the same builder, has the reviewer read the fix, and marks the pull request ready only when the checks and a proven review cover its final head. It ends on one line: ready, blocked or needs the person. Live, on trial 5's six medium tasks: ready in 341 and 342 seconds from the request with no intervention, against 968 for the old path.
+- A ready build posts the `colony/review` commit status on the exact commit it had reviewed; any later push leaves the new head without it. Under headless builds, `colony safety protect` adds a second ruleset that requires it on `[project] base`, with an admin bypass.
+- Reviewers probe the change at the request's edges, and code puts back anything a probe leaves in the checkout. A bug's reproduction and the edges found become tests.
+- Under headless builds, `colony hooks install` allows `Bash(colony build:*)`, so auto mode never holds the lead's one command; the builders and reviewers still run in auto mode. A session told to build that is refused shows the person the command to run after `!`.
+- The guards keep the deadline's reason when a GitHub read times out at the deadline.
+
 ### Fixes from trial 2
 
 - Colony takes an account's trust of a folder from the closest folder whose entry holds an answer, as Claude Code asks: a trusted `/` no longer counts under a home folder marked not trusted, so `colony open` answers the trust question or tells the lead, instead of leaving a helper waiting on it.

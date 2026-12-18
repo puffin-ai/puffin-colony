@@ -181,6 +181,8 @@ archive_days = 7                   # `colony tidy` archives a board item Done th
                                    # this computer's colony.local.toml
 # answer_trust = true             # false: Colony never answers Claude Code's folder-trust question in this repo;
                                    # true never turns it on: only each person's own `colony trust on` does
+# shared_hosts = false             # true: every `colony host` serves the whole team's leads, on any account signed
+                                   # in there; set it on every computer
 #
 # [subagents]                      # the subagent guard: builders run as helpers, never as subagents
 # max_running = 2                  # the most subagents one session runs at once; 0 lets none run
