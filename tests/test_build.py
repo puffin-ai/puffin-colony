@@ -144,11 +144,12 @@ else:
     report = re.search(r"Write your report to (\S+):", prompt)[1]
     Path(report).write_text(os.environ.get("STUB_WALK", "walk: pass\n"))
 # Claude Code reports a session's cost and modelUsage as its totals so far, across its resumes.
-ledger = Path(os.environ["STUB_LOG"] + ".sessions.json")
-spent = json.loads(ledger.read_text()) if ledger.exists() else {}
-spent[sid] = spent.get(sid, 0) + 1
-ledger.write_text(json.dumps(spent))
-runs = spent[sid]
+# One file per session, appended to: two reviewers at once that shared one JSON file could read it half written,
+# crash and be retried, which failed the two-reviewer tests now and then on CI.
+with open(os.environ["STUB_LOG"] + f".{sid}.runs", "a+") as ledger:
+    ledger.write("1\n")
+    ledger.seek(0)
+    runs = len(ledger.read().splitlines())
 with open(os.environ["STUB_LOG"], "a") as log:
     log.write(json.dumps({"role": role, "argv": argv, "resume": resume, "prompt": prompt,
                           "config_dir": os.environ.get("CLAUDE_CONFIG_DIR", ""),
