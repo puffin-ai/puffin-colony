@@ -1924,7 +1924,8 @@ def test_merging_the_hooks_keeps_the_hooks_and_settings_already_there(tmp_path):
     assert '.colony/bin/colony" hooks prompted' in prompted["hooks"][0]["command"]
     assert "matcher" not in data["hooks"]["StopFailure"][0]
     assert '.colony/bin/colony" hooks stopped' in commands(data, "StopFailure")[0]
-    assert "CLAUDE_ENV_FILE" in commands(data, "SessionStart")[1]
+    assert any("CLAUDE_ENV_FILE" in command for command in commands(data, "SessionStart"))
+    assert any(guards.BUILD_NOTE_MARK in command for command in commands(data, "SessionStart"))
 
 
 def test_merging_again_changes_nothing_and_brings_an_old_colony_hook_up_to_date(tmp_path):
@@ -3002,6 +3003,36 @@ def test_the_ruleset_never_locks_what_colony_itself_pushes_for_a_release():
     assert not any(fnmatch.fnmatchcase("refs/heads/demo/feature", pattern) for pattern in exclude)
 
 
+def test_the_review_ruleset_requires_the_build_review_status_on_the_base_alone_where_colony_build_is_on():
+    """Trial 5: a push after the review left the pull request ready until someone ran `colony build --status`. With
+    headless builds on, a second ruleset requires the review status on the exact reviewed commit, on the base only,
+    since a release pull request into main carries a merge commit no build reviewed; admins may bypass it."""
+    from colony import build
+
+    config = {"project": {"name": "demo", "base": "dev", "release": "main"}}
+    assert guards.review_ruleset(config) is None
+    assert "required_status_checks" not in [rule["type"] for rule in guards.ruleset(config, 0)["rules"]]
+    config["build"] = {"builders": "headless"}
+    body = guards.review_ruleset(config)
+    assert body["conditions"]["ref_name"]["include"] == ["refs/heads/dev"]
+    assert body["rules"][0]["parameters"]["required_status_checks"] == [{"context": build.REVIEW_CONTEXT}]
+    assert body["bypass_actors"][0]["bypass_mode"] == "pull_request"
+    assert "required_status_checks" not in [rule["type"] for rule in guards.ruleset(config, 0)["rules"]]
+
+
+def test_hooks_install_allows_colony_build_only_where_headless_builds_are_on(tmp_path):
+    path = tmp_path / "settings.json"
+    path.write_text(json.dumps({"permissions": {"allow": ["Bash(npm test)"]}, "hooks": {}}))
+    assert guards.allow_build(path) and not guards.allow_build(path)
+    assert json.loads(path.read_text())["permissions"]["allow"] == ["Bash(npm test)", guards.BUILD_ALLOW]
+
+
+def test_the_build_note_tells_a_refused_session_to_hand_the_command_to_the_person():
+    """Trial 5: auto mode's classifier refused a lead's background `colony build`. The note has it show the person the
+    command to run after `!`, never retry it or work around it."""
+    assert "do not retry it or work around it" in guards.BUILD_NOTE and "after `!`" in guards.BUILD_NOTE
+
+
 def test_safety_protect_makes_the_ruleset_once_then_brings_it_up_to_date(tmp_path, monkeypatch, capsys):
     for existing, call in (("", "api -X POST repos/acme/demo/rulesets --input -"),
                            ("42", "api -X PUT repos/acme/demo/rulesets/42 --input -")):
@@ -3011,7 +3042,7 @@ def test_safety_protect_makes_the_ruleset_once_then_brings_it_up_to_date(tmp_pat
         assert (stub / "gh.log").read_text().splitlines()[-1] == call
         body = json.loads((stub / "body.json").read_text())
         assert body["rules"][2]["parameters"]["required_approving_review_count"] == 1
-    assert "updated the ruleset: https://github.com/acme/demo/rules" in capsys.readouterr().out
+    assert "updated the ruleset 'Puffin Colony: protected branches': https://github.com/acme/demo/rules" in capsys.readouterr().out
 
 
 def test_safety_protect_says_when_github_refuses_and_warns_hack_about_colony_merge(tmp_path, monkeypatch, capsys):
@@ -3020,7 +3051,7 @@ def test_safety_protect_says_when_github_refuses_and_warns_hack_about_colony_mer
     hack = {**PROTECTED, "project": {**PROTECTED["project"], "mode": "hack"}, "gate": {"merge_after_fast_check": True}}
     assert guards.protect(hack, argparse.Namespace(reviews=0, dry_run=False)) == 1
     captured = capsys.readouterr()
-    assert "GitHub refused the ruleset: Upgrade to GitHub Pro" in captured.err
+    assert "GitHub refused the ruleset 'Puffin Colony: protected branches': Upgrade to GitHub Pro" in captured.err
     assert "merge_after_fast_check = false" in captured.out
     with pytest.raises(cli.ColonyError, match="--reviews is a count"):
         guards.protect(PROTECTED, argparse.Namespace(reviews=-1, dry_run=True))

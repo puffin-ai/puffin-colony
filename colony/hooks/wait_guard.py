@@ -109,7 +109,7 @@ for the repo (file_refusal): any colony.local.toml, anything under a .git folder
 pinned releases under ~/.cache/puffin-colony, and the files of the checkout [colony] source names, outside its
 worktrees. It refuses them too on the files the merge guard reads the person's merge yes from: a project's
 ~/.colony/<project>/approvals.json, yes-log.json, merges.json and merge-yeses.json, and a session's saved identity
-under ~/.colony/sessions/. A Bash line that names merges.json or merge-yeses.json, even split by quotes, is refused
+under ~/.colony/sessions/. A Bash line that names merges.json, merge-yeses.json or gates.json, even split by quotes, is refused
 too (state_refusal). A Bash line that writes one of the others, or a program that builds one's name itself, is not:
 no reading of a line can find every way a program writes a file.
 
@@ -325,7 +325,12 @@ def gh_read(argv: list[str], cwd: str = "") -> subprocess.CompletedProcess:
     if (left := limited_for()) > 0:
         LIMITED["seconds"] = max(LIMITED.get("seconds", 0.0), left)
         return subprocess.CompletedProcess(argv, 1, "", "rate-limited")
-    run = subprocess.run(argv, cwd=cwd or None, capture_output=True, text=True, timeout=time_left(GH_TIMEOUT))
+    try:
+        run = subprocess.run(argv, cwd=cwd or None, capture_output=True, text=True, timeout=time_left(GH_TIMEOUT))
+    except subprocess.TimeoutExpired:
+        # A read can expire at its own limit or at the guard deadline. Preserve the latter's refusal reason.
+        time_left(GH_TIMEOUT)
+        raise
     if run.returncode and GH_RATE.search(run.stderr or ""):
         LIMITED["seconds"] = max(LIMITED.get("seconds", 0.0), limited_for() or LIMIT_RETRY)
     return run
@@ -854,12 +859,12 @@ def waits(command: str, in_loop: bool = False) -> list[str]:
     return stack[0].found
 
 
-def colony_toml(cwd: str) -> str:
-    """The text of the repo's .colony/colony.toml: the one in $CLAUDE_PROJECT_DIR, else in cwd, else beside this
-    script's copy, or "" when there is none."""
+def colony_toml(cwd: str, name: str = "colony.toml") -> str:
+    """The text of the repo's .colony/colony.toml, or of another file there by `name`: the one in
+    $CLAUDE_PROJECT_DIR, else in cwd, else beside this script's copy, or "" when there is none."""
     places = [os.environ.get("CLAUDE_PROJECT_DIR", ""), cwd, str(Path(__file__).resolve().parents[2])]
     for place in places:
-        path = Path(place) / ".colony" / "colony.toml" if place else None
+        path = Path(place) / ".colony" / name if place else None
         if path is None or not path.is_file():
             continue
         try:
@@ -2703,13 +2708,31 @@ PR_CREATE_VALUE_OPTIONS = {"-a", "--assignee", "-B", "--base", "-b", "--body", "
                            "-T", "--template", "--recover"}  # gh pr create's options that take the next word
 MCP_PR_CREATE = {"create_pull_request"}  # a GitHub tool that opens a pull request, a draft only with draft: true
 MCP_PR_UPDATE = {"update_pull_request"}  # one that marks a pull request ready with draft: false
-READY_REFUSAL = ("ready guard: refused, {reason}. A Colony session shows work as ready only once `colony batch` has "
-                 "gated it, and the batch opens that pull request itself: run the batch on the cards' branches, or "
-                 "open this one with `gh pr create --draft` and leave it a draft for the person.")
+READY_REFUSAL = ("ready guard: refused, {reason}. A Colony session shows work as ready only once `colony batch` or "
+                 "`colony build` has gated it, and that command opens the pull request itself: in a repo with "
+                 "[build] builders = \"headless\", run `colony build --request \"<the person's words>\"`; else run "
+                 "the batch on the cards' branches; or open this one with `gh pr create --draft` and leave it a draft "
+                 "for the person.")
 # A `gh api` call that marks a pull request ready, or opens one that is no draft: GraphQL's mutations, or a REST post
 # to a repo's pulls without draft=true.
 READY_API = re.compile(r"\bmarkPullRequestReadyForReview\b|\bcreatePullRequest\b(?![\s\S]*\bdraft\s*:\s*true\b)")
 API_PULLS = re.compile(r"^/?repos/[^/\s]+/[^/\s]+/pulls/?$")
+
+
+def headless_builds(cwd: str) -> bool:
+    """Whether the repo builds with `colony build`, `[build] builders = "headless"`, the local file's word first."""
+    for name in ("colony.local.toml", "colony.toml"):
+        found = re.search(r"^\s*builders\s*=\s*[\"']([\w-]+)[\"']", table(colony_toml(cwd, name), "build"), re.M)
+        if found:
+            return found[1] == "headless"
+    return False
+
+
+def held_to_ready(cwd: str) -> bool:
+    """Whether the ready guard holds this session: a Colony session, or any agent session in a repo that builds with
+    `colony build`, where only Colony's code opens and readies a pull request, since a plain session given a task
+    there opened pull requests that were no drafts and no review had read."""
+    return bool(colony_identity()[0]) or headless_builds(cwd)
 
 
 def gated(cwd: str, sha: str) -> bool:
@@ -2781,8 +2804,8 @@ def gh_readies(command: str, cwd: str, depth: int = 0) -> list[str]:
     commit (ready_refusal): `gh pr create` without --draft, `gh pr ready` without --undo, and a `gh api` call that
     opens a pull request that is no draft or marks one ready (READY_API, API_PULLS). It follows `sh -c` and `eval`. A
     line whose quoting can't be read is refused when it holds such a gh call. Only a Colony session is held to it:
-    the person's own sessions in the repo are not."""
-    if not colony_identity()[0]:
+    the person's own sessions in the repo are not, unless the repo builds with `colony build` (held_to_ready)."""
+    if not held_to_ready(cwd):
         return []
     try:
         line = tokens(command)
@@ -2847,7 +2870,7 @@ def tool_readies(tool: str, tool_input: dict, cwd: str) -> list[str]:
     a create_pull_request without draft: true, or an update_pull_request with draft: false, in a Colony session."""
     action = tool.rsplit("__", 1)[-1]
     reason = ""
-    if not colony_identity()[0]:
+    if not held_to_ready(cwd):
         return []
     if action in MCP_PR_CREATE and tool_input.get("draft") is not True:
         head = str(tool_input.get("head") or "").rpartition(":")[2]
@@ -3100,17 +3123,17 @@ def main() -> int:
 def state_refusal(command: str) -> str:
     """Why a Bash line may not run because it names merges.json or merge-yeses.json, the files the merge guard reads
     each lead's merge mode and the person's yes in ask mode from, or gates.json, the gate record the ready guard reads,
-    or "". Only `colony merges` at the person's own terminal writes the first two, and only `colony batch` the gate
-    record, and no reading of a line can tell every write of a file from a read, so a line that names one, even split
-    by quotes, is refused, and the Read and Grep tools read them. A program that builds the name itself gets past it,
-    as docs/safety.md says."""
+    or "". Only `colony merges` at the person's own terminal writes the first two, and only `colony batch` and
+    `colony build` the gate record, and no reading of a line can tell every write of a file from a read, so a line that
+    names one, even split by quotes, is refused, and the Read and Grep tools read them. A program that builds the name
+    itself gets past it, as docs/safety.md says."""
     named = MERGE_STATE.search(command.replace('"', "").replace("'", ""))
     if not named:
         return ""
     if named.group(1).lower() == "gates":
-        return (f"ready guard: refused, this line names {named.group(0)}, the gate record of the head commits batches "
-                "gated, which the ready guard reads, so only `colony batch` writes it, and no Bash line names it. Read "
-                "it with the Read or Grep tool.")
+        return (f"ready guard: refused, this line names {named.group(0)}, which holds the head commits `colony batch` "
+                "and `colony build` gated, for the ready guard, so only they write it, and no Bash line names it. "
+                "Read it with the Read or Grep tool.")
     holds = "each lead's merge mode" if named.group(1).lower() == "merges" else \
         "the person's yes to each pull request in ask mode"
     return (f"merge guard: refused, this line names {named.group(0)}, which holds {holds} for the merge guard, so "
