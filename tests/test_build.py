@@ -1233,3 +1233,10 @@ def test_the_lead_is_told_to_pass_the_persons_words_by_reference_not_by_retyping
 
     assert "--last-request" in guards.BUILD_NOTE and "retype nothing" in guards.BUILD_NOTE
     assert "--last-request" in build.entry_line({"build": {"builders": "headless"}})
+
+
+def test_a_build_says_at_once_that_there_is_nothing_to_poll(tmp_path, repo, config, stubs, capsys):
+    """Live run m-n3: with no output until the end, the lead read the empty log and Colony's help while it waited."""
+    run(config, tmp_path, repo)
+    first = capsys.readouterr().out.splitlines()[0]
+    assert first.startswith("colony build bunch: started.") and "read nothing in between" in first
