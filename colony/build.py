@@ -1956,6 +1956,11 @@ def run_build(config: dict, args) -> int:
         return 0
     if why := taken(b):
         raise cli.ColonyError(f"colony build {b.name}: {why}")
+    # A lead that saw no output read the build's empty log, `which colony` and `colony --help` while it waited (live
+    # run m-n3: 3,654 output tokens against 639). One line at once says there is nothing to poll.
+    print(f"colony build {b.name}: started. This command prints one more line when it ends, ready, blocked or needs "
+          "the person, usually in 4 to 8 minutes: wait for it and read nothing in between. `colony build --status "
+          f"{b.name}` says where it stands, if the person asks.", flush=True)
     restore = batch.stop_on_signal(b) if threading.current_thread() is threading.main_thread() else (lambda: None)
     try:
         status = run(b)
