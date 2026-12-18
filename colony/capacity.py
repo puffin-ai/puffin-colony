@@ -1493,9 +1493,10 @@ def ledger_entry(config: dict, name: str, agent: dict) -> dict:
         return found
     opened = read(config["project"]["name"], "opened").get(name, {})
     opened = opened if isinstance(opened, dict) else {}
-    return {"name": name, "session": name, "id": claude, "config_dir": agent.get("config_dir") or "",
-            "folder": agent.get("cwd") or "", "account": opened.get("account") or "",
-            "person": opened.get("person") or "", "lead": opened.get("lead") or ""}
+    lead = cli.lead_named(name)  # a lead or an orchestrator opens again as that lead, never as its own helper
+    return {"name": name, "session": cli.LEAD if lead else name, "id": claude,
+            "config_dir": agent.get("config_dir") or "", "folder": agent.get("cwd") or "", "account": opened.get("account") or "",
+            "person": opened.get("person") or "", "lead": opened.get("lead") or (name if lead else "")}
 
 
 def reopen_session(config: dict, name: str, agent: dict, prompt: str, dry_run: bool = False) -> str:

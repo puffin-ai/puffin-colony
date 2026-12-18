@@ -1000,6 +1000,18 @@ def load_identity() -> None:
             os.environ.setdefault(key, value)
 
 
+def lead_identity() -> None:
+    """A session whose $COLONY_SESSION is a lead's name, such as ana-orchestrator, runs as that lead: `lead`, with
+    $COLONY_LEAD its name. An orchestrator a reopen started under its own name ran as its own helper, so it posted a
+    helper's status, no round line reached it, and its wait sent every line another lead wrote it back as `urgent:
+    redirected:`, which woke that lead for nothing (#580). A $COLONY_LEAD that names another lead leaves it be."""
+    from colony.wait import LEAD_ENV
+
+    me, lead = os.environ.get(SESSION_ENV, "").strip().lower(), os.environ.get(LEAD_ENV, "").strip().lower()
+    if me != LEAD and lead_named(me) and lead in ("", me):
+        os.environ[SESSION_ENV], os.environ[LEAD_ENV] = LEAD, me
+
+
 def identity_note(*pairs: tuple[str, str]) -> str:
     """How this session runs its commands as itself: kept for its Claude Code session, or the env line to put first."""
     if remember_identity(*pairs):
@@ -3185,6 +3197,7 @@ def main(argv=None) -> int:
         print(f"{NAME}: `{NAME} {command}` has no dry run, and would run for real: nothing ran", file=sys.stderr)
         return 2
     load_identity()
+    lead_identity()
     if not getattr(args, "dry_run", False):
         first_run()
     config = None

@@ -806,8 +806,10 @@ def reopen(config: dict, entry: dict, note: str, dry_run: bool = False) -> int:
         print(f"kept {name}: its settings folder, {entry.get('config_dir') or '~/.claude'}, is no account in "
               f"{cli.CONFIG_NAME}, and only that account holds its conversation", file=sys.stderr)
         return 1
-    session = entry.get("session") or name
-    opened = argparse.Namespace(account=account, person=entry.get("person") or None, lead_name=entry.get("lead", ""),
+    session, lead = entry.get("session") or name, entry.get("lead", "")
+    if session != cli.LEAD and cli.lead_named(session):  # a lead's own name as its session: it opens as that lead
+        session, lead = cli.LEAD, lead or session
+    opened = argparse.Namespace(account=account, person=entry.get("person") or None, lead_name=lead,
                                 resume=entry["id"], background=True, here=False, name=session, dry_run=dry_run)
     start, before = start_folder(entry), os.getcwd()
     try:
