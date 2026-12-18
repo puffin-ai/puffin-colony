@@ -530,10 +530,8 @@ REDIRECT = re.compile(r"(?:urgent:\s*)?redirected:\s*([\w.-]+) is [\w.-]+'s help
 def strays(body: str, me: Session) -> list[tuple[str, str]]:
     """The named leads other than its own that signed a line of one comment addressed to builder `me`, each with its
     line: leads whose own helper of the same name, likely on another computer, should have had it. The caller reads
-    only comments the team's own logins wrote. A session with a lead's name, such as an orchestrator a reopen started
-    as its own helper, is no helper of another lead: a lead's line for it, such as a card move's, is meant for it, and
-    sending it back woke that lead for nothing, about 300K tokens an hour (#580)."""
-    if cli.lead_named(me.name):
+    only comments the team's own logins wrote."""
+    if me.name == cli.LEAD:
         return []
     found = []
     for raw in strip_extras(body).splitlines():

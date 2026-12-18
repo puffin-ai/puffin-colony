@@ -924,6 +924,30 @@ def test_a_wake_reopens_a_helper_through_recover_from_its_ledger_entry(host, mon
     assert len(reopened) == 1  # a name that is no session's never reaches the ledger
 
 
+def test_a_lead_or_an_orchestrator_reopens_as_that_lead_never_as_its_own_helper(host, monkeypatch):
+    """#580: an orchestrator whose ledger entry, or `claude agents` listing, gave its own name as its session reopened
+    with COLONY_SESSION=<its name> and the builder role, so it ran as its own helper. It opens as the lead it is."""
+    from colony import recover
+
+    config = load()
+    reopened, launched = [], []
+    real = recover.reopen
+    monkeypatch.setattr(recover, "reopen", lambda config, entry, note, dry_run=False: reopened.append(entry) or 0)
+    agent = running("ana-orchestrator", host.parent / "team", session="sid-o", cwd=str(host))
+    capacity.reopen_session(config, "ana-orchestrator", agent, "carry on")
+    assert (reopened[0]["session"], reopened[0]["lead"]) == ("lead", "ana-orchestrator")
+    capacity.reopen_session(config, "builder-3", running("builder-3", host.parent / "team", session="s3"), "x")
+    assert (reopened[1]["session"], reopened[1]["lead"]) == ("builder-3", "")
+    monkeypatch.setattr(cli, "launch", lambda config, args, session, role, note:
+                        launched.append((session, role, args.lead_name, args.name)) or 0)
+    for entry in ({"name": "ana-orchestrator", "session": "ana-orchestrator", "lead": "ana-orchestrator"},
+                  {"name": "ana-web-lead", "session": "ana-web-lead"},
+                  {"name": "builder-2", "session": "builder-2", "lead": "ana-web-lead"}):
+        assert real(config, {**entry, "id": "sid", "account": "team", "folder": str(host)}, "carry on") == 0
+    assert launched == [("lead", "lead", "ana-orchestrator", "lead"), ("lead", "lead", "ana-web-lead", "lead"),
+                        ("builder-2", "builder", "ana-web-lead", "builder-2")]
+
+
 def test_a_busy_session_and_one_at_a_prompt_are_left_alone(home):
     config = {"project": {"name": "demo"}, "accounts": {}}
     assert capacity.wake(config, "builder-2", running("builder-2", home, state="working"), "x").endswith("left alone")
