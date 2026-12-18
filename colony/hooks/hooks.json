@@ -90,6 +90,14 @@
         "hooks": [
           {
             "type": "command",
+            "command": "[ -x \"$CLAUDE_PROJECT_DIR/.colony/bin/colony\" ] && grep -qsF colony-build-note \"$CLAUDE_PROJECT_DIR/.claude/settings.json\" \"$CLAUDE_PROJECT_DIR/.claude/settings.local.json\" && exit 0; [ -n \"$COLONY_BUILD\" ] && exit 0; cd \"$CLAUDE_PROJECT_DIR\" 2>/dev/null || exit 0; f=.colony/colony.local.toml; grep -qsE \"^[[:space:]]*builders[[:space:]]*=\" \"$f\" || f=.colony/colony.toml; grep -qsE \"^[[:space:]]*builders[[:space:]]*=[[:space:]]*[\\\"']headless\" \"$f\" || exit 0; printf '%s\\n' '{\"hookSpecificOutput\": {\"hookEventName\": \"SessionStart\", \"additionalContext\": \"This repo builds every change through Colony'\"'\"'s code, not in this session: do not edit code, commit, push or open a pull request here. For the person'\"'\"'s request, run `colony build --request \\\"<their words, exactly>\\\"` once, in the background, and wait for its last line: ready, blocked or needs the person. For several tasks with their own checks, write a plan file first (`colony playbook build`) and run `colony build <plan.toml>`.\"}}'; exit 0 # colony-build-note"
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
             "command": "[ -x \"$CLAUDE_PROJECT_DIR/.colony/bin/colony\" ] && grep -qsF 'session-hook start' \"$CLAUDE_PROJECT_DIR/.claude/settings.json\" \"$CLAUDE_PROJECT_DIR/.claude/settings.local.json\" && exit 0; { [ -n \"$COLONY_SESSION\" ] || [ -f \"$HOME/.colony/sessions/${CLAUDE_CODE_SESSION_ID:-none}.json\" ]; } && command -v \"${CLAUDE_PLUGIN_ROOT}/bin/colony\" >/dev/null 2>&1 || exit 0; cd \"$CLAUDE_PROJECT_DIR\" 2>/dev/null && \"${CLAUDE_PLUGIN_ROOT}/bin/colony\" session-hook start; exit 0",
             "timeout": 20
           }

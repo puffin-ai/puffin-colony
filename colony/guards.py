@@ -274,6 +274,7 @@ def hook_entries(plugin: bool = False) -> list[tuple[str, str | None, dict, str]
          "hooks stopped"),
         ("UserPromptSubmit", None, unread_hook, "hooks unread"),
         ("SessionStart", None, dict(unread_hook), "hooks unread"),
+        ("SessionStart", None, {"type": "command", "command": build_note_command()}, BUILD_NOTE_MARK),
         ("SessionEnd", None, {"type": "command", "command": quiet_command("ended", program), "timeout": HOOK_TIMEOUT},
          "hooks ended"),
         ("Stop", None, {"type": "command", "command": quiet_command("tasks", program), "timeout": HOOK_TIMEOUT},
@@ -316,6 +317,27 @@ UV_INSTALL = (f"if command -v curl >/dev/null 2>&1; then curl -LsSf {UV_INSTALLE
               "2>/dev/null | sh >/dev/null 2>&1")
 PACKAGE = "puffin-colony"
 GITHUB = "https://github.com/puffin-ai/puffin-colony"
+
+
+BUILD_NOTE_MARK = "colony-build-note"  # finds the hook in a settings file
+BUILD_NOTE = ("This repo builds every change through Colony's code, not in this session: do not edit code, commit, push "
+              "or open a pull request here. For the person's request, run `colony build --request \"<their words, "
+              "exactly>\"` once, in the background, and wait for its last line: ready, blocked or needs the person. "
+              "For several tasks with their own checks, write a plan file first (`colony playbook build`) and run "
+              "`colony build <plan.toml>`.")
+
+
+def build_note_command() -> str:
+    """The SessionStart hook that tells every session in a repo with `[build] builders = "headless"` that changes go
+    through `colony build`, the person's own included, since a session given a task does it itself otherwise and
+    Colony's briefing comes only after `colony` runs. Colony's own build sessions ($COLONY_BUILD) skip it. The local
+    file's `builders` wins over the tracked one's. A plain shell check, so it costs no Python start."""
+    event = {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": BUILD_NOTE}}
+    key = "^[[:space:]]*builders[[:space:]]*="
+    return (f'[ -n "${cli.BUILD_ENV}" ] && exit 0; cd "$CLAUDE_PROJECT_DIR" 2>/dev/null || exit 0; '
+            f'f={cli.DIR}/colony.local.toml; grep -qsE "{key}" "$f" || f={cli.DIR}/colony.toml; '
+            f'grep -qsE "{key}[[:space:]]*[\\"\']headless" "$f" || exit 0; '
+            f"printf '%s\\n' {shlex.quote(json.dumps(event))}; exit 0 # {BUILD_NOTE_MARK}")
 
 
 def first_run_command() -> str:
@@ -869,7 +891,26 @@ def ended(config: dict, args) -> int:
     event = hook_event()
     with hook_budget("ended", "hooks", "ended"):
         keep_ledger("ended", lambda: recover.note_end(config, event))
+        release_ended_lead(event)
     return 0
+
+
+PERSON_ENDS = ("prompt_input_exit", "logout")  # SessionEnd reasons that mean the person ended the session
+
+
+def release_ended_lead(event: dict) -> None:
+    """When the person ends a lead's session, drop its claim from this clone's registry, so a lead opened with "hi"
+    holds no folders after it ends; its status ages out as any gone session's does. A compaction, a clear or a crash
+    keeps the claim for the session that carries on."""
+    from colony import folders, wait
+
+    name = os.environ.get(wait.LEAD_ENV, "").lower()
+    if os.environ.get(cli.SESSION_ENV, "").lower() != cli.LEAD or not name or event.get("reason") not in PERSON_ENDS:
+        return
+    try:
+        folders.release(name)
+    except (OSError, ValueError, cli.ColonyError) as e:
+        print(f"{cli.NAME} hooks ended: the lead {name} was not released: {e}", file=sys.stderr)
 
 
 def tasks(config: dict, args) -> int:

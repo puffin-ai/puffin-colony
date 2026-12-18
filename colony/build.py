@@ -401,6 +401,15 @@ def session_flags(config: dict, role: str, schema: dict | None = None, resume: s
                     "--disallowedTools", *deny]
 
 
+def parts_of(data: dict) -> list[dict]:
+    """An event's message parts, the mappings in its `message.content`, and nothing else: a real stream's events carry
+    `message` in more than one shape, such as `system/permission_denied`, whose `message` is the refusal's text, and
+    a user message whose content is one string."""
+    message = data.get("message")
+    content = message.get("content") if isinstance(message, dict) else None
+    return [part for part in content if isinstance(part, dict)] if isinstance(content, list) else []
+
+
 def read_stream(path: Path) -> list[dict]:
     """The JSON events of a headless session's stream log, skipping any line that isn't one."""
     events = []
@@ -476,9 +485,9 @@ def subagent_usage(events: list[dict], times: list[float | None] | None = None) 
     times = times or [None] * len(events)
     for at, data in zip(times, events):
         parent = data.get("parent_tool_use_id")
-        message = data.get("message") or {}
-        for part in message.get("content") or []:
-            if not isinstance(part, dict) or parent:
+        message = data.get("message") if isinstance(data.get("message"), dict) else {}
+        for part in parts_of(data):
+            if parent:
                 continue
             kind = (data.get("type"), part.get("type"))
             if kind == ("assistant", "tool_use") and part.get("name") in SUBAGENT_TOOLS:
@@ -492,8 +501,7 @@ def subagent_usage(events: list[dict], times: list[float | None] | None = None) 
         if data.get("type") != "assistant" or not parent:
             continue
         entry = found.setdefault(parent, {"tokens": usage_of({}), "messages": 0, "tool_calls": 0, "seconds": None})
-        entry["tool_calls"] += sum(1 for part in message.get("content") or []
-                                   if isinstance(part, dict) and part.get("type") == "tool_use")
+        entry["tool_calls"] += sum(1 for part in parts_of(data) if part.get("type") == "tool_use")
         mid = message.get("id")
         if mid and mid in seen:
             continue
@@ -651,7 +659,7 @@ class Build(batch.Batch):
         if not isinstance(data.get("structured_output"), dict):  # the schema's tool call, when the result lacks it
             logs = sorted(self.reports.glob(f"{step}*.jsonl"), key=lambda p: p.stat().st_mtime)
             found = [part.get("input") for e in read_stream(logs[-1]) if logs and e.get("type") == "assistant"
-                     and not e.get("parent_tool_use_id") for part in (e.get("message") or {}).get("content") or []
+                     and not e.get("parent_tool_use_id") for part in parts_of(e)
                      if isinstance(part, dict) and part.get("name") == "StructuredOutput"] if logs else []
             if found and isinstance(found[-1], dict):
                 data = {**data, "structured_output": found[-1]}
@@ -674,10 +682,27 @@ def build_name(args, plan_path: Path | None) -> str:
     return name
 
 
+def request_plan(words: str) -> Plan:
+    """A plan of one card from the person's words alone, for `colony build --request`: the request is the task, and
+    the scoped checks are its checks."""
+    words = words.strip()
+    if not words:
+        raise cli.ColonyError("`colony build --request` needs the person's words")
+    title = " ".join(words.split())
+    return Plan(words, [], [Card(title if len(title) <= 70 else title[:69].rstrip() + "…", words)], Path("request"))
+
+
 def make(config: dict, args) -> Build:
     """The Build for the command line: its plan, name, account (batch._account), person, placement and start."""
-    plan = read_plan(Path(args.plan).expanduser())
+    if getattr(args, "request", None):
+        plan = request_plan(args.request)
+        if not getattr(args, "name", None):
+            args.name = f"request-{time.strftime('%m%d-%H%M%S')}"
+    else:
+        plan = read_plan(Path(args.plan).expanduser())
     placement = getattr(args, "review", None) or settings(config)["review"]
+    if getattr(args, "base", None):  # the branch the pull request goes into, when it is not [project] base
+        config = {**config, "project": {**config["project"], "base": args.base}}
     account = batch._account(config, args)
     start = getattr(args, "from_branch", None) or f"origin/{config['project']['base']}"
     labels = {str(card.issue) if card.issue else f"card-{n}": "" for n, card in enumerate(plan.cards, 1)}
@@ -1001,7 +1026,7 @@ def read_the_diff(events: list[dict], diff: Path, base: str, head: str) -> bool:
     for data in events:
         if data.get("type") != "assistant" or data.get("parent_tool_use_id"):
             continue
-        for part in (data.get("message") or {}).get("content") or []:
+        for part in parts_of(data):
             if isinstance(part, dict) and part.get("type") == "tool_use":
                 said = json.dumps(part.get("input") or {})
                 if diff.name in said or ("git" in said and "diff" in said and (base[:7] in said or head[:7] in said)):
@@ -1095,7 +1120,7 @@ def subagent_proofs(events: list[dict]) -> list[dict]:
     used = Counter()
     for data in events:
         parent = data.get("parent_tool_use_id")
-        for part in (data.get("message") or {}).get("content") or []:
+        for part in parts_of(data):
             if not isinstance(part, dict):
                 continue
             if data.get("type") == "assistant" and part.get("type") == "tool_use":
@@ -1582,6 +1607,23 @@ def read_interventions(b: Build) -> list[dict]:
         return []
 
 
+def crashed(b: Build, error: Exception) -> str:
+    """For an exception no step expected: keep its traceback in crash.txt beside the record and in the record, and
+    say where, and where the builder's work stays: code removes nothing, so its branch and worktree keep every
+    commit."""
+    import traceback
+
+    text = "".join(traceback.format_exception(type(error), error, error.__traceback__))
+    path = b.reports / "crash.txt"
+    with contextlib.suppress(OSError):
+        b.reports.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, newline="\n")
+    b.record["traceback"] = text
+    kept = f"the builder's work stays on {b.branch} in {b.wt}" if b.wt.exists() else "no worktree was made yet"
+    return (f"Colony itself failed: {type(error).__name__}: {error}; its traceback is in {path}, and {kept}. This is "
+            "a Colony bug, not the work's")
+
+
 def run(b: Build) -> str:
     """Run one build from its plan to one of STATUSES, recording every step; see the module's docstring."""
     flags: list[str] = []
@@ -1611,7 +1653,7 @@ def run(b: Build) -> str:
     except (Stop, cli.ColonyError) as e:
         return finish(b, BLOCKED, f"stopped: {e}", answers, flags)
     except Exception as e:  # anything else still ends the record, so --status and --follow see the build ended
-        return finish(b, BLOCKED, f"{type(e).__name__}: {e}", answers, flags)
+        return finish(b, BLOCKED, crashed(b, e), answers, flags)
     finally:
         with b.lock:
             b.state["running"] = {}
@@ -1722,7 +1764,7 @@ def shown_line(label: str, line: str) -> str:
     who = f"{label}{' (sub-agent)' if data.get('parent_tool_use_id') else ''}"
     if data.get("type") == "assistant":
         parts = []
-        for part in (data.get("message") or {}).get("content") or []:
+        for part in parts_of(data):
             if isinstance(part, dict) and part.get("type") == "tool_use":
                 args = part.get("input") or {}
                 parts.append(f"{part.get('name')}: {str(args.get('command') or args.get('file_path') or '')[:100]}")
@@ -1833,8 +1875,9 @@ def run_build(config: dict, args) -> int:
     EXIT[status]."""
     if any(getattr(args, key, None) for key in ("status", "follow", "pause", "go_on", "stop")):
         return control(config, args)
-    if not getattr(args, "plan", None):
-        raise cli.ColonyError(f"`{cli.NAME} build` needs a plan file: `{cli.NAME} build <plan.toml>`")
+    if not getattr(args, "plan", None) and not getattr(args, "request", None):
+        raise cli.ColonyError(f"`{cli.NAME} build` needs a plan file, `{cli.NAME} build <plan.toml>`, or the person's "
+                              f"words, `{cli.NAME} build --request \"<their words>\"`")
     if not headless_on(config):
         raise cli.ColonyError('`colony build` runs headless builders, a pilot: set [build] builders = "headless" in '
                               f"{cli.DIR}/{cli.CONFIG_NAME} or {cli.DIR}/colony.local.toml to use it. With pane "
@@ -1861,11 +1904,17 @@ def register(sub) -> None:
     p = sub.add_parser("build", help="the default path: one headless builder for a plan, checks, a fresh review run "
                                      "by code, fixes by the same builder, one pull request, and one of three statuses")
     p.add_argument("plan", nargs="?", help="the plan file: the person's words and the cards with their checks")
+    p.add_argument("--request", metavar="WORDS", help="the person's words, exactly, as a plan of one card, in place of "
+                                                     "a plan file")
     p.add_argument("--name", help="the build's name, the plan file's name by default")
     p.add_argument("--review", choices=PLACEMENTS, help="where the reviewer runs: a fresh session code starts "
                                                         "(session, the default) or a sub-agent inside the builder's "
                                                         "session (subagent), proven either way")
-    p.add_argument("--from", dest="from_branch", metavar="BRANCH", help="build on this branch instead of origin/<base>")
+    p.add_argument("--base", metavar="BRANCH", help="the branch the pull request goes into, and the builder starts "
+                                                     "from, when it is not [project] base")
+    p.add_argument("--from", dest="from_branch", metavar="BRANCH",
+                   help="start the builder from another branch's unmerged work; its commits go into the pull request "
+                        "with the builder's, and code checks and reviews them all")
     p.add_argument("--person", help="whose accounts the sessions use")
     p.add_argument("--account", metavar="NAME", help="the account the sessions run on, instead of the pick")
     watching = p.add_mutually_exclusive_group()

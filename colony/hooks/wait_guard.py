@@ -854,12 +854,12 @@ def waits(command: str, in_loop: bool = False) -> list[str]:
     return stack[0].found
 
 
-def colony_toml(cwd: str) -> str:
-    """The text of the repo's .colony/colony.toml: the one in $CLAUDE_PROJECT_DIR, else in cwd, else beside this
-    script's copy, or "" when there is none."""
+def colony_toml(cwd: str, name: str = "colony.toml") -> str:
+    """The text of the repo's .colony/colony.toml, or of another file there by `name`: the one in
+    $CLAUDE_PROJECT_DIR, else in cwd, else beside this script's copy, or "" when there is none."""
     places = [os.environ.get("CLAUDE_PROJECT_DIR", ""), cwd, str(Path(__file__).resolve().parents[2])]
     for place in places:
-        path = Path(place) / ".colony" / "colony.toml" if place else None
+        path = Path(place) / ".colony" / name if place else None
         if path is None or not path.is_file():
             continue
         try:
@@ -2703,13 +2703,31 @@ PR_CREATE_VALUE_OPTIONS = {"-a", "--assignee", "-B", "--base", "-b", "--body", "
                            "-T", "--template", "--recover"}  # gh pr create's options that take the next word
 MCP_PR_CREATE = {"create_pull_request"}  # a GitHub tool that opens a pull request, a draft only with draft: true
 MCP_PR_UPDATE = {"update_pull_request"}  # one that marks a pull request ready with draft: false
-READY_REFUSAL = ("ready guard: refused, {reason}. A Colony session shows work as ready only once `colony batch` has "
-                 "gated it, and the batch opens that pull request itself: run the batch on the cards' branches, or "
-                 "open this one with `gh pr create --draft` and leave it a draft for the person.")
+READY_REFUSAL = ("ready guard: refused, {reason}. A Colony session shows work as ready only once `colony batch` or "
+                 "`colony build` has gated it, and that command opens the pull request itself: in a repo with "
+                 "[build] builders = \"headless\", run `colony build --request \"<the person's words>\"`; else run "
+                 "the batch on the cards' branches; or open this one with `gh pr create --draft` and leave it a draft "
+                 "for the person.")
 # A `gh api` call that marks a pull request ready, or opens one that is no draft: GraphQL's mutations, or a REST post
 # to a repo's pulls without draft=true.
 READY_API = re.compile(r"\bmarkPullRequestReadyForReview\b|\bcreatePullRequest\b(?![\s\S]*\bdraft\s*:\s*true\b)")
 API_PULLS = re.compile(r"^/?repos/[^/\s]+/[^/\s]+/pulls/?$")
+
+
+def headless_builds(cwd: str) -> bool:
+    """Whether the repo builds with `colony build`, `[build] builders = "headless"`, the local file's word first."""
+    for name in ("colony.local.toml", "colony.toml"):
+        found = re.search(r"^\s*builders\s*=\s*[\"']([\w-]+)[\"']", table(colony_toml(cwd, name), "build"), re.M)
+        if found:
+            return found[1] == "headless"
+    return False
+
+
+def held_to_ready(cwd: str) -> bool:
+    """Whether the ready guard holds this session: a Colony session, or any agent session in a repo that builds with
+    `colony build`, where only Colony's code opens and readies a pull request, since a plain session given a task
+    there opened pull requests that were no drafts and no review had read."""
+    return bool(colony_identity()[0]) or headless_builds(cwd)
 
 
 def gated(cwd: str, sha: str) -> bool:
@@ -2781,8 +2799,8 @@ def gh_readies(command: str, cwd: str, depth: int = 0) -> list[str]:
     commit (ready_refusal): `gh pr create` without --draft, `gh pr ready` without --undo, and a `gh api` call that
     opens a pull request that is no draft or marks one ready (READY_API, API_PULLS). It follows `sh -c` and `eval`. A
     line whose quoting can't be read is refused when it holds such a gh call. Only a Colony session is held to it:
-    the person's own sessions in the repo are not."""
-    if not colony_identity()[0]:
+    the person's own sessions in the repo are not, unless the repo builds with `colony build` (held_to_ready)."""
+    if not held_to_ready(cwd):
         return []
     try:
         line = tokens(command)
@@ -2847,7 +2865,7 @@ def tool_readies(tool: str, tool_input: dict, cwd: str) -> list[str]:
     a create_pull_request without draft: true, or an update_pull_request with draft: false, in a Colony session."""
     action = tool.rsplit("__", 1)[-1]
     reason = ""
-    if not colony_identity()[0]:
+    if not held_to_ready(cwd):
         return []
     if action in MCP_PR_CREATE and tool_input.get("draft") is not True:
         head = str(tool_input.get("head") or "").rpartition(":")[2]
