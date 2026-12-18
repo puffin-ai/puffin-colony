@@ -211,6 +211,31 @@ The lead's wait reads the replies once a minute and passes each on. `colony open
 
 A host also runs a batch round's checks when it has more room than the batch's computer, or that computer has no free test slot or is past its load limit: see [checks.md](checks.md#checks-on-another-computer).
 
+## A build on a host
+
+A whole `colony build` can run on a host instead of the lead's computer. `colony build <plan> --on <computer>` names the host. With `[build] hosts = true`, the build goes where the rules above would open a session: the account is picked first, then the computer with the most room where that account is signed in, `[pool] prefer_hosts` first. With neither, `colony build` reads nothing from the coordination issue and runs here, as before. `--on` with this computer's own name runs it here too.
+
+The lead's computer posts one build request on the coordination issue: the plan's text, which holds the person's words, or the words alone for `--request` and `--last-request`, which the lead's computer reads from its own session's record, word for word, the name, the base branch, a `--from` branch, the reviewer placement, the account and the person. The host runs the same `colony build` code in the background, `colony build --hosted <request>`, with its own clone and its own signed-in accounts. The builder, the reviewer, the fix rounds, the checks, the pull request, the gate record, the `colony/review` status on the reviewed head and the ready mark all happen there, with no other message between the two computers. The host replies once when it takes the request, "taken: build <name> runs on <computer>, account <a>, for <person>; step: starting". It edits that reply in place each time the build reaches a new step, and posts one final reply with the status line, the pull request and where the record is on the host. The lead's command prints each step and ends on the same line and exit code a build here ends on, with `(ran on <computer>)` and `Record: <computer>: <path>`. `colony build --status <name>` on the lead's computer reads those replies at any time and uses no model turn.
+
+Before it starts anything, the host checks that it has what the build needs: a plan that reads, `[build] builders = "headless"` in its own config, the account signed in there, a clone with an origin, the base branch and any `--from` branch on that origin, `gh` signed in, the name not used there before, and room, counting the builds it already runs. When one is missing, it replies "not started <name> on <computer>: <why>", and the lead's command ends blocked with that reason. Each failure ends with a clear line:
+
+- `--on` a computer that is no live host, or one with no room: nothing is posted. The command says so and names `--on <this computer>`.
+- No host takes the request within 4 minutes, the host's 3 minutes and two of its passes: the lead's computer replies "cancelled" to it, so the host never starts it late, and ends blocked.
+- The host's status goes older than 15 minutes while the lead waits: the lead stops waiting and ends blocked. A taken build goes on there if the host comes back, and `colony build --status <name>` reads its reply then.
+- No result 12 hours after the host took it: the lead stops waiting the same way.
+- The hosted build ends with no result, because it crashed or was stopped: the host's next pass replies blocked, naming its log and the branch that keeps its work.
+- The lead's computer goes away mid-build: the build finishes on the host all the same, and its reply stays on the issue.
+- Two requests of one name: the lead's computer refuses to ask for a name it already asked a host for, unless that host did not start it, and the host refuses a name it runs or has run.
+
+A host takes a build request only from the host person's own logins, or with [shared hosts](#hosts-the-team-shares) from a teammate's login. A teammate's build asks more of a host than a helper does, since a whole plan holds check commands that code runs there, so it gets narrower rules than an open request:
+
+- It runs for the person whose login wrote the request, never for the person the request merely names.
+- It runs only on an account of that person's own or a shared one (`person = "any"`) signed in on the host. Never on an account of the host person's own, or one whose settings folder is the same as one of theirs, and it sees no other account, so a step that hits its rate limit can't move to the host person's.
+- It builds in a worktrees folder of its own, `<worktrees>/teammates/<person>`.
+- A plan whose cards' `files` or `checks` name a path outside the repo, one that starts with `/`, `~` or a drive letter, or climbs out with `..`, is refused.
+
+Its sessions still run as the host owner's operating-system user. [safety.md](safety.md#hosts) says what that means.
+
 ## Locks
 
 Some things only one run can use at a time, such as a shared local test database or a fixed port. Run such a command under a named lock:

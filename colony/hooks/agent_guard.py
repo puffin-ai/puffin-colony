@@ -21,6 +21,9 @@ file lock.
 The cap. `[subagents] max_running` in the repo's .colony/colony.local.toml (the main checkout's, then this one's),
 else in .colony/colony.toml, else DEFAULT_CAP. 0 lets no subagent run at all.
 
+A large `colony build` builder, one with $COLONY_BUILD and $COLONY_FAN_OUT=1, is not capped: Colony's sizing rule chose
+to let it fan out, one sub-agent per card it owns.
+
 Past the cap. A lead or an orchestrator, a session named `lead` or `<...>-lead`, hears that builders run as helpers,
 opened with `colony helpers <n> --open` or `colony open <name>`, never as subagents. A helper hears to wait for one of
 its subagents to finish, or to do that piece itself.
@@ -262,6 +265,8 @@ def main() -> int:
         call = json.load(sys.stdin)
         if not isinstance(call, dict) or str(call.get("tool_name") or "") not in TOOLS:
             return 0
+        if os.environ.get("COLONY_BUILD") and os.environ.get("COLONY_FAN_OUT") == "1":
+            return 0  # a `colony build` builder its sizing rule lets fan out, one sub-agent per card (build.py)
         allowed, refusal = decide(call)
     except (ValueError, OSError, TypeError):
         return 0
