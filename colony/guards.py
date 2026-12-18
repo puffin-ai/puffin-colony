@@ -322,12 +322,12 @@ GITHUB = "https://github.com/puffin-ai/puffin-colony"
 BUILD_NOTE_MARK = "colony-build-note"  # finds the hook in a settings file
 BUILD_NOTE = ("The person set this repo up so that Colony builds and reviews every change: `colony build` runs a "
               "builder, the checks and an independent reviewer, and opens the pull request. Do not edit code, commit, "
-              "push or open a pull request in this session. For the person's request, run `colony build --request "
-              "\"<their words, exactly>\"` once, as a background command, and wait for its last line: ready, blocked or "
-              "needs the person. It fetches the base itself. For several tasks with their own checks, write a plan "
-              "file first (`colony playbook build`) and run `colony build <plan.toml>`. If a permission check refuses "
-              "the command, do not retry it or work around it: show the person the exact command and ask them to run "
-              "it themselves by typing it after `!`.")
+              "push or open a pull request in this session. For the person's request, run `colony build "
+              "--last-request` once, as a background command, and wait for its last line: ready, blocked or needs "
+              "the person. Colony reads the person's message itself, word for word, and fetches the base itself: "
+              "write no plan and retype nothing. Add `--base <branch>` only when the person names the branch the pull "
+              "request goes into. If a permission check refuses the command, do not retry it or work around it: "
+              "show the person the exact command and ask them to run it themselves by typing it after `!`.")
 
 
 def build_note_command() -> str:
