@@ -1181,8 +1181,8 @@ def remember_issue(path: Path, repo: str, number: int) -> None:
 def coordination_issue(repo: str, project: str, moved: int | None = None, within: float = 600) -> int:
     """The number of the repo's open `Colony: coordination` issue: remembered, else found by title (the newest), else
     created. The issue rotates at its comment limit (tidy.rotate), so a number checked over `within` seconds ago (10
-    minutes, or 0 for a status about to be written) is checked again. A closed one is left for the issue its last
-    moved note points to (moved_to), else for the one found by title. `moved` remembers the issue a rotation just
+    minutes, or 0 for a status about to be written) is checked again. A closed one is left for the open issue its
+    moved notes lead to (moved_on), else for the one found by title. `moved` remembers the issue a rotation just
     opened, and a wait or a host that reads its moved note follows it at once (follow_move). The old number stays
     readable for PREVIOUS_READ seconds (previous_coordination)."""
     path = state_path(project, f"{cli.LEAD}-coordination")
@@ -1208,10 +1208,7 @@ def coordination_issue(repo: str, project: str, moved: int | None = None, within
         if state != "closed":
             note_json(checked, time.time())
             return known
-        try:
-            target = moved_to(repo, known)
-        except (GhError, ValueError):
-            target = None  # its notes can't be read now: the title search below finds the open one
+        target = moved_on(repo, known)
         if target is not None:
             return coordination_issue(repo, project, moved=target)
     listed = json.loads(gh("issue", "list", "--repo", repo, "--state", "open", "--search", f'"{COORDINATION}" in:title',
@@ -1237,6 +1234,35 @@ def moved_to(repo: str, number: int) -> int | None:
     count = int(gh("api", f"repos/{repo}/issues/{number}", "--jq", ".comments").strip() or 0)
     pointed = tidy.notes(repo, number, count, later=False)
     return pointed[0] if pointed else None
+
+
+MAX_MOVES = 10  # the moved notes one check follows from a closed coordination issue before it searches by title
+
+
+def moved_on(repo: str, number: int) -> int | None:
+    """The open issue the closed coordination issue `number` went on in, else None, for the title search to find it.
+    Its moved note (moved_to) can name a closed issue, as when a twin whose close failed stayed open and a later
+    rotation kept it, so the note of each closed issue reached is followed in turn. Such notes can point round in a
+    circle, and a computer that followed one note every 10 minutes went round its closed issues for good, where no
+    other computer read its statuses or its host's replies. So a chain that comes back to an issue it passed, ends at
+    a closed issue with no note, or runs past MAX_MOVES gives None. An issue whose state GitHub can't give now is
+    followed, as one note always was, and checked again in 10 minutes."""
+    seen = {number}
+    for _ in range(MAX_MOVES):
+        try:
+            target = moved_to(repo, number)
+        except (GhError, ValueError):
+            return None  # its notes can't be read now: the title search finds the open one
+        if target is None or target in seen:
+            return None
+        try:
+            if gh("api", f"repos/{repo}/issues/{target}", "--jq", ".state").strip() != "closed":
+                return target
+        except GhError:
+            return target
+        seen.add(target)
+        number = target
+    return None
 
 
 PREVIOUS_READ = 10 * 60  # seconds a moved coordination issue's old one is still read (previous_coordination)

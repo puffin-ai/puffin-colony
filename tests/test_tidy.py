@@ -592,7 +592,7 @@ class Issues:
             listed = self.issues[number]["comments"]
             if "--paginate" in words:
                 return "\n".join(json.dumps(c) for c in listed)
-            page = int(re.search(r"page=(\d+)", path)[1])
+            page = int(re.search(r"[?&]page=(\d+)", path)[1])  # page=, never the per_page= before it
             return json.dumps(listed[(page - 1) * 100:page * 100])
         raise AssertionError(f"unexpected gh call: {args}")
 
@@ -652,6 +652,45 @@ def test_a_computer_whose_new_issue_a_racing_rotation_closed_moves_to_the_open_o
     assert presence.keep(CONFIG_DEMO, status, state)
     assert state["status_issue"] == 6 and wait.coordination_issue("acme/demo", "demo") == 6
     assert [c["body"] for c in github.issues[6]["comments"]] == [presence.body(status)]
+
+
+def closed_with_notes(github: Issues, moves: tuple[tuple[int, int], ...]) -> None:
+    """Give each issue a moved note to the issue it names, and close it, making both issues first."""
+    for old, new in moves:
+        for number in (old, new):
+            github.issues.setdefault(number, {"title": wait.COORDINATION, "state": "open", "body": "", "comments": []})
+        github.add_comment(old, f"Closed at 0 comments; this thread goes on in #{new}.")
+        github.issues[old]["state"] = "closed"
+
+
+def remembers(tmp_path, monkeypatch, number: int) -> None:
+    """Make `win` the computer running, remembering coordination issue `number`, last checked over 10 minutes ago."""
+    computer(tmp_path, monkeypatch, "win")
+    wait.remember_issue(wait.state_path("demo", "lead-coordination"), "acme/demo", number)
+    wait.write_json(wait.state_path("demo", "lead-coordination-checked"), time.time() - 601)
+
+
+def test_moved_notes_that_point_round_in_a_circle_leave_a_computer_on_the_open_issue_found_by_title(tmp_path,
+                                                                                                    monkeypatch):
+    # A twin whose close failed stays open with its note, and a later rotation keeps it as the lowest open issue, so the
+    # notes point round: #5 to #7, #7 to the twin #6, and #6 back to #5. The thread itself goes on in #8. Followed one
+    # note every 10 minutes, the circle held a computer on closed issues for good, where no other computer read its
+    # statuses or its host's replies.
+    github = Issues(full=5, count=0)
+    closed_with_notes(github, ((5, 7), (7, 6), (6, 5)))
+    github.issues[8] = {"title": wait.COORDINATION, "state": "open", "body": "", "comments": []}
+    monkeypatch.setattr(wait, "gh", github)
+    remembers(tmp_path, monkeypatch, 6)
+    assert wait.coordination_issue("acme/demo", "demo") == 8
+    assert wait.coordination_issue("acme/demo", "demo") == 8  # remembered and checked: no move in 10 minutes
+
+
+def test_a_moved_note_to_a_closed_issue_is_followed_on_to_the_open_one_in_one_check(tmp_path, monkeypatch):
+    github = Issues(full=5, count=0)
+    closed_with_notes(github, ((5, 6), (6, 7)))
+    monkeypatch.setattr(wait, "gh", github)
+    remembers(tmp_path, monkeypatch, 5)
+    assert wait.coordination_issue("acme/demo", "demo") == 7  # not #6, closed, for the next 10 minutes
 
 
 def test_a_status_edit_makes_no_read_and_follows_a_moved_note_its_wait_read(tmp_path, monkeypatch):
