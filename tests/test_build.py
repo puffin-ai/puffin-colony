@@ -66,6 +66,12 @@ def subagent_review(checkout, base, head, tool_id, findings=()):
 out({"type": "system", "subtype": "permission_denied", "tool_name": "Bash", "tool_use_id": "denied-1",
      "decision_reason_type": "subcommandResults", "message": "Permission to use Bash with command cat x has been denied."})
 out({"type": "user", "message": {"role": "user", "content": "a prompt given as one string"}})
+if os.environ.get("STUB_REAL_STREAM") and prompt.startswith("Read your brief at"):
+    # a builder's stream as Claude Code 2.1.309 wrote it live: its hooks, tool calls and refusals, all but its end
+    for line in Path(os.environ["STUB_REAL_STREAM"]).read_text().splitlines():
+        data = json.loads(line)
+        if data.get("type") != "result" and data.get("subtype") != "init":
+            out(data)
 role, reply = "builder", {}
 if prompt.startswith("Read your brief at"):
     brief = Path(prompt.split(" at ", 1)[1].split(" and follow")[0]).read_text()

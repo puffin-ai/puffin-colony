@@ -28,6 +28,9 @@ and sub-agents among them, the GitHub calls and writes, the pushes, the retries 
 record.json (Build.record). `--follow`, `--pause`, `--go-on` and `--stop` act on a running build, and `--status` names
 the command that resumes the builder's session in a terminal.
 
+A whole build can run on a `colony host` computer instead, with `--on <computer>` or `[build] hosts = true`: one
+build request goes there and one reply comes back, and everything above happens on that computer (remote_build.py).
+
 Headless builders are a pilot: `[build] builders = "headless"` turns this command on, and with `"panes"`, the default,
 the lead runs cards and `colony batch` with pane builders as before (headless_on). The reports go to
 `<worktrees>/<project>-build-<name>-reports`, outside the worktree, so no builder commits them.
@@ -35,6 +38,7 @@ the lead runs cards and `colony batch` with pane builders as before (headless_on
 
 from __future__ import annotations
 
+import argparse
 import contextlib
 import hashlib
 import io
@@ -83,7 +87,8 @@ RISK = {"kinds": ["migrations", "auth", "payments", "deletion"], "lines": 200}
 # large modules held about 17 minutes of one agent's module work (the plain session's sub-agents took 1.7 to 5.9
 # minutes each) and gained from fanning out, while the medium six took one plain session 1.5 minutes in all.
 LARGE = {"cards": 3, "minutes": 15}
-DEFAULTS = {"builders": "panes", "review": "session", "slim": True, "walk": True, "risk": RISK, "large": LARGE}
+DEFAULTS = {"builders": "panes", "review": "session", "slim": True, "walk": True, "risk": RISK, "large": LARGE,
+            "hosts": False}
 BUILDERS = ("panes", "headless")
 PLACEMENTS = ("session", "subagent")
 # The context cuts measured in trial 3's preflight: a first turn of 9,180 tokens against 31,135 without them, with
@@ -141,6 +146,8 @@ def settings(config: dict) -> dict:
                               "they add up to> }")
     if found["builders"] not in BUILDERS:
         raise cli.ColonyError(f'[build] builders is "panes" or "headless", not {found["builders"]!r}')
+    if not isinstance(found["hosts"], bool):
+        raise cli.ColonyError(f"[build] hosts is true or false, not {found['hosts']!r}")
     if found["review"] not in PLACEMENTS:
         raise cli.ColonyError(f'[build] review is "session" or "subagent", not {found["review"]!r}')
     risk = found["risk"]
@@ -1452,7 +1459,11 @@ def evidence(b: Build, status: str, why: str, answers: dict[str, dict], flags: l
     final = b.head() if b.wt.exists() else ""
     rec = b.record
     lines = [f"status: {status}: {why}", "", f"next: {NEXT[status]}", "",
-             *[f"> {line}" for line in b.plan.request.splitlines()], "", "## Cards"]
+             *[f"> {line}" for line in b.plan.request.splitlines()], ""]
+    if hosted := rec.get("hosted"):
+        lines += [f"Ran on {hosted['computer']} for {hosted['person']}, asked by {hosted['asked_by']} from "
+                  f"{hosted.get('lead_computer') or 'another computer'}, on account {b.account[0]}.", ""]
+    lines += ["## Cards"]
     lines += [f"- {c.title}" + (f" (Closes #{c.issue})" if c.issue else "") for c in b.plan.cards]
     lines += ["", f"## Proof at the final head `{final[:12]}`", "", "| Step | Range or head | Result |",
               "| --- | --- | --- |"]
@@ -1663,10 +1674,15 @@ def run(b: Build) -> str:
 # Watching and steering a running build
 
 
+def reports_of(config: dict, name: str) -> Path:
+    """Where a build's reports folder is on this computer, by its name, whether or not it is there yet."""
+    project = config["project"]
+    return Path(project["worktrees"]).expanduser() / f"{project['name']}-build-{name}-reports"
+
+
 def find_reports(config: dict, name: str) -> Path:
     """A build's reports folder on this computer, by its name."""
-    project = config["project"]
-    path = Path(project["worktrees"]).expanduser() / f"{project['name']}-build-{name}-reports"
+    path = reports_of(config, name)
     if not path.is_dir():
         raise cli.ColonyError(f"no build {name} on this computer: its reports would be at {path}")
     return path
@@ -1787,8 +1803,14 @@ def signal_pids(pids, signum) -> int:
 
 
 def control(config: dict, args) -> int:
-    """`colony build --status|--follow|--pause|--go-on|--stop <name>`: act on a build running on this computer."""
+    """`colony build --status|--follow|--pause|--go-on|--stop <name>`: act on a build running on this computer; with no
+    such build here, `--status` reads the replies of a host this computer asked to run it (remote_build.status)."""
     name = args.status or args.follow or args.pause or args.go_on or args.stop
+    if args.status and not reports_of(config, name).is_dir():
+        from colony import remote_build
+
+        if (code := remote_build.status(config, name)) is not None:  # a build this computer asked a host for
+            return code
     folder = find_reports(config, name)
     state = state_of(folder)
     if args.follow:
@@ -1869,12 +1891,25 @@ def plan_text(b: Build) -> str:
     return "\n".join(lines)
 
 
+def run_local(b: Build) -> str:
+    """Run the build on this computer (run), Ctrl-C stopping every agent it runs, and return its status."""
+    restore = batch.stop_on_signal(b) if threading.current_thread() is threading.main_thread() else (lambda: None)
+    try:
+        return run(b)
+    finally:
+        restore()
+
+
 def run_build(config: dict, args) -> int:
     """Run `colony build`: a control flag acts on a running build (control); else the plan runs from start to one of
     STATUSES (run), printing its final line, `colony build <name>: <status>: <why>. <pull request>`, and exiting
     EXIT[status]."""
     if any(getattr(args, key, None) for key in ("status", "follow", "pause", "go_on", "stop")):
         return control(config, args)
+    if getattr(args, "hosted", None):  # what a host runs for a build request (remote_build.take)
+        from colony import remote_build
+
+        return remote_build.run_hosted(config, args)
     if not getattr(args, "plan", None) and not getattr(args, "request", None):
         raise cli.ColonyError(f"`{cli.NAME} build` needs a plan file, `{cli.NAME} build <plan.toml>`, or the person's "
                               f"words, `{cli.NAME} build --request \"<their words>\"`")
@@ -1882,17 +1917,18 @@ def run_build(config: dict, args) -> int:
         raise cli.ColonyError('`colony build` runs headless builders, a pilot: set [build] builders = "headless" in '
                               f"{cli.DIR}/{cli.CONFIG_NAME} or {cli.DIR}/colony.local.toml to use it. With pane "
                               "builders the lead hands out cards and runs `colony batch`, as before")
+    from colony import remote_build
+
     b = make(config, args)
     if b.dry:
-        print(plan_text(b))
+        print(plan_text(b) + (f"\n\nIt would run on {args.on}, through one build request." if getattr(args, "on", None)
+                              else ""))
         return 0
+    if (host := remote_build.place(config, args, b)) is not None:
+        return remote_build.ask(config, args, b, host)
     if why := taken(b):
         raise cli.ColonyError(f"colony build {b.name}: {why}")
-    restore = batch.stop_on_signal(b) if threading.current_thread() is threading.main_thread() else (lambda: None)
-    try:
-        status = run(b)
-    finally:
-        restore()
+    status = run_local(b)
     pr = (b.record.get("pr") or {}).get("url", "")
     print(f"colony build {b.name}: {status}: {b.record['why']}." + (f" {pr}" if pr else "")
           + f"\nNext: {NEXT[status]}.\nRecord: {b.reports / 'record.json'}", flush=True)
@@ -1915,6 +1951,9 @@ def register(sub) -> None:
     p.add_argument("--from", dest="from_branch", metavar="BRANCH",
                    help="start the builder from another branch's unmerged work; its commits go into the pull request "
                         "with the builder's, and code checks and reviews them all")
+    p.add_argument("--on", metavar="COMPUTER", help="run the whole build on this live `colony host` computer, through one "
+                                                 "build request and one reply; this computer's name runs it here")
+    p.add_argument("--hosted", metavar="FILE", help=argparse.SUPPRESS)  # what a host runs for a build request
     p.add_argument("--person", help="whose accounts the sessions use")
     p.add_argument("--account", metavar="NAME", help="the account the sessions run on, instead of the pick")
     watching = p.add_mutually_exclusive_group()

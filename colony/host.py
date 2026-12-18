@@ -8,7 +8,8 @@ and each of the person's accounts signed in here with its live usage, reset time
 whose comment is older than presence.STATUS_STALE counts as gone. `--stop` removes it and `--status` says whether it
 runs.
 
-The host only reads and reports: it opens no session. It never prints a token or an `.env` value, and its status
+The host itself opens no session: its serve pass (hosting.serve) opens the helpers, runs the checks and previews,
+and runs the whole builds (remote_build) that requests ask of it. It never prints a token or an `.env` value, and its status
 counts only when one of its person's own logins wrote it (presence.read).
 """
 from __future__ import annotations
@@ -150,7 +151,7 @@ def status(config: dict, args, now: float | None = None) -> presence.Status:
     can start now (remote_checks.free_slots), which a batch with no free test slot of its own asks for, and whether it
     can install each check area `[checks] probes` names (remote_checks.able_here), so a batch asks it no round it can't
     install."""
-    from colony import capacity, hosting, remote_checks
+    from colony import capacity, hosting, remote_build, remote_checks
 
     now = time.time() if now is None else now
     person = cli.person_of(config, args)
@@ -158,7 +159,7 @@ def status(config: dict, args, now: float | None = None) -> presence.Status:
     cli.refresh_usage([folder for _, folder in accounts])
     here = cli.running_sessions(config)
     helpers = capacity.local_helpers(config, here)
-    room = capacity.limits(config, running=len(helpers))
+    room = capacity.limits(config, running=len(helpers) + remote_build.running_here(config))  # its builds too
     rows = []
     for name, folder in accounts:
         age = cli.reading_age(folder, now)
