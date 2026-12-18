@@ -677,6 +677,197 @@ def test_a_change_that_feeds_no_journey_walks_nothing_and_a_failed_walk_blocks(t
     assert [w["result"] for w in record["walks"]] == ["fail", "fail"]  # walked again on the fix, still failing
 
 
+
+# The test setup, told apart from the change
+
+E2E_MAP = """# Open
+
+```toml
+journey = "open"
+
+[[steps]]
+id = "open.event"
+name = "Open an event"
+files = ["services/calendar.py"]
+
+[[steps.checks]]
+says = "An event opens in the browser"
+by = "e2e/open.spec.mjs::opens"
+```
+"""
+# The browser check: it fails while $SETUP_BROKEN exists (the local setup), or from its $FAIL_FROM'th run on (the
+# setup breaking during a build), or while the change put "broken" in the service (the change's own bug).
+E2E_RUN = """n=$(( $(cat "$E2E_COUNT" 2>/dev/null || echo 0) + 1 )); echo $n > "$E2E_COUNT"
+if [ -e "$SETUP_BROKEN" ] || [ "$n" -ge "${FAIL_FROM:-999}" ] || grep -q broken services/calendar.py; then
+  echo "not ok 1 - opens"; exit 1
+fi
+echo "ok 1 - opens"
+"""
+
+
+@pytest.fixture
+def e2e(tmp_path, repo, monkeypatch):
+    """The repo with a browser check on the service's step, its runner counting its runs; returns its config."""
+    commit(repo, {"journeys/open.md": E2E_MAP, "e2e/open.spec.mjs": "test('opens', () => {})\n", "e2e/run.sh": E2E_RUN},
+           "a browser check")
+    git(repo, "push", "-q", "origin", "main")
+    monkeypatch.setenv("E2E_COUNT", str(tmp_path / "e2e-count"))
+    monkeypatch.setenv("SETUP_BROKEN", str(tmp_path / "setup-broken"))
+    monkeypatch.setenv("STUB_FILE", "services/calendar.py")
+    monkeypatch.setenv("STUB_TEXT", "def events():\n    return ['standup']\n")
+    return make_config(tmp_path, '[journeys]\ndir = "journeys"\n[journeys.runners]\n"e2e/*.spec.mjs" = "sh e2e/run.sh"')
+
+
+def e2e_runs(tmp_path) -> int:
+    path = tmp_path / "e2e-count"
+    return int(path.read_text()) if path.exists() else 0
+
+
+def test_a_setup_broken_on_the_base_blocks_the_build_before_any_session(tmp_path, e2e, stubs, capsys):
+    (tmp_path / "setup-broken").touch()
+    code, record = run(e2e, tmp_path, tmp_path / "repo",
+                       plan=write_plan(tmp_path, check="grep -q standup services/calendar.py"))
+    assert (code, record["status"]) == (1, build.BLOCKED)
+    assert record["why"].startswith("the test setup is broken, not the change: the browser checks fail on the base")
+    assert "e2e/open.spec.mjs::opens fail" in record["why"] and record["next"] == build.SETUP_NEXT
+    assert claude_calls(stubs) == [] and gh_calls(stubs) == []  # no builder, no draft
+    assert "the test setup is broken" in capsys.readouterr().out
+    # Fixed, the setup is checked again: a failure is never reused, so the next build runs.
+    (tmp_path / "setup-broken").unlink()
+    code, record = run(e2e, tmp_path, tmp_path / "repo", name="b2",
+                       plan=write_plan(tmp_path, check="grep -q standup services/calendar.py"))
+    assert record["status"] == build.READY, record["why"]
+    assert record["setup"]["failing"] == {}
+
+
+def test_a_setup_pass_is_reused_for_the_next_build_on_the_same_base(tmp_path, e2e, stubs):
+    plan = write_plan(tmp_path, check="grep -q standup services/calendar.py")
+    run(e2e, tmp_path, tmp_path / "repo", plan=plan)
+    first = e2e_runs(tmp_path)  # the setup check, and the change's own run of the step
+    assert first == 2
+    code, record = run(e2e, tmp_path, tmp_path / "repo", name="b2", plan=plan)
+    assert record["status"] == build.READY and e2e_runs(tmp_path) == first + 1  # the change's run alone
+    e2e["build"]["setup_minutes"] = 0
+    run(e2e, tmp_path, tmp_path / "repo", name="b3", plan=plan)
+    assert e2e_runs(tmp_path) == first + 3
+
+
+def test_a_browser_check_that_fails_on_the_base_too_ends_the_build_on_the_setup(tmp_path, e2e, stubs, monkeypatch):
+    monkeypatch.setenv("FAIL_FROM", "2")  # the setup passes at the start, then breaks during the build
+    code, record = run(e2e, tmp_path, tmp_path / "repo",
+                       plan=write_plan(tmp_path, check="grep -q standup services/calendar.py"))
+    assert record["status"] == build.BLOCKED and record["setup_broken"]
+    assert "fail on the base" in record["why"] and "so they are not the change's" in record["why"]
+    assert [c["role"] for c in claude_calls(stubs)] == ["builder"]  # no fix round on the setup's failure
+    assert e2e_runs(tmp_path) == 3 and record["setup"]["after"] == 1
+    assert record["next"] == build.SETUP_NEXT
+
+
+def test_a_browser_check_that_passes_on_the_base_is_the_changes_and_goes_to_the_builder(
+        tmp_path, e2e, stubs, monkeypatch):
+    monkeypatch.setenv("STUB_TEXT", "def events():\n    return ['standup', 'broken']\n")
+    monkeypatch.setenv("STUB_FIXED", "def events():\n    return ['standup']\n")
+    code, record = run(e2e, tmp_path, tmp_path / "repo",
+                       plan=write_plan(tmp_path, check="grep -q standup services/calendar.py"))
+    assert record["status"] == build.READY, record["why"]
+    assert not record.get("setup_broken")
+    roles = [c["role"] for c in claude_calls(stubs)]
+    assert roles[:2] == ["builder", "reviewer"] and "builder" in roles[2:]  # the failure went back to the builder
+    assert [x["result"] for x in record["checks"]][:1] == ["fail"]
+
+
+def test_a_new_browser_test_that_fails_on_its_own_bug_is_the_changes_not_the_setups(tmp_path, e2e, stubs, monkeypatch):
+    # The change adds a step and its browser test, which fails until the fix: the base has neither.
+    added = E2E_MAP.replace("open.event", "open.new").replace("::opens", "::shows new").replace('journey = "open"',
+                                                                                              'journey = "new"')
+    monkeypatch.setenv("STUB_FILE", "journeys/new.md")
+    monkeypatch.setenv("STUB_TEXT", added)
+    run_new = E2E_RUN.replace('echo "ok 1 - opens"', 'echo "ok 1 - opens"; if [ -e journeys/fixed ]; then '
+                              'echo "ok 2 - shows new"; else echo "not ok 2 - shows new"; exit 1; fi')
+    commit(tmp_path / "repo", {"e2e/run.sh": run_new, "e2e/open.spec.mjs": "test('opens')\ntest('shows new')\n"},
+           "the runner knows the new test")
+    git(tmp_path / "repo", "push", "-q", "origin", "main")
+    monkeypatch.setenv("STUB_FIX_FILE", "journeys/fixed")
+    code, record = run(e2e, tmp_path, tmp_path / "repo",
+                       plan=write_plan(tmp_path, check="true", extra='steps = ["open.new"]\n'))
+    assert not record.get("setup_broken"), record["why"]
+    assert record["checks"][0]["result"] == "fail"  # the new test failed on the change
+    assert "builder" in [c["role"] for c in claude_calls(stubs)][1:]  # the failure went back to the builder
+
+
+def test_only_the_checks_that_failed_on_the_change_are_run_again_on_the_base(tmp_path, e2e, stubs, monkeypatch):
+    monkeypatch.setenv("STUB_TEXT", "def events():\n    return ['standup', 'broken']\n")
+    monkeypatch.setenv("STUB_FIXED", "def events():\n    return ['standup']\n")
+    calls = []
+    real = build.setup_check
+    monkeypatch.setattr(build, "setup_check", lambda b, root, reuse=True, only=None: calls.append((reuse, only))
+                        or real(b, root, reuse, only))
+    code, record = run(e2e, tmp_path, tmp_path / "repo",
+                       plan=write_plan(tmp_path, check="grep -q standup services/calendar.py"))
+    assert calls == [(True, None), (False, {"e2e/open.spec.mjs::opens"})]
+    assert record["status"] == build.READY and not record.get("setup_broken"), record["why"]
+    assert (tmp_path / "wt" / "demo-build-bunch-base").is_dir()  # the base's own worktree, never the walk's
+
+
+def test_a_walker_that_cannot_reach_a_flow_for_the_setup_blocks_the_build_without_a_fix(
+        tmp_path, repo, stubs, monkeypatch):
+    config = make_config(tmp_path, '[journeys]\ndir = "journeys"')
+    monkeypatch.setenv("STUB_FILE", "services/calendar.py")
+    monkeypatch.setenv("STUB_TEXT", "def events():\n    return ['standup']\n")
+    monkeypatch.setenv("STUB_WALK", "walk: blocked\nblocked: the sign-in code never arrives — the mail catcher "
+                                    "holds no message\n")
+    code, record = run(config, tmp_path, repo, plan=write_plan(tmp_path, check="grep -q standup services/calendar.py"))
+    assert record["status"] == build.BLOCKED and record["setup_broken"]
+    assert "the walker could not reach the flows on the local setup: the sign-in code never arrives" in record["why"]
+    assert [c["role"] for c in claude_calls(stubs)] == ["builder", "reviewer", "walker"]
+    assert "`walk: blocked`" in claude_calls(stubs)[2]["prompt"]
+    assert record["walks"][0]["result"] == "blocked" and record["walks"][0]["findings"] == []
+    assert build.walk_result("walk: pass\n") == "pass" and build.walk_result("walk: fail\n") == "fail"
+
+
+def test_a_plans_own_area_check_the_planned_run_covers_is_left_out():
+    config = {"project": {"fast_check": "python3 tools/checks.py {areas} --fast",
+                          "checks": "python3 tools/checks.py {areas} --keep-going"},
+              "checks": {"areas": {"web": ["web/"], "ops": ["ops/"], "backend": ["backend/"]}, "all": "all"}}
+    every = ["web", "ops", "backend"]
+    planned = "python3 tools/checks.py all --fast"
+    assert build.subsumed(config, "python3 tools/checks.py backend --fast", planned, every)
+    assert build.subsumed(config, "python3 tools/checks.py web backend --fast", planned, every)
+    assert build.subsumed(config, "python3 tools/checks.py web --fast", "python3 tools/checks.py web ops --fast",
+                          ["web", "ops"])
+    # A check of an area the planned run leaves out stays: the planned run does not cover it.
+    assert not build.subsumed(config, "python3 tools/checks.py backend --fast", "python3 tools/checks.py web --fast",
+                              ["web"])
+    assert not build.subsumed(config, "python3 tools/checks.py all --fast", "python3 tools/checks.py web --fast",
+                              ["web"])
+    assert not build.subsumed(config, "python3 tools/checks.py backend --fast -k mail", planned, every)  # narrower
+    assert not build.subsumed(config, "python3 tools/checks.py nope --fast", planned, every)  # not an area
+    assert not build.subsumed(config, "pytest tests/test_mail.py", planned, every)
+    assert not build.subsumed(config, "python3 tools/checks.py backend --fast", "", every)  # nothing planned
+    bare = {**config, "project": {"checks": "{areas}"}}  # a template with no command of its own drops nothing
+    assert not build.subsumed(bare, "web", "web ops", ["web", "ops"])
+
+
+def test_a_build_runs_the_planned_area_check_and_not_the_plans_narrower_one(tmp_path, repo, stubs, monkeypatch):
+    config = make_config(tmp_path, '[checks]\nareas = { svc = ["services/"], docs = ["docs/"] }')
+    config["project"]["checks"] = config["project"]["fast_check"] = "true {areas}"
+    monkeypatch.setenv("STUB_FILE", "services/calendar.py")
+    plan = write_plan(tmp_path, check="true svc", extra='[[cards]]\ntitle = "Docs"\ntask = "t"\nchecks = ["true docs"]\n')
+    code, record = run(config, tmp_path, repo, plan=plan)
+    assert record["status"] == build.READY, record["why"]
+    first = record["checks"][0]
+    # The plan's `true svc` is the planned run itself; its `true docs` checks an area the change leaves, so it stays.
+    assert first["dropped"] == ["true svc"] and first["cmd"].count("true svc") == 1 and "true docs" in first["cmd"]
+
+
+def test_the_setup_settings_are_checked():
+    assert build.settings({})["setup"] is True and build.settings({})["setup_minutes"] == 60
+    with pytest.raises(cli.ColonyError, match="setup is true or false"):
+        build.settings({"build": {"setup": "yes"}})
+    with pytest.raises(cli.ColonyError, match="setup_minutes"):
+        build.settings({"build": {"setup_minutes": -1}})
+
+
 # Watching, steering and the dry run
 
 
