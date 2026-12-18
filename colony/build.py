@@ -71,6 +71,7 @@ NEXT = {READY: "give the person the pull request; the merge is theirs",
                  "`colony build` again under a new --name",
         PERSON: "ask the person the one decision above; on their yes to risk-flagged work they mark the pull request "
                 "ready, and on a disputed finding their answer goes into a new plan"}
+REVIEW_CONTEXT = "colony/review"  # the commit status a ready build posts on the reviewed head (review_status)
 MAX_ROUNDS = 2  # review rounds: a full review, then one read of the fix; a third is the person's call
 # The review's depth and the person's yes, as data. A change on the risk list (cycle.risks_of) under one of `kinds`
 # gets two reviewers at once, the walk and the person's yes. At least `lines` changed lines of code (cycle.counts:
@@ -1080,6 +1081,7 @@ def review_round(b: Build, r: int, base: str, head: str, earlier: list[dict], an
 
     with b.step(f"review-{r}"), futures.ThreadPoolExecutor(max_workers=len(letters)) as pool:
         seats_done = list(pool.map(seat, letters))
+    undo_probes(b, head, r)
     entry = {"round": r, "placement": "session", "base": base, "head": head, "seats": len(letters),
              "diff_sha256": hashlib.sha256(diff.read_bytes()).hexdigest(), "findings": [], "verdicts": [],
              "sessions": [s[3] for s in seats_done], "accounts": [s[4] for s in seats_done],
@@ -1091,6 +1093,20 @@ def review_round(b: Build, r: int, base: str, head: str, earlier: list[dict], an
     b.record["reviews"].append(entry)
     b.save_record()
     return entry
+
+
+def undo_probes(b: Build, head: str, r: int) -> None:
+    """A reviewer may run probes in the checkout (prompts/build-review.md), never change it: put back anything a probe
+    left, a moved head, an edited file or a new one that git would commit, and note it in the record, so no reviewer's
+    leftover reaches a commit."""
+    moved = b.head() != head
+    left = b.git("status", "--porcelain", check=False)
+    if not moved and not left:
+        return
+    b.git("reset", "-q", "--hard", head)
+    b.git("clean", "-fdq")
+    b.record.setdefault("reviewer_leftovers", []).append(
+        {"round": r, "at": b.seconds(), "moved_head": moved, "files": left.splitlines()[:20]})
 
 
 def tool_text(content) -> str:
@@ -1566,6 +1582,7 @@ def finish(b: Build, status: str, why: str, answers: dict[str, dict], flags: lis
                      f"body={body.read_text()}")
                 if status == READY:
                     batch.record_gate(b)  # the gate record the ready guard reads, at the exact reviewed head
+                    review_status(b, final, pr)
                     b.gh("pr", "ready", str(pr["number"]), "--repo", b.project["repo"])
                     b.record["ready_at"] = now()
                 elif not held.get("isDraft", True):  # marked ready by anything but code: take it back
@@ -1585,6 +1602,17 @@ def finish(b: Build, status: str, why: str, answers: dict[str, dict], flags: lis
     b.save()
     b.save_record()
     return status
+
+
+def review_status(b: Build, sha: str, pr: dict) -> None:
+    """Post REVIEW_CONTEXT as a success on the exact commit code checked and had reviewed. GitHub binds a commit status
+    to its commit, so any later push leaves the pull request's new head without it: with REVIEW_CONTEXT required on
+    the base (`colony safety protect`), GitHub itself refuses the merge until a new build proves the new head, with no
+    one running `--status`."""
+    b.gh("api", "-X", "POST", f"repos/{b.project['repo']}/statuses/{sha}", "-f", "state=success",
+         "-f", f"context={REVIEW_CONTEXT}", "-f", f"target_url={pr.get('url') or ''}",
+         "-f", "description=checks and an independent review cover this exact commit")
+    b.record["review_status"] = {"context": REVIEW_CONTEXT, "sha": sha, "at": now()}
 
 
 INTERVENTIONS_NOTE = ("counts only what reached `colony build` (--pause, --go-on, --stop); what the person says to the "

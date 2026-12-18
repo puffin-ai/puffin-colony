@@ -325,7 +325,12 @@ def gh_read(argv: list[str], cwd: str = "") -> subprocess.CompletedProcess:
     if (left := limited_for()) > 0:
         LIMITED["seconds"] = max(LIMITED.get("seconds", 0.0), left)
         return subprocess.CompletedProcess(argv, 1, "", "rate-limited")
-    run = subprocess.run(argv, cwd=cwd or None, capture_output=True, text=True, timeout=time_left(GH_TIMEOUT))
+    try:
+        run = subprocess.run(argv, cwd=cwd or None, capture_output=True, text=True, timeout=time_left(GH_TIMEOUT))
+    except subprocess.TimeoutExpired:
+        # A read can expire at its own limit or at the guard deadline. Preserve the latter's refusal reason.
+        time_left(GH_TIMEOUT)
+        raise
     if run.returncode and GH_RATE.search(run.stderr or ""):
         LIMITED["seconds"] = max(LIMITED.get("seconds", 0.0), limited_for() or LIMIT_RETRY)
     return run

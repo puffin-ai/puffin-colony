@@ -3003,6 +3003,25 @@ def test_the_ruleset_never_locks_what_colony_itself_pushes_for_a_release():
     assert not any(fnmatch.fnmatchcase("refs/heads/demo/feature", pattern) for pattern in exclude)
 
 
+def test_the_ruleset_requires_the_build_review_status_only_where_colony_build_is_on():
+    """Trial 5: a push after the review left the pull request ready until someone ran `colony build --status`. With
+    headless builds on, the ruleset requires the review status code posts on the exact reviewed commit, so GitHub
+    itself holds the merge of any newer head."""
+    from colony import build
+
+    config = {"project": {"name": "demo", "base": "dev"}}
+    assert "required_status_checks" not in [rule["type"] for rule in guards.ruleset(config, 0)["rules"]]
+    config["build"] = {"builders": "headless"}
+    rule = next(rule for rule in guards.ruleset(config, 0)["rules"] if rule["type"] == "required_status_checks")
+    assert rule["parameters"]["required_status_checks"] == [{"context": build.REVIEW_CONTEXT}]
+
+
+def test_the_build_note_tells_a_refused_session_to_hand_the_command_to_the_person():
+    """Trial 5: auto mode's classifier refused a lead's background `colony build`. The note has it show the person the
+    command to run after `!`, never retry it or work around it."""
+    assert "do not retry it or work around it" in guards.BUILD_NOTE and "after `!`" in guards.BUILD_NOTE
+
+
 def test_safety_protect_makes_the_ruleset_once_then_brings_it_up_to_date(tmp_path, monkeypatch, capsys):
     for existing, call in (("", "api -X POST repos/acme/demo/rulesets --input -"),
                            ("42", "api -X PUT repos/acme/demo/rulesets/42 --input -")):
