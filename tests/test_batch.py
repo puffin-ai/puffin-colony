@@ -538,6 +538,10 @@ def test_a_batch_loops_a_fix_to_its_card_and_opens_the_pr(repo, config, stubs, c
     assert "fix b" in log and "docs(colony): batch b1 reports" in log
     assert git(origin, "show", "demo/batch-b1:gen/api.json") == '{"b": 1}'
     assert "demo/fix-b1-12-r1" in git(repo, "branch", "--list", "demo/fix-*")
+    from colony import wait  # the ready guard lets a session mark a pull request ready at the head the batch gated
+
+    gates = wait.read_json(batch.gates_path("demo"), {})
+    assert gates[git(origin, "rev-parse", "demo/batch-b1")]["batch"] == "b1"
     reports = Path(config["project"]["worktrees"]) / "demo-batch-b1" / ".colony" / "reports" / "b1"
     body = (reports / "pr.md").read_text()
     result = (reports / "result.md").read_text()
@@ -1644,9 +1648,11 @@ def test_a_card_named_by_keep_open_is_referenced_not_closed_and_a_stray_one_is_r
 
 
 def test_tidy_at_the_end_runs_colony_tidy_on_the_repo_in_the_background_and_a_failure_never_changes_the_batch(
-        repo, config, capsys, monkeypatch):
+        repo, config, capsys, monkeypatch, tmp_path):
     """Trial c-bunch-1: tidy's closes, board reads and branch deletes held `colony batch` 13 s past its pull request,
     so the lead heard of it 13 s late. Tidy now starts in the background and the batch returns."""
+    monkeypatch.setenv("HOME", str(tmp_path))  # its state file goes to a home of its own, never the real ~/.colony
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
     started = []
     monkeypatch.setattr(portable, "start_group", lambda cmd, **kwargs: started.append((cmd, kwargs)))
     b = batch.Batch.from_args(config, batch_args(repo, "11=card/a"))

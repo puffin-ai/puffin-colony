@@ -91,6 +91,7 @@ from colony import cards as card_lines
 from colony import cli, configs, folders, portable, remote_checks
 
 REPORTS = f"{cli.DIR}/reports"  # each batch's reports folder, inside its worktree
+GATES = "gates"  # the gate record, each head commit a batch opened its pull request at (record_gate)
 RISKS_PLACE = "- the batch's risk list, from `colony tier` at each round's head"  # a dry run's stand-in
 PROVIDER_KEYS = ("ANTHROPIC_API_KEY", "OPENAI_API_KEY")
 OPEN = re.compile(r"open:\s*(\d+)\b", re.I)
@@ -4305,7 +4306,30 @@ def open_pr(b: Batch) -> str:
     body.write_text(pr_body(b), newline="\n")
     commit_reports(b, result_line(len(b.state.get("carried") or [])))
     _run(push_cmd(b), b.wt)
+    record_gate(b)
     return _run(pr_cmd(b, body), b.wt).stdout.strip()
+
+
+def gates_path(project: str) -> Path:
+    """The gate record, ~/.colony/<project>/gates.json: {<full head sha>: {"batch", "branch", "at"}}, one entry for each
+    head commit a gate passed and opened its pull request at. record_gate writes it, and the guard reads it from the
+    same place (wait_guard.gated), so any other gate that writes it keeps this shape."""
+    from colony import wait
+
+    return wait.state_path(project, GATES)
+
+
+def record_gate(b: Batch) -> None:
+    """Note the head commit the batch pushed for its pull request in this computer's gate record,
+    ~/.colony/<project>/gates.json, by its full sha: the guard lets a session open a pull request that is no draft, or
+    mark one ready, only at a commit this record holds (wait_guard.ready_refusal)."""
+    from colony import wait
+
+    path = gates_path(b.project["name"])
+    held = wait.read_json(path, {})
+    held = held if isinstance(held, dict) else {}
+    wait.write_json(path, {**held, b.git("rev-parse", "HEAD"): {"batch": b.name, "branch": b.branch,
+                                                                "at": time.time()}})
 
 
 def land(b: Batch, url: str, why_not: str = "") -> str:

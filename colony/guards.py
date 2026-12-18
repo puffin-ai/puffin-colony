@@ -2,8 +2,8 @@
 
 `colony suppressions` holds each file's count of lint and type suppressions to `.colony/suppressions.json`, a record
 that only shrinks. `colony hooks install` merges Colony's hooks into `.claude/settings.json`, keeping the hooks already
-there: the wait guard (hooks/wait_guard.py, copied into `.colony/hooks/`), which also holds the push, merge and kill
-guards; three that post a line on the coordination issue, `prompted` and `asking` when a builder waits on a
+there: the wait guard (hooks/wait_guard.py, copied into `.colony/hooks/`), which also holds the push, merge, ready and
+kill guards; three that post a line on the coordination issue, `prompted` and `asking` when a builder waits on a
 permission pop-up, and
 `stopped` when a turn ends on an error; the prompt hook, `unread`, which shows a session the lines addressed to it
 that it hasn't read, when it starts and before each prompt; `ended`, when a session ends; and `tasks`, at the end of

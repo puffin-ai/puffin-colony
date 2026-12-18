@@ -854,6 +854,23 @@ def test_one_run_makes_at_most_tidy_writes_github_changes_the_finished_cards_and
     assert "left for later runs, past this run's [limits] tidy_writes: 3 board items to archive" in out
 
 
+def test_tidy_writes_0_makes_no_github_change_at_all(gh, repo, capsys):  # noqa: F811
+    """Trial 2: the end-of-batch tidy could not be turned down to no writes, since [limits] tidy_writes had to be at
+    least 1. With 0 a run changes nothing on GitHub, a rotation included, and says what waits."""
+    gh.answer("api repos/acme/demo/issues/5", {"state": "open", "title": wait.COORDINATION, "comments": 250})
+    quiet(gh, issues=[{"number": 5, "title": wait.COORDINATION}],
+          items=[card(20, "In progress", "2026-10-20 10:00 UTC"), card(40, "Done", "2026-10-01 10:00 UTC"),
+                 card(55, "Done", "2026-11-04 10:00 UTC")])
+    assert tidy.run_tidy({**CONFIG, "limits": {"tidy_writes": 0}}, repo) == 0
+    assert changes(gh) == []
+    out = capsys.readouterr().out
+    assert "left for later runs, past this run's [limits] tidy_writes: " in out and "1 issues to rotate" in out
+    with pytest.raises(cli.ColonyError, match="tidy_writes must be a whole number of at least 0, not -1"):
+        tidy.limits({"limits": {"tidy_writes": -1}})
+    with pytest.raises(cli.ColonyError, match="stale_days must be a whole number of at least 1, not 0"):
+        tidy.limits({"limits": {"stale_days": 0}})
+
+
 def test_a_card_whose_close_waits_for_a_later_run_keeps_its_worktree_and_branch(gh, repo, monkeypatch):  # noqa: F811
     quiet(gh, items=[card(60, "Done", "2026-11-04 10:00 UTC"), card(61, "Done", "2026-11-04 10:00 UTC")])
     seen = {}

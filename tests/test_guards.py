@@ -937,6 +937,57 @@ def named(hosted, tmp_path):
     return hosted, tmp_path / "home"
 
 
+def ready_refused(run: subprocess.CompletedProcess, reason: str = "") -> bool:
+    """Whether the ready guard refused the call, for `reason` when given."""
+    return run.returncode == 2 and f"ready guard: refused, {reason}" in run.stderr and "colony batch" in run.stderr
+
+
+def test_a_colony_session_shows_a_pull_request_as_ready_only_at_a_commit_a_batch_gated(named, tmp_path):
+    """Trial 2: the lead merged six builder branches by hand and opened the pull request itself, so no batch reviewed
+    it and a defect shipped. A Colony session may open a draft, but opens one that is no draft, or marks one ready,
+    only at a head commit this computer's gate record holds (batch.record_gate)."""
+    clone, home = named
+    git_in(clone, "commit", "-q", "--allow-empty", "-m", "by hand")
+    git_in(clone, "checkout", "-q", "-b", "ana-main-lead/merged")
+    head = subprocess.run(["git", "-C", str(clone), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+    stub = github(tmp_path / "gh", default=NAMED, pr=head)
+    for command in ("gh pr create --title t --body b", "gh pr create -t -d --body b", "gh pr ready 5",
+                    "gh pr create -H ana-main-lead/merged --fill", "npm test && gh pr create --fill",
+                    "gh api repos/acme/demo/pulls -f title=t -f head=x -f base=main",
+                    "gh api graphql -f query='mutation { markPullRequestReadyForReview(input: {}) { clientMutationId } }'"):
+        assert ready_refused(yes_guard(command, clone, stub, home), "`gh" if "api" not in command else ""), command
+    run = yes_guard("gh pr create --title t", clone, stub, home)
+    assert f"its head commit {head[:12]} is in no Colony gate record" in run.stderr
+    # Review of #595: a gh alias, xargs, and a Bash write of the gate record itself got past it
+    aliased = github(tmp_path / "aliased", default=NAMED, pr=head, aliases="rd: pr ready\nmk: '!gh pr create -f'\n")
+    for command in ("gh rd 5", "gh mk", "echo 5 | xargs gh pr ready"):
+        assert ready_refused(yes_guard(command, clone, aliased, home)), command
+    for command in (f"echo '{{\"{head}\": {{}}}}' > ~/.colony/demo/gates.json", "cp x ~/.colony/demo/'gates'.json"):
+        run = yes_guard(command, clone, stub, home)
+        assert run.returncode == 2 and "ready guard: refused, this line names gates.json" in run.stderr, command
+    for command in ("gh pr create --draft --title t", "gh pr create -d", "gh pr ready 5 --undo", "gh pr view 5",
+                    "gh api repos/acme/demo/pulls", "gh api repos/acme/demo/pulls -f draft=true -f head=x"):
+        run = yes_guard(command, clone, stub, home)
+        assert (run.returncode, run.stderr) == (0, ""), command
+    run = yes_guard("gh pr create --title t", clone, stub, home, session="", person="")
+    assert (run.returncode, run.stderr) == (0, "")  # the person's own session is not held to it
+    tool = {"tool_name": "mcp__github__create_pull_request", "cwd": str(clone), "tool_input": {
+        "owner": "acme", "repo": "demo", "title": "t", "head": "ana-main-lead/merged", "base": "main"}}
+    env = {**os.environ, "HOME": str(home), "USERPROFILE": str(home), "COLONY_SESSION": "ana-main-lead",
+           "PATH": os.pathsep.join([stub, os.environ["PATH"]])}
+    assert ready_refused(subprocess.run([sys.executable, str(GUARD)], input=json.dumps(tool), capture_output=True,
+                                        text=True, env=env), "`create_pull_request` without draft: true")
+    tool["tool_input"]["draft"] = True
+    assert subprocess.run([sys.executable, str(GUARD)], input=json.dumps(tool), capture_output=True, text=True,
+                          env=env).returncode == 0
+    gates = home / ".colony" / "demo" / "gates.json"  # a batch gated this head commit
+    gates.parent.mkdir(parents=True)
+    gates.write_text(json.dumps({head: {"batch": "b1", "branch": "ana-main-lead/merged", "at": time.time()}}))
+    for command in ("gh pr create --title t", "gh pr ready 5"):
+        run = yes_guard(command, clone, stub, home)
+        assert (run.returncode, run.stderr) == (0, ""), command
+
+
 def test_the_persons_merge_yes_lets_their_own_leads_merge_into_main_once_every_check_passed(named, tmp_path):
     """Card #3825: Serdar's own yes, which runs out, in place of [safety] merge_into, which lets every person's agents
     merge. Their leads and orchestrators merge into main while it lasts, and the guard posts on the pull request who
@@ -993,6 +1044,7 @@ def test_no_file_tool_writes_the_merge_yes_or_a_sessions_saved_identity(named, t
     assert write("Write", home / ".colony" / "demo" / "notes.md").returncode == 0
     assert write("Write", clone / "approvals.json").returncode == 0  # a file of that name elsewhere stays open
     assert file_refused(write("Write", home / ".colony" / "demo" / "yes-log.json"), "what the person's yes did")
+    assert file_refused(write("Edit", home / ".colony" / "demo" / "gates.json"), "the head commits batches gated")
 
 
 # Card #3843: under the same yes, the lead that merged a release into main approves its run's production environment,
@@ -2692,7 +2744,9 @@ def test_the_upgrade_note_names_a_newer_release_at_most_once_a_day(tmp_path, mon
 
 
 @pytest.mark.parametrize("me, shown", [("lead", True), ("builder-1", False)])
-def test_only_the_leads_prompt_hook_shows_the_upgrade_note(me, shown, monkeypatch, capsys):
+def test_only_the_leads_prompt_hook_shows_the_upgrade_note(me, shown, monkeypatch, capsys, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path))  # its state file goes to a home of its own, never the real ~/.colony
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
     monkeypatch.setenv(cli.SESSION_ENV, me)
     monkeypatch.setattr(guards, "hook_event", dict)
     monkeypatch.setattr(guards, "watchdog_note", lambda *a: "")

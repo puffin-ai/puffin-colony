@@ -1767,6 +1767,72 @@ def test_open_refuses_a_helper_past_this_computers_slots_unless_a_host_takes_it(
     assert cli.open_builder(config, args) == 0 and launched == ["builder-5"]
 
 
+def test_a_helper_opened_here_holds_its_slot_before_claude_code_lists_it_whoever_opens_it(host, monkeypatch):
+    """Trial 2: six `colony open`s two seconds apart opened six helpers on a cap of 3. Each helper waited on Claude
+    Code's trust question, so `claude agents` listed none of them, and every open counted no helper running."""
+    for name in ("main", "team", "spare"):
+        usage(host.parent / name, five=10, week=10)
+    config = load("[machine]\nmax_helpers = 3\n")
+    stub(host.parent, "claude", "exit 0")
+    monkeypatch.setattr(cli.sys.stdin, "isatty", lambda: False, raising=False)  # a background session
+    monkeypatch.setattr(presence, "everyone", lambda config: ([], [], ""))
+    monkeypatch.setattr(cli, "running_sessions", lambda config: [])  # Claude Code lists none of them yet
+    monkeypatch.setattr(capacity, "machine", lambda config: capacity.Machine(8, 32, 24, 100, 0.5))
+    monkeypatch.setattr(capacity, "wait_for_room", lambda limit, note: 0.0)
+
+    def opens(name: str, args=None) -> None:
+        cli.open_builder(config, args or argparse.Namespace(name=name, person="ana", account=None, dry_run=False,
+                                                            here=False))
+
+    for n in (1, 2, 3):
+        opens(f"builder-{n}")
+    assert capacity.local_helpers(config, []) == ["builder-1", "builder-2", "builder-3"]
+    with pytest.raises(cli.ColonyError, match="builder-4 did not open: this computer runs its most helpers, 3"):
+        opens("builder-4")
+    joining = argparse.Namespace(name="builder-4", person="ana", account="team", dry_run=False, here=False)
+    with pytest.raises(hosting.NoRoom, match="builder-4 did not open: this computer runs its most helpers, 3"):
+        cli.launch(config, joining, "builder-4", "builder", "go")  # `colony join` and every other caller too
+    capacity.forget_opening(config, ["builder-1"])  # `colony stop builder-1` frees its slot at once
+    opens("builder-4")
+    later = time.time() + capacity.OPENING
+    assert capacity.local_helpers(config, [], now=later) == []  # one that never started stops counting
+
+
+def test_two_helpers_opened_at_once_never_both_take_the_last_slot(host, monkeypatch):
+    """Review of #595: the count and the helper's note were two steps with no lock, so two opens at once could both
+    count 2 helpers on a cap of 3 and both open. launch now counts and notes under one lock."""
+    for name in ("main", "team", "spare"):
+        usage(host.parent / name, five=10, week=10)
+    config = load("[machine]\nmax_helpers = 3\n")
+    stub(host.parent, "claude", "exit 0")
+    monkeypatch.setattr(cli.sys.stdin, "isatty", lambda: False, raising=False)  # a background session
+    monkeypatch.setattr(presence, "everyone", lambda config: ([], [], ""))
+    monkeypatch.setattr(capacity, "machine", lambda config: capacity.Machine(8, 32, 24, 100, 0.5))
+    for n in (1, 2):
+        capacity.remember_opened(config, f"builder-{n}", "builder", "main", "ana", "")
+
+    def slow_listing(config):  # each count takes a while, so the two opens overlap
+        time.sleep(0.5)
+        return []
+    monkeypatch.setattr(cli, "recent_sessions", slow_listing)
+    results = {}
+
+    def opens(name: str) -> None:
+        args = argparse.Namespace(name=name, person="ana", account="team", dry_run=False, here=False)
+        try:
+            results[name] = cli.launch(config, args, name, "builder", "go")
+        except hosting.NoRoom as e:
+            results[name] = str(e)
+    threads = [threading.Thread(target=opens, args=(f"builder-{n}",)) for n in (3, 4)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert sorted(map(str, results.values())) == ["0", f"builder-{4 if results['builder-3'] == 0 else 3} did not "
+                                                       "open: this computer runs its most helpers, 3"]
+    assert len(capacity.local_helpers(config, [])) == 3
+
+
 def test_open_past_the_load_limit_goes_at_once_to_a_live_host_with_a_free_slot(host, monkeypatch):
     """Bench run 2026-12-02-4: `colony open` on a Mac at load 86 on 18 cores waited about 12 minutes in the load queue
     while a host reported 2 free slots, and reached the host only once the load dropped: it waited for this

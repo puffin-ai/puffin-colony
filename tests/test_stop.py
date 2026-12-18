@@ -78,6 +78,37 @@ def test_stop_tells_the_other_leads_in_startup_mode_and_no_one_in_solo_mode(sess
     assert board == ["@all demo-staff stopped on " + presence.computer()]
 
 
+def test_stop_stops_this_clones_sessions_never_another_clones_of_the_same_names(sessions, board, tmp_path,
+                                                                                monkeypatch, capsys):
+    """Trial 2: `colony stop builder-1` in a fresh clone found the old builder-1 of another checkout of the same
+    project, kept it for that checkout's uncommitted work, and left the trial's own builder-1 running."""
+    ours, theirs = tmp_path / "trial", tmp_path / "calendar"
+    for folder in (ours, theirs):
+        git(tmp_path, "init", "-q", str(folder))
+        git(folder, "-c", "user.name=a", "-c", "user.email=a@b", "commit", "-q", "--allow-empty", "-m", "start")
+    tree = tmp_path / "trees" / "builder-2"
+    git(ours, "worktree", "add", "-q", "-b", "builder-2/7", str(tree))
+    (theirs / "draft.txt").write_text("not committed\n")
+    listed = [{"kind": "background", "name": "demo-builder-1", "id": "old1", "sessionId": "o1", "cwd": str(theirs),
+               "config_dir": "~/.claude"},
+              {"kind": "background", "name": "demo-builder-1", "id": "new1", "sessionId": "n1", "cwd": str(ours),
+               "config_dir": "~/.claude"},
+              {"kind": "background", "name": "demo-builder-2", "id": "new2", "sessionId": "n2", "cwd": str(tree),
+               "config_dir": "~/.claude"},
+              {"kind": "background", "name": "demo-builder-3", "id": "old3", "sessionId": "o3",
+               "cwd": str(theirs / "gone"), "config_dir": "~/.claude"}]
+    monkeypatch.setattr(cli, "running_sessions", lambda config: listed)
+    ended = []
+    monkeypatch.setattr(stop, "stop_background", lambda agent: ended.append(agent["id"]))
+    monkeypatch.chdir(ours)
+    assert stop.stop(CONFIG, Namespace(names=["builder-1"], force=False)) == 0
+    assert ended == ["new1"] and "uncommitted" not in capsys.readouterr().out
+    with pytest.raises(cli.ColonyError, match="no session named builder-3"):
+        stop.stop(CONFIG, Namespace(names=["builder-3"], force=False))
+    assert stop.stop(CONFIG, Namespace(names=[], force=False)) == 0
+    assert ended == ["new1", "new1", "new2"]  # every other session of this clone, a worktree's too, and none of theirs
+
+
 def test_stop_names_sessions_and_force_takes_one_with_uncommitted_work(sessions, board):
     assert stop.stop(CONFIG, Namespace(names=["auth"], force=True)) == 0
     assert sessions == ["demo-auth"]
@@ -98,7 +129,12 @@ def test_stop_of_a_session_the_ledger_shows_ended_here_finds_nothing_to_stop(ses
     recover.update(project, "builder-61", lambda entry: entry.update(name="builder-61", id="s-61", seen=earlier,
                                                                      ended=earlier, reason="other"))
     recover.update(project, "builder-70", lambda entry: entry.update(name="builder-70", id="s-70", seen=earlier))
+    from colony import capacity
+
+    capacity.remember_opened(CONFIG, "builder-8", "builder", "ana", "ana", "")  # it never showed in `claude agents`
+    assert capacity.local_helpers(CONFIG, []) == ["builder-8"]
     assert stop.stop(CONFIG, Namespace(names=["builder-8", "demo-builder-61"], force=False)) == 0
+    assert capacity.local_helpers(CONFIG, []) == []  # a stop of a session already ended frees its slot too
     out = capsys.readouterr().out
     assert "builder-8 already ended on this computer, stopped by ana-legal-lead 72 h ago: nothing to stop" in out
     assert "demo-builder-61 already ended on this computer, ended 72 h ago: nothing to stop" in out
