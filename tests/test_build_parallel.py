@@ -349,9 +349,13 @@ def test_the_clock_and_each_stage_are_recorded_from_the_request(tmp_path, repo, 
     # Each review started at its part's commit, before its builder's session ended.
     commits = {e["what"].split(":")[0]: e["at"] for e in record["events"]}
     for k in (1, 2, 3):
-        build_end = steps[f"p{k}-build"]["at"] + steps[f"p{k}-build"]["seconds"]
-        assert commits[f"part {k}"] <= steps[f"p{k}-review-1"]["at"] + 0.5
-        assert steps[f"p{k}-review-1"]["at"] < build_end + 0.8 - 0.3
+        assert commits[f"part {k}"] <= steps[f"p{k}-review-1"]["at"] + 0.5  # the review follows the commit
+    # By the stub's own clock, with no margin to tune: each reviewer started while its builder was still running.
+    seen = calls(stubs)
+    for c in seen:
+        if c["role"] == "reviewer":
+            (builder,) = [x for x in seen if x["role"] == "builder" and x["cwd"] == c["cwd"] and not x["resume"]]
+            assert c["t0"] < builder["t1"], Path(c["cwd"]).name
     assert steps["merge"]["at"] >= max(steps[f"p{k}-review-1"]["at"] for k in (1, 2, 3))
 
 
