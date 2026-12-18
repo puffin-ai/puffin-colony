@@ -150,11 +150,11 @@ def status(config: dict, args, now: float | None = None) -> presence.Status:
     can start now (remote_checks.free_slots), which a batch with no free test slot of its own asks for, and whether it
     can install each check area `[checks] probes` names (remote_checks.able_here), so a batch asks it no round it can't
     install."""
-    from colony import capacity, remote_checks
+    from colony import capacity, hosting, remote_checks
 
     now = time.time() if now is None else now
     person = cli.person_of(config, args)
-    accounts = [(name, folder) for name, folder in presence.accounts_here(config, person) if cli.signed_in(folder)]
+    accounts = [(name, folder) for name, folder in hosting.host_accounts(config, person) if cli.signed_in(folder)]
     cli.refresh_usage([folder for _, folder in accounts])
     here = cli.running_sessions(config)
     helpers = capacity.local_helpers(config, here)
